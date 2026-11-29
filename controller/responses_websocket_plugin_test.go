@@ -171,10 +171,12 @@ func TestResponsesWebSocketRunsRequestPlugins(t *testing.T) {
 		assert.JSONEq(t, want, stripRecordNames(t, record.Raw), logs[index].Other)
 	}
 	var errorLogs []model.Log
-	require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeError).Find(&errorLogs).Error)
-	require.Len(t, errorLogs, 1)
+	require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeError).Order("id").Find(&errorLogs).Error)
+	require.Len(t, errorLogs, 2)
 	assert.Contains(t, errorLogs[0].Content, "Blocked")
 	assert.JSONEq(t, `[{"plugin":"rp-ws","stage":"ingress","rejected":{"code":"blocked.ws"}}]`, stripRecordNames(t, gjson.Get(errorLogs[0].Other, "request_plugins").Raw))
+	assert.Equal(t, "response_rejected", gjson.Get(errorLogs[1].Other, "error_code").String())
+	assert.JSONEq(t, `[{"plugin":"rp-ws","stage":"reply","rejected":{"code":"reply.blocked"}}]`, stripRecordNames(t, gjson.Get(errorLogs[1].Other, "request_plugins").Raw))
 }
 
 // stripRecordNames drops the display names, which come from the plugin meta.

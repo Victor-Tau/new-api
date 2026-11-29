@@ -33,6 +33,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 	"gorm.io/gorm"
 )
 
@@ -404,6 +405,7 @@ func newResponsesWSBillingTest(t *testing.T, expression string, handle func(*web
 		require.NoError(t, model.DB.Delete(channel).Error)
 	})
 	engine := gin.New()
+	engine.Use(middleware.RequestId())
 	engine.GET("/v1/responses", middleware.TokenAuth(), func(c *gin.Context) {
 		defer close(fixture.done)
 		c.Set(common.RequestIdKey, "responses-ws-billing")
@@ -425,6 +427,10 @@ func newResponsesWSBillingTest(t *testing.T, expression string, handle func(*web
 }
 
 func TestResponsesInterruptedStreamHealth(t *testing.T) {
+	previousErrorLog := constant.ErrorLogEnabled
+	constant.ErrorLogEnabled = true
+	t.Cleanup(func() { constant.ErrorLogEnabled = previousErrorLog })
+
 	for _, scenario := range []string{"websocket timeout", "sse timeout", "sse client cancel"} {
 		t.Run(scenario, func(t *testing.T) {
 			events := []string{`{"type":"response.created","response":{"id":"partial","status":"in_progress"}}`, `{"type":"response.output_text.delta","delta":"hello"}`}
@@ -486,12 +492,21 @@ func TestResponsesInterruptedStreamHealth(t *testing.T) {
 			}
 			fixture.closeAndWait(t)
 			assertResponsesWSAccounting(t, fixture, []int{1000})
+			var failures []model.Log
+			require.NoError(t, model.LOG_DB.Where("type = ? AND token_id = ?", model.LogTypeError, fixture.token.Id).Find(&failures).Error)
 			if scenario == "sse client cancel" {
+				assert.Empty(t, failures)
 				keys, err := common.RDB.Keys(context.Background(), "perf:ws-billing:*").Result()
 				require.NoError(t, err)
 				assert.Empty(t, keys, "client cancellation must not affect model health")
 				return
 			}
+			require.Len(t, failures, 1)
+			assert.Equal(t, fixture.channel.Id, failures[0].ChannelId)
+			assert.Equal(t, "ws-billing", failures[0].ModelName)
+			assert.True(t, failures[0].IsStream)
+			assert.Equal(t, "timeout", gjson.Get(failures[0].Other, "stream_status.end_reason").String())
+			assert.EqualValues(t, http.StatusGatewayTimeout, gjson.Get(failures[0].Other, "status_code").Int())
 			requests, successes := waitPerfCounters(t, 1)
 			assert.Equal(t, int64(1), requests)
 			assert.Zero(t, successes)
@@ -990,13 +1005,17 @@ func TestResponsesWebSocketInterruptContinuesOnSameConnection(t *testing.T) {
 }
 
 func TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation(t *testing.T) {
+	previousErrorLog := constant.ErrorLogEnabled
+	constant.ErrorLogEnabled = true
+	t.Cleanup(func() { constant.ErrorLogEnabled = previousErrorLog })
+
 	for _, tc := range []struct {
-		name, upstream, wantType, wantMessage string
-		status                                int
+		name, upstream, wantType, wantMessage, wantCode string
+		status                                          int
 	}{
-		{name: "structured error", upstream: `{"type":"error","response_id":"rejected","status":400,"error":{"type":"invalid_request_error","code":"invalid_input","message":"Invalid input"}}`, status: http.StatusBadRequest, wantType: "invalid_request_error", wantMessage: "Invalid input"},
+		{name: "structured error", upstream: `{"type":"error","response_id":"rejected","status":400,"error":{"type":"invalid_request_error","code":"invalid_input","message":"Invalid input"}}`, status: http.StatusBadRequest, wantType: "invalid_request_error", wantMessage: "Invalid input", wantCode: "invalid_input"},
 		// A frame without an error object is still reported as a request error.
-		{name: "bare error", upstream: `{"type":"error","status":500,"message":"upstream rejected"}`, status: http.StatusInternalServerError, wantType: "invalid_request_error", wantMessage: "upstream rejected"},
+		{name: "bare error", upstream: `{"type":"error","status":500,"message":"upstream rejected"}`, status: http.StatusInternalServerError, wantType: "invalid_request_error", wantMessage: "upstream rejected", wantCode: "unknown_error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			preConsumed := make(chan int, 1)
@@ -1051,8 +1070,96 @@ func TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation(t *testing
 			}
 			fixture.closeAndWait(t)
 			assertResponsesWSAccounting(t, fixture, nil)
+			var failures []model.Log
+			require.NoError(t, model.LOG_DB.Where("type = ? AND token_id = ?", model.LogTypeError, fixture.token.Id).Find(&failures).Error)
+			require.Len(t, failures, 1)
+			assert.Equal(t, fixture.channel.Id, failures[0].ChannelId)
+			assert.Equal(t, "responses-ws-billing-ws-0", failures[0].RequestId)
+			assert.Equal(t, "ws-billing", failures[0].ModelName)
+			assert.Equal(t, "default", failures[0].Group)
+			assert.True(t, failures[0].IsStream)
+			assert.Contains(t, failures[0].Content, tc.wantMessage)
+			assert.Equal(t, tc.wantCode, gjson.Get(failures[0].Other, "error_code").String())
+			assert.EqualValues(t, tc.status, gjson.Get(failures[0].Other, "status_code").Int())
 		})
 	}
+}
+
+func TestResponsesNoChannelWritesErrorLog(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	previousErrorLog := constant.ErrorLogEnabled
+	constant.ErrorLogEnabled = true
+	t.Cleanup(func() { constant.ErrorLogEnabled = previousErrorLog })
+
+	fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, func(*websocket.Conn, *http.Request) {})
+	request, err := http.NewRequest(http.MethodPost, fixture.gatewayURL+"/v1/responses", strings.NewReader(`{"model":"unavailable","input":"hello"}`))
+	require.NoError(t, err)
+	request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
+	request.Header.Set("Content-Type", "application/json")
+	response, err := (&http.Client{Timeout: 3 * time.Second}).Do(request)
+	require.NoError(t, err)
+	require.NoError(t, response.Body.Close())
+	assert.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
+	httpRequestID := response.Header.Get(common.RequestIdKey)
+	require.NotEmpty(t, httpRequestID)
+
+	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"unavailable","input":"hello"}`)))
+	assert.Equal(t, float64(http.StatusServiceUnavailable), readResponsesWSTestEvent(t, fixture.client)["status"])
+	fixture.closeAndWait(t)
+	assert.Zero(t, fixture.connections.Load())
+
+	var logs []model.Log
+	require.NoError(t, model.LOG_DB.Where("token_id = ?", fixture.token.Id).Order("id").Find(&logs).Error)
+	require.Len(t, logs, 2)
+	for i, requestID := range []string{httpRequestID, "responses-ws-billing-ws-0"} {
+		assert.Equal(t, model.LogTypeError, logs[i].Type)
+		assert.Equal(t, fixture.user.Id, logs[i].UserId)
+		assert.Equal(t, requestID, logs[i].RequestId)
+		assert.Zero(t, logs[i].ChannelId)
+		assert.Equal(t, i == 1, logs[i].IsStream)
+		assert.Equal(t, "unavailable", logs[i].ModelName)
+		assert.Equal(t, "default", logs[i].Group)
+		assert.Equal(t, "/v1/responses", gjson.Get(logs[i].Other, "request_path").String())
+		assert.Equal(t, "model_not_found", gjson.Get(logs[i].Other, "error_code").String())
+		assert.EqualValues(t, http.StatusServiceUnavailable, gjson.Get(logs[i].Other, "status_code").Int())
+	}
+}
+
+func TestResponsesHTTPUpstreamFailureWritesOneErrorLog(t *testing.T) {
+	previousErrorLog, previousRetryTimes := constant.ErrorLogEnabled, common.RetryTimes
+	constant.ErrorLogEnabled, common.RetryTimes = true, 0
+	t.Cleanup(func() { constant.ErrorLogEnabled, common.RetryTimes = previousErrorLog, previousRetryTimes })
+
+	fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0))`, func(*websocket.Conn, *http.Request) {})
+	fixture.httpUpstream = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = fmt.Fprintf(w, `{"error":{"message":%q,"type":"server_error","code":"upstream_failed"}}`, "upstream "+fixture.channel.GetBaseURL()+"/v1/responses?token=private-token")
+	}
+	request, err := http.NewRequest(http.MethodPost, fixture.gatewayURL+"/v1/responses", strings.NewReader(`{"model":"ws-billing","input":"hello"}`))
+	require.NoError(t, err)
+	request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
+	request.Header.Set("Content-Type", "application/json")
+	response, err := (&http.Client{Timeout: 3 * time.Second}).Do(request)
+	require.NoError(t, err)
+	require.NoError(t, response.Body.Close())
+	assert.Equal(t, http.StatusBadGateway, response.StatusCode)
+	select {
+	case <-fixture.httpDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("HTTP relay did not finish")
+	}
+	fixture.closeAndWait(t)
+
+	var logs []model.Log
+	require.NoError(t, model.LOG_DB.Where("token_id = ?", fixture.token.Id).Find(&logs).Error)
+	require.Len(t, logs, 1)
+	assert.Equal(t, model.LogTypeError, logs[0].Type)
+	assert.Equal(t, fixture.channel.Id, logs[0].ChannelId)
+	assert.Equal(t, "responses-http-billing", logs[0].RequestId)
+	assert.Equal(t, "upstream_failed", gjson.Get(logs[0].Other, "error_code").String())
+	assert.NotContains(t, logs[0].Content, fixture.channel.GetBaseURL())
+	assert.NotContains(t, logs[0].Content, "private-token")
 }
 
 // TEST_RESPONSES_SQL_DSN / TEST_RESPONSES_LOG_SQL_DSN optionally run these

@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	hosttypes "github.com/QuantumNous/new-api/types"
 
@@ -134,7 +135,7 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	appendBillingInfo(relayInfo, other)
 	appendParamOverrideInfo(relayInfo, other)
 	appendRequestPluginRecord(relayInfo, other)
-	appendStreamStatus(relayInfo, other)
+	appendStreamStatus(relayInfo, other, common.UpstreamAddresses(ctx)...)
 	return other
 }
 
@@ -183,30 +184,39 @@ func appendRequestPluginRecord(relayInfo *relaycommon.RelayInfo, other *model.Lo
 	other.SetPublic("request_plugins", relaycommon.CapRequestPluginRecord(slices.Clone(relayInfo.RequestPluginRecord)))
 }
 
-func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther) {
-	if relayInfo == nil || other == nil || !relayInfo.IsStream || relayInfo.StreamStatus == nil {
+func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther, upstreamURLs ...string) {
+	if relayInfo == nil || other == nil || relayInfo.StreamStatus == nil {
 		return
 	}
 	ss := relayInfo.StreamStatus
+	outcome := ss.OutcomeSnapshot()
 	status := "ok"
-	if !ss.IsNormalEnd() || ss.HasErrors() || ss.ResponseFailed() {
+	if !ss.IsNormalEnd() || outcome.HasErrors || outcome.Response == relaycommon.ResponseOutcomeFailed ||
+		(outcome.ExpectsTerminal && outcome.Response == relaycommon.ResponseOutcomeUnknown && outcome.EndReason != relaycommon.StreamEndReasonDone) ||
+		(outcome.Response == relaycommon.ResponseOutcomeIncomplete && outcome.IncompleteReason != "max_tokens" && outcome.IncompleteReason != "max_output_tokens") {
 		status = "error"
 	}
 	streamInfo := map[string]any{
 		"status":     status,
 		"end_reason": string(ss.EndReason),
 	}
-	if outcome := ss.ResponseOutcome(); outcome != "" {
-		streamInfo["response_status"] = outcome
+	if outcome.Response != "" {
+		streamInfo["response_status"] = outcome.Response
+	}
+	if outcome.IncompleteReason != "" {
+		streamInfo["incomplete_reason"] = kitutil.MaskSensitiveInfo(outcome.IncompleteReason, upstreamURLs...)
+	}
+	if outcome.ErrorType != "" {
+		streamInfo["upstream_error_type"] = kitutil.MaskSensitiveInfo(outcome.ErrorType, upstreamURLs...)
 	}
 	if ss.EndError != nil {
-		streamInfo["end_error"] = ss.EndError.Error()
+		streamInfo["end_error"] = kitutil.MaskSensitiveInfo(ss.EndError.Error(), upstreamURLs...)
 	}
 	if ss.ErrorCount > 0 {
 		streamInfo["error_count"] = ss.ErrorCount
 		messages := make([]string, 0, len(ss.Errors))
 		for _, e := range ss.Errors {
-			messages = append(messages, e.Message)
+			messages = append(messages, kitutil.MaskSensitiveInfo(e.Message, upstreamURLs...))
 		}
 		streamInfo["errors"] = messages
 	}

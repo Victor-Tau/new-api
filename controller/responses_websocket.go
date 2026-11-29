@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/relay"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
 
@@ -116,6 +117,7 @@ func ResponsesWebSocket(c *gin.Context) {
 	runner := newResponsesWSRequestRunner(c)
 	ws, err := upgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
+		service.RecordRelayFailure(c, 0, types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, c.Writer.Status()), nil)
 		return
 	}
 	defer ws.Close()

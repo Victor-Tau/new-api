@@ -85,6 +85,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		var err error
 		ws, err = upgrader.Upgrade(c.Writer, c.Request, nil)
 		if err != nil {
+			service.RecordRelayFailure(c, 0, types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, c.Writer.Status()), nil)
 			helper.WssError(c, ws, types.NewError(err, types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry()).ToOpenAIError())
 			return
 		}
@@ -93,6 +94,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	var relayInfo *relaycommon.RelayInfo
 	var ingressRecord []relaycommon.RequestPluginRecord
+	var channelID int
+	var errorLogged bool
 	// Registered first so that it runs last: the request plugins' report
 	// hooks receive the request once the client has the whole response and
 	// the request has settled.
@@ -101,6 +104,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}()
 
 	defer func() {
+		if !errorLogged {
+			service.RecordRelayFailure(c, channelID, newAPIError, relayInfo)
+		}
 		if newAPIError != nil {
 			service.RecordRequestPolicyTermination(c, newAPIError)
 			logger.LogError(c, common.LogText("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
@@ -141,7 +147,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		// plugins did.
 		ingress := &relaycommon.RelayInfo{}
 		ingress.SetRequestPluginIngress(ingressSteps, ingressRecord)
-		service.RecordRelayErrorLog(c, 0, newAPIError, ingress)
+		service.RecordRelayFailure(c, 0, newAPIError, ingress)
+		errorLogged = true
 		return
 	}
 
@@ -167,7 +174,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		recovered := recover()
 		resultErr := newAPIError
 		if recovered != nil {
-			resultErr = types.NewError(fmt.Errorf("relay panic: %v", recovered), types.ErrorCodeBadResponse)
+			resultErr = types.NewError(errors.New("Relay request failed internally"), types.ErrorCodeBadResponse)
+			service.RecordRelayFailure(c, channelID, resultErr, relayInfo)
+			errorLogged = true
 		}
 		if relayFormat != types.RelayFormatOpenAIRealtime {
 			perfmetrics.RecordRelayResult(c.Request.Context(), relayInfo, resultErr)
@@ -201,11 +210,16 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	relayInfo.LastError = nil
 
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
+		channelID = 0
+		errorLogged = false
 		relayInfo.StreamStatus = nil
 		relayInfo.PerformanceBusinessRejection = false
 		relayInfo.PerformanceOutputTokens = 0
 		relayInfo.RetryIndex = retryParam.GetRetry()
 		channel, channelErr := getChannel(c, relayInfo, retryParam)
+		if channel != nil {
+			channelID = channel.Id
+		}
 		if channelErr != nil {
 			logger.LogError(c, channelErr.Error())
 			newAPIError = channelErr
@@ -256,6 +270,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		decision := service.DecideRelayRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry())
 		service.RecordPolicyFailure(c, channel.Id, newAPIError, decision)
 		processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, relayInfo)
+		errorLogged = true
 
 		if decision.Action != "retry" {
 			break
@@ -354,7 +369,7 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 	service.RequestPolicy(c).BeginAttempt(channel, selectGroup)
 	newAPIError := middleware.SetupContextForSelectedChannel(c, channel, info.OriginModelName)
 	if newAPIError != nil {
-		return nil, newAPIError
+		return channel, newAPIError
 	}
 	return channel, nil
 }
@@ -380,6 +395,7 @@ func RelayMidjourney(c *gin.Context) {
 	relayInfo, err := relaycommon.GenRelayInfo(c, types.RelayFormatMjProxy, nil, nil)
 
 	if err != nil {
+		service.RecordRelayFailure(c, 0, types.NewError(err, types.ErrorCodeGenRelayInfoFailed), nil)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"description": fmt.Sprintf("failed to generate relay info: %s", err.Error()),
 			"type":        "upstream_error",
@@ -425,6 +441,7 @@ func RelayMidjourney(c *gin.Context) {
 			statusCode = http.StatusTooManyRequests
 		}
 		reportErr = types.NewErrorWithStatusCode(fmt.Errorf("%s %s", mjErr.Description, mjErr.Result), types.ErrorCodeBadResponseStatusCode, statusCode)
+		service.RecordRelayFailure(c, c.GetInt("channel_id"), reportErr, relayInfo)
 		c.JSON(statusCode, gin.H{
 			"description": fmt.Sprintf("%s %s", mjErr.Description, mjErr.Result),
 			"type":        "upstream_error",
@@ -518,6 +535,7 @@ func RelayTaskPluginEndpoint(c *gin.Context, fallback gin.HandlerFunc) {
 func RelayTaskFetch(c *gin.Context) {
 	relayInfo, err := relaycommon.GenRelayInfo(c, types.RelayFormatTask, nil, nil)
 	if err != nil {
+		service.RecordRelayFailure(c, 0, types.NewError(err, types.ErrorCodeGenRelayInfoFailed), nil)
 		c.JSON(http.StatusInternalServerError, &taskdto.TaskError{
 			Code:       "gen_relay_info_failed",
 			Message:    err.Error(),
@@ -526,6 +544,7 @@ func RelayTaskFetch(c *gin.Context) {
 		return
 	}
 	if taskErr := relay.RelayTaskFetch(c, relayInfo.RelayMode); taskErr != nil {
+		service.RecordRelayFailure(c, c.GetInt("channel_id"), taskReportError(taskErr), relayInfo)
 		respondTaskError(c, taskErr)
 	}
 }
@@ -546,6 +565,7 @@ func RelayTask(c *gin.Context) {
 	}()
 	relayInfo, err := relaycommon.GenRelayInfo(c, types.RelayFormatTask, nil, nil)
 	if err != nil {
+		service.RecordRelayFailure(c, 0, types.NewError(err, types.ErrorCodeGenRelayInfoFailed), nil)
 		respondTaskSubmissionError(c, &taskdto.TaskError{
 			Code:       "gen_relay_info_failed",
 			Message:    err.Error(),
@@ -558,10 +578,12 @@ func RelayTask(c *gin.Context) {
 	}
 
 	if taskErr = relay.ResolveOriginTask(c, relayInfo); taskErr != nil {
+		service.RecordRelayFailure(c, 0, taskReportError(taskErr), relayInfo)
 		respondTaskSubmissionError(c, taskErr)
 		return
 	}
 	if taskErr = relay.ApplyOriginTaskAffinity(c, relayInfo); taskErr != nil {
+		service.RecordRelayFailure(c, 0, taskReportError(taskErr), relayInfo)
 		respondTaskSubmissionError(c, taskErr)
 		return
 	}
@@ -603,14 +625,21 @@ func executeTaskSubmissionWith(
 	c *gin.Context,
 	relayInfo *relaycommon.RelayInfo,
 	submit taskSubmitAttempt,
-) (*taskSubmissionOutcome, *taskdto.TaskError) {
+) (_ *taskSubmissionOutcome, finalErr *taskdto.TaskError) {
 	policy := service.RequestPolicy(c)
 	diagnostics := newTaskPluginSubmitDiagnostics(c)
 	diagnostics.start(relayInfo)
 	var result *relay.TaskSubmitResult
 	var taskErr *taskdto.TaskError
+	var loggedAttemptError *taskdto.TaskError
+	var channelID int
 	durable := false
 	stage := "start"
+	defer func() {
+		if finalErr != nil && finalErr != loggedAttemptError {
+			service.RecordRelayFailure(c, channelID, taskReportError(finalErr), relayInfo)
+		}
+	}()
 	defer func() {
 		// The client of a relayed event stream already holds the vendor's
 		// work, so the submission is billed instead of refunded.
@@ -642,9 +671,6 @@ func executeTaskSubmissionWith(
 	changed, ingressSteps, ingressRecord, ingressErr := requestplugin.SubmitIngress(c, format, ingressModel)
 	relayInfo.SetRequestPluginIngress(ingressSteps, ingressRecord)
 	if ingressErr != nil {
-		// The submission reached no channel and reserved nothing; its error
-		// log shows what the plugins did.
-		service.RecordRelayErrorLog(c, 0, ingressErr, relayInfo)
 		taskErr = requestplugin.TaskError(ingressErr)
 		diagnostics.failed(stage, "request_plugin", taskErr, false)
 		return nil, taskErr
@@ -665,6 +691,7 @@ func executeTaskSubmissionWith(
 	}
 
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
+		channelID = 0
 		relayInfo.RetryIndex = retryParam.GetRetry()
 		relayInfo.RuntimeHeadersOverride = nil
 		relayInfo.UseRuntimeHeadersOverride = false
@@ -679,6 +706,7 @@ func executeTaskSubmissionWith(
 
 		if lockedCh, ok := relayInfo.LockedChannel.(*model.Channel); ok && lockedCh != nil {
 			channel = lockedCh
+			channelID = channel.Id
 			policy.BeginAttempt(channel, relayInfo.UsingGroup)
 			if retryParam.GetRetry() > 0 {
 				if setupErr := middleware.SetupContextForSelectedChannel(c, channel, relayInfo.OriginModelName); setupErr != nil {
@@ -689,6 +717,9 @@ func executeTaskSubmissionWith(
 		} else {
 			var channelErr *types.NewAPIError
 			channel, channelErr = getChannel(c, relayInfo, retryParam)
+			if channel != nil {
+				channelID = channel.Id
+			}
 			if channelErr != nil {
 				logger.LogError(c, channelErr.Error())
 				taskErr = service.TaskErrorWrapperLocal(channelErr.Err, "get_channel_failed", channelErr.StatusCode)
@@ -732,10 +763,7 @@ func executeTaskSubmissionWith(
 					common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()),
 				taskAPIError,
 				relayInfo)
-		} else if requestplugin.Stopped(taskErr) {
-			// A request plugin stopped the attempt; its error log shows what
-			// the plugins did.
-			service.RecordRelayErrorLog(c, channel.Id, taskReportError(taskErr), relayInfo)
+			loggedAttemptError = taskErr
 		}
 
 		willRetry := decision.Action == "retry"

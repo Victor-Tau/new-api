@@ -1,13 +1,19 @@
 package service
 
 import (
+	"cmp"
+	"context"
+	"errors"
+	"net/http"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
@@ -76,6 +82,35 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 	RecordRelayErrorLog(c, channelError.ChannelId, err, relayInfo)
 }
 
+// RecordRelayFailure captures a terminal failure that was not logged as a
+// channel attempt. A response can fail after the transport has started and
+// the relay handler may then return nil.
+func RecordRelayFailure(c *gin.Context, channelId int, err *types.NewAPIError, info *relaycommon.RelayInfo) {
+	if !constant.ErrorLogEnabled {
+		return
+	}
+	if err == nil {
+		if info == nil || info.StreamStatus == nil {
+			return
+		}
+		stream := info.StreamStatus.OutcomeSnapshot()
+		if stream.Response != relaycommon.ResponseOutcomeFailed && perfmetrics.ClassifyRelayOutcome(c.Request.Context(), info, nil) != perfmetrics.OutcomeFailure {
+			return
+		}
+		status := stream.ErrorStatus
+		if status < 400 || status > 599 {
+			status = http.StatusBadGateway
+			if stream.EndReason == relaycommon.StreamEndReasonTimeout || errors.Is(info.StreamStatus.EndError, context.DeadlineExceeded) {
+				status = http.StatusGatewayTimeout
+			}
+		}
+		code := cmp.Or(stream.ErrorCode, string(types.ErrorCodeBadResponse))
+		err = types.NewErrorWithStatusCode(errors.New("Upstream stream did not complete"), types.ErrorCode(code), status)
+	}
+	RecordRequestPolicyTermination(c, err)
+	RecordRelayErrorLog(c, channelId, err, info)
+}
+
 // RecordRelayErrorLog writes the error log of a failed relay request when
 // error logs are on. channelId is 0 for a request that reached no channel.
 func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, relayInfo *relaycommon.RelayInfo) {
@@ -84,19 +119,26 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 	}
 	userId := c.GetInt("id")
 	tokenName := c.GetString("token_name")
-	modelName := c.GetString("original_model")
+	modelName := common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
 	tokenId := c.GetInt("token_id")
-	userGroup := c.GetString("group")
-	other := model.NewLogOther()
-	if c.Request != nil && c.Request.URL != nil {
-		other.SetPublic("request_path", c.Request.URL.Path)
+	userGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+	isStream := common.GetContextKeyBool(c, constant.ContextKeyIsStream)
+	if relayInfo != nil {
+		modelName = cmp.Or(relayInfo.OriginModelName, modelName)
+		userGroup = cmp.Or(relayInfo.UsingGroup, userGroup)
+		isStream = relayInfo.IsStream || isStream
 	}
+	upstreamURLs := common.UpstreamAddresses(c)
+	other := model.NewLogOther()
+	appendRequestPath(c, relayInfo, other)
 	appendRequestMetadataLogInfo(relayInfo, other)
 	other.SetPublic("error_type", err.GetErrorType())
-	other.SetPublic("error_code", err.GetErrorCode())
+	errorCode := cmp.Or(string(err.GetErrorCode()), "unknown_error")
+	other.SetPublic("error_code", kitutil.MaskSensitiveInfo(errorCode, upstreamURLs...))
 	other.SetPublic("status_code", err.StatusCode)
 	AppendRelayLogAdminInfo(c, relayInfo, other)
 	appendRequestPluginRecord(relayInfo, other)
+	appendStreamStatus(relayInfo, other, upstreamURLs...)
 	AppendResponseModelLogInfo(relayInfo, other)
 	AppendTaskPluginContextAuditInfo(c, other)
 	startTime := common.GetContextKeyTime(c, constant.ContextKeyRequestStartTime)
@@ -104,5 +146,5 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 		startTime = time.Now()
 	}
 	useTimeSeconds := int(time.Since(startTime).Seconds())
-	model.RecordErrorLog(c, userId, channelId, modelName, tokenName, err.MaskSensitiveErrorWithStatusCode(common.UpstreamAddresses(c)...), tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
+	model.RecordErrorLog(c, userId, channelId, modelName, tokenName, err.MaskSensitiveErrorWithStatusCode(upstreamURLs...), tokenId, useTimeSeconds, isStream, userGroup, other)
 }

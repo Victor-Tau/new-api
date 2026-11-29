@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
@@ -8,8 +9,31 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
+
+func abortRelayWithOpenAiMessage(c *gin.Context, status int, message string, code ...types.ErrorCode) {
+	if c.GetInt("id") > 0 {
+		errorCode := types.ErrorCodeInvalidRequest
+		switch status {
+		case http.StatusForbidden:
+			errorCode = types.ErrorCodeAccessDenied
+		case http.StatusTooManyRequests:
+			errorCode = "rate_limit_exceeded"
+		case http.StatusInternalServerError:
+			errorCode = "rate_limit_check_failed"
+		case http.StatusServiceUnavailable:
+			errorCode = types.ErrorCodeGetChannelFailed
+		}
+		if len(code) > 0 && code[0] != "" {
+			errorCode = code[0]
+		}
+		err := types.NewErrorWithStatusCode(errors.New(message), errorCode, status)
+		service.RecordRelayFailure(c, 0, err, nil)
+	}
+	abortWithOpenAiMessage(c, status, message, code...)
+}
 
 func abortWithOpenAiMessage(c *gin.Context, statusCode int, message string, code ...types.ErrorCode) {
 	codeStr := ""

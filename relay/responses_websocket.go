@@ -140,6 +140,7 @@ type responsesWSSession struct {
 }
 
 func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner ResponsesWSRequestRunner) *types.NewAPIError {
+	common.SetContextKey(c, appconstant.ContextKeyIsStream, true)
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	s := &responsesWSSession{ctx: ctx, cancel: cancel, client: client, runner: runner,
 		request: c.Request.Clone(ctx), requestID: c.GetString(common.RequestIdKey)}
@@ -166,7 +167,7 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 		envelope, streamID, err := parseResponsesWSEnvelope(message)
 		eventType := envelope.Type
 		if err != nil {
-			s.sendError(envelope.EventID, streamID, newResponsesWSInvalidRequestError(err))
+			s.sendError(c, envelope.EventID, streamID, newResponsesWSInvalidRequestError(err))
 			continue
 		}
 		if eventType != responsesWSEventTypeResponseCreate {
@@ -178,7 +179,7 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 					Mode       string `json:"mode"`
 				}
 				if err := common.Unmarshal(message, &interrupt); err != nil || strings.TrimSpace(interrupt.ResponseID) == "" || interrupt.Mode != "discard_partial_items" {
-					s.sendError(envelope.EventID, streamID, newResponsesWSInvalidRequestError(errors.New("response.interrupt requires a response_id and mode discard_partial_items")))
+					s.sendError(c, envelope.EventID, streamID, newResponsesWSInvalidRequestError(errors.New("response.interrupt requires a response_id and mode discard_partial_items")))
 					continue
 				}
 				// A late interrupt cannot affect an idle connection or a newer response.
@@ -190,7 +191,7 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 				}
 				control.interruptResponseID = interrupt.ResponseID
 			} else if eventType != "response.cancel" || state == nil {
-				s.sendError(envelope.EventID, streamID, newResponsesWSInvalidRequestError(fmt.Errorf("unsupported websocket event %q", eventType)))
+				s.sendError(c, envelope.EventID, streamID, newResponsesWSInvalidRequestError(fmt.Errorf("unsupported websocket event %q", eventType)))
 				continue
 			}
 			select {
@@ -203,7 +204,7 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 				return nil
 			default:
 				if control.interruptResponseID == "" {
-					s.sendError(envelope.EventID, streamID, newResponsesWSInvalidRequestError(errors.New("a response control event is already pending")))
+					s.sendError(c, envelope.EventID, streamID, newResponsesWSInvalidRequestError(errors.New("a response control event is already pending")))
 				}
 			}
 			continue
@@ -215,7 +216,7 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 			streamID: streamID,
 		}
 		if !s.tryReserveCurrent(state) {
-			s.sendError(envelope.EventID, streamID, types.NewErrorWithStatusCode(errors.New("another response.create is already in progress on this websocket connection"), types.ErrorCodeInvalidRequest, http.StatusConflict, types.ErrOptionWithSkipRetry()))
+			s.sendError(c, envelope.EventID, streamID, types.NewErrorWithStatusCode(errors.New("another response.create is already in progress on this websocket connection"), types.ErrorCodeInvalidRequest, http.StatusConflict, types.ErrOptionWithSkipRetry()))
 			continue
 		}
 		requestID := fmt.Sprintf("%s-ws-%d", s.requestID, s.nextEventIndex)
@@ -266,8 +267,12 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 	request.ContentLength = int64(len(message))
 	request.Header.Set("Content-Type", "application/json")
 	apiErr = s.runner(request, requestID, func(c *gin.Context) *types.NewAPIError {
+		common.SetContextKey(c, appconstant.ContextKeyIsStream, true)
 		if parseErr != nil {
-			return newResponsesWSInvalidRequestError(parseErr)
+			err := newResponsesWSInvalidRequestError(parseErr)
+			common.SetContextKey(c, appconstant.ContextKeyOriginalModel, create.Request.Model)
+			service.RecordRelayFailure(c, 0, err, nil)
+			return err
 		}
 		c.Request.Body = io.NopCloser(bytes.NewReader(create.Body))
 		c.Request.ContentLength = int64(len(create.Body))
@@ -288,6 +293,8 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	billingPrepared := false
 	var ingressSteps []relaycommon.RequestPluginStep
 	var ingressRecord []relaycommon.RequestPluginRecord
+	var channelID int
+	var errorLogged bool
 	// stopErr is the error the client gets for a response a request plugin
 	// stopped while checking its text.
 	var stopErr *types.NewAPIError
@@ -295,15 +302,18 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		if recovered := recover(); recovered != nil {
 			apiErr = types.NewError(fmt.Errorf("responses websocket call panic: %v", recovered), types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 			state.closeCode = websocket.CloseInternalServerErr
+			logErr := types.NewError(errors.New("Relay request failed internally"), types.ErrorCodeBadResponse)
+			service.RecordRelayFailure(c, channelID, logErr, info)
+			errorLogged = true
 		}
 		if info == nil && modelName != "" {
 			info = &relaycommon.RelayInfo{OriginModelName: modelName, UsingGroup: common.GetContextKeyString(c, appconstant.ContextKeyUsingGroup), StartTime: started}
 			info.SetRequestPluginIngress(ingressSteps, ingressRecord)
 		}
 		perfmetrics.RecordRelayResult(c.Request.Context(), info, apiErr)
-		// Settlement already marks the request policy successful, and nothing
-		// reads a termination decision after this point on the WebSocket path,
-		// so neither policy record belongs here.
+		if !errorLogged {
+			service.RecordRelayFailure(c, channelID, cmp.Or(apiErr, stopErr), info)
+		}
 		if info != nil && billingPrepared {
 			apiErr = RefundFailedRequestBilling(c, info, apiErr)
 		}
@@ -319,9 +329,6 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	// model access and channel checks; a changed body is decoded again.
 	changed, ingressSteps, ingressRecord, ingressErr := requestplugin.SocketIngress(c, types.RelayFormatOpenAIResponses)
 	if ingressErr != nil {
-		ingress := &relaycommon.RelayInfo{}
-		ingress.SetRequestPluginIngress(ingressSteps, ingressRecord)
-		service.RecordRelayErrorLog(c, 0, ingressErr, ingress)
 		return ingressErr
 	}
 	if changed {
@@ -338,10 +345,10 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		if apiErr = s.restoreConnectionContext(c, modelName); apiErr != nil {
 			return apiErr
 		}
+		channelID = s.lockedChannelID
 		info = relaycommon.GenRelayInfoResponsesWebSocket(c, &create.Request, create.Body)
 		info.IsStream = true
 		info.SetRequestPluginIngress(ingressSteps, ingressRecord)
-		common.SetContextKey(c, appconstant.ContextKeyIsStream, true)
 		if apiErr = PrepareRequestBilling(c, info); apiErr != nil {
 			return apiErr
 		}
@@ -349,7 +356,6 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		var payload []byte
 		payload, apiErr = buildResponsesWSCreatePayload(c, info, create.Request, create.Generate, create.StreamID)
 		if apiErr != nil {
-			recordResponsesWSPluginError(c, info, apiErr)
 			return apiErr
 		}
 		// A path template uses the mapped model, so the same route definition
@@ -367,8 +373,13 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	} else {
 		retry := &service.RetryParam{Ctx: c, TokenGroup: common.GetContextKeyString(c, appconstant.ContextKeyUsingGroup), ModelName: modelName, RequestPath: c.Request.URL.Path, Retry: common.GetPointer(0)}
 		for ; retry.GetRetry() <= common.RetryTimes; retry.IncreaseRetry() {
+			channelID = 0
+			errorLogged = false
 			var channel *appmodel.Channel
 			channel, apiErr = selectResponsesWSChannel(c, modelName, retry)
+			if channel != nil {
+				channelID = channel.Id
+			}
 			if apiErr != nil {
 				return apiErr
 			}
@@ -377,7 +388,6 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				info = relaycommon.GenRelayInfoResponsesWebSocket(c, &create.Request, create.Body)
 				info.IsStream = true
 				info.SetRequestPluginIngress(ingressSteps, ingressRecord)
-				common.SetContextKey(c, appconstant.ContextKeyIsStream, true)
 				if apiErr = PrepareRequestBilling(c, info); apiErr != nil {
 					return apiErr
 				}
@@ -393,7 +403,6 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			var payload []byte
 			payload, apiErr = buildResponsesWSCreatePayload(c, info, create.Request, create.Generate, create.StreamID)
 			if apiErr != nil {
-				recordResponsesWSPluginError(c, info, apiErr)
 				return apiErr
 			}
 			adaptor := GetAdaptor(info.ApiType)
@@ -406,6 +415,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				decision := service.DecideRelayRetry(c, apiErr, common.RetryTimes-retry.GetRetry())
 				service.RecordPolicyFailure(c, channel.Id, apiErr, decision)
 				service.ProcessChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, info.ApiKey, channel.GetAutoBan()), apiErr, info)
+				errorLogged = true
 				if decision.Action == "retry" {
 					continue
 				}
@@ -653,7 +663,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			}
 			if pendingControl != nil || sentControl != nil {
 				if control.interruptResponseID == "" {
-					s.sendError(control.eventID, control.streamID, newResponsesWSInvalidRequestError(errors.New("a response control event is already pending")))
+					s.sendError(c, control.eventID, control.streamID, newResponsesWSInvalidRequestError(errors.New("a response control event is already pending")))
 				}
 				continue
 			}
@@ -826,15 +836,6 @@ func reloadResponsesWSCreate(c *gin.Context, create *responsesWSCreateRequest) *
 	return nil
 }
 
-// recordResponsesWSPluginError writes the error log of a create a request
-// plugin stopped; it shows what the plugins did.
-func recordResponsesWSPluginError(c *gin.Context, info *relaycommon.RelayInfo, apiErr *types.NewAPIError) {
-	switch apiErr.GetErrorCode() {
-	case types.ErrorCodeRequestRejected, types.ErrorCodeRequestPluginFailed:
-		service.RecordRelayErrorLog(c, info.ChannelId, apiErr, info)
-	}
-}
-
 func buildResponsesWSCreatePayload(c *gin.Context, info *relaycommon.RelayInfo, req dto.OpenAIResponsesRequest, generate common.RawMessage, streamID string) ([]byte, *types.NewAPIError) {
 	_, body, closer, apiErr := PrepareResponsesRequest(c, info, &req)
 	if apiErr != nil {
@@ -948,10 +949,8 @@ func (s *responsesWSSession) writeClient(kind int, message []byte) error {
 	return s.client.WriteMessage(kind, message)
 }
 
-func (s *responsesWSSession) sendError(eventID, streamID string, apiErr *types.NewAPIError) {
-	if apiErr == nil {
-		return
-	}
+func (s *responsesWSSession) sendError(c *gin.Context, eventID, streamID string, apiErr *types.NewAPIError) {
+	service.RecordRelayErrorLog(c, common.GetContextKeyInt(c, appconstant.ContextKeyChannelId), apiErr, nil)
 	payload, err := buildResponsesWSErrorPayload(eventID, streamID, apiErr)
 	if err == nil {
 		_ = s.writeClient(websocket.TextMessage, payload)
@@ -1176,7 +1175,7 @@ func selectResponsesWSChannel(c *gin.Context, modelName string, retryParam *serv
 		return nil, types.NewErrorWithStatusCode(errors.New(message), code, selectErr.StatusCode, types.ErrOptionWithSkipRetry())
 	}
 	if err := middleware.SetupContextForSelectedChannel(c, channel, modelName); err != nil {
-		return nil, err
+		return channel, err
 	}
 	return channel, nil
 }
