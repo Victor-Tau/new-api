@@ -68,6 +68,7 @@ const CONFIGURATION_BLOCKS = {
       'thinking_to_content',
       'pass_through_body_enabled',
       'responses_websocket_enabled',
+      'responses_websocket_required',
       'ollama_openai_chat',
       'system_prompt',
       'system_prompt_override',

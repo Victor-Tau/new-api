@@ -16,9 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useFormContext } from 'react-hook-form'
+import { useFormContext, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
+import { FieldGroup } from '@/components/ui/field'
 import {
   FormControl,
   FormDescription,
@@ -40,44 +41,87 @@ export function ResponsesWebSocketSetting(props: {
 }) {
   const { t } = useTranslation()
   const form = useFormContext<ChannelFormValues>()
+  const enabled = useWatch({
+    control: form.control,
+    name: 'responses_websocket_enabled',
+  })
   if (!(props.supported ?? supportsResponsesWebSocket(props.channelType))) {
     return null
   }
 
   return (
-    <FormField
-      control={form.control}
-      name='responses_websocket_enabled'
-      render={({ field }) => (
-        <FormItem className='flex items-center justify-between gap-4 px-4 py-3'>
-          <div className='space-y-0.5'>
-            <FormLabel>{t('Enable Responses WebSocket')}</FormLabel>
-            <FormDescription>
-              {t(
-                'Enable only if the upstream supports Responses WebSocket. HTTP requests are unaffected when disabled.'
-              )}
-              {props.channelType === CHANNEL_TYPE_ADVANCED_CUSTOM && (
-                <>
-                  {' '}
-                  {t(
-                    'For advanced custom channels this applies only to /v1/responses routes without protocol conversion.'
-                  )}
-                </>
-              )}
-            </FormDescription>
-          </div>
-          <FormControl>
-            <Switch
-              checked={field.value === true}
-              onCheckedChange={field.onChange}
-              disabled={props.disabled}
-              onBlur={field.onBlur}
-              name={field.name}
-              ref={field.ref}
-            />
-          </FormControl>
-        </FormItem>
-      )}
-    />
+    <FieldGroup
+      role='group'
+      aria-label={t('Responses WebSocket')}
+      className='grid grid-cols-2 gap-4'
+    >
+      <FormField
+        control={form.control}
+        name='responses_websocket_enabled'
+        render={({ field }) => (
+          <FormItem className='flex items-start justify-between gap-2 px-4 py-3'>
+            <div className='space-y-0.5'>
+              <FormLabel>{t('Enable Responses WebSocket')}</FormLabel>
+              <FormDescription>
+                {t(
+                  'Enable only if the upstream supports Responses WebSocket. HTTP requests are unaffected when disabled.'
+                )}
+                {props.channelType === CHANNEL_TYPE_ADVANCED_CUSTOM && (
+                  <>
+                    {' '}
+                    {t(
+                      'For advanced custom channels this applies only to /v1/responses routes without protocol conversion.'
+                    )}
+                  </>
+                )}
+              </FormDescription>
+            </div>
+            <FormControl>
+              <Switch
+                checked={field.value === true}
+                onCheckedChange={(value) => {
+                  field.onChange(value)
+                  if (!value) {
+                    form.setValue('responses_websocket_required', false, {
+                      shouldDirty: true,
+                    })
+                  }
+                }}
+                disabled={props.disabled}
+                onBlur={field.onBlur}
+                name={field.name}
+                ref={field.ref}
+              />
+            </FormControl>
+          </FormItem>
+        )}
+      />
+      <FormField
+        control={form.control}
+        name='responses_websocket_required'
+        render={({ field }) => (
+          <FormItem className='flex items-start justify-between gap-2 px-4 py-3'>
+            <div className='space-y-0.5'>
+              <FormLabel>{t('Require WebSocket')}</FormLabel>
+              <FormDescription>
+                {t(
+                  'Only accept Responses requests over WebSocket on this channel'
+                )}
+              </FormDescription>
+            </div>
+            <FormControl>
+              <Switch
+                checked={enabled === true && field.value === true}
+                onCheckedChange={field.onChange}
+                disabled={props.disabled || enabled !== true}
+                onBlur={field.onBlur}
+                name={field.name}
+                ref={field.ref}
+              />
+            </FormControl>
+          </FormItem>
+        )}
+      />
+    </FieldGroup>
   )
 }

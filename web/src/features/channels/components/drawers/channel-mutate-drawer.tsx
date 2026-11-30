@@ -342,6 +342,7 @@ const SENSITIVE_FORM_FIELDS = [
   'tls_insecure_skip_verify',
   'pass_through_body_enabled',
   'responses_websocket_enabled',
+  'responses_websocket_required',
   'system_prompt',
   'system_prompt_override',
   'allow_service_tier',
@@ -913,6 +914,9 @@ export function ChannelMutateDrawer({
         }
         if (!plugin.responsesWebsocket) {
           form.setValue('responses_websocket_enabled', false, {
+            shouldDirty: true,
+          })
+          form.setValue('responses_websocket_required', false, {
             shouldDirty: true,
           })
         }

@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useForm } from 'react-hook-form'
 /*
@@ -171,5 +171,68 @@ describe('Responses WebSocket channel setting', () => {
     expect(toggle).toHaveAttribute('aria-disabled', 'true')
     await user.click(toggle)
     expect(toggle).toBeChecked()
+  })
+
+  test('shows the force switch to the right and clears it when WebSocket is disabled', async () => {
+    const user = userEvent.setup()
+    const saved: string[] = []
+    render(
+      <SettingsForm channelType={1} onSave={(value) => saved.push(value)} />
+    )
+
+    const group = screen.getByRole('group', { name: 'Responses WebSocket' })
+    const enable = within(group).getByRole('switch', {
+      name: 'Enable Responses WebSocket',
+    })
+    const force = within(group).getByRole('switch', {
+      name: 'Require WebSocket',
+    })
+    expect(group).toHaveClass('grid-cols-2')
+    expect(within(group).getAllByRole('switch')).toEqual([enable, force])
+    expect(force).toHaveAttribute('aria-disabled', 'true')
+
+    await user.click(enable)
+    await user.tab()
+    expect(force).toHaveFocus()
+    await user.keyboard(' ')
+    expect(force).toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(JSON.parse(saved[0])).toMatchObject({
+      responses_websocket_enabled: true,
+      responses_websocket_required: true,
+    })
+
+    await user.click(enable)
+    expect(force).toHaveAttribute('aria-disabled', 'true')
+    expect(force).not.toBeChecked()
+    await user.click(enable)
+    expect(force).not.toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(JSON.parse(saved[1])).not.toHaveProperty(
+      'responses_websocket_required'
+    )
+  })
+
+  test('reloads the force flag with WebSocket enabled', () => {
+    const channel = channelSchema.parse({
+      id: 1,
+      name: 'WebSocket only',
+      key: '',
+      type: 1,
+      status: 1,
+      created_time: 0,
+      test_time: 0,
+      response_time: 0,
+      balance_updated_time: 0,
+      setting: JSON.stringify({
+        responses_websocket_enabled: true,
+        responses_websocket_required: true,
+      }),
+    })
+    const values = transformChannelToFormDefaults(channel)
+    expect(values.responses_websocket_required).toBe(true)
+    const payload = transformFormDataToUpdatePayload(values, channel.id)
+    assert(typeof payload.setting === 'string')
+    expect(JSON.parse(payload.setting).responses_websocket_required).toBe(true)
   })
 })

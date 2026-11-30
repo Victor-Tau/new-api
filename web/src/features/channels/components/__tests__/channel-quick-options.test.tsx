@@ -349,4 +349,33 @@ describe('responses websocket quick option', () => {
       ).not.toBeInTheDocument()
     }
   )
+
+  test.each(['stacked', 'inline'] as const)(
+    'clears the force setting from the %s quick options when WebSocket is disabled',
+    async (layout) => {
+      const user = userEvent.setup()
+      const saved: ChannelFormValues[] = []
+      render(
+        <QuickOptionsHarness
+          layout={layout}
+          values={{
+            responses_websocket_enabled: true,
+            responses_websocket_required: true,
+          }}
+          confirm={() => Promise.resolve(true)}
+          onSave={(values) => saved.push(values)}
+        />
+      )
+      const enable = screen.getByRole('switch', WEBSOCKET_SWITCH)
+      const force = screen.getByRole('switch', { name: 'Require WebSocket' })
+      expect(force).toBeChecked()
+      await user.click(enable)
+      expect(force).toHaveAttribute('aria-disabled', 'true')
+      await user.click(enable)
+      expect(force).not.toBeChecked()
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(saved).toHaveLength(1))
+      expect(saved[0].responses_websocket_required).toBe(false)
+    }
+  )
 })

@@ -547,6 +547,11 @@ func RouteTaskPluginEndpoint() gin.HandlerFunc {
 			Ctx: c, ModelName: request.Model, TokenGroup: group,
 			RequestPath: c.Request.URL.Path, Retry: common.GetPointer(0),
 		})
+		if selectErr != nil && selectErr.Code == types.ErrorCodeResponsesWebSocketRequired &&
+			(selectErr.Channel != nil || request.Model == endpoint.Model) {
+			abortResponsesWebSocketRequired(c, request.Model, selectErr.Channel)
+			return
+		}
 		c.Set(contextKeyTaskPluginEndpointSelection, taskPluginEndpointSelection{
 			Generation: generation, Channel: channel, Model: request.Model,
 		})

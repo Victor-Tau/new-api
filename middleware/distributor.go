@@ -31,6 +31,35 @@ type ModelRequest struct {
 	Group string `json:"group,omitempty"`
 }
 
+// RequireHTTPResponsesChannel applies to the external HTTP create route before
+// either the plugin endpoint or the distributor selects a channel.
+func RequireHTTPResponsesChannel() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		service.GetChannelConstraints(c).AddFilter(taskdto.ChannelFilter{Kind: taskdto.FilterResponsesHTTP})
+		c.Next()
+	}
+}
+
+func SetResponsesWebSocketUpgradeHeaders(c *gin.Context) {
+	if c.Request.ProtoMajor == 1 && !c.Writer.Written() {
+		c.Header("Upgrade", "websocket")
+		c.Header("Connection", "Upgrade")
+	}
+}
+
+func abortResponsesWebSocketRequired(c *gin.Context, modelName string, channel *model.Channel) {
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, modelName)
+	channelID := 0
+	if channel != nil {
+		channelID = channel.Id
+	}
+	err := service.ResponsesWebSocketRequiredError()
+	service.RecordRelayFailure(c, channelID, err, nil)
+	SetResponsesWebSocketUpgradeHeaders(c)
+	c.AbortWithStatusJSON(err.StatusCode, gin.H{"error": err.ToOpenAIError()})
+	logger.LogError(c.Request.Context(), common.LogText("user %d | %s", c.GetInt("id"), err.Error()))
+}
+
 func Distribute() func(c *gin.Context) {
 	return func(c *gin.Context) {
 		var channel *model.Channel
@@ -121,6 +150,10 @@ func Distribute() func(c *gin.Context) {
 				})
 			}
 			if selectErr != nil {
+				if selectErr.Code == types.ErrorCodeResponsesWebSocketRequired {
+					abortResponsesWebSocketRequired(c, modelRequest.Model, selectErr.Channel)
+					return
+				}
 				if selectErr.FilterKind == taskdto.FilterTaskPluginIdentity {
 					logTaskPluginChannelDecision(c, selectErr.Channel, modelRequest.Model, "channel_rejected", "identity_mismatch")
 				}

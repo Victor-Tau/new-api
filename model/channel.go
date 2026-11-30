@@ -1171,6 +1171,9 @@ func (channel *Channel) ValidateSettings() error {
 	if err := channelParams.ValidateHTTPTransport(); err != nil {
 		return err
 	}
+	if channelParams.ResponsesWebSocketRequired && !channelParams.ResponsesWebSocketEnabled {
+		return fmt.Errorf("enable Responses WebSocket before requiring it")
+	}
 	channelOtherSettings := &dto.ChannelOtherSettings{}
 	if channel.OtherSettings != "" {
 		err := common.UnmarshalJsonStr(channel.OtherSettings, channelOtherSettings)

@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -116,7 +117,10 @@ func GetChannel(
 	if err != nil {
 		return nil, err
 	}
-	abilities = filterAbilitiesByConstraints(abilities, model, filters)
+	abilities, filterErr := filterAbilitiesByConstraints(abilities, model, filters)
+	if filterErr != nil && !errors.Is(filterErr, ErrResponsesWebSocketRequired) {
+		return nil, filterErr
+	}
 	// Like the memory cache, retry with the routing name (for example without
 	// @ modifiers) when no channel serves the exact name.
 	if normalized := ratio_setting.RoutingMatchModelName(model); len(abilities) == 0 && normalized != "" && normalized != model {
@@ -124,7 +128,14 @@ func GetChannel(
 		if err != nil {
 			return nil, err
 		}
-		abilities = filterAbilitiesByConstraints(abilities, model, filters)
+		var normalizedErr error
+		abilities, normalizedErr = filterAbilitiesByConstraints(abilities, model, filters)
+		if normalizedErr != nil && !errors.Is(normalizedErr, ErrResponsesWebSocketRequired) {
+			return nil, normalizedErr
+		}
+		if normalizedErr != nil {
+			filterErr = normalizedErr
+		}
 	}
 	if len(abilities) > 0 {
 		priorities := make([]int64, 0)
@@ -166,18 +177,25 @@ func GetChannel(
 			}
 		}
 	} else {
-		return nil, nil
+		return nil, filterErr
 	}
 	err = DB.First(&channel, "id = ?", channel.Id).Error
+	if hasResponsesHTTPFilter(filters) {
+		if err != nil {
+			return nil, err
+		}
+		if channel.GetSetting().ResponsesWebSocketRequired {
+			return nil, ErrResponsesWebSocketRequired
+		}
+	}
 	return &channel, err
 }
 
 // filterAbilitiesByConstraints applies the same ChannelSatisfiesFilters
-// predicate used by the memory-cache path. A failed channel lookup fails
-// closed when a task-plugin identity is required and fails open otherwise.
-func filterAbilitiesByConstraints(abilities []Ability, modelName string, filters []dto.ChannelFilter) []Ability {
+// predicate used by the memory-cache path.
+func filterAbilitiesByConstraints(abilities []Ability, modelName string, filters []dto.ChannelFilter) ([]Ability, error) {
 	if len(abilities) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	channelIds := make([]int, 0, len(abilities))
@@ -192,10 +210,13 @@ func filterAbilitiesByConstraints(abilities []Ability, modelName string, filters
 
 	var channels []*Channel
 	if err := DB.Where("id IN ?", channelIds).Find(&channels).Error; err != nil {
-		if identityFilterRequiresKey(filters) {
-			return nil
+		if hasResponsesHTTPFilter(filters) {
+			return nil, err
 		}
-		return abilities
+		if identityFilterRequiresKey(filters) {
+			return nil, nil
+		}
+		return abilities, nil
 	}
 
 	channelsByID := make(map[int]*Channel, len(channels))
@@ -204,13 +225,23 @@ func filterAbilitiesByConstraints(abilities []Ability, modelName string, filters
 	}
 
 	filtered := make([]Ability, 0, len(abilities))
+	websocketRequired := false
 	for _, ability := range abilities {
 		channel := channelsByID[ability.ChannelId]
-		if ok, _ := ChannelSatisfiesFilters(channel, modelName, filters); ok {
+		if ok, kind := ChannelSatisfiesFilters(channel, modelName, filters); ok {
 			filtered = append(filtered, ability)
+		} else if kind == dto.FilterResponsesHTTP {
+			websocketRequired = true
 		}
 	}
-	return filtered
+	if len(filtered) == 0 && websocketRequired {
+		return nil, ErrResponsesWebSocketRequired
+	}
+	return filtered, nil
+}
+
+func hasResponsesHTTPFilter(filters []dto.ChannelFilter) bool {
+	return slices.ContainsFunc(filters, func(filter dto.ChannelFilter) bool { return filter.Kind == dto.FilterResponsesHTTP })
 }
 
 func identityFilterRequiresKey(filters []dto.ChannelFilter) bool {

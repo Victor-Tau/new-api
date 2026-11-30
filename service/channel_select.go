@@ -141,6 +141,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			}
 		}
 
+		websocketRequired := false
 		for i := startGroupIndex; i < len(autoGroups); i++ {
 			autoGroup := autoGroups[i]
 			// Calculate priorityRetry for current group
@@ -153,13 +154,14 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			priorityRetry := max(groupRetry-affinityRetryOffset, 0)
 			logger.LogDebug(param.Ctx, "Auto selecting group: %s, priorityRetry: %d", autoGroup, priorityRetry)
 
-			channel, _ = model.GetRandomSatisfiedChannel(
+			channel, err = model.GetRandomSatisfiedChannel(
 				autoGroup,
 				param.ModelName,
 				priorityRetry,
 				filters,
 			)
 			if channel == nil {
+				websocketRequired = websocketRequired || errors.Is(err, model.ErrResponsesWebSocketRequired)
 				// Current group has no available channel for this model, try next group
 				// 当前分组没有该模型的可用渠道，尝试下一个分组
 				logger.LogDebug(param.Ctx, "No available channel in group %s for model %s at priorityRetry %d, trying next group", autoGroup, param.ModelName, priorityRetry)
@@ -197,6 +199,11 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 				common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex, i)
 			}
 			break
+		}
+		if channel == nil && websocketRequired {
+			// Endpoint routing may try again with the plugin's canonical model.
+			common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex, startGroupIndex)
+			return nil, selectGroup, model.ErrResponsesWebSocketRequired
 		}
 	} else {
 		channel, err = model.GetRandomSatisfiedChannel(
@@ -294,6 +301,23 @@ type ChannelSelectError struct {
 	NoAvailableChannel bool
 }
 
+const responsesWebSocketRequiredMessage = string(types.ErrorCodeResponsesWebSocketRequired) + "（请开启WebSocket）"
+
+func ResponsesWebSocketRequiredError() *types.NewAPIError {
+	return types.NewErrorWithStatusCode(errors.New(responsesWebSocketRequiredMessage),
+		types.ErrorCodeResponsesWebSocketRequired, http.StatusUpgradeRequired, types.ErrOptionWithSkipRetry())
+}
+
+func responsesWebSocketRequiredSelection(channel *model.Channel) *ChannelSelectError {
+	return &ChannelSelectError{
+		StatusCode: http.StatusUpgradeRequired,
+		Code:       types.ErrorCodeResponsesWebSocketRequired,
+		Message:    responsesWebSocketRequiredMessage,
+		FilterKind: dto.FilterResponsesHTTP,
+		Channel:    channel,
+	}
+}
+
 // SelectChannelForRequest resolves the channel for one attempt with the rules
 // shared by the HTTP distributor and the Responses WebSocket relay: a pinned
 // channel wins, then session affinity (first attempt only), then a random
@@ -317,6 +341,9 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			return nil, "", pinnedChannelUnavailable(pin, http.StatusForbidden, i18n.MsgDistributorChannelDisabled)
 		}
 		if ok, kind := model.ChannelSatisfiesFilters(channel, modelName, constraints.Filters); !ok {
+			if kind == dto.FilterResponsesHTTP {
+				return nil, "", responsesWebSocketRequiredSelection(channel)
+			}
 			return nil, "", &ChannelSelectError{
 				StatusCode: http.StatusBadRequest, Code: types.ErrorCode(kind), MessageID: i18n.MsgDistributorNoAvailableChannel,
 				Params:     map[string]any{"Group": common.GetContextKeyString(c, constant.ContextKeyUsingGroup), "Model": modelName},
@@ -334,8 +361,9 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			affinityUsable := false
 			preferred, err := model.CacheGetChannel(preferredChannelID)
 			affinitySatisfied := false
+			var excludedBy dto.ChannelFilterKind
 			if err == nil && preferred != nil && preferred.Status == common.ChannelStatusEnabled {
-				affinitySatisfied, _ = model.ChannelSatisfiesFilters(preferred, modelName, constraints.Filters)
+				affinitySatisfied, excludedBy = model.ChannelSatisfiesFilters(preferred, modelName, constraints.Filters)
 			}
 			if affinitySatisfied {
 				if usingGroup == "auto" {
@@ -357,10 +385,13 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 					MarkChannelAffinityUsed(c, usingGroup, preferred.Id)
 				}
 			}
-			if !affinityUsable && !ShouldKeepChannelAffinityOnChannelDisabled() {
+			if !affinityUsable && excludedBy != dto.FilterResponsesHTTP && !ShouldKeepChannelAffinityOnChannelDisabled() {
 				ClearCurrentChannelAffinityCache(c)
 			}
 			if !affinityUsable && RequestPolicy(c).SessionMode == "strict" {
+				if excludedBy == dto.FilterResponsesHTTP {
+					return nil, "", responsesWebSocketRequiredSelection(preferred)
+				}
 				return nil, "", &ChannelSelectError{StatusCode: http.StatusServiceUnavailable, Message: "strict_session_binding_unavailable"}
 			}
 		}
@@ -369,6 +400,9 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 	if channel == nil {
 		var err error
 		channel, selectGroup, err = CacheGetRandomSatisfiedChannel(retry)
+		if errors.Is(err, model.ErrResponsesWebSocketRequired) {
+			return nil, selectGroup, responsesWebSocketRequiredSelection(nil)
+		}
 		if err != nil {
 			showGroup := usingGroup
 			if usingGroup == "auto" {
@@ -387,6 +421,9 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 		}
 	}
 	if ok, kind := model.ChannelSatisfiesFilters(channel, modelName, constraints.Filters); !ok {
+		if kind == dto.FilterResponsesHTTP {
+			return nil, selectGroup, responsesWebSocketRequiredSelection(channel)
+		}
 		return nil, selectGroup, &ChannelSelectError{
 			StatusCode: http.StatusServiceUnavailable, Code: types.ErrorCodeModelNotFound, MessageID: i18n.MsgDistributorNoAvailableChannel,
 			Params:     map[string]any{"Group": common.GetContextKeyString(c, constant.ContextKeyUsingGroup), "Model": modelName},

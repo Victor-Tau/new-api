@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"slices"
 
 	"github.com/QuantumNous/new-api/constant"
@@ -8,11 +9,14 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 )
 
+var ErrResponsesWebSocketRequired = errors.New("Responses WebSocket is required")
+
 var filterEvalOrder = []dto.ChannelFilterKind{
 	dto.FilterRequestPath,
 	dto.FilterTaskPluginEndpoint,
 	dto.FilterTaskPluginIdentity,
 	dto.FilterResponsesWebSocket,
+	dto.FilterResponsesHTTP,
 }
 
 // ChannelSatisfiesFilters reports whether ch passes every filter.
@@ -143,6 +147,8 @@ func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilte
 		default:
 			return false
 		}
+	case dto.FilterResponsesHTTP:
+		return !ch.GetSetting().ResponsesWebSocketRequired
 	default:
 		return true
 	}

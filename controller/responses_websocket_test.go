@@ -411,7 +411,7 @@ func newResponsesWSBillingTest(t *testing.T, expression string, handle func(*web
 		c.Set(common.RequestIdKey, "responses-ws-billing")
 		ResponsesWebSocket(c)
 	})
-	engine.POST("/v1/responses", middleware.TokenAuth(), middleware.ModelRequestRateLimit(), middleware.Distribute(), func(c *gin.Context) {
+	engine.POST("/v1/responses", middleware.TokenAuth(), middleware.ModelRequestRateLimit(), middleware.RequireHTTPResponsesChannel(), middleware.Distribute(), func(c *gin.Context) {
 		defer func() { fixture.httpDone <- struct{}{} }()
 		c.Set(common.RequestIdKey, "responses-http-billing")
 		Relay(c, types.RelayFormatOpenAIResponses)
@@ -1125,6 +1125,100 @@ func TestResponsesNoChannelWritesErrorLog(t *testing.T) {
 	}
 }
 
+func TestResponsesWebSocketRequiredChannels(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	for _, useCache := range []bool{false, true} {
+		t.Run(fmt.Sprintf("memory-cache=%t", useCache), func(t *testing.T) {
+			const completed = `{"id":"resp_test","object":"response","status":"completed","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`
+			fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0))`, func(ws *websocket.Conn, _ *http.Request) {
+				if _, _, err := ws.ReadMessage(); !assert.NoError(t, err) {
+					return
+				}
+				assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":`+completed+`}`)))
+				_, _, _ = ws.ReadMessage()
+			})
+			common.MemoryCacheEnabled = useCache
+			previousErrorLog := constant.ErrorLogEnabled
+			constant.ErrorLogEnabled = true
+			t.Cleanup(func() { constant.ErrorLogEnabled = previousErrorLog })
+			require.NoError(t, model.DB.Model(fixture.user).Update("role", common.RoleAdminUser).Error)
+			fixture.channel.SetSetting(dto.ChannelSettings{
+				ResponsesWebSocketEnabled:  true,
+				ResponsesWebSocketRequired: true,
+			})
+			require.NoError(t, model.DB.Model(fixture.channel).Update("setting", fixture.channel.Setting).Error)
+			if useCache {
+				model.InitChannelCache()
+			}
+			var httpRequests atomic.Int32
+			fixture.httpUpstream = func(w http.ResponseWriter, _ *http.Request) {
+				httpRequests.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprint(w, completed)
+			}
+			doHTTP := func(token, body string, status int) {
+				t.Helper()
+				request, err := http.NewRequest(http.MethodPost, fixture.gatewayURL+"/v1/responses", strings.NewReader(body))
+				require.NoError(t, err)
+				request.Header.Set("Authorization", "Bearer sk-"+token)
+				request.Header.Set("Content-Type", "application/json")
+				response, err := (&http.Client{Timeout: 3 * time.Second}).Do(request)
+				require.NoError(t, err)
+				payload, err := io.ReadAll(response.Body)
+				require.NoError(t, err)
+				require.NoError(t, response.Body.Close())
+				require.Equal(t, status, response.StatusCode, string(payload))
+				if status == http.StatusUpgradeRequired {
+					assert.Equal(t, "websocket", response.Header.Get("Upgrade"))
+					assert.NotEmpty(t, response.Header.Get(common.RequestIdKey))
+					assert.Equal(t, "responses_websocket_required", gjson.GetBytes(payload, "error.code").String())
+					assert.Equal(t, "responses_websocket_required（请开启WebSocket）", gjson.GetBytes(payload, "error.message").String())
+				}
+			}
+			const body = `{"model":"ws-billing","input":"hello"}`
+			doHTTP(fixture.token.Key, body, http.StatusUpgradeRequired)
+
+			fallback := &model.Channel{
+				Name: "responses-http-fallback", Key: "http-test", Status: common.ChannelStatusEnabled,
+				Type: constant.ChannelTypeOpenAI, Group: "default", Models: "ws-billing", BaseURL: fixture.channel.BaseURL,
+			}
+			require.NoError(t, model.DB.Create(fallback).Error)
+			require.NoError(t, model.DB.Create(&model.Ability{ChannelId: fallback.Id, Model: "ws-billing", Group: "default", Enabled: true}).Error)
+			t.Cleanup(func() {
+				require.NoError(t, model.DB.Where("channel_id = ?", fallback.Id).Delete(&model.Ability{}).Error)
+				require.NoError(t, model.DB.Delete(fallback).Error)
+			})
+			if useCache {
+				model.InitChannelCache()
+			}
+			doHTTP(fmt.Sprintf("%s-%d", fixture.token.Key, fixture.channel.Id), `{"model":"ws-billing","input":"hello","stream":true}`, http.StatusUpgradeRequired)
+			assert.Zero(t, httpRequests.Load())
+			doHTTP(fixture.token.Key, body, http.StatusOK)
+			select {
+			case <-fixture.httpDone:
+			case <-time.After(3 * time.Second):
+				t.Fatal("HTTP request did not finish")
+			}
+			assert.EqualValues(t, 1, httpRequests.Load())
+
+			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"hello"}`)))
+			require.Equal(t, "response.completed", readResponsesWSTestEvent(t, fixture.client)["type"])
+			fixture.closeAndWait(t)
+			var logs []model.Log
+			require.NoError(t, model.LOG_DB.Where("token_id = ? AND type = ?", fixture.token.Id, model.LogTypeConsume).Order("id").Find(&logs).Error)
+			require.Len(t, logs, 2)
+			assert.Equal(t, fallback.Id, logs[0].ChannelId)
+			assert.Equal(t, fixture.channel.Id, logs[1].ChannelId)
+
+			var denied []model.Log
+			require.NoError(t, model.LOG_DB.Where("token_id = ? AND type = ?", fixture.token.Id, model.LogTypeError).Order("id").Find(&denied).Error)
+			require.Len(t, denied, 2)
+			assert.Zero(t, denied[0].ChannelId)
+			assert.Equal(t, fixture.channel.Id, denied[1].ChannelId)
+		})
+	}
+}
+
 func TestResponsesHTTPUpstreamFailureWritesOneErrorLog(t *testing.T) {
 	previousErrorLog, previousRetryTimes := constant.ErrorLogEnabled, common.RetryTimes
 	constant.ErrorLogEnabled, common.RetryTimes = true, 0
@@ -1288,14 +1382,15 @@ func TestResponsesStreamOutcomesPreserveAccounting(t *testing.T) {
 
 func TestResponsesHTTPHealthCountsFinalResult(t *testing.T) {
 	for _, tc := range []struct {
-		name, code            string
-		firstStatus, attempts int
-		success               bool
-		ignored               bool
+		name, code                     string
+		firstStatus, finalStatus       int
+		attempts                       int64
+		ignored, requireWebSocketRetry bool
 	}{
-		{"business rejection", "context_length_exceeded", 400, 1, false, true},
-		{"credentials rejected as 400", "invalid_api_key", 400, 1, false, false},
-		{"retry succeeds", "server_error", 500, 2, true, false},
+		{"business rejection", "context_length_exceeded", 400, 400, 1, true, false},
+		{"credentials rejected as 400", "invalid_api_key", 400, 400, 1, false, false},
+		{"retry succeeds", "server_error", 500, 200, 2, false, false},
+		{"retry excludes WebSocket-only channel", "server_error", 500, 426, 1, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, func(*websocket.Conn, *http.Request) {})
@@ -1306,6 +1401,14 @@ func TestResponsesHTTPHealthCountsFinalResult(t *testing.T) {
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				if attempts.Add(1) == 1 {
+					if tc.requireWebSocketRetry {
+						channel := &model.Channel{}
+						channel.SetSetting(dto.ChannelSettings{
+							ResponsesWebSocketEnabled:  true,
+							ResponsesWebSocketRequired: true,
+						})
+						assert.NoError(t, model.DB.Model(fixture.channel).Update("setting", channel.Setting).Error)
+					}
 					w.WriteHeader(tc.firstStatus)
 					_, _ = fmt.Fprintf(w, `{"error":{"type":"%s","code":"%s","message":"test rejection"}}`, tc.code, tc.code)
 					return
@@ -1320,7 +1423,7 @@ func TestResponsesHTTPHealthCountsFinalResult(t *testing.T) {
 			request.Header.Set("Content-Type", "application/json")
 			response, err := http.DefaultClient.Do(request)
 			require.NoError(t, err)
-			_, err = io.Copy(io.Discard, response.Body)
+			payload, err := io.ReadAll(response.Body)
 			require.NoError(t, err)
 			require.NoError(t, response.Body.Close())
 			select {
@@ -1329,11 +1432,10 @@ func TestResponsesHTTPHealthCountsFinalResult(t *testing.T) {
 				t.Fatal("HTTP request did not finish")
 			}
 			fixture.closeAndWait(t)
-			assert.Equal(t, int64(tc.attempts), attempts.Load())
-			if !tc.success {
-				assert.Equal(t, tc.firstStatus, response.StatusCode)
-			} else {
-				assert.Equal(t, http.StatusOK, response.StatusCode)
+			assert.Equal(t, tc.attempts, attempts.Load())
+			assert.Equal(t, tc.finalStatus, response.StatusCode)
+			if tc.requireWebSocketRetry {
+				assert.Equal(t, "responses_websocket_required（请开启WebSocket）", gjson.GetBytes(payload, "error.message").String())
 			}
 			if tc.ignored {
 				keys, err := common.RDB.Keys(context.Background(), "perf:ws-billing:*").Result()
@@ -1343,7 +1445,7 @@ func TestResponsesHTTPHealthCountsFinalResult(t *testing.T) {
 			}
 			requests, successes := waitPerfCounters(t, 1)
 			assert.Equal(t, int64(1), requests)
-			if tc.success {
+			if tc.finalStatus == http.StatusOK {
 				assert.Equal(t, int64(1), successes)
 			} else {
 				assert.Zero(t, successes)

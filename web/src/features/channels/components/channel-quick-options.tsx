@@ -73,23 +73,31 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
   const id = useId()
   const formContext = useFormContext<ChannelFormValues>()
   const form = props.form ?? formContext
-  const [passthrough, headerOverride, autoBan, modelCheck, websocket] =
-    useWatch({
-      control: form.control,
-      name: [
-        'pass_through_body_enabled',
-        'header_override',
-        'auto_ban',
-        'upstream_model_update_check_enabled',
-        'responses_websocket_enabled',
-      ],
-    })
+  const [
+    passthrough,
+    headerOverride,
+    autoBan,
+    modelCheck,
+    websocket,
+    websocketRequired,
+  ] = useWatch({
+    control: form.control,
+    name: [
+      'pass_through_body_enabled',
+      'header_override',
+      'auto_ban',
+      'upstream_model_update_check_enabled',
+      'responses_websocket_enabled',
+      'responses_websocket_required',
+    ],
+  })
   const sensitiveDisabled = props.sensitiveLocked || props.disabled
   const setOption = (
     name:
       | 'pass_through_body_enabled'
       | 'upstream_model_update_check_enabled'
-      | 'responses_websocket_enabled',
+      | 'responses_websocket_enabled'
+      | 'responses_websocket_required',
     value: boolean
   ) => form.setValue(name, value, { shouldDirty: true, shouldValidate: true })
   // The header switch is a shortcut for the "*" rule in Request Header
@@ -176,9 +184,22 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
       label: t('Responses WebSocket'),
       description: t('Requires upstream WebSocket support'),
       checked: websocket === true,
-      onCheckedChange: (value) =>
-        setOption('responses_websocket_enabled', value),
+      onCheckedChange: (value) => {
+        setOption('responses_websocket_enabled', value)
+        if (!value) setOption('responses_websocket_required', false)
+      },
       disabled: sensitiveDisabled,
+    })
+    options.push({
+      key: 'websocket-required',
+      label: t('Require WebSocket'),
+      description: t(
+        'Only accept Responses requests over WebSocket on this channel'
+      ),
+      checked: websocket === true && websocketRequired === true,
+      onCheckedChange: (value) =>
+        setOption('responses_websocket_required', value),
+      disabled: sensitiveDisabled || websocket !== true,
     })
   }
 
@@ -240,6 +261,9 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
             label={option.label}
             description={option.description}
             disabled={option.disabled}
+            className={
+              option.key === 'websocket' ? '@sm:col-start-1' : undefined
+            }
           />
         ))}
       </FieldGroup>
