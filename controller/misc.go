@@ -1,9 +1,9 @@
 package controller
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -262,18 +262,26 @@ func SendPasswordResetEmail(c *gin.Context) {
 		return
 	}
 	if user, err := model.GetUniqueUserByEmail(email); err == nil {
-		code := common.GenerateVerificationCode(0)
-		lang := user.GetSetting().Language
-		if lang == "" {
-			lang = i18n.StatedLang(c)
-		}
-		message, err := service.RenderPasswordResetEmail(lang, email, code)
-		if err == nil {
-			common.RegisterVerificationCodeWithKey(email, code, common.PasswordResetPurpose)
-			err = message.Send(email)
-		}
-		if err != nil {
-			logger.LogError(c.Request.Context(), common.LogText("failed to send password reset email to %s: %s", email, err.Error()))
+		storedEmail := model.NormalizeEmail(user.Email)
+		if storedEmail != "" && storedEmail == email {
+			code := common.GenerateVerificationCode(0)
+			lang := user.GetSetting().Language
+			if lang == "" {
+				lang = i18n.StatedLang(c)
+			}
+			message, err := service.RenderPasswordResetEmail(lang, storedEmail, code)
+			if err == nil {
+				common.RegisterVerificationCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
+				// Keep the mailbox spelling on file for delivery, including legacy mixed-case local parts.
+				err = message.Send(strings.TrimSpace(user.Email))
+				if err != nil {
+					// A newer delivery may already have replaced this code.
+					common.ConsumeCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
+				}
+			}
+			if err != nil {
+				logger.LogError(c.Request.Context(), common.LogText("failed to send password reset email to %s: %s", storedEmail, err.Error()))
+			}
 		}
 	} else if err != nil && !errors.Is(err, model.ErrEmailNotFound) {
 		logger.LogWarn(c.Request.Context(), common.LogText("skip password reset email for %s: %s", email, err.Error()))
@@ -291,7 +299,7 @@ type PasswordResetRequest struct {
 
 func ResetPassword(c *gin.Context) {
 	var req PasswordResetRequest
-	err := json.NewDecoder(c.Request.Body).Decode(&req)
+	err := common.DecodeJson(c.Request.Body, &req)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -301,7 +309,7 @@ func ResetPassword(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if !common.VerifyCodeWithKey(req.Email, req.Token, common.PasswordResetPurpose) {
+	if !common.ConsumeCodeWithKey(req.Email, req.Token, common.PasswordResetPurpose) {
 		common.ApiErrorT(c, "Password reset link is invalid or has expired")
 		return
 	}
@@ -315,7 +323,6 @@ func ResetPassword(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	common.DeleteKey(req.Email, common.PasswordResetPurpose)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",

@@ -1099,12 +1099,12 @@ func TestResponsesNoChannelWritesErrorLog(t *testing.T) {
 	response, err := (&http.Client{Timeout: 3 * time.Second}).Do(request)
 	require.NoError(t, err)
 	require.NoError(t, response.Body.Close())
-	assert.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
+	assert.Equal(t, http.StatusNotFound, response.StatusCode)
 	httpRequestID := response.Header.Get(common.RequestIdKey)
 	require.NotEmpty(t, httpRequestID)
 
 	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"unavailable","input":"hello"}`)))
-	assert.Equal(t, float64(http.StatusServiceUnavailable), readResponsesWSTestEvent(t, fixture.client)["status"])
+	assert.Equal(t, float64(http.StatusNotFound), readResponsesWSTestEvent(t, fixture.client)["status"])
 	fixture.closeAndWait(t)
 	assert.Zero(t, fixture.connections.Load())
 
@@ -1121,7 +1121,7 @@ func TestResponsesNoChannelWritesErrorLog(t *testing.T) {
 		assert.Equal(t, "default", logs[i].Group)
 		assert.Equal(t, "/v1/responses", gjson.Get(logs[i].Other, "request_path").String())
 		assert.Equal(t, "model_not_found", gjson.Get(logs[i].Other, "error_code").String())
-		assert.EqualValues(t, http.StatusServiceUnavailable, gjson.Get(logs[i].Other, "status_code").Int())
+		assert.EqualValues(t, http.StatusNotFound, gjson.Get(logs[i].Other, "status_code").Int())
 	}
 }
 
