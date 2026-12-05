@@ -1,10 +1,12 @@
 package controller
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -212,43 +214,103 @@ func (transport stripeTopUpTestTransport) RoundTrip(req *http.Request) (*http.Re
 }
 
 func TestStripeSmallTopUpFeePreviewAndCheckout(t *testing.T) {
+	confirmPaymentComplianceForTest(t)
 	db := setupManageUserTestDB(t)
 	require.NoError(t, db.AutoMigrate(&model.Option{}, &model.TopUp{}))
 	level := 2
-	user := model.User{Username: "stripe-topup", Group: "VIP2", VIPLevel: &level}
-	require.NoError(t, db.Create(&user).Error)
+	vip := model.User{Username: "stripe-topup", Group: "VIP2", VIPLevel: &level}
+	require.NoError(t, db.Create(&vip).Error)
+	partner := model.User{Username: "stripe-topup-partner", Group: "partner", AffCode: "stripe-partner"}
+	require.NoError(t, db.Create(&partner).Error)
 	previousOptions := common.OptionMap
 	previousRate := operation_setting.USDExchangeRate
 	previousDisplay := operation_setting.GetQuotaDisplayType()
-	previousPrice, previousKey, previousUnitPrice := setting.StripePriceId, setting.StripeApiSecret, setting.StripeUnitPrice
+	previousRatios := common.TopupGroupRatio2JSONString()
+	previousPrice, previousKey, previousWebhook, previousUnitPrice := setting.StripePriceId, setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripeUnitPrice
 	previousBackend := stripe.GetBackend(stripe.APIBackend)
+	resetPriceCache := func() {
+		stripeTopUpPriceCache.Lock()
+		stripeTopUpPriceCache.key = ""
+		stripeTopUpPriceCache.Unlock()
+	}
 	t.Cleanup(func() {
 		common.OptionMap = previousOptions
 		operation_setting.USDExchangeRate = previousRate
 		operation_setting.GetGeneralSetting().QuotaDisplayType = previousDisplay
-		setting.StripePriceId, setting.StripeApiSecret, setting.StripeUnitPrice = previousPrice, previousKey, previousUnitPrice
+		require.NoError(t, common.UpdateTopupGroupRatioByJSONString(previousRatios))
+		setting.StripePriceId, setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripeUnitPrice = previousPrice, previousKey, previousWebhook, previousUnitPrice
 		stripe.SetBackend(stripe.APIBackend, previousBackend)
+		resetPriceCache()
 	})
 	common.OptionMap = map[string]string{}
 	operation_setting.USDExchangeRate = 5
 	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeCNY
-	setting.StripePriceId, setting.StripeApiSecret, setting.StripeUnitPrice = "price_test", "sk_test_fixture", 1.18
+	ratios, err := common.ParseTopupGroupRatios(previousRatios)
+	require.NoError(t, err)
+	ratios["partner"] = 1.5
+	ratioJSON, err := common.Marshal(ratios)
+	require.NoError(t, err)
+	require.NoError(t, common.UpdateTopupGroupRatioByJSONString(string(ratioJSON)))
+	// StripeUnitPrice is display-only; the Stripe Price (HK$1.18) decides the charge.
+	setting.StripePriceId, setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripeUnitPrice = "price_test", "sk_test_fixture", "whsec_fixture", 1.19
+	resetPriceCache()
 
 	require.Error(t, model.UpdateOption(setting.StripeSmallTopUpFeeOption, `{"amount":-1,"waiver_cny":50}`))
 	require.Error(t, model.UpdateOption(setting.StripeSmallTopUpFeeOption, `{"amount":1,"waiver_cny":50.001}`))
 
+	var checkoutMinor int64
+	transport := stripeTopUpTestTransport(func(req *http.Request) (*http.Response, error) {
+		var body string
+		switch req.URL.Path {
+		case "/v1/prices/price_test":
+			body = `{"id":"price_test","currency":"hkd","unit_amount":118,"billing_scheme":"per_unit","product":"prod_wallet"}`
+		case "/v1/checkout/sessions":
+			require.NoError(t, req.ParseForm())
+			quantity, err := strconv.ParseInt(req.Form.Get("line_items[0][quantity]"), 10, 64)
+			require.NoError(t, err)
+			if req.Form.Get("line_items[0][price]") == "price_test" {
+				checkoutMinor = 118 * quantity
+			} else {
+				checkoutMinor, err = strconv.ParseInt(req.Form.Get("line_items[0][price_data][unit_amount]"), 10, 64)
+				require.NoError(t, err)
+				checkoutMinor *= quantity
+			}
+			if fee := req.Form.Get("line_items[1][price_data][unit_amount]"); fee != "" {
+				assert.Equal(t, "hkd", req.Form.Get("line_items[1][price_data][currency]"))
+				assert.Equal(t, "Small top-up service fee", req.Form.Get("line_items[1][price_data][product_data][name]"))
+				feeMinor, err := strconv.ParseInt(fee, 10, 64)
+				require.NoError(t, err)
+				checkoutMinor += feeMinor
+			}
+			body = `{"id":"cs_test_fixture","currency":"hkd","url":"https://checkout.stripe.com/test"}`
+		default:
+			return nil, fmt.Errorf("unexpected Stripe request: %s", req.URL.Path)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}, nil
+	})
+	stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{
+		HTTPClient:        &http.Client{Transport: transport},
+		MaxNetworkRetries: stripe.Int64(0),
+	}))
+
+	// USDExchangeRate is 5, so a quantity of 10 is worth exactly 50 CNY.
 	for _, tc := range []struct {
-		name       string
-		quantity   int
-		settings   string
-		fee        string
-		topUpMinor string
-		total      string
+		name     string
+		user     model.User
+		quantity int
+		settings string
+		subtotal string
+		fee      string
+		total    string
+		wallet   float64
 	}{
-		{name: "existing installation does not charge a fee", quantity: 10, topUpMinor: "1145", total: "11.45"},
-		{name: "default threshold includes exactly fifty CNY", quantity: 10, settings: `{"amount":2.35,"waiver_cny":50}`, fee: "2.35", topUpMinor: "1145", total: "13.80"},
-		{name: "above the default threshold is waived", quantity: 11, settings: `{"amount":2.35,"waiver_cny":50}`, topUpMinor: "1259", total: "12.59"},
-		{name: "custom threshold charges below the line", quantity: 11, settings: `{"amount":2.35,"waiver_cny":60.50}`, fee: "2.35", topUpMinor: "1259", total: "14.94"},
+		{name: "existing installation does not charge a fee", user: vip, quantity: 10, subtotal: "11.45", fee: "0.00", total: "11.45", wallet: 10},
+		{name: "below the default threshold is charged", user: vip, quantity: 9, settings: `{"amount":2.35,"waiver_cny":50}`, subtotal: "10.30", fee: "2.35", total: "12.65", wallet: 9},
+		{name: "default threshold waives exactly fifty CNY", user: vip, quantity: 10, subtotal: "11.45", fee: "0.00", total: "11.45", wallet: 10},
+		{name: "custom group pays the base price and is credited its ratio", user: partner, quantity: 20, subtotal: "23.60", fee: "0.00", total: "23.60", wallet: 30},
+		{name: "custom group below the threshold is charged", user: partner, quantity: 3, subtotal: "3.54", fee: "2.35", total: "5.89", wallet: 4.5},
+		{name: "custom threshold charges below the line", user: vip, quantity: 12, settings: `{"amount":2.35,"waiver_cny":60.50}`, subtotal: "13.74", fee: "2.35", total: "16.09", wallet: 12},
+		{name: "custom threshold rounds up to a whole quantity", user: vip, quantity: 13, subtotal: "14.88", fee: "0.00", total: "14.88", wallet: 13},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.settings != "" {
@@ -257,60 +319,75 @@ func TestStripeSmallTopUpFeePreviewAndCheckout(t *testing.T) {
 				require.NoError(t, db.First(&option, &model.Option{Key: setting.StripeSmallTopUpFeeOption}).Error)
 				assert.Equal(t, tc.settings, option.Value)
 			}
-			transport := stripeTopUpTestTransport(func(req *http.Request) (*http.Response, error) {
-				var body string
-				switch req.URL.Path {
-				case "/v1/prices/price_test":
-					body = `{"id":"price_test","currency":"hkd","unit_amount":118,"billing_scheme":"per_unit","product":"prod_wallet"}`
-				case "/v1/checkout/sessions":
-					require.NoError(t, req.ParseForm())
-					assert.Equal(t, tc.topUpMinor, req.Form.Get("line_items[0][price_data][unit_amount]"))
-					if tc.fee == "" {
-						assert.Empty(t, req.Form.Get("line_items[1][quantity]"))
-					} else {
-						assert.Equal(t, "235", req.Form.Get("line_items[1][price_data][unit_amount]"))
-						assert.Equal(t, "hkd", req.Form.Get("line_items[1][price_data][currency]"))
-						assert.Equal(t, "Small top-up service fee", req.Form.Get("line_items[1][price_data][product_data][name]"))
-					}
-					body = `{"id":"cs_test_fixture","currency":"hkd","url":"https://checkout.stripe.com/test"}`
-				default:
-					return nil, fmt.Errorf("unexpected Stripe request: %s", req.URL.Path)
-				}
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}, nil
-			})
-			stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{
-				HTTPClient:        &http.Client{Transport: transport},
-				MaxNetworkRetries: stripe.Int64(0),
-			}))
 			body := fmt.Sprintf(`{"amount":%d,"payment_method":"stripe"}`, tc.quantity)
 			preview := httptest.NewRecorder()
 			ctx, _ := gin.CreateTestContext(preview)
 			ctx.Request = httptest.NewRequest(http.MethodPost, "/api/user/stripe/amount", strings.NewReader(body))
-			ctx.Set("id", user.Id)
+			ctx.Set("id", tc.user.Id)
 			RequestStripeAmount(ctx)
 			var quote struct {
+				Message    string
 				Data       string
+				Subtotal   string
 				ServiceFee string `json:"service_fee"`
 				Currency   string
 			}
 			require.NoError(t, common.Unmarshal(preview.Body.Bytes(), &quote), preview.Body.String())
+			assert.Equal(t, "success", quote.Message)
 			assert.Equal(t, tc.total, quote.Data)
+			assert.Equal(t, tc.subtotal, quote.Subtotal)
 			assert.Equal(t, tc.fee, quote.ServiceFee)
-			if tc.fee != "" {
-				assert.Equal(t, "HKD", quote.Currency)
-			}
+			assert.Equal(t, "HKD", quote.Currency)
+
+			checkoutMinor = 0
 			start := httptest.NewRecorder()
 			ctx, _ = gin.CreateTestContext(start)
 			ctx.Request = httptest.NewRequest(http.MethodPost, "/api/user/stripe/pay", strings.NewReader(body))
-			ctx.Set("id", user.Id)
+			ctx.Set("id", tc.user.Id)
 			RequestStripePay(ctx)
 			require.Contains(t, start.Body.String(), "https://checkout.stripe.com/test")
+			assert.Equal(t, quote.Data, decimal.NewFromInt(checkoutMinor).Shift(-2).StringFixed(2), "quote must equal the Checkout charge")
 			var stored model.TopUp
 			require.NoError(t, db.Last(&stored).Error)
-			assert.Equal(t, float64(tc.quantity), stored.Money)
+			assert.Equal(t, tc.wallet, stored.Money)
 			assert.Equal(t, common.TopUpStatusPending, stored.Status)
 		})
 	}
+
+	for _, tc := range []struct {
+		settings string
+		want     string
+	}{
+		{settings: `{"amount":2.35,"waiver_cny":50}`, want: `{"amount":"2.35","currency":"HKD","enabled":true,"waiver_amount":10,"waiver_inclusive":true}`},
+		{settings: `{"amount":0,"waiver_cny":50}`, want: `{"amount":"0.00","currency":"HKD","enabled":false,"waiver_amount":0,"waiver_inclusive":true}`},
+	} {
+		require.NoError(t, model.UpdateOption(setting.StripeSmallTopUpFeeOption, tc.settings))
+		info := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(info)
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/api/user/topup/info", nil)
+		GetTopUpInfo(ctx)
+		var response struct {
+			Data struct {
+				StripeServiceFee json.RawMessage `json:"stripe_service_fee"`
+			}
+		}
+		require.NoError(t, common.Unmarshal(info.Body.Bytes(), &response), info.Body.String())
+		assert.JSONEq(t, tc.want, string(response.Data.StripeServiceFee))
+	}
+
+	status := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(status)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	GetStatus(ctx)
+	var statusResponse struct {
+		Data struct {
+			StripeUnitPrice float64 `json:"stripe_unit_price"`
+			StripeCurrency  string  `json:"stripe_currency"`
+		}
+	}
+	require.NoError(t, common.Unmarshal(status.Body.Bytes(), &statusResponse), status.Body.String())
+	assert.Equal(t, 1.18, statusResponse.Data.StripeUnitPrice)
+	assert.Equal(t, "HKD", statusResponse.Data.StripeCurrency)
 }
 
 func TestStripeWebhookCheckoutEvents(t *testing.T) {

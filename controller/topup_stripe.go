@@ -7,8 +7,8 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -70,28 +70,25 @@ func (*StripeAdaptor) RequestAmount(c *gin.Context, req *StripePayRequest) {
 		paymentError(c, common.NewMessage("Failed to calculate payment amount"))
 		return
 	}
-	if fee.IsPositive() {
-		if membership.VIPLevel == nil {
-			ratio = 1
-		}
-		_, total, currency, err := stripeTopUpCheckoutItems(c.Request.Context(), req.Amount, ratio, fee)
-		if err != nil {
-			logger.LogError(c.Request.Context(), common.LogText("Failed to calculate Stripe top-up service fee user_id=%d error=%q", id, err.Error()))
-			paymentError(c, common.NewMessage("Failed to calculate payment amount"))
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{
-			"message": "success", "data": total.StringFixed(stripeChargeScale(currency)),
-			"service_fee": fee.String(), "currency": strings.ToUpper(currency),
-		})
+	// Quote with the same line items RequestPay sends to Checkout so the preview is the actual charge.
+	_, quote, err := stripeTopUpCheckoutItems(c.Request.Context(), req.Amount, stripeCheckoutRatio(ratio, membership.VIPLevel), fee)
+	if err != nil {
+		logger.LogError(c.Request.Context(), common.LogText("Failed to calculate Stripe top-up quote user_id=%d error=%q", id, err.Error()))
+		paymentError(c, common.NewMessage("Failed to calculate payment amount"))
 		return
 	}
-	payMoney := getStripePayMoney(float64(req.Amount), ratio)
-	if payMoney <= 0.01 {
+	if !quote.Total.IsPositive() {
 		paymentError(c, common.NewMessage("Payment amount is too low"))
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"message": "success", "data": strconv.FormatFloat(payMoney, 'f', 2, 64)})
+	scale := stripeChargeScale(quote.Currency)
+	c.JSON(http.StatusOK, gin.H{
+		"message":     "success",
+		"data":        quote.Total.StringFixed(scale),
+		"subtotal":    quote.Subtotal.StringFixed(scale),
+		"service_fee": quote.ServiceFee.StringFixed(scale),
+		"currency":    strings.ToUpper(quote.Currency),
+	})
 }
 
 func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
@@ -133,17 +130,13 @@ func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
 	reference := fmt.Sprintf("new-api-ref-%d-%d-%s", user.Id, time.Now().UnixMilli(), randstr.String(4))
 	referenceId := "ref_" + common.Sha1([]byte(reference))
 
-	checkoutRatio := ratio
-	if user.VIPLevel == nil {
-		checkoutRatio = 1
-	}
 	fee, err := stripeSmallTopUpFee(req.Amount)
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Failed to calculate Stripe top-up service fee user_id=%d error=%q", id, err.Error()))
 		paymentError(c, common.NewMessage("Failed to start payment"))
 		return
 	}
-	checkout, err := genStripeLink(c.Request.Context(), referenceId, user.StripeCustomer, user.Email, req.Amount, checkoutRatio, fee, req.SuccessURL, req.CancelURL)
+	checkout, err := genStripeLink(c.Request.Context(), referenceId, user.StripeCustomer, user.Email, req.Amount, stripeCheckoutRatio(ratio, user.VIPLevel), fee, req.SuccessURL, req.CancelURL)
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Stripe failed to create Checkout Session user_id=%d trade_no=%s amount=%d error=%q", id, referenceId, req.Amount, err.Error()))
 		paymentError(c, common.NewMessage("Failed to start payment"))
@@ -489,7 +482,7 @@ func genStripeLink(ctx context.Context, referenceId string, customerId string, e
 		cancelURL = paymentReturnPath("/wallet")
 	}
 
-	items, _, _, err := stripeTopUpCheckoutItems(ctx, amount, ratio, fee)
+	items, _, err := stripeTopUpCheckoutItems(ctx, amount, ratio, fee)
 	if err != nil {
 		return nil, err
 	}
@@ -516,7 +509,15 @@ func genStripeLink(ctx context.Context, referenceId string, customerId string, e
 	return client.New(params)
 }
 
-func stripeSmallTopUpFee(amount int64) (decimal.Decimal, error) {
+// stripeSmallTopUpFeePolicy is the small top-up service fee in the Stripe charge
+// currency and the smallest top-up quantity (the unit of StripePayRequest.Amount)
+// for which the fee is waived.
+type stripeSmallTopUpFeePolicy struct {
+	Amount       decimal.Decimal
+	WaiverAmount int64
+}
+
+func loadStripeSmallTopUpFeePolicy() (stripeSmallTopUpFeePolicy, error) {
 	common.OptionMapRWMutex.RLock()
 	raw := common.OptionMap[setting.StripeSmallTopUpFeeOption]
 	exchangeRate := operation_setting.USDExchangeRate
@@ -528,74 +529,180 @@ func stripeSmallTopUpFee(amount int64) (decimal.Decimal, error) {
 	}
 	settings, err := setting.ParseStripeTopUpFeeSettings(raw)
 	if err != nil || settings.Amount.IsZero() {
-		return decimal.Zero, err
+		return stripeSmallTopUpFeePolicy{}, err
 	}
 	if exchangeRate <= 0 || math.IsNaN(exchangeRate) || math.IsInf(exchangeRate, 0) {
-		return decimal.Zero, errors.New("invalid USD to CNY exchange rate")
+		return stripeSmallTopUpFeePolicy{}, errors.New("invalid USD to CNY exchange rate")
 	}
-	principal := decimal.NewFromInt(amount).Mul(decimal.NewFromFloat(exchangeRate))
-	waiver := settings.WaiverCNY
+	// A quantity is worth quantity * exchangeRate CNY (divided by QuotaPerUnit in token display).
+	threshold := settings.WaiverCNY
 	if displayType == operation_setting.QuotaDisplayTypeTokens {
 		if quotaPerUnit <= 0 || math.IsNaN(quotaPerUnit) || math.IsInf(quotaPerUnit, 0) {
-			return decimal.Zero, errors.New("invalid quota per unit")
+			return stripeSmallTopUpFeePolicy{}, errors.New("invalid quota per unit")
 		}
-		waiver = waiver.Mul(decimal.NewFromFloat(quotaPerUnit))
+		threshold = threshold.Mul(decimal.NewFromFloat(quotaPerUnit))
 	}
-	if principal.GreaterThan(waiver) {
-		return decimal.Zero, nil
+	// The waiver is inclusive: the smallest whole quantity whose CNY value reaches WaiverCNY.
+	// The multiplication check keeps the ceiling exact when the division is rounded.
+	rate := decimal.NewFromFloat(exchangeRate)
+	waiver := threshold.Div(rate).Floor()
+	if waiver.Mul(rate).LessThan(threshold) {
+		waiver = waiver.Add(decimal.NewFromInt(1))
 	}
-	return settings.Amount, nil
+	if waiver.GreaterThan(decimal.NewFromInt(math.MaxInt64)) {
+		waiver = decimal.NewFromInt(math.MaxInt64)
+	}
+	return stripeSmallTopUpFeePolicy{Amount: settings.Amount, WaiverAmount: waiver.IntPart()}, nil
 }
 
-func stripeTopUpCheckoutItems(ctx context.Context, quantity int64, ratio float64, fee decimal.Decimal) ([]*stripe.CheckoutSessionLineItemParams, decimal.Decimal, string, error) {
-	priceID := setting.StripePriceId
-	items := []*stripe.CheckoutSessionLineItemParams{{
-		Price:    stripe.String(priceID),
-		Quantity: stripe.Int64(quantity),
-	}}
-	if ratio == 1 && fee.IsZero() {
-		return items, decimal.Zero, "", nil
+func stripeSmallTopUpFee(amount int64) (decimal.Decimal, error) {
+	policy, err := loadStripeSmallTopUpFeePolicy()
+	if err != nil || amount >= policy.WaiverAmount {
+		return decimal.Zero, err
 	}
-	client := price.Client{B: stripe.GetBackend(stripe.APIBackend), Key: setting.StripeApiSecret}
-	params := &stripe.PriceParams{}
-	params.Context = ctx
-	base, err := client.Get(priceID, params)
+	return policy.Amount, nil
+}
+
+// stripeServiceFeeInfo is the service fee hint returned by GET /api/user/topup/info.
+// The quote endpoint stays authoritative for the amount actually charged.
+func stripeServiceFeeInfo(ctx context.Context) gin.H {
+	if !isStripeTopUpEnabled() {
+		return nil
+	}
+	policy, err := loadStripeSmallTopUpFeePolicy()
 	if err != nil {
-		return nil, decimal.Zero, "", err
+		logger.LogError(ctx, common.LogText("Failed to load Stripe top-up service fee settings error=%q", err.Error()))
+		return nil
 	}
-	if ratio != 1 {
-		items[0], err = stripeMembershipLineItem(base, quantity, ratio)
-		if err != nil {
-			return nil, decimal.Zero, "", err
+	base, err := getStripeTopUpPrice(ctx)
+	if err != nil {
+		return nil
+	}
+	currency := string(base.Currency)
+	return gin.H{
+		"enabled":          policy.Amount.IsPositive(),
+		"amount":           policy.Amount.StringFixed(stripeChargeScale(currency)),
+		"currency":         strings.ToUpper(currency),
+		"waiver_amount":    policy.WaiverAmount,
+		"waiver_inclusive": true,
+	}
+}
+
+const (
+	stripeTopUpPriceCacheTTL      = 10 * time.Minute
+	stripeTopUpPriceErrorCacheTTL = 30 * time.Second
+	stripeTopUpPriceFetchTimeout  = 5 * time.Second
+)
+
+// stripeTopUpPriceCache holds the configured top-up Price. Stripe Price amounts and
+// currencies are immutable, and the entry is keyed by the API key and Price ID, so
+// changing either setting takes effect on the next request.
+var stripeTopUpPriceCache struct {
+	sync.Mutex
+	key     string
+	price   *stripe.Price
+	err     error
+	expires time.Time
+}
+
+// getStripeTopUpPrice returns the configured top-up Price, which must be a fixed
+// one-time per-unit price so quotes can reproduce the Checkout amount.
+func getStripeTopUpPrice(ctx context.Context) (*stripe.Price, error) {
+	priceID, apiKey := setting.StripePriceId, setting.StripeApiSecret
+	key := apiKey + "\x00" + priceID
+	cache := &stripeTopUpPriceCache
+	cache.Lock()
+	if cache.key == key && time.Now().Before(cache.expires) {
+		base, err := cache.price, cache.err
+		cache.Unlock()
+		return base, err
+	}
+	cache.Unlock()
+
+	fetchCtx, cancel := context.WithTimeout(ctx, stripeTopUpPriceFetchTimeout)
+	defer cancel()
+	client := price.Client{B: stripe.GetBackend(stripe.APIBackend), Key: apiKey}
+	params := &stripe.PriceParams{}
+	params.Context = fetchCtx
+	base, err := client.Get(priceID, params)
+	if err == nil && (base.Currency == "" || base.Recurring != nil || base.TransformQuantity != nil ||
+		base.BillingScheme == stripe.PriceBillingSchemeTiered || !stripePriceUnitAmount(base).IsPositive()) {
+		base, err = nil, errors.New("Stripe top-up requires a fixed one-time per-unit price")
+	}
+	if err != nil {
+		logger.LogError(ctx, common.LogText("Stripe failed to load top-up price price_id=%s error=%q", priceID, err.Error()))
+		if ctx.Err() != nil {
+			// The caller went away; do not cache its cancellation for other requests.
+			return nil, err
 		}
 	}
-	if fee.IsZero() {
-		return items, decimal.Zero, "", nil
+	ttl := stripeTopUpPriceCacheTTL
+	if err != nil {
+		ttl = stripeTopUpPriceErrorCacheTTL
 	}
-	if base.Currency == "" || base.Recurring != nil || base.TransformQuantity != nil || base.BillingScheme == stripe.PriceBillingSchemeTiered {
-		return nil, decimal.Zero, "", errors.New("Stripe top-up service fee requires a fixed one-time price")
+	cache.Lock()
+	cache.key, cache.price, cache.err, cache.expires = key, base, err, time.Now().Add(ttl)
+	cache.Unlock()
+	return base, err
+}
+
+// stripeTopUpQuote is what Checkout charges for a top-up, in major units of Currency.
+type stripeTopUpQuote struct {
+	Subtotal   decimal.Decimal
+	ServiceFee decimal.Decimal
+	Total      decimal.Decimal
+	// Currency is the lowercase Stripe currency code of the configured Price.
+	Currency string
+}
+
+// stripeCheckoutRatio is the price multiplier applied in Checkout. Only VIP levels
+// change the price; custom groups change the credited amount (stripeWalletAmount).
+func stripeCheckoutRatio(ratio float64, level *int) float64 {
+	if level == nil {
+		return 1
+	}
+	return ratio
+}
+
+func stripeTopUpCheckoutItems(ctx context.Context, quantity int64, ratio float64, fee decimal.Decimal) ([]*stripe.CheckoutSessionLineItemParams, stripeTopUpQuote, error) {
+	base, err := getStripeTopUpPrice(ctx)
+	if err != nil {
+		return nil, stripeTopUpQuote{}, err
 	}
 	currency := string(base.Currency)
 	scale := stripeChargeScale(currency)
-	feeMinor := fee.Shift(scale)
-	if !feeMinor.IsInteger() || (currency == "isk" || currency == "ugx") && !fee.IsInteger() {
-		return nil, decimal.Zero, "", errors.New("invalid Stripe top-up service fee precision for " + currency)
+	items := []*stripe.CheckoutSessionLineItemParams{{
+		Price:    stripe.String(base.ID),
+		Quantity: stripe.Int64(quantity),
+	}}
+	subtotalMinor := stripePriceUnitAmount(base).Mul(decimal.NewFromInt(quantity)).Round(0)
+	if ratio != 1 {
+		items[0], err = stripeMembershipLineItem(base, quantity, ratio)
+		if err != nil {
+			return nil, stripeTopUpQuote{}, err
+		}
+		subtotalMinor = decimal.NewFromInt(*items[0].PriceData.UnitAmount)
 	}
-	items = append(items, &stripe.CheckoutSessionLineItemParams{
-		Quantity: stripe.Int64(1),
-		PriceData: &stripe.CheckoutSessionLineItemPriceDataParams{
-			Currency:   stripe.String(currency),
-			UnitAmount: stripe.Int64(feeMinor.IntPart()),
-			ProductData: &stripe.CheckoutSessionLineItemPriceDataProductDataParams{
-				Name: stripe.String("Small top-up service fee"),
+	quote := stripeTopUpQuote{Subtotal: subtotalMinor.Shift(-scale), ServiceFee: decimal.Zero, Currency: currency}
+	if fee.IsPositive() {
+		feeMinor := fee.Shift(scale)
+		if !feeMinor.IsInteger() || (currency == "isk" || currency == "ugx") && !fee.IsInteger() {
+			return nil, stripeTopUpQuote{}, errors.New("invalid Stripe top-up service fee precision for " + currency)
+		}
+		items = append(items, &stripe.CheckoutSessionLineItemParams{
+			Quantity: stripe.Int64(1),
+			PriceData: &stripe.CheckoutSessionLineItemPriceDataParams{
+				Currency:   stripe.String(currency),
+				UnitAmount: stripe.Int64(feeMinor.IntPart()),
+				ProductData: &stripe.CheckoutSessionLineItemPriceDataProductDataParams{
+					Name: stripe.String("Small top-up service fee"),
+				},
 			},
-		},
-	})
-	subtotal := stripePriceUnitAmount(base).Mul(decimal.NewFromInt(quantity)).Round(0)
-	if items[0].PriceData != nil {
-		subtotal = decimal.NewFromInt(*items[0].PriceData.UnitAmount)
+		})
+		quote.ServiceFee = fee
 	}
-	return items, subtotal.Add(feeMinor).Shift(-scale), currency, nil
+	quote.Total = quote.Subtotal.Add(quote.ServiceFee)
+	return items, quote, nil
 }
 
 func stripePriceUnitAmount(base *stripe.Price) decimal.Decimal {
@@ -607,8 +714,8 @@ func stripePriceUnitAmount(base *stripe.Price) decimal.Decimal {
 
 // Use the configured Stripe price's currency, product and tax behavior.
 func stripeMembershipLineItem(base *stripe.Price, quantity int64, ratio float64) (*stripe.CheckoutSessionLineItemParams, error) {
-	if base.Product == nil || base.Currency == "" || base.Recurring != nil || base.TransformQuantity != nil {
-		return nil, errors.New("Stripe VIP pricing requires a fixed one-time price")
+	if base.Product == nil {
+		return nil, errors.New("Stripe VIP pricing requires a price with a product")
 	}
 	total := stripePriceUnitAmount(base).Mul(decimal.NewFromInt(quantity)).Mul(decimal.NewFromFloat(ratio)).Round(0)
 	if !total.IsPositive() || total.GreaterThan(decimal.NewFromInt(math.MaxInt64)) {
@@ -639,26 +746,6 @@ func stripeWalletAmount(amount int64, ratio float64, level *int) decimal.Decimal
 
 func getStripeCreditedQuota(walletAmount decimal.Decimal) decimal.Decimal {
 	return walletAmount.Mul(decimal.NewFromFloat(common.QuotaPerUnit))
-}
-
-func getStripePayMoney(amount float64, topupGroupRatio float64) float64 {
-	originalAmount := amount
-	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
-		amount = amount / common.QuotaPerUnit
-	}
-	// Using float64 for monetary calculations is acceptable here due to the small amounts involved
-	if topupGroupRatio == 0 {
-		topupGroupRatio = 1
-	}
-	// apply optional preset discount by the original request amount (if configured), default 1.0
-	discount := 1.0
-	if ds, ok := operation_setting.GetPaymentSetting().AmountDiscount[int(originalAmount)]; ok {
-		if ds > 0 {
-			discount = ds
-		}
-	}
-	payMoney := amount * setting.StripeUnitPrice * topupGroupRatio * discount
-	return payMoney
 }
 
 func getStripeMinTopup() int64 {

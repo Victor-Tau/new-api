@@ -41,6 +41,15 @@ func GetStatus(c *gin.Context) {
 
 	cs := console_setting.GetConsoleSetting()
 	passkeySetting := system_setting.PasskeySettingsSnapshot()
+	// Show the rate Checkout charges; StripeUnitPrice is only a fallback when the Price is unavailable.
+	// Load it before taking OptionMapRWMutex so a slow Stripe request cannot block option updates.
+	stripeUnitPrice, stripeCurrency := setting.StripeUnitPrice, ""
+	if isStripeTopUpEnabled() {
+		if base, err := getStripeTopUpPrice(c.Request.Context()); err == nil {
+			stripeCurrency = strings.ToUpper(string(base.Currency))
+			stripeUnitPrice = stripePriceUnitAmount(base).Shift(-stripeChargeScale(stripeCurrency)).InexactFloat64()
+		}
+	}
 	common.OptionMapRWMutex.RLock()
 	defer common.OptionMapRWMutex.RUnlock()
 
@@ -98,7 +107,8 @@ func GetStatus(c *gin.Context) {
 
 		"usd_exchange_rate": operation_setting.USDExchangeRate,
 		"price":             operation_setting.Price,
-		"stripe_unit_price": setting.StripeUnitPrice,
+		"stripe_unit_price": stripeUnitPrice,
+		"stripe_currency":   stripeCurrency,
 
 		// 面板启用开关
 		"api_info_enabled":      cs.ApiInfoEnabled,
