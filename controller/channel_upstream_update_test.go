@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -509,16 +510,81 @@ func TestNormalizeChannelModelMapping(t *testing.T) {
 
 func TestCollectPendingUpstreamModelChangesFromModels_WithModelMapping(t *testing.T) {
 	pendingAddModels, pendingRemoveModels := collectPendingUpstreamModelChangesFromModels(
-		[]string{"alias-model", "gpt-4o", "stale-model"},
-		[]string{"gpt-4o", "gpt-4.1", "mapped-target"},
+		[]string{"alias-model", "stale-alias", "gpt-4o", "stale-model"},
+		[]string{"gpt-4o", "gpt-4.1", "mapped-target", "stale-alias"},
 		[]string{"gpt-4.1"},
 		map[string]string{
-			"alias-model": "mapped-target",
+			"alias-model":  "intermediate",
+			"intermediate": "mapped-target@effort:high",
+			"stale-alias":  "removed-target",
 		},
 	)
 
-	require.Equal(t, []string{}, pendingAddModels)
-	require.Equal(t, []string{"stale-model"}, pendingRemoveModels)
+	assert.Equal(t, []string{}, pendingAddModels)
+	assert.Equal(t, []string{"stale-alias", "stale-model"}, pendingRemoveModels)
+}
+
+func TestChannelModelMappingValidation(t *testing.T) {
+	for _, tc := range []struct{ mapping, errorText string }{
+		{mapping: ""},
+		{mapping: `{"alias":"intermediate","intermediate":"target@effort:high"}`},
+		{mapping: `{"alias":"alias"}`},
+		{mapping: `{"alias":"intermediate","intermediate":"alias"}`, errorText: "contains a cycle"},
+		{mapping: `{"alias":"intermediate@effort:high","intermediate":"alias"}`, errorText: "contains a cycle"},
+		{mapping: `{"alias":null}`, errorText: "JSON object with string values"},
+		{mapping: `{"alias":`, errorText: "JSON object with string values"},
+		{mapping: `{"alias":""}`, errorText: "non-empty and trimmed"},
+		{mapping: `{" alias":"target"}`, errorText: "non-empty and trimmed"},
+	} {
+		t.Run(tc.mapping, func(t *testing.T) {
+			channel := &model.Channel{Type: constant.ChannelTypeOpenAI, ModelMapping: &tc.mapping}
+			err := validateChannel(channel, false)
+			if tc.errorText != "" {
+				require.ErrorContains(t, err, tc.errorText)
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				body, err := common.Marshal(ChannelTag{Tag: "channels", ModelMapping: &tc.mapping})
+				require.NoError(t, err)
+				c.Request = httptest.NewRequest(http.MethodPut, "/api/channel/tag", bytes.NewReader(body))
+				c.Request.Header.Set("Content-Type", "application/json")
+				EditTagChannels(c)
+				assert.Contains(t, w.Body.String(), tc.errorText)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestDetectChannelUpstreamModelUpdatesKeepsAliasesUntilConfirmed(t *testing.T) {
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env + " to run this database")
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/v1/models", r.URL.Path)
+				_, _ = w.Write([]byte(`{"data":[{"id":"live-target"}]}`))
+			}))
+			t.Cleanup(upstream.Close)
+			channel := newAdvancedCustomModelListChannel(upstream.URL, "test-key", "/v1/models", nil)
+			channel.Models = "live-alias,stale-alias"
+			channel.ModelMapping = common.GetPointer(`{"live-alias":"live-target","stale-alias":"gone-target"}`)
+			require.NoError(t, db.Create(channel).Error)
+
+			settings := channel.GetOtherSettings()
+			settings.UpstreamModelUpdateAutoSyncEnabled = true
+			changed, added, err := checkAndPersistChannelUpstreamModelUpdates(channel, &settings, true, true)
+			require.NoError(t, err)
+			assert.False(t, changed)
+			assert.Zero(t, added)
+			stored, err := model.GetChannelById(channel.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, "live-alias,stale-alias", stored.Models)
+			assert.Equal(t, []string{"stale-alias"}, stored.GetOtherSettings().UpstreamModelUpdateLastRemovedModels)
+		})
+	}
 }
 
 func TestCollectPendingUpstreamModelChangesFromModels_WithIgnoredRegexPatterns(t *testing.T) {

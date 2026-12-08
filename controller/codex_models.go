@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/modelmapping"
 	"github.com/QuantumNous/new-api/relay/channel/advancedcustom"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -25,6 +26,8 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/language"
 )
 
 func ListCodexModels(c *gin.Context) {
@@ -46,7 +49,7 @@ func ListCodexModels(c *gin.Context) {
 
 	clientVersion := c.Query("client_version")
 	seen := make(map[string]bool)
-	hadUpstreamError := false
+	hadCatalogError := false
 	for _, channel := range channels {
 		if channel.Type != constant.ChannelTypeAdvancedCustom || channel.Status != common.ChannelStatusEnabled ||
 			!slices.ContainsFunc(channel.GetGroups(), func(group string) bool { return slices.Contains(groups.ownerGroups, group) }) {
@@ -58,8 +61,8 @@ func ListCodexModels(c *gin.Context) {
 		}
 
 		aliases := make(map[string][]string)
-		mappingContext := c.Copy()
-		mappingContext.Set("model_mapping", channel.GetModelMapping())
+		mapping, mappingErr := modelmapping.Parse(channel.GetModelMapping())
+		invalidMapping := false
 		filters := []hostdto.ChannelFilter{{Kind: hostdto.FilterResponsesHTTP}}
 		for _, name := range channel.GetModels() {
 			if seen[name] {
@@ -71,14 +74,20 @@ func ListCodexModels(c *gin.Context) {
 			if ok, _ := model.ChannelSatisfiesFilters(channel, name, filters); !ok {
 				continue
 			}
-			info := &relaycommon.RelayInfo{
-				OriginModelName: name,
-				ChannelMeta:     &relaycommon.ChannelMeta{UpstreamModelName: name},
+			if mappingErr != nil {
+				invalidMapping = true
+				break
 			}
-			if err := helper.ModelMappedHelper(mappingContext, info, nil); err != nil {
+			upstream, err := modelmapping.Resolve(mapping, name)
+			if err != nil {
+				invalidMapping = true
 				continue
 			}
-			aliases[info.UpstreamModelName] = append(aliases[info.UpstreamModelName], name)
+			aliases[upstream] = append(aliases[upstream], name)
+		}
+		if invalidMapping {
+			logger.LogWarn(c, common.LogText("Invalid model mapping in Codex catalog channel %d", channel.Id))
+			hadCatalogError = true
 		}
 		if len(aliases) == 0 {
 			continue
@@ -88,7 +97,7 @@ func ListCodexModels(c *gin.Context) {
 		if err != nil {
 			// Upstream URLs, custom auth values and response bodies may contain credentials.
 			logger.LogWarn(c, common.LogText("Codex model catalog request failed for channel %d", channel.Id))
-			hadUpstreamError = true
+			hadCatalogError = true
 			if ctx.Err() != nil {
 				break
 			}
@@ -101,7 +110,7 @@ func ListCodexModels(c *gin.Context) {
 			}
 		}
 	}
-	if hadUpstreamError && len(models) == 0 {
+	if hadCatalogError && len(models) == 0 {
 		c.JSON(http.StatusBadGateway, gin.H{"error": types.OpenAIError{
 			Message: i18n.T(c, i18n.MsgRelayCodexCatalogUnavailable),
 			Type:    string(types.ErrorTypeUpstreamError),
@@ -245,7 +254,16 @@ func fetchAdvancedCustomCodexCatalog(ctx context.Context, channel *model.Channel
 			if err != nil {
 				return nil, err
 			}
+			displayName := name
+			if suffix, ok := strings.CutPrefix(name, "gpt-"); ok {
+				displayName = "GPT-" + cases.Title(language.English, cases.NoLower).String(suffix)
+			}
+			aliasDisplayName, err := common.Marshal(displayName)
+			if err != nil {
+				return nil, err
+			}
 			fields["slug"] = aliasSlug
+			fields["display_name"] = aliasDisplayName
 			aliasBody, err := common.Marshal(fields)
 			if err != nil {
 				return nil, err

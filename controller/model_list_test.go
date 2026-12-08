@@ -692,22 +692,26 @@ func TestListCodexModelsReturnsOnlyAuthorizedChannelModels(t *testing.T) {
 			require.NoError(t, db.Create(user).Error)
 			require.NoError(t, db.Create(&[]model.Token{
 				{UserId: user.Id, Key: "codexfull", UnlimitedQuota: true},
-				{UserId: user.Id, Key: "codexlimited", UnlimitedQuota: true, ModelLimitsEnabled: true, ModelLimits: "client-alias,internal-model,upstream-model"},
+				{UserId: user.Id, Key: "codexlimited", UnlimitedQuota: true, ModelLimitsEnabled: true, ModelLimits: "gpt-5.6-sol,internal-model,unlisted-model"},
 				{UserId: user.Id, Key: "codexempty", UnlimitedQuota: true, ModelLimitsEnabled: true, ModelLimits: "not-configured"},
 			}).Error)
 
 			upstreamModels := make([]common.RawMessage, 0, 12)
 			for _, slug := range []string{
-				"upstream-model", "second-model", "internal-model", "disabled-model", "chat-only-model",
+				"gpt-6.2-sol", "unlisted-model", "internal-model", "disabled-model", "chat-only-model",
 				"unused-1", "unused-2", "unused-3", "unused-4", "unused-5", "unused-6", "unused-7",
 			} {
+				name := slug
+				if slug == "gpt-6.2-sol" {
+					name = "GPT-6.2-Sol"
+				}
 				entry := fmt.Appendf(nil, `{
 					"slug":%q,"display_name":%q,"visibility":"list","shell_type":"unified_exec",
 					"supported_in_api":true,"priority":0,"support_verbosity":false,
 					"supported_reasoning_levels":[{"effort":"high","description":"High"}],
 					"truncation_policy":{"mode":"tokens","limit":10000},"experimental_supported_tools":[],
 					"base_instructions":"You are an assistant.","future_metadata":{"value":9007199254740993}
-				}`, slug, slug)
+				}`, slug, name)
 				upstreamModels = append(upstreamModels, common.RawMessage(entry))
 			}
 			body, err := common.Marshal(gin.H{"models": upstreamModels})
@@ -734,7 +738,7 @@ func TestListCodexModelsReturnsOnlyAuthorizedChannelModels(t *testing.T) {
 				group, models, path, responseRoute string
 				status                             int
 			}{
-				{"default", "client-alias,second-model", "/v1/models", "/v1/responses", common.ChannelStatusEnabled},
+				{"default", "gpt-5.6-sol,gpt-6.2-sol", "/v1/models", "/v1/responses", common.ChannelStatusEnabled},
 				{"internal", "internal-model", "/internal", "/v1/responses", common.ChannelStatusEnabled},
 				{"default", "disabled-model", "/disabled", "/v1/responses", common.ChannelStatusManuallyDisabled},
 				{"default", "chat-only-model", "/chat-only", "/v1/chat/completions", common.ChannelStatusEnabled},
@@ -742,7 +746,7 @@ func TestListCodexModelsReturnsOnlyAuthorizedChannelModels(t *testing.T) {
 				channel := &model.Channel{
 					Type: constant.ChannelTypeAdvancedCustom, Status: item.status, Name: item.models, Group: item.group,
 					Models: item.models, BaseURL: &upstream.URL, Key: "channel-secret",
-					ModelMapping: common.GetPointer(`{"client-alias":"upstream-model"}`),
+					ModelMapping: common.GetPointer(`{"gpt-5.6-sol":"gpt-6.2-sol"}`),
 				}
 				channel.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{
 					Routes: []dto.AdvancedCustomRoute{
@@ -764,8 +768,8 @@ func TestListCodexModelsReturnsOnlyAuthorizedChannelModels(t *testing.T) {
 			}{
 				{"", http.StatusUnauthorized, nil, 0},
 				{"codexempty", http.StatusOK, []string{}, 0},
-				{"codexfull", http.StatusOK, []string{"client-alias", "second-model"}, 1},
-				{"codexlimited", http.StatusOK, []string{"client-alias"}, 1},
+				{"codexfull", http.StatusOK, []string{"gpt-5.6-sol", "gpt-6.2-sol"}, 1},
+				{"codexlimited", http.StatusOK, []string{"gpt-5.6-sol"}, 1},
 			} {
 				req := httptest.NewRequest(http.MethodGet, dto.AdvancedCustomCodexModelsPath+"?client_version=0.174.0&untrusted=ignored", nil)
 				if tc.token != "" {
@@ -793,15 +797,18 @@ func TestListCodexModelsReturnsOnlyAuthorizedChannelModels(t *testing.T) {
 				for _, entry := range catalog.Models {
 					slugs = append(slugs, entry.Slug)
 					assert.Contains(t, string(entry.Metadata), "9007199254740993")
-					if entry.Slug == "client-alias" {
-						assert.Equal(t, "upstream-model", entry.Name)
+					switch entry.Slug {
+					case "gpt-5.6-sol":
+						assert.Equal(t, "GPT-5.6-Sol", entry.Name)
+					case "gpt-6.2-sol":
+						assert.Equal(t, "GPT-6.2-Sol", entry.Name)
 					}
 				}
 				assert.Equal(t, tc.slugs, slugs)
 			}
 
 			var channel model.Channel
-			require.NoError(t, db.Where("name = ?", "client-alias,second-model").First(&channel).Error)
+			require.NoError(t, db.Where("name = ?", "gpt-5.6-sol,gpt-6.2-sol").First(&channel).Error)
 			other := channel.GetOtherSettings()
 			other.AdvancedCustom.Routes[0].UpstreamPath = "/wrong-format"
 			channel.SetOtherSettings(other)
@@ -812,6 +819,16 @@ func TestListCodexModelsReturnsOnlyAuthorizedChannelModels(t *testing.T) {
 			engine.ServeHTTP(w, req)
 			assert.Equal(t, http.StatusBadGateway, w.Code)
 			assert.NotContains(t, w.Body.String(), "channel-secret")
+
+			other.AdvancedCustom.Routes[0].UpstreamPath = "/v1/models"
+			channel.SetOtherSettings(other)
+			channel.ModelMapping = common.GetPointer(`{"gpt-5.6-sol":"gpt-6.2-sol","gpt-6.2-sol":"gpt-5.6-sol"}`)
+			require.NoError(t, db.Save(&channel).Error)
+			w = httptest.NewRecorder()
+			upstreamCalls.Store(0)
+			engine.ServeHTTP(w, req)
+			assert.Equal(t, http.StatusBadGateway, w.Code)
+			assert.Zero(t, upstreamCalls.Load())
 		})
 	}
 }

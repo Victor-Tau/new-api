@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/pkg/modelmapping"
 	"github.com/QuantumNous/new-api/relay/channel/advancedcustom"
 	"github.com/QuantumNous/new-api/relay/channel/gemini"
 	"github.com/QuantumNous/new-api/relay/channel/ollama"
@@ -27,6 +28,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/reasoning"
 
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
@@ -156,12 +158,8 @@ func normalizeChannelModelMapping(channel *model.Channel) map[string]string {
 	if channel == nil || channel.ModelMapping == nil {
 		return nil
 	}
-	rawMapping := strings.TrimSpace(*channel.ModelMapping)
-	if rawMapping == "" || rawMapping == "{}" {
-		return nil
-	}
-	parsed := make(map[string]string)
-	if err := common.UnmarshalJsonStr(rawMapping, &parsed); err != nil {
+	parsed, err := modelmapping.Parse(*channel.ModelMapping)
+	if err != nil {
 		return nil
 	}
 	normalized := make(map[string]string, len(parsed))
@@ -198,11 +196,10 @@ func collectPendingUpstreamModelChangesFromModels(
 
 	normalizedIgnoredModels := normalizeModelNames(ignoredModels)
 
-	redirectSourceSet := make(map[string]struct{}, len(modelMapping))
 	redirectTargetSet := make(map[string]struct{}, len(modelMapping))
-	for source, target := range modelMapping {
-		redirectSourceSet[source] = struct{}{}
+	for _, target := range modelMapping {
 		redirectTargetSet[target] = struct{}{}
+		redirectTargetSet[reasoning.BaseModelName(target)] = struct{}{}
 	}
 
 	coveredUpstreamSet := make(map[string]struct{}, len(localSet)+len(redirectTargetSet))
@@ -229,12 +226,14 @@ func collectPendingUpstreamModelChangesFromModels(
 		return true
 	})
 	pendingRemove := lo.Filter(localModels, func(modelName string, _ int) bool {
-		// Redirect source models are virtual aliases and should not be removed
-		// only because they are absent from upstream model list.
-		if _, ok := redirectSourceSet[modelName]; ok {
+		upstream, err := modelmapping.Resolve(modelMapping, modelName)
+		if err != nil {
+			return true
+		}
+		if _, ok := upstreamSet[upstream]; ok {
 			return false
 		}
-		_, ok := upstreamSet[modelName]
+		_, ok := upstreamSet[reasoning.BaseModelName(upstream)]
 		return !ok
 	})
 	return normalizeModelNames(pendingAdd), normalizeModelNames(pendingRemove)

@@ -2,6 +2,18 @@ package common
 
 import "strings"
 
+// ObserveOutboundModel records the model in the final body for diagnostics.
+func (info *RelayInfo) ObserveOutboundModel(model string) {
+	info.outboundModelName = strings.Clone(model)
+}
+
+func (info *RelayInfo) UpstreamModelForLog() (name string, mapped bool) {
+	if info.outboundModelName != "" {
+		return info.outboundModelName, info.outboundModelName != info.OriginModelName
+	}
+	return info.GetUpstreamModelName(), info.ChannelMeta != nil && info.IsModelMapped
+}
+
 // ResponseModel records upstream declarations before response conversion. It is
 // diagnostic only: it must never change routing, pricing, or downstream output.
 // Only the three names are stored; whether they disagree is computed on demand
@@ -42,9 +54,10 @@ func (info *RelayInfo) ObserveResponseModel(model string) {
 		return
 	}
 	if info.ResponseModel == nil {
+		upstream, _ := info.UpstreamModelForLog()
 		info.ResponseModel = &ResponseModel{
 			RequestedModel: info.OriginModelName,
-			UpstreamModel:  info.GetUpstreamModelName(),
+			UpstreamModel:  upstream,
 		}
 	}
 	observation := info.ResponseModel

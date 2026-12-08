@@ -15,9 +15,11 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -163,12 +165,90 @@ func TestResponseModelRetryResetsObservation(t *testing.T) {
 	common.SetContextKey(c, constant.ContextKeyOriginalModel, "requested")
 	info := &relaycommon.RelayInfo{OriginModelName: "requested"}
 	info.InitChannelMeta(c)
+	info.ObserveOutboundModel("wire-model")
 	info.ObserveResponseModel("other")
 	require.True(t, info.ResponseModel.Mismatch())
 	info.InitChannelMeta(c)
 	assert.Nil(t, info.ResponseModel)
+	upstream, _ := info.UpstreamModelForLog()
+	assert.Equal(t, "requested", upstream)
 	info.ObserveResponseModel("requested")
 	assert.False(t, info.ResponseModel.Mismatch())
+}
+
+func TestResponsesModelLogUsesUpstreamRequestBody(t *testing.T) {
+	global := model_setting.GetGlobalSettings()
+	previousPassthrough := global.PassThroughRequestEnabled
+	global.PassThroughRequestEnabled = false
+	t.Cleanup(func() { global.PassThroughRequestEnabled = previousPassthrough })
+	previousCache := common.GetDiskCacheConfig()
+	common.SetDiskCacheConfig(common.DiskCacheConfig{Enabled: true, ThresholdMB: 0, MaxSizeMB: 16, Path: t.TempDir()})
+	t.Cleanup(func() { common.SetDiskCacheConfig(previousCache) })
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body dto.OpenAIResponsesRequest
+		if err := common.DecodeJson(r.Body, &body); !assert.NoError(t, err) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		response, err := common.Marshal(gin.H{"id": "test-response", "model": body.Model, "output": []any{}})
+		assert.NoError(t, err)
+		_, _ = w.Write(response)
+	}))
+	t.Cleanup(upstream.Close)
+
+	for _, tc := range []struct {
+		name, override, sent string
+		passthrough          bool
+	}{
+		{name: "mapping", sent: "gpt-6.2-sol"},
+		{name: "route passthrough", sent: "gpt-5.6-sol", passthrough: true},
+		{name: "parameter override", override: "overridden-model", sent: "overridden-model"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5.6-sol","input":"hello"}`))
+			c.Request.Header.Set("Content-Type", "application/json")
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, "gpt-5.6-sol")
+			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeAdvancedCustom)
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+			common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{
+				Routes: []dto.AdvancedCustomRoute{{IncomingPath: "/v1/responses", UpstreamPath: "/v1/responses", PassThroughBodyEnabled: tc.passthrough}},
+			}})
+			if tc.override != "" {
+				common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{"model": tc.override})
+			}
+			c.Set("model_mapping", `{"gpt-5.6-sol":"gpt-6.2-sol"}`)
+			req, err := helper.GetAndValidateResponsesRequest(c)
+			require.NoError(t, err)
+			info := relaycommon.GenRelayInfoResponses(c, req)
+			adaptor, body, closer, apiErr := PrepareResponsesRequest(c, info, req)
+			require.Nil(t, apiErr)
+			t.Cleanup(func() { require.NoError(t, closer.Close()) })
+			result, err := adaptor.DoRequest(c, info, body)
+			require.NoError(t, err)
+			response, ok := result.(*http.Response)
+			require.True(t, ok)
+			require.Equal(t, http.StatusOK, response.StatusCode)
+			_, apiErr = adaptor.DoResponse(c, response, info)
+			require.Nil(t, apiErr)
+			require.NotNil(t, info.ResponseModel)
+			assert.Equal(t, tc.sent, info.ResponseModel.ReturnedModel)
+			assert.Equal(t, tc.sent, info.ResponseModel.UpstreamModel)
+			assert.Equal(t, "gpt-6.2-sol", info.UpstreamModelName)
+			assert.Equal(t, "gpt-5.6-sol", info.GetBillingModelName())
+			other := service.GenerateTextOtherInfo(c, info, 1, 1, 1, 0, 0, 0, 1).Snapshot()
+			if tc.passthrough {
+				assert.NotContains(t, other, "is_model_mapped")
+				assert.NotContains(t, other, "upstream_model_name")
+				assert.NotContains(t, other, "response_model")
+			} else {
+				assert.Equal(t, true, other["is_model_mapped"])
+				assert.Equal(t, tc.sent, other["upstream_model_name"])
+			}
+		})
+	}
 }
 
 func TestResponseModelHandlersCaptureBeforeConversion(t *testing.T) {

@@ -117,11 +117,10 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 		other.SetPublic("reasoning_effort", relayInfo.ReasoningEffort)
 	}
 	appendRequestMetadataLogInfo(relayInfo, other)
-	if relayInfo.IsModelMapped {
+	if upstream, mapped := relayInfo.UpstreamModelForLog(); mapped {
 		other.SetPublic("is_model_mapped", true)
-		other.SetPublic("upstream_model_name", relayInfo.UpstreamModelName)
+		other.SetPublic("upstream_model_name", upstream)
 	}
-
 	isSystemPromptOverwritten := common.GetContextKeyBool(ctx, constant.ContextKeySystemPromptOverride)
 	if isSystemPromptOverwritten {
 		other.SetPublic("is_system_prompt_overwritten", true)
@@ -158,10 +157,10 @@ func AppendResponseModelLogInfo(relayInfo *relaycommon.RelayInfo, other *model.L
 	if relayInfo == nil || relayInfo.ResponseModel == nil || other == nil {
 		return
 	}
+	_, mapped := relayInfo.UpstreamModelForLog()
 	observation := relayInfo.ResponseModel
-	if observation.ReturnedModel == observation.RequestedModel &&
-		(observation.UpstreamModel == "" || observation.UpstreamModel == observation.RequestedModel) &&
-		(relayInfo.ChannelMeta == nil || !relayInfo.IsModelMapped) {
+	if !mapped && observation.ReturnedModel == observation.RequestedModel &&
+		(observation.UpstreamModel == "" || observation.UpstreamModel == observation.RequestedModel) {
 		return
 	}
 	other.SetPublic("response_model", *observation)

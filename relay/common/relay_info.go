@@ -104,6 +104,7 @@ type RelayInfo struct {
 	SubagentKind           string
 	OriginModelName        string
 	ResponseModel          *ResponseModel
+	outboundModelName      string
 	UpstreamServiceTier    string
 
 	// BillingModelName is the pricing identity for this request. It is kept
@@ -285,6 +286,7 @@ func (info *RelayInfo) RequestedImageCount() int {
 
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.ResponseModel = nil
+	info.outboundModelName = ""
 	info.FinalRequestRelayFormat = ""
 	info.RequestConversionChain = nil
 	info.InitRequestConversionChain()

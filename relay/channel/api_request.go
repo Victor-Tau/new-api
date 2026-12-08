@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/MoeForge/moego/regexp"
 	common2 "github.com/QuantumNous/new-api/common"
 	appconstant "github.com/QuantumNous/new-api/constant"
@@ -397,6 +399,31 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	}
 	if err = signUpstreamRequest(a, c, info, req.Method, req.URL, req.Header); err != nil {
 		return nil, err
+	}
+	if info.IsModelMapped || len(info.ParamOverride) > 0 {
+		var model ojson.Result
+		var fields []ojson.Result
+		switch body := requestBody.(type) {
+		case common2.BodyStorage:
+			fields, _ = common2.ReadBodyJSONFields(body, "model")
+		case interface {
+			ReadJSONFields(...string) ([]ojson.Result, error)
+		}:
+			fields, _ = body.ReadJSONFields("model")
+		case interface {
+			io.ReaderAt
+			Size() int64
+		}:
+			fields, _ = ojson.GetManyReaderAt(body, body.Size(), "model")
+		case *bytes.Buffer:
+			model = ojson.GetBytesNoCopy(body.Bytes(), "model")
+		}
+		if len(fields) > 0 {
+			model = fields[0]
+		}
+		if model.Type == ojson.String {
+			info.ObserveOutboundModel(model.Str)
+		}
 	}
 	resp, err := doRequest(c, req, info)
 	if err != nil {
