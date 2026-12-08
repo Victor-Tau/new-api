@@ -249,6 +249,8 @@ const (
 const (
 	// AdvancedCustomModelListPath identifies the optional OpenAI Models discovery route.
 	AdvancedCustomModelListPath = "/v1/models"
+	// AdvancedCustomCodexModelsPath identifies the optional upstream Codex catalog route.
+	AdvancedCustomCodexModelsPath = "/v1/codex/models"
 	// AdvancedCustomBalancePath identifies the optional balance lookup route used by channel management.
 	AdvancedCustomBalancePath = "/v1/dashboard/billing/credit_grants"
 )
@@ -301,24 +303,25 @@ func (c *AdvancedCustomConfig) MatchPathForModel(requestPath string, model strin
 // ModelListRoute returns the explicitly configured OpenAI Models discovery route.
 // Template routes that merely happen to match /v1/models are not discovery routes.
 func (c *AdvancedCustomConfig) ModelListRoute() (AdvancedCustomRoute, bool) {
-	if c == nil {
-		return AdvancedCustomRoute{}, false
-	}
-	for _, route := range c.Routes {
-		if strings.TrimSpace(route.IncomingPath) == AdvancedCustomModelListPath {
-			return route, true
-		}
-	}
-	return AdvancedCustomRoute{}, false
+	return c.exactRoute(AdvancedCustomModelListPath)
+}
+
+// CodexModelsRoute returns the explicitly configured upstream Codex catalog route.
+func (c *AdvancedCustomConfig) CodexModelsRoute() (AdvancedCustomRoute, bool) {
+	return c.exactRoute(AdvancedCustomCodexModelsPath)
 }
 
 // BalanceRoute returns the explicitly configured channel-management balance route.
 func (c *AdvancedCustomConfig) BalanceRoute() (AdvancedCustomRoute, bool) {
+	return c.exactRoute(AdvancedCustomBalancePath)
+}
+
+func (c *AdvancedCustomConfig) exactRoute(path string) (AdvancedCustomRoute, bool) {
 	if c == nil {
 		return AdvancedCustomRoute{}, false
 	}
 	for _, route := range c.Routes {
-		if strings.TrimSpace(route.IncomingPath) == AdvancedCustomBalancePath {
+		if strings.TrimSpace(route.IncomingPath) == path {
 			return route, true
 		}
 	}
@@ -499,8 +502,7 @@ func (c *AdvancedCustomConfig) Validate() error {
 	}
 
 	paths := make(map[string]*advancedCustomPathModelState, len(c.Routes))
-	modelListRouteIndex := -1
-	balanceRouteIndex := -1
+	managementRouteIndexes := make(map[string]int)
 	for i := range c.Routes {
 		route := c.Routes[i]
 		route.IncomingPath = strings.TrimSpace(route.IncomingPath)
@@ -519,20 +521,13 @@ func (c *AdvancedCustomConfig) Validate() error {
 		if strings.Contains(route.IncomingPath, "?") {
 			return fmt.Errorf("advanced_custom.advanced_routes[%d].incoming_path must not include query", i)
 		}
-		if route.IncomingPath == AdvancedCustomModelListPath || route.IncomingPath == AdvancedCustomBalancePath {
+		switch route.IncomingPath {
+		case AdvancedCustomModelListPath, AdvancedCustomCodexModelsPath, AdvancedCustomBalancePath:
 			managementRouteName := route.IncomingPath
-			previousIndex := modelListRouteIndex
-			if route.IncomingPath == AdvancedCustomBalancePath {
-				previousIndex = balanceRouteIndex
-			}
-			if previousIndex >= 0 {
+			if previousIndex, ok := managementRouteIndexes[managementRouteName]; ok {
 				return fmt.Errorf("advanced_custom.advanced_routes[%d] duplicates the %s route at advanced_routes[%d]", i, managementRouteName, previousIndex)
 			}
-			if route.IncomingPath == AdvancedCustomModelListPath {
-				modelListRouteIndex = i
-			} else {
-				balanceRouteIndex = i
-			}
+			managementRouteIndexes[managementRouteName] = i
 			if len(normalizeAdvancedCustomRouteModels(route.Models)) > 0 {
 				return fmt.Errorf("advanced_custom.advanced_routes[%d].models must be empty for %s", i, managementRouteName)
 			}

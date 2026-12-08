@@ -207,6 +207,10 @@ func (a *Adaptor) BuildModelListRequest(info *relaycommon.RelayInfo) (string, ht
 	return a.buildManagementRequest(info, dto.AdvancedCustomModelListPath)
 }
 
+func (a *Adaptor) BuildCodexModelsRequest(info *relaycommon.RelayInfo) (string, http.Header, error) {
+	return a.buildManagementRequest(info, dto.AdvancedCustomCodexModelsPath)
+}
+
 func (a *Adaptor) BuildBalanceRequest(info *relaycommon.RelayInfo) (string, http.Header, error) {
 	return a.buildManagementRequest(info, dto.AdvancedCustomBalancePath)
 }
@@ -227,6 +231,8 @@ func (a *Adaptor) buildManagementRequest(info *relaycommon.RelayInfo, management
 	switch managementPath {
 	case dto.AdvancedCustomModelListPath:
 		route, ok = config.ModelListRoute()
+	case dto.AdvancedCustomCodexModelsPath:
+		route, ok = config.CodexModelsRoute()
 	case dto.AdvancedCustomBalancePath:
 		route, ok = config.BalanceRoute()
 	default:

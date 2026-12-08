@@ -51,6 +51,7 @@ import {
 import { channelSchema, type Channel } from '../../types'
 import { ChannelPluginExtensions } from '../channel-plugin-extensions'
 import { ChannelsProvider } from '../channels-provider'
+import { AdvancedCustomEditorDialog } from '../dialogs/advanced-custom-editor-dialog'
 import { ChannelMutateDrawer } from '../drawers/channel-mutate-drawer'
 
 const originalAuth = useAuthStore.getState().auth
@@ -2190,6 +2191,48 @@ test('model configuration is available for a plugin channel without upstream dis
   await user.click(screen.getByRole('button', { name: 'Clear All' }))
 
   expect(trigger).toBeDisabled()
+})
+
+test('the model list tab saves a Codex upstream path alongside the OpenAI list route', async () => {
+  const openAIModels = {
+    incoming_path: '/v1/models',
+    upstream_path: '/openai-models',
+    converter: 'none',
+  }
+  const save = vi.fn()
+  const user = userEvent.setup()
+  render(
+    <AdvancedCustomEditorDialog
+      open
+      value={JSON.stringify({ advanced_routes: [openAIModels] })}
+      onOpenChange={vi.fn()}
+      onSave={save}
+    />
+  )
+
+  const modelListTab = screen.getByRole('tab', { name: /Model List/ })
+  modelListTab.focus()
+  await user.keyboard('{Enter}')
+  expect(modelListTab).toHaveAttribute('aria-selected', 'true')
+  const codexCatalog = within(
+    screen.getByRole('region', { name: 'Codex model catalog' })
+  )
+  await user.click(
+    codexCatalog.getByRole('button', { name: 'Add management route' })
+  )
+  const upstream = codexCatalog.getByRole('textbox')
+  await user.clear(upstream)
+  await user.type(upstream, '/v1/models')
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+
+  expect(JSON.parse(save.mock.calls[0][0]).advanced_routes).toEqual([
+    expect.objectContaining(openAIModels),
+    expect.objectContaining({
+      incoming_path: '/v1/codex/models',
+      upstream_path: '/v1/models',
+      converter: 'none',
+    }),
+  ])
 })
 
 test('advanced custom edits preview draft connection settings with the saved key', async () => {

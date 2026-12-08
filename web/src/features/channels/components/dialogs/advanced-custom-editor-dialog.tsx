@@ -82,6 +82,8 @@ import {
   ADVANCED_CUSTOM_BALANCE_LABEL,
   ADVANCED_CUSTOM_BALANCE_PATH,
   ADVANCED_CUSTOM_AUTH_MODE_OPTIONS,
+  ADVANCED_CUSTOM_CODEX_MODELS_LABEL,
+  ADVANCED_CUSTOM_CODEX_MODELS_PATH,
   ADVANCED_CUSTOM_CONVERTER_OPTIONS,
   ADVANCED_CUSTOM_INCOMING_PATH_OPTIONS,
   ADVANCED_CUSTOM_MODEL_LIST_LABEL,
@@ -338,6 +340,10 @@ export function AdvancedCustomEditorDialog({
   const modelListRoute = getAdvancedCustomManagementRoute(
     normalizedConfig,
     ADVANCED_CUSTOM_MODEL_LIST_PATH
+  )
+  const codexModelsRoute = getAdvancedCustomManagementRoute(
+    normalizedConfig,
+    ADVANCED_CUSTOM_CODEX_MODELS_PATH
   )
   const balanceRoute = getAdvancedCustomManagementRoute(
     normalizedConfig,
@@ -716,7 +722,9 @@ export function AdvancedCustomEditorDialog({
               <ListTree className='size-4' aria-hidden='true' />
               {t('Model List')}
               <Badge variant='outline'>
-                {modelListRoute ? t('Configured') : t('Not configured')}
+                {modelListRoute || codexModelsRoute
+                  ? t('Configured')
+                  : t('Not configured')}
               </Badge>
             </TabsTrigger>
             <TabsTrigger value='balance'>
@@ -897,7 +905,7 @@ export function AdvancedCustomEditorDialog({
           </div>
         </TabsContent>
 
-        <TabsContent value='models' className='p-4'>
+        <TabsContent value='models' className='space-y-4 p-4'>
           <ManagementRouteEditor
             route={modelListRoute}
             path={ADVANCED_CUSTOM_MODEL_LIST_PATH}
@@ -910,6 +918,23 @@ export function AdvancedCustomEditorDialog({
                 replaceAdvancedCustomManagementRoute(
                   current,
                   ADVANCED_CUSTOM_MODEL_LIST_PATH,
+                  route
+                )
+              )
+            }
+          />
+          <ManagementRouteEditor
+            route={codexModelsRoute}
+            path={ADVANCED_CUSTOM_CODEX_MODELS_PATH}
+            title={t(ADVANCED_CUSTOM_CODEX_MODELS_LABEL)}
+            description={t(
+              'Serve the upstream Codex catalog for channel models available to the API token.'
+            )}
+            onChange={(route) =>
+              setConfig((current) =>
+                replaceAdvancedCustomManagementRoute(
+                  current,
+                  ADVANCED_CUSTOM_CODEX_MODELS_PATH,
                   route
                 )
               )
@@ -994,7 +1019,10 @@ function ManagementRouteEditor({
 
   if (!route) {
     return (
-      <div className='flex min-h-52 flex-col items-center justify-center gap-4 rounded-lg border border-dashed p-6 text-center'>
+      <section
+        aria-label={title}
+        className='flex min-h-52 flex-col items-center justify-center gap-4 rounded-lg border border-dashed p-6 text-center'
+      >
         <div>
           <p className='font-medium'>{title}</p>
           <p className='text-muted-foreground mt-1 max-w-lg text-sm'>
@@ -1009,7 +1037,7 @@ function ManagementRouteEditor({
           <Plus data-icon='inline-start' />
           {t('Add management route')}
         </Button>
-      </div>
+      </section>
     )
   }
 
@@ -1030,7 +1058,10 @@ function ManagementRouteEditor({
   }
 
   return (
-    <div className='flex flex-col gap-4 rounded-lg border p-4'>
+    <section
+      aria-label={title}
+      className='flex flex-col gap-4 rounded-lg border p-4'
+    >
       <div className='flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between'>
         <div>
           <p className='font-medium'>{title}</p>
@@ -1055,9 +1086,9 @@ function ManagementRouteEditor({
               onChange({ ...route, upstream_path: event.target.value })
             }
             placeholder={
-              path === ADVANCED_CUSTOM_MODEL_LIST_PATH
-                ? '/v1/models'
-                : '/dashboard/billing/credit_grants'
+              path === ADVANCED_CUSTOM_BALANCE_PATH
+                ? '/dashboard/billing/credit_grants'
+                : path
             }
           />
         </FieldBlock>
@@ -1116,7 +1147,7 @@ function ManagementRouteEditor({
       <p className='text-muted-foreground text-xs'>
         {t(upstreamPathDescriptionKey)}
       </p>
-    </div>
+    </section>
   )
 }
 

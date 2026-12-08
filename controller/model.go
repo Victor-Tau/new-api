@@ -230,17 +230,19 @@ func getModelListGroups(c *gin.Context) (modelListGroups, error) {
 	}, nil
 }
 
-func ListModels(c *gin.Context, modelType int) {
-	acceptUnsetRatioModel := operation_setting.SelfUseModeEnabled
-	if !acceptUnsetRatioModel {
-		userId := c.GetInt("id")
-		if userId > 0 {
-			userSettings, _ := model.GetUserSetting(userId, false)
-			if userSettings.AcceptUnsetRatioModel {
-				acceptUnsetRatioModel = true
-			}
-		}
+func modelListAcceptsUnsetRatio(c *gin.Context) bool {
+	if operation_setting.SelfUseModeEnabled {
+		return true
 	}
+	if userID := c.GetInt("id"); userID > 0 {
+		userSettings, _ := model.GetUserSetting(userID, false)
+		return userSettings.AcceptUnsetRatioModel
+	}
+	return false
+}
+
+func ListModels(c *gin.Context, modelType int) {
+	acceptUnsetRatioModel := modelListAcceptsUnsetRatio(c)
 
 	userModelNames := make([]string, 0)
 	groups, err := getModelListGroups(c)

@@ -6,11 +6,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -672,6 +675,145 @@ func TestListModelsTokenLimitUsesResolvedCustomAutoGroups(t *testing.T) {
 	require.Empty(t, anthropicResponse.Data)
 	require.Empty(t, anthropicResponse.FirstID)
 	require.Empty(t, anthropicResponse.LastID)
+}
+
+func TestListCodexModelsReturnsOnlyAuthorizedChannelModels(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env + " to run this database")
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			withSelfUseModeEnabled(t)
+			require.NoError(t, db.AutoMigrate(&model.Token{}))
+
+			user := &model.User{Username: "codex-user", Password: "test-password", Group: "default", Status: common.UserStatusEnabled}
+			require.NoError(t, db.Create(user).Error)
+			require.NoError(t, db.Create(&[]model.Token{
+				{UserId: user.Id, Key: "codexfull", UnlimitedQuota: true},
+				{UserId: user.Id, Key: "codexlimited", UnlimitedQuota: true, ModelLimitsEnabled: true, ModelLimits: "client-alias,internal-model,upstream-model"},
+				{UserId: user.Id, Key: "codexempty", UnlimitedQuota: true, ModelLimitsEnabled: true, ModelLimits: "not-configured"},
+			}).Error)
+
+			upstreamModels := make([]common.RawMessage, 0, 12)
+			for _, slug := range []string{
+				"upstream-model", "second-model", "internal-model", "disabled-model", "chat-only-model",
+				"unused-1", "unused-2", "unused-3", "unused-4", "unused-5", "unused-6", "unused-7",
+			} {
+				entry := fmt.Appendf(nil, `{
+					"slug":%q,"display_name":%q,"visibility":"list","shell_type":"unified_exec",
+					"supported_in_api":true,"priority":0,"support_verbosity":false,
+					"supported_reasoning_levels":[{"effort":"high","description":"High"}],
+					"truncation_policy":{"mode":"tokens","limit":10000},"experimental_supported_tools":[],
+					"base_instructions":"You are an assistant.","future_metadata":{"value":9007199254740993}
+				}`, slug, slug)
+				upstreamModels = append(upstreamModels, common.RawMessage(entry))
+			}
+			body, err := common.Marshal(gin.H{"models": upstreamModels})
+			require.NoError(t, err)
+
+			var upstreamCalls atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				upstreamCalls.Add(1)
+				assert.Equal(t, "Bearer channel-secret", r.Header.Get("Authorization"))
+				assert.Equal(t, "0.174.0", r.URL.Query().Get("client_version"))
+				assert.Empty(t, r.URL.Query().Get("untrusted"))
+				switch r.URL.Path {
+				case "/v1/models":
+					_, _ = w.Write(body)
+				case "/wrong-format":
+					_, _ = w.Write([]byte(`{"data":[{"id":"channel-secret"}]}`))
+				default:
+					t.Errorf("unexpected upstream path %q", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer upstream.Close()
+			for _, item := range []struct {
+				group, models, path, responseRoute string
+				status                             int
+			}{
+				{"default", "client-alias,second-model", "/v1/models", "/v1/responses", common.ChannelStatusEnabled},
+				{"internal", "internal-model", "/internal", "/v1/responses", common.ChannelStatusEnabled},
+				{"default", "disabled-model", "/disabled", "/v1/responses", common.ChannelStatusManuallyDisabled},
+				{"default", "chat-only-model", "/chat-only", "/v1/chat/completions", common.ChannelStatusEnabled},
+			} {
+				channel := &model.Channel{
+					Type: constant.ChannelTypeAdvancedCustom, Status: item.status, Name: item.models, Group: item.group,
+					Models: item.models, BaseURL: &upstream.URL, Key: "channel-secret",
+					ModelMapping: common.GetPointer(`{"client-alias":"upstream-model"}`),
+				}
+				channel.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{
+					Routes: []dto.AdvancedCustomRoute{
+						{IncomingPath: dto.AdvancedCustomCodexModelsPath, UpstreamPath: item.path},
+						{IncomingPath: item.responseRoute, UpstreamPath: item.responseRoute},
+					},
+				}})
+				require.NoError(t, db.Create(channel).Error)
+				require.NoError(t, channel.AddAbilities(nil))
+			}
+
+			engine := gin.New()
+			engine.GET(dto.AdvancedCustomCodexModelsPath, middleware.TokenAuth(), ListCodexModels)
+			for _, tc := range []struct {
+				token string
+				code  int
+				slugs []string
+				calls int32
+			}{
+				{"", http.StatusUnauthorized, nil, 0},
+				{"codexempty", http.StatusOK, []string{}, 0},
+				{"codexfull", http.StatusOK, []string{"client-alias", "second-model"}, 1},
+				{"codexlimited", http.StatusOK, []string{"client-alias"}, 1},
+			} {
+				req := httptest.NewRequest(http.MethodGet, dto.AdvancedCustomCodexModelsPath+"?client_version=0.174.0&untrusted=ignored", nil)
+				if tc.token != "" {
+					req.Header.Set("Authorization", "Bearer sk-"+tc.token)
+				}
+				w := httptest.NewRecorder()
+				upstreamCalls.Store(0)
+				engine.ServeHTTP(w, req)
+				require.Equal(t, tc.code, w.Code, w.Body.String())
+				assert.Equal(t, tc.calls, upstreamCalls.Load())
+				if tc.code != http.StatusOK {
+					continue
+				}
+				assert.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
+				var catalog struct {
+					Models []struct {
+						Slug     string            `json:"slug"`
+						Name     string            `json:"display_name"`
+						Metadata common.RawMessage `json:"future_metadata"`
+					} `json:"models"`
+				}
+				require.NoError(t, common.Unmarshal(w.Body.Bytes(), &catalog))
+				require.NotNil(t, catalog.Models)
+				slugs := make([]string, 0, len(catalog.Models))
+				for _, entry := range catalog.Models {
+					slugs = append(slugs, entry.Slug)
+					assert.Contains(t, string(entry.Metadata), "9007199254740993")
+					if entry.Slug == "client-alias" {
+						assert.Equal(t, "upstream-model", entry.Name)
+					}
+				}
+				assert.Equal(t, tc.slugs, slugs)
+			}
+
+			var channel model.Channel
+			require.NoError(t, db.Where("name = ?", "client-alias,second-model").First(&channel).Error)
+			other := channel.GetOtherSettings()
+			other.AdvancedCustom.Routes[0].UpstreamPath = "/wrong-format"
+			channel.SetOtherSettings(other)
+			require.NoError(t, db.Save(&channel).Error)
+			req := httptest.NewRequest(http.MethodGet, dto.AdvancedCustomCodexModelsPath+"?client_version=0.174.0", nil)
+			req.Header.Set("Authorization", "Bearer sk-codexfull")
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, req)
+			assert.Equal(t, http.StatusBadGateway, w.Code)
+			assert.NotContains(t, w.Body.String(), "channel-secret")
+		})
+	}
 }
 
 func TestSetupLoginDoesNotTouchPasswordWhenPasswordFieldOmitted(t *testing.T) {

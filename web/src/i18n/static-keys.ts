@@ -719,6 +719,12 @@ export const STATIC_I18N_KEYS = [
   'OpenAI Models route must use native forwarding',
   'OpenAI Models upstream path must not contain {model}',
   'OpenAI Models route is required to enable upstream model checks',
+  'Codex model catalog',
+  'Only one Codex model catalog route is allowed',
+  'Codex model catalog route does not support client model rules',
+  'Codex model catalog route must use native forwarding',
+  'Codex model catalog upstream path must not contain {model}',
+  'Codex model catalog route does not support pass-through',
 
   // Dashboard flow stages (labels/descriptions passed to t at runtime)
   'User',

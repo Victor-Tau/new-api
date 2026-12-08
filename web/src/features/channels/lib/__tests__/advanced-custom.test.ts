@@ -19,14 +19,50 @@ For commercial licensing, please contact support@quantumnous.com
 import { describe, expect, test } from 'vitest'
 
 import {
+  ADVANCED_CUSTOM_CODEX_MODELS_PATH,
   ADVANCED_CUSTOM_CONVERTER_OPTIONS,
   ADVANCED_CUSTOM_INCOMING_PATH_OPTIONS,
+  createAdvancedCustomManagementRoute,
   getAdvancedCustomConverterDefaults,
   getAdvancedCustomConverterOptions,
   getAdvancedCustomIncomingPathLabel,
   getAdvancedCustomIncomingPathOptions,
   isAdvancedCustomIncomingPathAllowed,
+  replaceAdvancedCustomForwardingRoutes,
+  validateAdvancedCustomConfig,
 } from '../advanced-custom'
+
+test('the Codex catalog is preserved when forwarding routes are replaced', () => {
+  const catalog = {
+    ...createAdvancedCustomManagementRoute(ADVANCED_CUSTOM_CODEX_MODELS_PATH),
+    upstream_path: '/v1/models',
+  }
+  const forwarding = {
+    incoming_path: '/v1/responses',
+    upstream_path: '/v1/responses',
+    converter: 'none' as const,
+  }
+  const config = replaceAdvancedCustomForwardingRoutes(
+    { advanced_routes: [catalog] },
+    [forwarding]
+  )
+  expect(config.advanced_routes).toEqual([
+    {
+      incoming_path: ADVANCED_CUSTOM_CODEX_MODELS_PATH,
+      upstream_path: '/v1/models',
+      converter: 'none',
+    },
+    forwarding,
+  ])
+  expect(validateAdvancedCustomConfig(config)).toBeNull()
+  expect(
+    validateAdvancedCustomConfig({
+      advanced_routes: [catalog, { ...catalog, upstream_path: '/other' }],
+    })
+  ).toMatchObject({
+    message: 'Only one Codex model catalog route is allowed',
+  })
+})
 
 describe('advanced custom incoming path options', () => {
   test('the web search and web fetch paths are selectable with native forwarding', () => {
@@ -119,9 +155,9 @@ describe('advanced custom Responses to Anthropic Messages converter', () => {
         (option) => option.value
       )
     ).toContain(converter)
-    expect(isAdvancedCustomIncomingPathAllowed('/v1/responses', converter)).toBe(
-      true
-    )
+    expect(
+      isAdvancedCustomIncomingPathAllowed('/v1/responses', converter)
+    ).toBe(true)
     for (const path of ['/v1/messages', '/v1/chat/completions']) {
       expect(isAdvancedCustomIncomingPathAllowed(path, converter)).toBe(false)
     }

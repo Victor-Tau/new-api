@@ -7,6 +7,7 @@ import (
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/relay"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/gin-gonic/gin"
@@ -42,6 +43,8 @@ func SetRelayRouter(router *gin.Engine) {
 			}
 		})
 	}
+
+	router.GET(dto.AdvancedCustomCodexModelsPath, middleware.RouteTag("relay"), middleware.TokenAuth(), controller.ListCodexModels)
 
 	geminiRouter := router.Group("/v1beta/models")
 	geminiRouter.Use(middleware.RouteTag("relay"))
