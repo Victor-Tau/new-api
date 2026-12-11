@@ -10,12 +10,16 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -179,6 +183,160 @@ func TestDashboardPerfMetricsRequiresAdminReadAccess(t *testing.T) {
 			assert.Contains(t, recorder.Header().Get("Cache-Control"), "no-store")
 		})
 	}
+}
+
+func TestMonthlyUserConsumptionRanking(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	exerciseMonthlyUserConsumptionRanking(t)
+}
+
+func exerciseMonthlyUserConsumptionRanking(t *testing.T) {
+	t.Helper()
+	require.NoError(t, model.DB.AutoMigrate(&model.QuotaData{}, &model.UserSession{}, &model.UserAccessToken{}, &model.AuditLog{}))
+	previousRegister, previousPasswordRegister, previousVerification := common.RegisterEnabled, common.PasswordRegisterEnabled, common.EmailVerificationEnabled
+	previousSignupQuota, previousDefaultToken := common.QuotaForNewUser, constant.GenerateDefaultToken
+	settings := operation_setting.GetGeneralSetting()
+	previousSettings, previousExchange, previousQuotaPerUnit := *settings, operation_setting.USDExchangeRate, common.QuotaPerUnit
+	t.Cleanup(func() {
+		common.RegisterEnabled, common.PasswordRegisterEnabled, common.EmailVerificationEnabled = previousRegister, previousPasswordRegister, previousVerification
+		common.QuotaForNewUser, constant.GenerateDefaultToken = previousSignupQuota, previousDefaultToken
+		*settings, operation_setting.USDExchangeRate, common.QuotaPerUnit = previousSettings, previousExchange, previousQuotaPerUnit
+	})
+	common.RegisterEnabled, common.PasswordRegisterEnabled, common.EmailVerificationEnabled = true, true, false
+	common.QuotaForNewUser, constant.GenerateDefaultToken = 0, false
+	settings.QuotaDisplayType, common.QuotaPerUnit = operation_setting.QuotaDisplayTypeUSD, common.DefaultQuotaPerUnit
+	engine := gin.New()
+	SetApiRouter(engine)
+	const path = "/api/data/users/monthly-ranking"
+	request := func(method, path, token, body string, status int) string {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, req)
+		require.Equal(t, status, recorder.Code, recorder.Body.String())
+		return recorder.Body.String()
+	}
+	assert.NotContains(t, request(http.MethodGet, path, "", "", http.StatusUnauthorized), `"entries"`)
+	assert.Contains(t, request(http.MethodPost, "/api/user/register", "", `{"username":"林示例","password":"test-password","setting":"{\"pebble_default\":{\"trait\":0}}"}`, http.StatusOK), `"success":true`)
+	var registered model.User
+	require.NoError(t, model.DB.Where("username = ?", "林示例").First(&registered).Error)
+	var stored struct {
+		PebbleDefault *dto.PebbleAvatar `json:"pebble_default"`
+	}
+	require.NoError(t, common.UnmarshalJsonStr(registered.Setting, &stored))
+	// User 1's parts from pebbleTraits(1) in the control panel.
+	defaultAvatar := dto.PebbleAvatar{Trait: 3, Eyes: 3, Palette: 5, Blush: true}
+	require.Equal(t, &defaultAvatar, stored.PebbleDefault)
+	auth, err := service.CreateLoginSession(registered.Id, "password", "127.0.0.1", "test")
+	require.NoError(t, err)
+	assert.Contains(t, request(http.MethodGet, path, auth.AccessToken, "", http.StatusOK), `"entries":[]`)
+
+	suffix, err := common.GenerateRandomCharsKey(43)
+	require.NoError(t, err)
+	rawToken := model.AccessTokenPrefix + suffix
+	personalToken := model.UserAccessToken{Name: "test", TokenHash: model.AccessTokenFingerprint(rawToken), TokenHint: model.AccessTokenHint(rawToken)}
+	require.NoError(t, personalToken.SetScopes([]string{"usage:read"}))
+	require.NoError(t, model.CreateUserAccessToken(registered.Id, &personalToken, service.AccessTokenMaxPerUser))
+	assert.Contains(t, request(http.MethodGet, path, rawToken, "", http.StatusForbidden), `"code":"AUTH_SESSION_REQUIRED"`)
+
+	location := time.FixedZone("Asia/Shanghai", 8*60*60)
+	now := time.Now().In(location)
+	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, location).Unix()
+	rows := []model.QuotaData{
+		{UserID: registered.Id, Username: registered.Username, Quota: 1_000_000, CreatedAt: monthStart},
+		{UserID: registered.Id, Username: "previous-name", Quota: 62_500, CreatedAt: monthStart},
+		{UserID: registered.Id, Username: registered.Username, Quota: 9_000_000, CreatedAt: monthStart - 1},
+		{UserID: registered.Id, Username: registered.Username, Quota: 9_000_000, CreatedAt: now.AddDate(0, 1, 0).Unix()},
+	}
+	for i, username := range []string{"beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda", "removed"} {
+		user := model.User{Username: username, AffCode: username, Group: "VIP3"}
+		if i == 0 {
+			user.Status = common.UserStatusDisabled
+		}
+		require.NoError(t, model.DB.Create(&user).Error)
+		quota := 1
+		if i < 2 {
+			quota = 100_000
+		}
+		if username == "removed" {
+			quota = 5_000_000
+			require.NoError(t, model.DB.Delete(&user).Error)
+		}
+		rows = append(rows, model.QuotaData{UserID: user.Id, Username: username, Quota: quota, CreatedAt: monthStart})
+	}
+	require.NoError(t, model.DB.Create(&rows).Error)
+
+	response := request(http.MethodGet, path, auth.AccessToken, "", http.StatusOK)
+	assert.NotContains(t, response, `"林示例"`)
+	assert.NotContains(t, response, `"user_id"`)
+	assert.NotContains(t, response, `"setting"`)
+	var payload struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Month    string `json:"month"`
+			Timezone string `json:"timezone"`
+			Currency string `json:"currency"`
+			Entries  []struct {
+				Initial string           `json:"username_initial"`
+				Rank    int              `json:"rank"`
+				Amount  string           `json:"amount"`
+				VIP     *int             `json:"vip_level"`
+				Pebble  dto.PebbleAvatar `json:"pebble"`
+			} `json:"entries"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.UnmarshalJsonStr(response, &payload))
+	require.True(t, payload.Success)
+	assert.Equal(t, now.Format("2006-01"), payload.Data.Month)
+	assert.Equal(t, "Asia/Shanghai", payload.Data.Timezone)
+	assert.Equal(t, "USD", payload.Data.Currency)
+	require.Len(t, payload.Data.Entries, 10)
+	first, second, third := payload.Data.Entries[0], payload.Data.Entries[1], payload.Data.Entries[2]
+	assert.Equal(t, "林", first.Initial)
+	assert.Equal(t, 1, first.Rank)
+	assert.Equal(t, "2.13", first.Amount)
+	assert.Equal(t, defaultAvatar, first.Pebble)
+	assert.Equal(t, "b", second.Initial)
+	assert.Equal(t, "g", third.Initial)
+	assert.Equal(t, "0.20", second.Amount)
+	assert.Equal(t, "0.20", third.Amount)
+	require.NotNil(t, second.VIP)
+	assert.Equal(t, 3, *second.VIP)
+	assert.Equal(t, dto.PebbleAvatar{Trait: 3, Eyes: 2, Palette: 2, Blush: true}, third.Pebble)
+	assert.Equal(t, "0.01", payload.Data.Entries[9].Amount)
+
+	assert.Contains(t, request(http.MethodPut, "/api/user/self", auth.AccessToken, `{"pebble":{"trait":1,"eyes":15,"palette":0,"blush":false}}`, http.StatusOK), `"success":true`)
+	settings.QuotaDisplayType, operation_setting.USDExchangeRate = operation_setting.QuotaDisplayTypeCNY, 2
+	require.NoError(t, common.UnmarshalJsonStr(request(http.MethodGet, path, auth.AccessToken, "", http.StatusOK), &payload))
+	assert.Equal(t, "4.25", payload.Data.Entries[0].Amount)
+	assert.Equal(t, dto.PebbleAvatar{Trait: 1, Eyes: 3, Palette: 0, Blush: false}, payload.Data.Entries[0].Pebble)
+	settings.QuotaDisplayType, settings.CustomCurrencySymbol, settings.CustomCurrencyExchangeRate = operation_setting.QuotaDisplayTypeCustom, " Cr ", 4
+	response = request(http.MethodGet, path, auth.AccessToken, "", http.StatusOK)
+	assert.Contains(t, response, `"currency_symbol":"Cr"`)
+	require.NoError(t, common.UnmarshalJsonStr(response, &payload))
+	assert.Equal(t, "8.50", payload.Data.Entries[0].Amount)
+	assert.Contains(t, request(http.MethodPut, "/api/user/self", auth.AccessToken, `{"pebble":null}`, http.StatusOK), `"success":true`)
+	settings.QuotaDisplayType = operation_setting.QuotaDisplayTypeTokens
+	require.NoError(t, common.UnmarshalJsonStr(request(http.MethodGet, path, auth.AccessToken, "", http.StatusOK), &payload))
+	assert.Equal(t, "1062500", payload.Data.Entries[0].Amount)
+	assert.Equal(t, defaultAvatar, payload.Data.Entries[0].Pebble)
+	require.NoError(t, model.DB.First(&registered, registered.Id).Error)
+	stored.PebbleDefault = nil
+	require.NoError(t, common.UnmarshalJsonStr(registered.Setting, &stored))
+	assert.Equal(t, &defaultAvatar, stored.PebbleDefault)
+	_, err = model.RevokeUserSession(registered.Id, auth.Session.SID, "test")
+	require.NoError(t, err)
+	assert.NotContains(t, request(http.MethodGet, path, auth.AccessToken, "", http.StatusUnauthorized), `"entries"`)
+	expired, err := service.CreateLoginSession(registered.Id, "password", "127.0.0.1", "test")
+	require.NoError(t, err)
+	require.NoError(t, model.DB.Model(&model.UserSession{}).Where("sid = ?", expired.Session.SID).UpdateColumn("expires_at", now.Unix()-1).Error)
+	assert.NotContains(t, request(http.MethodGet, path, expired.AccessToken, "", http.StatusUnauthorized), `"entries"`)
 }
 
 func TestAccessTokenCatalogCoversEveryPermission(t *testing.T) {

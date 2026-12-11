@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/QuantumNous/new-api/common"
@@ -16,6 +17,34 @@ type RankingQuotaBucket struct {
 	ModelName string `json:"model_name"`
 	Bucket    int64  `json:"bucket"`
 	Tokens    int64  `json:"tokens"`
+}
+
+type UserConsumptionRankingRow struct {
+	UserID     int    `json:"-"`
+	Username   string `json:"-"`
+	VIPLevel   *int   `gorm:"column:vip_level"`
+	Setting    string `json:"-"`
+	TotalQuota int64
+}
+
+func GetUserConsumptionRanking(ctx context.Context, startTime, endTime int64, limit int) ([]UserConsumptionRankingRow, error) {
+	// Use the same recorded consumption as the user dashboard, combining rows
+	// by account ID so changes to a username do not split the month's total.
+	totals := DB.Model(&QuotaData{}).
+		Select("user_id, SUM(quota) AS total_quota").
+		Where("created_at >= ? AND created_at < ?", startTime, endTime).
+		Group("user_id").
+		Having("SUM(quota) > 0")
+
+	var rows []UserConsumptionRankingRow
+	err := DB.WithContext(ctx).Model(&User{}).
+		Select("users.id AS user_id, users.username, users.vip_level, users.setting, totals.total_quota").
+		Joins("JOIN (?) AS totals ON totals.user_id = users.id", totals).
+		Order("totals.total_quota DESC").
+		Order("users.id ASC").
+		Limit(limit).
+		Find(&rows).Error
+	return rows, err
 }
 
 func GetRankingQuotaTotals(startTime int64, endTime int64) ([]RankingQuotaTotal, error) {

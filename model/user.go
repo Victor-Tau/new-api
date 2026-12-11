@@ -753,14 +753,15 @@ func (user *User) InsertWithTx(tx *gorm.DB, inviterId int) error {
 		user.Quota = common.QuotaForNewUser
 		user.AffCode = common.GetRandomString(4)
 
-		// 初始化用户设置
 		if user.Setting == "" {
-			defaultSetting := dto.UserSetting{}
-			user.SetSetting(defaultSetting)
+			user.SetSetting(dto.UserSetting{})
 		}
-
 		if err := tx.Create(user).Error; err != nil {
 			return err
+		}
+		if err := user.storeDefaultPebbleAvatar(tx); err != nil {
+			common.SysError(common.LogText("initialize default Pebble avatar for user %d: %v", user.Id, err))
+			return common.NewMessage("Database error, please contact the administrator")
 		}
 		if user.InviterId == 0 {
 			return nil
