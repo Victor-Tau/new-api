@@ -48,6 +48,7 @@
   <a href="#quick-start">クイックスタート</a> •
   <a href="#deployment">デプロイ</a> •
   <a href="#development">開発</a> •
+  <a href="./CHANGELOG.md">変更履歴（中国語）</a> •
   <a href="#documentation">ドキュメント</a>
 </p>
 

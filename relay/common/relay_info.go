@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/reasoning"
 	hosttypes "github.com/QuantumNous/new-api/types"
 
 	"github.com/MoeForge/moego/ojson"
@@ -282,6 +283,49 @@ func (info *RelayInfo) RequestedImageCount() int {
 		return int(count)
 	}
 	return 1
+}
+
+// ForcedServiceTier reads the selected channel from the context. Billing runs
+// before InitChannelMeta, which can still describe the previous attempt.
+func (info *RelayInfo) ForcedServiceTier(c *gin.Context) *dto.ForcedServiceTier {
+	if c == nil || info == nil {
+		return nil
+	}
+	switch info.RelayMode {
+	case relayconstant.RelayModeChatCompletions, relayconstant.RelayModeCompletions,
+		relayconstant.RelayModeResponses, relayconstant.RelayModeResponsesCompact:
+	default:
+		if info.RelayFormat != types.RelayFormatClaude {
+			return nil
+		}
+	}
+	settings, _ := common.GetContextKeyType[dto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
+	tier := settings.ForceServiceTier
+	if tier == nil {
+		return nil
+	}
+	if tier.Models == nil || slices.Contains(tier.Models, "*") || slices.Contains(tier.Models, info.OriginModelName) ||
+		slices.Contains(tier.Models, reasoning.BaseModelName(info.OriginModelName)) {
+		return tier
+	}
+	return nil
+}
+
+// ApplyBillingServiceTier leaves the original request intact for a retry on
+// an unconfigured channel. Free acceleration hides even a client-supplied tier.
+func (info *RelayInfo) ApplyBillingServiceTier(c *gin.Context, input *billingexpr.RequestInput) bool {
+	previous := input.ServiceTierOverride
+	tier := info.ForcedServiceTier(c)
+	if tier == nil {
+		input.ServiceTierOverride = nil
+		return previous != nil
+	}
+	value := tier.Value
+	if tier.Billing == "free" {
+		value = ""
+	}
+	input.ServiceTierOverride = &value
+	return previous == nil || *previous != value
 }
 
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {

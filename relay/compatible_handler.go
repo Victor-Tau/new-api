@@ -103,16 +103,12 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
-		if newAPIError = requestplugin.PassThrough(c, info, storage); newAPIError != nil {
-			return newAPIError
+		body, closer, apiErr := prepareTextPassthrough(c, info, storage)
+		if apiErr != nil {
+			return apiErr
 		}
-		observeUpstreamServiceTier(info, nil, storage)
-		if common.DebugEnabled {
-			if debugBytes, bErr := storage.Bytes(); bErr == nil {
-				logger.LogDebug(c, "requestBody: %s", debugBytes)
-			}
-		}
-		requestBody = common.NewReplayableBodyReader(storage)
+		defer closer.Close()
+		requestBody = body
 	} else {
 		convertedRequest, err := adaptor.ConvertOpenAIRequest(c, info, request)
 		if err != nil {
@@ -145,10 +141,9 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 				return newAPIErrorFromParamOverride(err)
 			}
 		}
-		if newAPIError = requestplugin.Egress(c, info, jsonData); newAPIError != nil {
+		if jsonData, newAPIError = FinalizeTextRequest(c, info, jsonData); newAPIError != nil {
 			return newAPIError
 		}
-		observeUpstreamServiceTier(info, jsonData, nil)
 
 		logger.LogDebug(c, "text request body: %s", jsonData)
 

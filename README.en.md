@@ -51,6 +51,7 @@
   <a href="#quick-start">Quick start</a> •
   <a href="#deployment">Deployment</a> •
   <a href="#development">Development</a> •
+  <a href="./CHANGELOG.md">Changelog (中文)</a> •
   <a href="#documentation">Documentation</a>
 </p>
 

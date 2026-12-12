@@ -1,0 +1,124 @@
+# New API 更新日志
+
+这里记录本仓库对用户、API 调用方和运维人员有影响的变更。日期按 UTC 记录。点击版本号可查看与上一版的差异，首个版本链接到对应源码。
+
+提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
+
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.1.23...main)
+
+暂无待发布的变更。
+
+## [v0.1.23](https://github.com/Victor-Tau/new-api/compare/v0.1.22...v0.1.23) - 2026-12-12
+
+- **新增** 渠道可通过 `settings.force_service_tier` 为全部或指定模型强制设置 `service_tier`。付费模式按模型已有表达式计费，免费模式免收加速费，基础费用照常结算。
+- **新增** 各语言 README 均提供更新日志入口，可查阅历次变更和版本差异。
+
+## [v0.1.22](https://github.com/Victor-Tau/new-api/compare/v0.1.21...v0.1.22) - 2026-12-11
+
+- **新增** 登录用户可通过 `GET /api/data/users/monthly-ranking` 查询按北京时间统计的当月消费前十名。榜单返回名次、消费金额、VIP 等级和头像，用户名仅显示首字符。
+
+## [v0.1.21](https://github.com/Victor-Tau/new-api/compare/v0.1.20...v0.1.21) - 2026-12-08
+
+- **改进** 保存渠道时会检查模型映射的格式和循环引用。同步上游模型时会提示已失效的映射，待管理员确认后再移除别名。
+- **修复** Responses 日志按实际发给上游的请求记录模型名称，便于排查别名和映射问题。
+
+## [v0.1.20](https://github.com/Victor-Tau/new-api/compare/v0.1.19...v0.1.20) - 2026-12-08
+
+- **新增** `GET /v1/codex/models` 提供 Codex 模型目录，只返回当前令牌有权使用的渠道模型。
+- **新增** 可在 GitHub Actions 中手动构建 Linux amd64 服务端，下载二进制文件及 SHA-256 校验文件。
+
+## [v0.1.19](https://github.com/Victor-Tau/new-api/compare/v0.1.18...v0.1.19) - 2026-12-05
+
+- **修复** Stripe 充值报价与 Checkout 使用相同的单价和计算规则。充值金额达到免收门槛时即免收小额服务费。
+- **新增** `GET /api/user/topup/info` 返回 `stripe_service_fee` 配置，`GET /api/status` 返回 Stripe 币种和对应单价。
+
+## [v0.1.18](https://github.com/Victor-Tau/new-api/compare/v0.1.17...v0.1.18) - 2026-12-04
+
+- **接口变更** 当所有可用分组都未配置请求的模型时，网关返回 HTTP 404。客户端可据此区分模型未配置和渠道暂时不可用。
+- **安全** 密码重置邮件只发送到账号登记的邮箱。重置码只能使用一次，邮件发送失败时立即失效。
+- **新增** 路由转换器支持将 OpenAI Responses 请求转换为 Anthropic Messages。
+- **新增** 管理员可按渠道启用或停用提供商插件的路由，也可从火山引擎渠道获取上游模型列表。
+- **新增** 模型广场支持按推荐顺序或用量排序。
+- **修复** Claude 流式响应开始输出后，网关直接向客户端转发上游错误，避免切换渠道重试造成重复输出。Gemini 流式响应仅在结束块中发送 `finish_reason`。
+- **修复** OpenAI 流式请求的首响时间以首次非空输出为准。
+- **修复** 订阅用量超出上限时按上限结算，避免整笔结算失败。
+
+## [v0.1.17](https://github.com/Victor-Tau/new-api/compare/v0.1.16...v0.1.17) - 2026-11-30
+
+- **新增** 管理员可要求指定渠道的 Responses 请求使用 WebSocket。若匹配的渠道都启用了此限制，HTTP 请求会收到 `426 Upgrade Required`。
+
+## [v0.1.16](https://github.com/Victor-Tau/new-api/compare/v0.1.15...v0.1.16) - 2026-11-29
+
+- **修复** 错误日志补记未选到渠道、上游请求失败和流式传输中途失败等情况。
+
+## [v0.1.15](https://github.com/Victor-Tau/new-api/compare/v0.1.14...v0.1.15) - 2026-11-27
+
+- **修复** Stripe 支付回调支持精简格式的 Checkout 事件（thin events），避免遗漏充值到账通知。
+
+## [v0.1.14](https://github.com/Victor-Tau/new-api/compare/v0.1.13...v0.1.14) - 2026-11-27
+
+- **新增** 使用日志可识别 Codex 子代理请求，并显示请求的服务等级（`service_tier`）。
+
+## [v0.1.13](https://github.com/Victor-Tau/new-api/compare/v0.1.12...v0.1.13) - 2026-11-26
+
+- **新增** 管理员可配置 Stripe 小额充值服务费及免收门槛，用户在付款前可查看费用明细。
+
+## [v0.1.12](https://github.com/Victor-Tau/new-api/compare/v0.1.11...v0.1.12) - 2026-11-25
+
+- **安全** 易支付 RSA 回调会校验商户 ID。已删除用户的 API 密钥请求返回 HTTP 401。模型广场不再展示私有分组。
+- **新增** 管理员可调整用户的 VIP 成长值，也可批量更新已安装的市场插件。
+- **修复** 私有渠道的任务媒体可以正常下载。进度达到 100% 但尚未结束的任务会继续轮询。
+- **修复** 改进 Gemini 4 思考等级匹配和缓存令牌用量报告，补齐 GPT-6.2 Astra 和 Sol 的聊天参数兼容处理。
+
+## [v0.1.11](https://github.com/Victor-Tau/new-api/compare/v0.1.10...v0.1.11) - 2026-11-22
+
+- **修复** 删除受邀用户时同步取消尚未发放的邀请奖励。
+- **改进** 系统邮件统一采用注册邮件的版式。
+
+## [v0.1.10](https://github.com/Victor-Tau/new-api/compare/v0.1.9...v0.1.10) - 2026-11-21
+
+- **新增** 推荐收益明细统一展示邀请奖励、充值返利和兑换码返利，并标明收益类型和返利依据。
+
+## [v0.1.9](https://github.com/Victor-Tau/new-api/compare/v0.1.8...v0.1.9) - 2026-11-21
+
+- **移除** 邀请奖励和推荐返利改为按计划自动到账，移除手动划转接口 `POST /api/user/aff_transfer`。接入方应停止调用该接口。
+- **新增** `GET /api/user/referral/rebates` 返回到账倒计时 `remaining_seconds`。判断是否已到账请使用 `credited_at > 0`。
+
+## [v0.1.8](https://github.com/Victor-Tau/new-api/compare/v0.1.7...v0.1.8) - 2026-11-21
+
+- **新增** 受邀用户完成付费充值后，符合条件的邀请人可获得返利，并在钱包中查看明细。
+
+## [v0.1.7](https://github.com/Victor-Tau/new-api/compare/v0.1.6...v0.1.7) - 2026-11-21
+
+- **新增** 日志标记 Codex 和 Claude 的上下文压缩请求，便于与普通对话区分。
+
+## [v0.1.6](https://github.com/Victor-Tau/new-api/compare/v0.1.5...v0.1.6) - 2026-11-21
+
+- **修复** 透传模式下的请求日志保留推理强度（`reasoning_effort`）。
+
+## [v0.1.5](https://github.com/Victor-Tau/new-api/compare/v0.1.4...v0.1.5) - 2026-11-21
+
+- **修复** Responses WebSocket 正确转发中断指令，客户端可在同一连接上继续发起请求。
+
+## [v0.1.4](https://github.com/Victor-Tau/new-api/compare/v0.1.3...v0.1.4) - 2026-11-20
+
+- **变更** 使用日志和错误日志始终记录客户端 IP，模型路由详情仅管理员可见。
+- **修复** 客户端可以在同一条 Responses WebSocket 连接上切换兼容模型。
+
+## [v0.1.3](https://github.com/Victor-Tau/new-api/compare/v0.1.2...v0.1.3) - 2026-11-18
+
+- **改进** 邮箱验证码采用字母和数字组合，支持直接粘贴。邮件插图随邮件一同发送。
+
+## [v0.1.2](https://github.com/Victor-Tau/new-api/compare/v0.1.1...v0.1.2) - 2026-11-18
+
+- **新增** 注册邮箱域名白名单支持通配符。注册和密码重置邮件采用新的 HTML 模板。
+
+## [v0.1.1](https://github.com/Victor-Tau/new-api/compare/v0.1.0...v0.1.1) - 2026-11-18
+
+- **部署变更** 服务端仅发布 Linux amd64 版本，并提供 SHA-256 校验文件。
+- **修复** 用户加入邮箱优惠分组后保留原有 VIP 等级。
+
+## [v0.1.0](https://github.com/Victor-Tau/new-api/tree/v0.1.0) - 2026-11-18
+
+- **新增** VIP 会员等级、滚动成长值和已验证邮箱优惠，管理员可配置会员规则。
+- **新增** 用户可设置 Pebble 头像，`GET /api/user/self` 返回账号创建时间 `created_at`。

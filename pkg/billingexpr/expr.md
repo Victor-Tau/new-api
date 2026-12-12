@@ -250,6 +250,25 @@ tier("base", p * 5 + c * 25)|||when(header("anthropic-beta") has "fast-mode") * 
 
 These factors are stored as ordinary multiplication in the final expression (for example, `(tier(...)) * (condition ? 6 : 1)`) and run in the same billing program.
 
+### 渠道强制服务等级
+
+渠道管理 API 的 `settings` 是 JSON 字符串。将下例中的 `force_service_tier` 合并到现有配置，序列化后提交。删除该项可恢复原有行为。
+
+```json
+{
+  "force_service_tier": {
+    "models": ["model-a", "model-b"],
+    "value": "priority",
+    "billing": "paid"
+  }
+}
+```
+
+- 省略 `models` 或使用 `["*"]` 可覆盖全部模型。指定列表时，匹配映射前的客户端模型名及其去掉推理后缀的基础名。
+- `value` 是上游支持的服务等级字符串，最长 64 字节。强制值优先于客户端字段、`allow_service_tier` 和渠道参数覆盖，在请求体透传模式下也生效。
+- `billing` 必须明确设置为 `paid` 或 `free`。`paid` 让 `param("service_tier")` 读取强制值。只有模型表达式配置了相应规则才会产生加价。`free` 让该参数按缺失处理，即使客户端主动请求加速也只按其余规则计费。
+- Chat Completions、Completions、Responses（含 compact 和 WebSocket）及 Claude Messages 使用这项配置。用量日志记录实际发出的等级。重试切换渠道时重新匹配，预扣和结算使用同一渠道的规则。
+
 ### Request Rule Tracing
 
 At compile time, the engine instruments ternary factors with this exact shape:

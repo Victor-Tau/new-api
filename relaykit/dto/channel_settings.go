@@ -114,14 +114,45 @@ const (
 	AwsApiTypeMantle      AwsApiType = "mantle"
 )
 
+// ForcedServiceTier applies to client model names before channel mapping.
+// Omit models or use ["*"] for all models. Billing is explicitly free or paid.
+type ForcedServiceTier struct {
+	Value   string   `json:"value"`
+	Models  []string `json:"models,omitempty"`
+	Billing string   `json:"billing"`
+}
+
+func (tier *ForcedServiceTier) Validate() error {
+	if tier == nil {
+		return nil
+	}
+	if tier.Value == "" || len(tier.Value) > 64 || strings.TrimSpace(tier.Value) != tier.Value ||
+		strings.ContainsAny(tier.Value, "\r\n\t\x00") {
+		return fmt.Errorf("force_service_tier.value must be a non-empty, trimmed string of at most 64 bytes")
+	}
+	if tier.Billing != "free" && tier.Billing != "paid" {
+		return fmt.Errorf("force_service_tier.billing must be free or paid")
+	}
+	if tier.Models != nil && len(tier.Models) == 0 {
+		return fmt.Errorf("force_service_tier.models cannot be empty, use [\"*\"] for all models")
+	}
+	for _, model := range tier.Models {
+		if model == "" || strings.TrimSpace(model) != model || (model == "*" && len(tier.Models) != 1) {
+			return fmt.Errorf("force_service_tier.models must contain model names or a single wildcard")
+		}
+	}
+	return nil
+}
+
 type ChannelOtherSettings struct {
 	AzureResponsesVersion                 string                `json:"azure_responses_version,omitempty"`
 	VertexKeyType                         VertexKeyType         `json:"vertex_key_type,omitempty"`    // "json" or "api_key"
 	VertexProjectID                       string                `json:"vertex_project_id,omitempty"`  // 仅当 vertex_key_type=api_key 时使用；JSON 模式下从 service account 解析
 	VertexAPIVersion                      string                `json:"vertex_api_version,omitempty"` // Google 模型（Gemini、Imagen）请求路径版本："v1"（默认）或 "v1beta1"
 	OpenRouterEnterprise                  *bool                 `json:"openrouter_enterprise,omitempty"`
-	ClaudeBetaQuery                       bool                  `json:"claude_beta_query,omitempty"`          // Claude 渠道是否强制追加 ?beta=true
-	AllowServiceTier                      bool                  `json:"allow_service_tier,omitempty"`         // 是否允许 service_tier 透传（默认过滤以避免额外计费）
+	ClaudeBetaQuery                       bool                  `json:"claude_beta_query,omitempty"`  // Claude 渠道是否强制追加 ?beta=true
+	AllowServiceTier                      bool                  `json:"allow_service_tier,omitempty"` // 是否允许 service_tier 透传（默认过滤以避免额外计费）
+	ForceServiceTier                      *ForcedServiceTier    `json:"force_service_tier,omitempty"`
 	AllowInferenceGeo                     bool                  `json:"allow_inference_geo,omitempty"`        // 是否允许 inference_geo 透传（仅 Claude，默认过滤以满足数据驻留合规
 	AllowSpeed                            bool                  `json:"allow_speed,omitempty"`                // 是否允许 speed 透传（仅 Claude，默认过滤以避免意外切换推理速度模式）
 	AllowSafetyIdentifier                 bool                  `json:"allow_safety_identifier,omitempty"`    // 是否允许 safety_identifier 透传（默认过滤以保护用户隐私）

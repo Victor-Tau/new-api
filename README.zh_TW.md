@@ -47,6 +47,7 @@
   <a href="#quick-start">快速開始</a> •
   <a href="#deployment">部署維運</a> •
   <a href="#development">開發擴充</a> •
+  <a href="./CHANGELOG.md">更新日誌（簡中）</a> •
   <a href="#documentation">文件社群</a>
 </p>
 

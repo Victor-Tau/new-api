@@ -49,6 +49,7 @@
   <a href="#quick-start">快速开始</a> •
   <a href="#deployment">部署运维</a> •
   <a href="#development">开发扩展</a> •
+  <a href="./CHANGELOG.md">更新日志</a> •
   <a href="#documentation">文档社区</a>
 </p>
 

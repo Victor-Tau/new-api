@@ -21,7 +21,9 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/relay"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -540,6 +542,146 @@ func assertResponsesWSAccounting(t *testing.T, fixture *responsesWSBillingTest, 
 	assert.Equal(t, charged, fixture.token.UsedQuota)
 	assert.Equal(t, 100000-charged, fixture.user.Quota)
 	assert.Equal(t, charged, fixture.user.UsedQuota)
+}
+
+func TestForcedServiceTierSettings(t *testing.T) {
+	for _, invalid := range []string{
+		`{"value":"priority"}`, `{"value":"fast","billing":"typo"}`,
+		`{"value":" ","billing":"free"}`, `{"value":"priority","billing":"paid","models":[]}`,
+		`{"value":"priority","billing":"free","models":["*","one"]}`,
+	} {
+		channel := model.Channel{OtherSettings: `{"force_service_tier":` + invalid + `}`}
+		assert.Error(t, channel.ValidateSettings(), invalid)
+	}
+}
+
+func TestForcedServiceTierEndpoints(t *testing.T) {
+	for _, tc := range []struct {
+		path    string
+		format  types.RelayFormat
+		request dto.Request
+		want    string
+	}{
+		{"/v1/chat/completions", types.RelayFormatOpenAI, &dto.GeneralOpenAIRequest{}, "priority"},
+		{"/v1/messages", types.RelayFormatClaude, &dto.ClaudeRequest{}, "priority"},
+		{"/v1/responses/compact", types.RelayFormatOpenAIResponsesCompaction, &dto.OpenAIResponsesCompactionRequest{}, "priority"},
+		{"/v1/embeddings", types.RelayFormatEmbedding, &dto.EmbeddingRequest{}, ""},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, tc.path, nil)
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, "client-model@effort:high")
+			common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{
+				ForceServiceTier: &dto.ForcedServiceTier{Value: "priority", Models: []string{"client-model"}, Billing: "paid"},
+			})
+			info, err := relaycommon.GenRelayInfo(c, tc.format, tc.request, nil)
+			require.NoError(t, err)
+			wire, apiErr := relay.FinalizeTextRequest(c, info, []byte(`{"model":"upstream-model"}`))
+			require.Nil(t, apiErr)
+			assert.Equal(t, tc.want, gjson.GetBytes(wire, "service_tier").String())
+		})
+	}
+}
+
+func TestForcedServiceTierWebSocket(t *testing.T) {
+	const expression = `tier("base", p * 2) * (param("service_tier") == "priority" ? 2 : 1)`
+	received := make(chan string, 1)
+	fixture := newResponsesWSBillingTest(t, expression, func(ws *websocket.Conn, _ *http.Request) {
+		for i := range 3 {
+			_, body, err := ws.ReadMessage()
+			if !assert.NoError(t, err) {
+				return
+			}
+			received <- gjson.GetBytes(body, "service_tier").String()
+			event := fmt.Sprintf(`{"type":"response.completed","response":{"id":"resp_%d","status":"completed","output":[],"usage":{"input_tokens":100,"output_tokens":1,"total_tokens":101}}}`, i)
+			if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(event))) {
+				return
+			}
+		}
+	})
+	for _, tc := range []struct {
+		policy, input, want string
+	}{
+		{`{"models":["ws-billing"],"value":"priority","billing":"paid"}`, "", "priority"},
+		{`{"models":["*"],"value":"fast","billing":"free"}`, `,"service_tier":"priority"`, "fast"},
+		{`{"models":["other"],"value":"priority","billing":"paid"}`, `,"service_tier":"flex"`, ""},
+	} {
+		fixture.channel.OtherSettings = `{"force_service_tier":` + tc.policy + `}`
+		require.NoError(t, fixture.channel.ValidateSettings())
+		require.NoError(t, model.DB.Model(fixture.channel).Update("settings", fixture.channel.OtherSettings).Error)
+		require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"hello"`+tc.input+`}`)))
+		require.Equal(t, "response.completed", readResponsesWSTestEvent(t, fixture.client)["type"])
+		assert.Equal(t, tc.want, <-received)
+	}
+	fixture.closeAndWait(t)
+	assertResponsesWSAccounting(t, fixture, []int{200, 100, 100})
+	var logs []model.Log
+	require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeConsume).Order("id").Find(&logs).Error)
+	require.Len(t, logs, 3)
+	assert.Equal(t, "priority", gjson.Get(logs[0].Other, "service_tier").String())
+	assert.True(t, gjson.Get(logs[0].Other, "request_rules.0.matched").Bool())
+	assert.Equal(t, "fast", gjson.Get(logs[1].Other, "service_tier").String())
+	assert.False(t, gjson.Get(logs[1].Other, "request_rules.0.matched").Bool())
+}
+
+func TestForcedServiceTierRetry(t *testing.T) {
+	const expression = `tier("base", fixed(0.001)) * (param("service_tier") == "priority" ? 2 : 1) * (param("service_tier") == "flex" ? 3 : 1) * (param("service_tier") == "expensive" ? 300 : 1)`
+	fixture := newResponsesWSBillingTest(t, expression, nil)
+	const raw = `{"model":"ws-billing","input":"hello","service_tier":"flex","service_tier":"flex"}`
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(raw))
+	c.Request.Header.Set("Content-Type", "application/json")
+	t.Cleanup(func() { common.CleanupBodyStorage(c) })
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "ws-billing")
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+	req := &dto.OpenAIResponsesRequest{Model: "ws-billing", Input: []byte(`"hello"`), ServiceTier: "flex"}
+	info := relaycommon.GenRelayInfoResponses(c, req)
+	info.UserId, info.TokenId, info.TokenKey = fixture.user.Id, fixture.token.Id, fixture.token.Key
+	info.UserSetting.BillingPreference = "wallet_only"
+	for i, tc := range []struct {
+		policy *dto.ForcedServiceTier
+		want   string
+		quota  int
+	}{
+		{&dto.ForcedServiceTier{Value: "custom", Billing: "free"}, "custom", 500},
+		{&dto.ForcedServiceTier{Value: "priority", Billing: "paid"}, "priority", 1000},
+		{nil, "flex", 1500},
+	} {
+		common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{AllowServiceTier: true, ForceServiceTier: tc.policy})
+		common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: i != 1})
+		common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{"service_tier": "other"})
+		if i == 0 {
+			require.Nil(t, relay.PrepareRequestBilling(c, info))
+		}
+		require.Nil(t, service.PrepareTieredBillingForSelectedGroup(c, info))
+		assert.Equal(t, tc.quota, info.Billing.GetPreConsumedQuota())
+		_, body, closer, apiErr := relay.PrepareResponsesRequest(c, info, req)
+		require.Nil(t, apiErr)
+		wire, err := io.ReadAll(body)
+		require.NoError(t, err)
+		require.NoError(t, closer.Close())
+		assert.Equal(t, tc.want, gjson.GetBytes(wire, "service_tier").String())
+		if tc.policy != nil {
+			assert.Equal(t, 1, strings.Count(string(wire), `"service_tier"`))
+		} else {
+			assert.Equal(t, raw, string(wire))
+		}
+		ok, quota, result := service.TryTieredSettle(info, billingexpr.TokenParams{})
+		require.True(t, ok)
+		require.NotNil(t, result)
+		assert.Equal(t, tc.quota, quota)
+	}
+	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{
+		ForceServiceTier: &dto.ForcedServiceTier{Value: "expensive", Billing: "paid"},
+	})
+	apiErr := service.PrepareTieredBillingForSelectedGroup(c, info)
+	require.NotNil(t, apiErr)
+	assert.Equal(t, http.StatusForbidden, apiErr.StatusCode)
+	assert.Equal(t, 1500, info.Billing.GetPreConsumedQuota())
+	require.NoError(t, info.Billing.Settle(0))
+	require.NoError(t, model.DB.First(fixture.user, fixture.user.Id).Error)
+	assert.Equal(t, 100000, fixture.user.Quota)
 }
 
 func TestResponsesWebSocketReusesConnectionAndSettlesEachRequest(t *testing.T) {

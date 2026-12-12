@@ -476,6 +476,10 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		}
 	}
 
+	jsonData, tierErr := relay.FinalizeTextRequest(c, info, jsonData)
+	if tierErr != nil {
+		return testResult{context: c, localErr: tierErr, newAPIError: tierErr}
+	}
 	requestBody := bytes.NewBuffer(jsonData)
 	c.Request.Body = io.NopCloser(bytes.NewBuffer(jsonData))
 	resp, err := adaptor.DoRequest(c, info, requestBody)

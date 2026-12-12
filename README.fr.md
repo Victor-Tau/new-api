@@ -48,6 +48,7 @@
   <a href="#quick-start">Démarrage rapide</a> •
   <a href="#deployment">Déploiement</a> •
   <a href="#development">Développement</a> •
+  <a href="./CHANGELOG.md">Journal des modifications (en chinois)</a> •
   <a href="#documentation">Documentation</a>
 </p>
 

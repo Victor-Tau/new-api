@@ -175,46 +175,37 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 	}
 }
 
-func refreshTieredBillingGroup(relayInfo *relaycommon.RelayInfo) (*billingexpr.BillingSnapshot, error) {
+// PrepareTieredBillingForSelectedGroup refreshes routing-dependent estimates
+// before each attempt. A new tier can change the expression branch, whereas
+// a group-only retry can reuse the frozen estimate before the group ratio.
+func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon.RelayInfo) *types.NewAPIError {
 	if relayInfo == nil {
-		return nil, nil
+		return nil
 	}
 	snap := relayInfo.TieredBillingSnapshot
 	if snap == nil || snap.BillingMode != "tiered_expr" {
-		return nil, nil
+		return nil
 	}
 
 	groupRatio := relayInfo.PriceData.GroupRatioInfo.GroupRatio
-	if snap.GroupRatio == groupRatio {
-		return snap, nil
+	var next billingexpr.RequestInput
+	if relayInfo.BillingRequestInput != nil {
+		next = *relayInfo.BillingRequestInput
 	}
-
-	estimatedQuotaAfterGroup := snap.EstimatedQuotaBeforeGroup * groupRatio
-	estimatedQuota, err := billingexpr.QuotaRoundStrict(estimatedQuotaAfterGroup)
-	if err != nil {
-		return nil, err
-	}
-	snap.GroupRatio = groupRatio
-	snap.EstimatedQuotaAfterGroup = estimatedQuota
-	return snap, nil
-}
-
-// PrepareTieredBillingForSelectedGroup refreshes routing-dependent billing
-// state before an upstream attempt. An existing session reserves any higher
-// estimate before sending. If the initial group was free and skipped
-// pre-consume, switching to a paid group creates the session at that point.
-func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon.RelayInfo) *types.NewAPIError {
-	snap, err := refreshTieredBillingGroup(relayInfo)
-	if err != nil {
-		return types.NewErrorWithStatusCode(
-			err,
-			types.ErrorCodeModelPriceError,
-			http.StatusBadRequest,
-			types.ErrOptionWithSkipRetry(),
-		)
-	}
-	if snap == nil {
-		return nil
+	tierChanged := relayInfo.ApplyBillingServiceTier(c, &next)
+	if tierChanged {
+		if err := snap.EstimateRequest(next, groupRatio); err != nil {
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		relayInfo.BillingRequestInput = &next
+		relayInfo.PriceData.QuotaToPreConsume = snap.EstimatedQuotaAfterGroup
+	} else if snap.GroupRatio != groupRatio {
+		quota, err := billingexpr.QuotaRoundStrict(snap.EstimatedQuotaBeforeGroup * groupRatio)
+		if err != nil {
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		snap.GroupRatio = groupRatio
+		snap.EstimatedQuotaAfterGroup = quota
 	}
 	if snap.GroupRatio == 0 {
 		// Paid-to-free keeps FreeModel as-is: FreeModel means "pre-consume was
@@ -227,7 +218,7 @@ func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon
 	// initial group was free so downstream state stays consistent.
 	relayInfo.PriceData.FreeModel = false
 
-	if relayInfo.Billing == nil {
+	if relayInfo.Billing == nil || tierChanged {
 		return PreConsumeBilling(c, snap.EstimatedQuotaAfterGroup, relayInfo)
 	}
 	if err := relayInfo.Billing.Reserve(snap.EstimatedQuotaAfterGroup); err != nil {

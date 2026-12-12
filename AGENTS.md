@@ -48,6 +48,11 @@ This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI pro
 
 Build and publish server releases only for Linux amd64. Use `make build-web RELEASE_VERSION=<tag>` and `make build-linux-amd64 RELEASE_VERSION=<tag>`. Publish the server binary with its SHA-256 checksum and use only `linux/amd64` for published container images. The manual Electron workflow is for development artifacts.
 
+### Changelog
+
+- For changes that affect users, API clients, or operators, update the root `CHANGELOG.md` under `未发布` in the same change. Write in Simplified Chinese, describe the observable effect, and put breaking changes and required upgrade steps first. Combine related changes and skip internal-only refactors, tests, and documentation edits.
+- When preparing a release, check the diff since the previous tag. Move the pending entries into a dated section above the previous release, link the version to the comparison between the two tags, and reset `未发布` to compare the new tag with `main`. Use the exact Git tag and UTC date (`YYYY-MM-DD`).
+
 ### Common Code Quality
 
 - New code should stay direct and readable. Prefer early returns, clear branches, and well-named local variables to deep nesting or layered control flow.

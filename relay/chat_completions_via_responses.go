@@ -156,10 +156,10 @@ func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 			}
 		}
 	}
-	if apiErr := requestplugin.Egress(c, info, jsonData); apiErr != nil {
+	jsonData, apiErr := FinalizeTextRequest(c, info, jsonData)
+	if apiErr != nil {
 		return nil, apiErr
 	}
-	observeUpstreamServiceTier(info, jsonData, nil)
 
 	body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
 	if err != nil {
