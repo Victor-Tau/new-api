@@ -31,7 +31,7 @@ import {
   MODEL_FETCHABLE_TYPES,
   OPENAI_FIELD_PASSTHROUGH_TYPES,
 } from '../constants'
-import type { Channel } from '../types'
+import type { Channel, ChannelOtherSettings } from '../types'
 import {
   CHANNEL_TYPE_ADVANCED_CUSTOM,
   advancedCustomConfigUsesRelativeUpstreamPath,
@@ -284,6 +284,10 @@ export const channelFormSchema = z
     aws_key_type: z.enum(['ak_sk', 'api_key']).optional(), // AWS specific
     aws_api_type: z.enum(['invoke_model', 'mantle']).optional(),
     azure_responses_version: z.string().optional(), // Azure specific
+    service_tier_scope: z.enum(['off', 'all', 'selected']).optional(),
+    service_tier_models: z.array(z.string()).optional(),
+    service_tier_value: z.string().optional(),
+    service_tier_billing: z.enum(['free', 'paid']).optional(),
     // Field passthrough controls (stored in settings JSON)
     allow_service_tier: z.boolean().optional(), // OpenAI/Anthropic
     disable_store: z.boolean().optional(), // OpenAI only
@@ -310,6 +314,31 @@ export const channelFormSchema = z
       .optional(),
   })
   .superRefine((data, ctx) => {
+    if (data.service_tier_scope && data.service_tier_scope !== 'off') {
+      const tier = data.service_tier_value?.trim()
+      if (
+        !tier ||
+        new TextEncoder().encode(tier).length > 64 ||
+        /[\r\n\t]/.test(tier) ||
+        tier.includes('\0')
+      ) {
+        addRequiredIssue(
+          ctx,
+          'service_tier_value',
+          'Enter a service tier of up to 64 bytes without control characters.'
+        )
+      }
+      if (
+        data.service_tier_scope === 'selected' &&
+        !data.service_tier_models?.length
+      ) {
+        addRequiredIssue(
+          ctx,
+          'service_tier_models',
+          'Please select at least one model'
+        )
+      }
+    }
     if (
       [
         3,
@@ -493,6 +522,10 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   azure_responses_version: '',
   // Field passthrough controls
   allow_service_tier: false,
+  service_tier_scope: 'off',
+  service_tier_models: [],
+  service_tier_value: 'priority',
+  service_tier_billing: 'free',
   disable_store: false,
   allow_safety_identifier: false,
   allow_include_obfuscation: false,
@@ -583,6 +616,7 @@ export function transformChannelToFormDefaults(
   let awsKeyType: 'ak_sk' | 'api_key' = 'ak_sk'
   let awsApiType: 'invoke_model' | 'mantle' = 'invoke_model'
   let allowServiceTier = false
+  let forcedTier: ChannelOtherSettings['force_service_tier']
   let disableStore = false
   let allowSafetyIdentifier = false
   let allowIncludeObfuscation = false
@@ -610,6 +644,7 @@ export function transformChannelToFormDefaults(
       awsKeyType = parsed.aws_key_type || 'ak_sk'
       awsApiType = parsed.aws_api_type || 'invoke_model'
       allowServiceTier = parsed.allow_service_tier === true
+      forcedTier = parsed.force_service_tier
       disableStore = parsed.disable_store === true
       allowSafetyIdentifier = parsed.allow_safety_identifier === true
       allowIncludeObfuscation = parsed.allow_include_obfuscation === true
@@ -646,6 +681,11 @@ export function transformChannelToFormDefaults(
     }
   }
 
+  let tierScope: ChannelFormValues['service_tier_scope'] = 'off'
+  if (forcedTier) {
+    tierScope =
+      !forcedTier.models || forcedTier.models.includes('*') ? 'all' : 'selected'
+  }
   return {
     name: channel.name || '',
     type: channel.type,
@@ -683,6 +723,10 @@ export function transformChannelToFormDefaults(
     aws_key_type: awsKeyType,
     aws_api_type: awsApiType,
     allow_service_tier: allowServiceTier,
+    service_tier_scope: tierScope,
+    service_tier_models: tierScope === 'selected' ? forcedTier?.models : [],
+    service_tier_value: forcedTier?.value ?? 'priority',
+    service_tier_billing: forcedTier?.billing ?? 'free',
     disable_store: disableStore,
     allow_include_obfuscation: allowIncludeObfuscation,
     allow_inference_geo: allowInferenceGeo,
@@ -809,6 +853,19 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
   } else {
     delete settingsObj.aws_key_type
     delete settingsObj.aws_api_type
+  }
+
+  if (formData.service_tier_scope === 'off') {
+    delete settingsObj.force_service_tier
+  } else if (formData.service_tier_scope) {
+    settingsObj.force_service_tier = {
+      models:
+        formData.service_tier_scope === 'all'
+          ? ['*']
+          : formData.service_tier_models,
+      value: formData.service_tier_value?.trim(),
+      billing: formData.service_tier_billing,
+    }
   }
 
   // Field passthrough controls:

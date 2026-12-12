@@ -136,6 +136,11 @@ export interface ChannelOtherSettings {
   aws_key_type?: 'ak_sk' | 'api_key'
   aws_api_type?: 'invoke_model' | 'mantle'
   allow_service_tier?: boolean
+  force_service_tier?: {
+    models?: string[]
+    value: string
+    billing: 'free' | 'paid'
+  }
   disable_store?: boolean
   allow_safety_identifier?: boolean
   allow_include_obfuscation?: boolean

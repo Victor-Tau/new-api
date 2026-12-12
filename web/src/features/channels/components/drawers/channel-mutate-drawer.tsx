@@ -40,6 +40,7 @@ import {
   Route,
   Settings,
   SlidersHorizontal,
+  Gauge,
   Wand2,
 } from 'lucide-react'
 import {
@@ -239,6 +240,7 @@ import {
 import { ModelRedirectPanel } from '../model-redirect-panel'
 import { PluginChannelRoutes } from '../plugin-channel-routes'
 import { ResponsesWebSocketSetting } from '../responses-websocket-setting'
+import { ServiceTierSetting } from '../service-tier-setting'
 import { UpstreamModelSelection } from '../upstream-model-selection'
 import {
   ChannelConfiguration,
@@ -347,6 +349,10 @@ const SENSITIVE_FORM_FIELDS = [
   'system_prompt',
   'system_prompt_override',
   'allow_service_tier',
+  'service_tier_scope',
+  'service_tier_models',
+  'service_tier_value',
+  'service_tier_billing',
   'disable_store',
   'allow_safety_identifier',
   'allow_include_obfuscation',
@@ -914,6 +920,10 @@ export function ChannelMutateDrawer({
           form.setValue('plugin_config', {}, { shouldDirty: true })
           form.setValue('plugin_routes', {}, { shouldDirty: true })
           form.setValue('plugin_config_draft', null, { shouldDirty: true })
+        }
+        if (!plugin.provider) {
+          form.setValue('service_tier_scope', 'off', { shouldDirty: true })
+          form.clearErrors(['service_tier_models', 'service_tier_value'])
         }
         if (!plugin.responsesWebsocket) {
           form.setValue('responses_websocket_enabled', false, {
@@ -5056,6 +5066,27 @@ export function ChannelMutateDrawer({
                 {systemPromptOverrideFields}
               </fieldset>
             </div>
+            {(currentType !== CHANNEL_TYPE_TASK_PLUGIN ||
+              boundTaskPlugin?.provider === true) && (
+              <div
+                role='group'
+                aria-label={t('Force service tier')}
+                className={channelConfigurationBlockClassName(
+                  configuration.blocks.serviceTier,
+                  'space-y-4'
+                )}
+              >
+                <CardHeading
+                  title={t('Force service tier')}
+                  icon={<Gauge className='size-4' />}
+                  status={configuration.blocks.serviceTier}
+                />
+                <ServiceTierSetting
+                  models={currentModelsArray}
+                  disabled={sensitiveLocked || isSubmitting}
+                />
+              </div>
+            )}
             {fieldPassthroughFields}
           </>
         }

@@ -464,7 +464,7 @@ test('selecting a plugin opens a prefilled channel and creates its explicit bind
       key: 'channel-secret',
       models: 'video-a-1',
       base_url: 'https://a.example',
-      group: 'default',
+      group: 'VIP0',
     },
   })
   expect(
@@ -1723,6 +1723,146 @@ test('channel request processing plugins save in their order and a deleted insta
   ])
 })
 
+test('a new channel can force priority for all models with no surcharge', async () => {
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness />)
+  await user.click(screen.getByRole('option', { name: /^OpenAI / }))
+  fireEvent.change(screen.getByLabelText('API Key *'), {
+    target: { value: 'test-key' },
+  })
+  await user.type(
+    screen.getByRole('combobox', { name: 'Select models or add custom ones' }),
+    'model-a,'
+  )
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  await user.click(screen.getByRole('radio', { name: 'All models' }))
+  await user.click(screen.getByRole('button', { name: 'Create Channel' }))
+  await waitFor(() => expect(post).toHaveBeenCalledOnce())
+  const payload = post.mock.calls[0]?.[1] as { channel: { settings: string } }
+  expect(JSON.parse(payload.channel.settings).force_service_tier).toEqual({
+    value: 'priority',
+    billing: 'free',
+    models: ['*'],
+  })
+})
+
+test('a forced tier validates model selection and custom values before saving the paid rule', async () => {
+  editingChannel.models = 'custom-model,second-model'
+  editingChannel.settings = '{"allow_service_tier":true,"custom_setting":42}'
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const panel = within(
+    screen.getByRole('group', { name: 'Force service tier' })
+  )
+  expect(panel.getByRole('radio', { name: 'Off' })).toBeChecked()
+  expect(panel.queryByRole('combobox')).not.toBeInTheDocument()
+  await user.click(panel.getByRole('radio', { name: 'Specific models' }))
+  const tier = panel.getByRole('combobox', { name: 'Service Tier' })
+  expect(tier).toHaveValue('priority')
+  expect(panel.getByRole('radio', { name: 'Free upgrade' })).toBeChecked()
+  fireEvent.change(tier, { target: { value: '模'.repeat(22) } })
+  const save = screen.getByRole('button', { name: 'Update Channel' })
+  await user.click(save)
+  expect(
+    await panel.findByText('Please select at least one model')
+  ).toBeVisible()
+  expect(tier).toHaveAttribute('aria-invalid', 'true')
+  expect(put).not.toHaveBeenCalled()
+  const models = panel.getByRole('combobox', { name: 'Select models' })
+  expect(models).toHaveAttribute('aria-invalid', 'true')
+  await user.click(models)
+  await user.click(await screen.findByRole('option', { name: 'second-model' }))
+  await user.keyboard('{Escape}')
+  await user.clear(tier)
+  await user.type(tier, 'custom-fast{Enter}')
+  await user.click(panel.getByRole('radio', { name: 'Use model pricing' }))
+  await user.click(save)
+  await waitFor(() => expect(put).toHaveBeenCalledOnce())
+  const payload = put.mock.calls[0]?.[1] as { settings: string }
+  expect(JSON.parse(payload.settings)).toMatchObject({
+    custom_setting: 42,
+    allow_service_tier: true,
+    force_service_tier: {
+      models: ['second-model'],
+      value: 'custom-fast',
+      billing: 'paid',
+    },
+  })
+})
+
+test('a saved paid tier can be disabled without changing passthrough', async () => {
+  editingChannel.settings = JSON.stringify({
+    force_service_tier: {
+      value: 'fast',
+      billing: 'paid',
+      models: ['custom-model'],
+    },
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  const tab = screen.getByRole('tab', { name: /Request & Response/ })
+  expect(tab).toHaveAccessibleName(/Configured/)
+  await user.click(tab)
+  const panel = within(
+    screen.getByRole('group', { name: 'Force service tier' })
+  )
+  expect(panel.getByRole('radio', { name: 'Specific models' })).toBeChecked()
+  expect(panel.getByText('custom-model')).toBeVisible()
+  expect(panel.getByRole('combobox', { name: 'Service Tier' })).toHaveValue(
+    'fast'
+  )
+  expect(panel.getByRole('radio', { name: 'Use model pricing' })).toBeChecked()
+  await user.click(panel.getByRole('radio', { name: 'Off' }))
+  expect(tab).not.toHaveAccessibleName(/Configured/)
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledOnce())
+  const payload = put.mock.calls[0]?.[1] as { settings: string }
+  const settings = JSON.parse(payload.settings)
+  expect(settings).not.toHaveProperty('force_service_tier')
+  expect(settings.allow_service_tier).toBe(false)
+})
+
+test('a tier without a model list targets all models and supports keyboard selection', async () => {
+  editingChannel.settings =
+    '{"force_service_tier":{"value":"priority","billing":"free"}}'
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const panel = within(
+    screen.getByRole('group', { name: 'Force service tier' })
+  )
+  expect(panel.getByRole('radio', { name: 'All models' })).toBeChecked()
+  const tier = panel.getByRole('combobox', { name: 'Service Tier' })
+  await user.click(tier)
+  await user.keyboard('{ArrowDown}{ArrowDown}{Enter}')
+  expect(tier).toHaveValue('fast')
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledOnce())
+  const payload = put.mock.calls[0]?.[1] as { settings: string }
+  expect(JSON.parse(payload.settings).force_service_tier).toEqual({
+    value: 'fast',
+    billing: 'free',
+    models: ['*'],
+  })
+})
+
 test('request processing configuration does not mark the network category as configured', async () => {
   editingChannel = {
     ...editingChannel,
@@ -2328,6 +2468,12 @@ test('an operator without sensitive write permission can discover saved models a
   await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
   const thinking = screen.getByRole('switch', { name: 'Thinking to Content' })
   expect(thinking).toHaveAttribute('aria-disabled', 'true')
+  const scope = screen.getByRole('radio', { name: 'All models' })
+  await user.click(scope)
+  expect(scope).not.toBeChecked()
+  expect(
+    screen.queryByRole('combobox', { name: 'Service Tier' })
+  ).not.toBeInTheDocument()
   await user.click(thinking)
   expect(thinking).not.toBeChecked()
   await user.click(screen.getByRole('tab', { name: /Other Settings/ }))

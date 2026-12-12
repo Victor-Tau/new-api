@@ -4,9 +4,13 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.1.23...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.1.24...main)
 
 暂无待发布的变更。
+
+## [v0.1.24](https://github.com/Victor-Tau/new-api/compare/v0.1.23...v0.1.24) - 2026-12-12
+
+- **新增** 管理员可在「渠道管理 → 新建或编辑渠道 → 请求与响应 → 强制服务等级」中选择全部或指定模型，设置 `priority`、`fast` 或自定义等级，并选择免费加速或按模型规则收费。已有渠道配置会自动回显。
 
 ## [v0.1.23](https://github.com/Victor-Tau/new-api/compare/v0.1.22...v0.1.23) - 2026-12-12
 

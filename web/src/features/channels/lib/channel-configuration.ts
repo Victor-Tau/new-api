@@ -74,6 +74,15 @@ const CONFIGURATION_BLOCKS = {
       'system_prompt_override',
     ],
   },
+  serviceTier: {
+    section: 'request',
+    fields: [
+      'service_tier_scope',
+      'service_tier_models',
+      'service_tier_value',
+      'service_tier_billing',
+    ],
+  },
   fieldPassthrough: {
     section: 'request',
     fields: [
@@ -182,6 +191,10 @@ export function getChannelConfigurationState(
       values.system_prompt?.trim() ||
       values.system_prompt_override
     ),
+    serviceTier:
+      relays &&
+      (values.service_tier_scope === 'all' ||
+        values.service_tier_scope === 'selected'),
     fieldPassthrough: Boolean(
       ((openaiPassthrough || claudePassthrough) &&
         (values.allow_service_tier || values.allow_inference_geo)) ||
