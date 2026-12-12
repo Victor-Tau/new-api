@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/pkg/modelmapping"
 	"github.com/QuantumNous/new-api/pkg/requestpatch"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -285,6 +286,16 @@ func (info *RelayInfo) RequestedImageCount() int {
 	return 1
 }
 
+// MappedModel resolves the selected attempt before billing or request conversion.
+// ChannelMeta can still describe the previous channel when a retry is priced.
+func (info *RelayInfo) MappedModel(c *gin.Context) (string, error) {
+	mapping, err := modelmapping.Parse(common.GetContextKeyString(c, constant.ContextKeyChannelModelMapping))
+	if err != nil {
+		return "", err
+	}
+	return modelmapping.Resolve(mapping, info.OriginModelName)
+}
+
 // ForcedServiceTier reads the selected channel from the context. Billing runs
 // before InitChannelMeta, which can still describe the previous attempt.
 func (info *RelayInfo) ForcedServiceTier(c *gin.Context) *dto.ForcedServiceTier {
@@ -304,8 +315,15 @@ func (info *RelayInfo) ForcedServiceTier(c *gin.Context) *dto.ForcedServiceTier 
 	if tier == nil {
 		return nil
 	}
-	if tier.Models == nil || slices.Contains(tier.Models, "*") || slices.Contains(tier.Models, info.OriginModelName) ||
-		slices.Contains(tier.Models, reasoning.BaseModelName(info.OriginModelName)) {
+	if tier.Models == nil || slices.Contains(tier.Models, "*") {
+		return tier
+	}
+	upstream, err := info.MappedModel(c)
+	if err != nil {
+		// ModelMappedHelper rejects invalid mappings before forwarding.
+		return nil
+	}
+	if slices.Contains(tier.Models, upstream) || slices.Contains(tier.Models, reasoning.BaseModelName(upstream)) {
 		return tier
 	}
 	return nil

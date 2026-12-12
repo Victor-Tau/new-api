@@ -68,7 +68,7 @@ test('creating user aliases starts unselected, previews request-to-upstream pair
   await user.click(screen.getByRole('button', { name: 'Add 1 mapping(s)' }))
   expect(onApply).toHaveBeenCalledWith({
     pairs: [{ from: 'gpt-4o', to: 'gpt-4o-all' }],
-    syncModels: true,
+    syncModels: false,
   })
 })
 
@@ -124,11 +124,11 @@ test('switching the model list clears selection without changing the chosen task
   await user.click(screen.getByRole('button', { name: 'Add 1 mapping(s)' }))
   expect(onApply).toHaveBeenCalledWith({
     pairs: [{ from: 'claude', to: 'claude-all' }],
-    syncModels: true,
+    syncModels: false,
   })
 })
 
-test('creating aliases from channel models reports conflicts and allows opting out of model-list syncing', async () => {
+test('creating aliases from channel models reports conflicts and allows opting into model-list syncing', async () => {
   const user = userEvent.setup()
   const onApply = vi.fn()
   render(
@@ -160,7 +160,7 @@ test('creating aliases from channel models reports conflicts and allows opting o
   await user.click(screen.getByRole('button', { name: 'Add 1 mapping(s)' }))
   expect(onApply).toHaveBeenCalledWith({
     pairs: [{ from: 'claude', to: 'claude-all' }],
-    syncModels: false,
+    syncModels: true,
   })
 })
 
@@ -189,7 +189,7 @@ test('the alias task can add a prefix and only shows fields for the selected rul
   await user.click(screen.getByRole('button', { name: 'Add 1 mapping(s)' }))
   expect(onApply).toHaveBeenCalledWith({
     pairs: [{ from: 'team/gpt-4o', to: 'gpt-4o' }],
-    syncModels: true,
+    syncModels: false,
   })
 })
 

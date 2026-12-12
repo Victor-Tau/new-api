@@ -57,6 +57,52 @@ func formBoundary(contentType string) string {
 	return params["boundary"]
 }
 
+// MapFormModel replaces the model field without re-encoding the uploaded
+// files, multipart headers or other fields. A request using the endpoint's
+// default model may not have a model part yet.
+func MapFormModel(contentType string, raw []byte, model string) ([]byte, error) {
+	boundary := formBoundary(contentType)
+	if boundary == "" || strings.ContainsAny(model, "\r\n") {
+		return nil, errFormLayout
+	}
+	form := &formBody{boundary: boundary, raw: raw}
+	reader := multipart.NewReader(bytes.NewReader(raw), boundary)
+	modelPart := -1
+	for ; ; form.parts++ {
+		part, err := reader.NextRawPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if part.FormName() == "model" {
+			if modelPart >= 0 || part.FileName() != "" || part.Header.Get("Content-Transfer-Encoding") != "" {
+				return nil, errors.New("expected a single unencoded model field")
+			}
+			modelPart = form.parts
+		}
+	}
+	first, newline, segments, err := form.segments()
+	if err != nil {
+		return nil, err
+	}
+	delimiter := append(slices.Clone(newline), "--"+boundary...)
+	if modelPart == -1 {
+		field := bytes.Join([][]byte{nil, []byte(`Content-Disposition: form-data; name="model"`), nil, []byte(model)}, newline)
+		segments = slices.Insert(segments, len(segments)-1, field)
+	} else {
+		segment := segments[modelPart+1]
+		start, err := contentStart(segment, newline)
+		if err != nil {
+			return nil, err
+		}
+		segments[modelPart+1] = append(segment[:start:start], model...)
+	}
+	rebuilt := bytes.Join(segments, delimiter)
+	return append(slices.Clone(raw[:first]), rebuilt[len(newline):]...), nil
+}
+
 // readForm reads the text fields of a multipart/form-data body and the JSON
 // object the stage hooks read for them: field name to value, an array of
 // values for a repeated field, in the order the fields first appear. File

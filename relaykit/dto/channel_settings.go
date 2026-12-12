@@ -114,7 +114,7 @@ const (
 	AwsApiTypeMantle      AwsApiType = "mantle"
 )
 
-// ForcedServiceTier applies to client model names before channel mapping.
+// ForcedServiceTier applies to upstream model names after channel mapping.
 // Omit models or use ["*"] for all models. Billing is explicitly free or paid.
 type ForcedServiceTier struct {
 	Value   string   `json:"value"`

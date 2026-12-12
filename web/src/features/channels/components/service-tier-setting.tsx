@@ -92,7 +92,7 @@ export function ServiceTierSetting(props: {
             </FormControl>
             <FormDescription>
               {t(
-                'Overrides service_tier for matching requests, even when body passthrough is enabled.'
+                'Service tiers match upstream models after mapping. All aliases for the same upstream model share this rule.'
               )}
             </FormDescription>
           </FormItem>
@@ -104,7 +104,7 @@ export function ServiceTierSetting(props: {
           name='service_tier_models'
           render={({ field }) => (
             <FormItem className='min-w-0'>
-              <FormLabel>{t('Models')}</FormLabel>
+              <FormLabel>{t('Upstream models')}</FormLabel>
               <FormControl>
                 <MultiSelect
                   options={options}
@@ -116,6 +116,13 @@ export function ServiceTierSetting(props: {
                   disabled={props.disabled}
                 />
               </FormControl>
+              {field.value?.some((model) => !props.models.includes(model)) && (
+                <FormDescription className='text-warning'>
+                  {t(
+                    'Some selected models are no longer upstream targets. Review them before saving.'
+                  )}
+                </FormDescription>
+              )}
               <FormMessage />
             </FormItem>
           )}

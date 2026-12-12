@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 // Static translation keys that don't get picked up by the t('...') regex.
 // These cover dynamic labels (e.g. constants, configs) that are passed into t at runtime.
 export const STATIC_I18N_KEYS = [
+  'List the model names users can request through this channel. Adding a mapping does not publish a model.',
+  'Body passthrough is available only on native routes. Model mapping and forced service tiers still apply.',
   'Enter a service tier of up to 64 bytes without control characters.',
   'Please select at least one model',
   'Generic / Gemini',

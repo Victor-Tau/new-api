@@ -116,7 +116,7 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
       key: 'passthrough',
       label: t('Pass Through Body'),
       description: t(
-        'Preserve upstream-specific fields when API formats match; bypasses model redirect, parameter override and format conversion'
+        'Model mapping and forced service tiers still apply during body passthrough. Parameter overrides and format conversion are skipped.'
       ),
       checked: passthrough === true,
       onCheckedChange: (value) => {

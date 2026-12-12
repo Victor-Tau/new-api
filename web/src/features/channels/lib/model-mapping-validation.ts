@@ -36,7 +36,7 @@ export function parseModelsString(modelsStr: string): string[] {
  * Format models array to string
  */
 export function formatModelsArray(models: string[]): string {
-  return Array.from(new Set(models)).join(',')
+  return [...new Set(models)].join(',')
 }
 
 /**
@@ -44,6 +44,28 @@ export function formatModelsArray(models: string[]): string {
  */
 export function normalizeModelName(model: string): string {
   return typeof model === 'string' ? model.trim() : ''
+}
+
+function baseModelName(model: string): string {
+  return model.replace(/(?:@[a-z][a-z0-9_-]*:[^@]*)+$/i, '') || model
+}
+
+// Resolve exact aliases first, then aliases without trailing @key:value
+// modifiers. A cycle has no usable target until the mapping is corrected.
+export function resolveUpstreamModel(
+  model: string,
+  redirects: ReadonlyMap<string, string>
+): string | undefined {
+  if (!redirects.size) return model
+  const seen = new Set<string>()
+  let current = model
+  while (!seen.has(current)) {
+    seen.add(current)
+    const next = redirects.get(current) ?? redirects.get(baseModelName(current))
+    if (!next || next === current) return current
+    current = next
+  }
+  return undefined
 }
 
 /**
@@ -65,7 +87,7 @@ export function extractMappingSourceModels(modelMapping: string): string[] {
       .map((key) => key.trim())
       .filter(Boolean)
 
-    return Array.from(new Set(keys))
+    return [...new Set(keys)]
   } catch {
     return []
   }
@@ -90,7 +112,7 @@ export function extractRedirectModels(modelMapping: string): string[] {
       .map((value) => (typeof value === 'string' ? value.trim() : undefined))
       .filter((value): value is string => Boolean(value))
 
-    return Array.from(new Set(values))
+    return [...new Set(values)]
   } catch {
     return []
   }
@@ -152,12 +174,20 @@ export function findMissingModelsInMapping(
     return []
   }
 
-  const modelSet = new Set(currentModels.map((m) => normalizeModelName(m)))
+  // A published alias or an intermediate target may use the mapping
+  // registered for its base name. Neither requires another public model.
+  const covered = new Set<string>()
+  for (const name of [...currentModels, ...Object.values(parsedMapping)]) {
+    if (typeof name !== 'string') continue
+    const model = normalizeModelName(name)
+    covered.add(model)
+    if (!Object.hasOwn(parsedMapping, model)) covered.add(baseModelName(model))
+  }
   const missingModels = Object.keys(parsedMapping)
     .map((key) => normalizeModelName(key))
-    .filter((key) => key && !modelSet.has(key))
+    .filter((key) => key && !covered.has(key))
 
-  return Array.from(new Set(missingModels))
+  return [...new Set(missingModels)]
 }
 
 /**
@@ -239,9 +269,7 @@ export function categorizeModelsWithRedirect(
   ])
 
   const redirectOnlySet = new Set(
-    Array.from(normalizedRedirectModels).filter(
-      (m) => !normalizedCurrentModels.has(m)
-    )
+    [...normalizedRedirectModels].filter((m) => !normalizedCurrentModels.has(m))
   )
 
   return {

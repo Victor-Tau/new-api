@@ -1,7 +1,6 @@
 package helper
 
 import (
-	"github.com/QuantumNous/new-api/pkg/modelmapping"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
@@ -12,11 +11,7 @@ func ModelMappedHelper(c *gin.Context, info *relaycommon.RelayInfo, request dto.
 		info.ChannelMeta = &relaycommon.ChannelMeta{}
 	}
 
-	mapping, err := modelmapping.Parse(c.GetString("model_mapping"))
-	if err != nil {
-		return err
-	}
-	upstream, err := modelmapping.Resolve(mapping, info.OriginModelName)
+	upstream, err := info.MappedModel(c)
 	if err != nil {
 		return err
 	}

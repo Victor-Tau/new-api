@@ -185,6 +185,7 @@ import {
   type ModelMappingPair,
   extractRedirectModels,
   extractMappingSourceModels,
+  resolveUpstreamModel,
   hasModelConfigChanged,
   findMissingModelsInMapping,
   validateModelMappingJson,
@@ -540,7 +541,7 @@ export function ChannelMutateDrawer({
     source: ModelMappingBatchSource
   } | null>(null)
   const [redirectPanelOpen, setRedirectPanelOpen] = useState(false)
-  const [redirectSyncModels, setRedirectSyncModels] = useState(true)
+  const [redirectSyncModels, setRedirectSyncModels] = useState(false)
   const syncedAliasesRef = useRef(new Set<string>())
   const syncedTargetsRef = useRef(new Set<string>())
   // The drawer stays mounted between channels, so the sync baseline must be
@@ -1037,17 +1038,10 @@ export function ChannelMutateDrawer({
         return acc
       }, [])
 
-      const missingSourceModels = [
-        ...new Set(
-          entries
-            .filter(
-              (entry) =>
-                Boolean(entry.source) &&
-                !currentModelsArray.includes(entry.source)
-            )
-            .map((entry) => entry.source)
-        ),
-      ]
+      const missingSourceModels = findMissingModelsInMapping(
+        currentModelMapping,
+        currentModelsArray
+      )
 
       const exposedTargetModels = [
         ...new Set(
@@ -1081,42 +1075,47 @@ export function ChannelMutateDrawer({
       ? modelMappingGuardrail.entries.length - 3
       : 0
   const mappingCount = modelMappingGuardrail.entries.length
-  const upstreamAliases = useMemo(() => {
-    const aliases: Record<string, string> = {}
-    for (const entry of modelMappingGuardrail.entries) {
-      aliases[entry.target] ??= entry.source
+  const redirects = useMemo(
+    () =>
+      new Map(
+        modelMappingGuardrail.entries.map(({ source, target }) => [
+          source,
+          target,
+        ])
+      ),
+    [modelMappingGuardrail.entries]
+  )
+  const { upstreamAliases, upstreamModels } = useMemo(() => {
+    const upstreamAliases: Record<string, string> = Object.create(null)
+    const targets = new Set<string>()
+    for (const model of currentModelsArray) {
+      const target = resolveUpstreamModel(model, redirects)
+      if (!target) continue
+      if (target !== model) upstreamAliases[target] ??= model
+      targets.add(target)
     }
-    return aliases
-  }, [modelMappingGuardrail.entries])
+    return { upstreamAliases, upstreamModels: [...targets] }
+  }, [currentModelsArray, redirects])
 
-  // Transform models to multi-select options. Redirected models carry their
-  // upstream target as a hint so the picker shows which names are aliases.
+  // Show the same final target in the picker and in the tier settings.
   const modelOptions = useMemo(() => {
-    const targetBySource = new Map(
-      modelMappingGuardrail.entries.map((entry) => [entry.source, entry.target])
-    )
     const allModels = new Set([
       ...allModelsList,
       ...currentModelsArray,
       ...pluginExtensions.flatMap((plugin) => plugin.models),
     ])
     return [...allModels].map((model) => {
-      const target = targetBySource.get(model)
+      const target = resolveUpstreamModel(model, redirects)
       return {
         value: model,
         label: model,
-        hint: target
-          ? t('Redirects to {{model}}', { model: target })
-          : undefined,
+        hint:
+          target && target !== model
+            ? t('Redirects to {{model}}', { model: target })
+            : undefined,
       }
     })
-  }, [
-    allModelsList,
-    currentModelsArray,
-    pluginExtensions,
-    modelMappingGuardrail.entries,
-    t,
-  ])
+  }, [allModelsList, currentModelsArray, pluginExtensions, redirects, t])
 
   const upstreamUpdateMeta = useMemo(() => {
     const settings = parseSettingsRecord(currentSettings)
@@ -1148,6 +1147,7 @@ export function ChannelMutateDrawer({
       setModelConfiguration(null)
       form.reset(CHANNEL_FORM_DEFAULT_VALUES)
       loadedForm.current = null
+      setRedirectSyncModels(false)
       setProviderTarget(null)
       setChoosingProvider(true)
       setConfigurationSection('connection')
@@ -1178,6 +1178,7 @@ export function ChannelMutateDrawer({
           : { kind: 'builtin', type: defaults.type }
       )
       if (isNewChannel) {
+        setRedirectSyncModels(false)
         setModelConfiguration(null)
         setChoosingProvider(false)
         setConfigurationSection('connection')
@@ -1690,7 +1691,7 @@ export function ChannelMutateDrawer({
     }
   }, [])
 
-  // Passthrough bypasses model redirect, overrides and conversion, so every
+  // Body passthrough skips overrides and format conversion, so every
   // control that enables it (quick options, request section, header template)
   // routes through this single confirmation before the value changes.
   const confirmEnablePassthrough = useCallback(
@@ -2045,7 +2046,7 @@ export function ChannelMutateDrawer({
             <FormLabel>{t('Pass Through Body')}</FormLabel>
             <FormDescription>
               {t(
-                'Preserve upstream-specific fields when API formats match; bypasses model redirect, parameter override and format conversion'
+                'Model mapping and forced service tiers still apply during body passthrough. Parameter overrides and format conversion are skipped.'
               )}
             </FormDescription>
           </div>
@@ -5082,7 +5083,7 @@ export function ChannelMutateDrawer({
                   status={configuration.blocks.serviceTier}
                 />
                 <ServiceTierSetting
-                  models={currentModelsArray}
+                  models={upstreamModels}
                   disabled={sensitiveLocked || isSubmitting}
                 />
               </div>

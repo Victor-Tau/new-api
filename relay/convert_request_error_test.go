@@ -1,9 +1,11 @@
 package relay
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -60,8 +62,8 @@ func TestImageRequestReservesFinalQuantityBeforeUpstream(t *testing.T) {
 		// channelType, model and member are the channel's, the model the
 		// request names and the upstream member that carries the count;
 		// OpenAI, gpt-image-2 and n when empty.
-		channelType   int
-		model, member string
+		channelType            int
+		model, member, mapping string
 	}{
 		{name: "top-level count", body: `{"model":"gpt-image-2","n":2,"parameters":{}}`, count: 2},
 		{name: "vendor count from the client body", body: `{"model":"flux","prompt":"cat","batch_size":4}`, count: 4,
@@ -78,6 +80,7 @@ func TestImageRequestReservesFinalQuantityBeforeUpstream(t *testing.T) {
 			channelType: constant.ChannelTypeSiliconFlow, model: "flux", member: "batch_size"},
 		{name: "legacy channel quantity override", body: `{"model":"gpt-image-2","n":1}`, override: 4, count: 4},
 		{name: "expression channel quantity override", body: `{"model":"gpt-image-2","n":1}`, override: 4, count: 4, tiered: true},
+		{name: "mapped pass-through quantity", body: `{"model":"image-client","n":2,"vendor":{"model":"nested"}}`, model: "image-client", mapping: `{"image-client":"image-upstream"}`, count: 2, passThrough: true},
 		{name: "pass-through quantity", body: `{"model":"gpt-image-2","n":2,"parameters":{}}`, count: 2, passThrough: true},
 		{name: "large pass-through file", body: `{"model":"gpt-image-2","image":"` + strings.Repeat("A", 1<<20) + `","n":2}`, count: 2, passThrough: true},
 		{name: "pass-through duplicate quantity uses last value", body: `{"model":"gpt-image-2","n":1,"n":2}`, count: 2, passThrough: true},
@@ -112,6 +115,7 @@ func TestImageRequestReservesFinalQuantityBeforeUpstream(t *testing.T) {
 			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
 			common.SetContextKey(c, constant.ContextKeyChannelKey, "fixture-key")
 			common.SetContextKey(c, constant.ContextKeyOriginalModel, model)
+			common.SetContextKey(c, constant.ContextKeyChannelModelMapping, tc.mapping)
 			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: tc.passThrough})
 			if tc.override != nil {
 				common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{"operations": []any{map[string]any{"path": member, "mode": "set", "value": tc.override}}})
@@ -159,6 +163,8 @@ func TestImageRequestReservesFinalQuantityBeforeUpstream(t *testing.T) {
 			switch {
 			case tc.deleted:
 				assert.False(t, ojson.GetBytes(body, member).Exists(), string(body))
+			case tc.mapping != "":
+				assert.Equal(t, `{"model":"image-upstream","n":2,"vendor":{"model":"nested"}}`, string(body))
 			case tc.passThrough:
 				assert.Equal(t, tc.body, string(body))
 			default:
@@ -171,6 +177,63 @@ func TestImageRequestReservesFinalQuantityBeforeUpstream(t *testing.T) {
 				assert.Equal(t, tc.body, string(info.BillingRequestInput.Body))
 				assert.Equal(t, 1, *info.BillingRequestInput.ImageCount)
 			}
+		})
+	}
+}
+
+func TestMappedImageEditPassthrough(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		fields  []string
+		invalid bool
+	}{
+		{"model supplied", []string{"alias"}, false},
+		{"default model", nil, false},
+		{"ambiguous model", []string{"alias", "other"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body bytes.Buffer
+			writer := multipart.NewWriter(&body)
+			for _, field := range tc.fields {
+				require.NoError(t, writer.WriteField("model", field))
+			}
+			require.NoError(t, writer.WriteField("n", "2"))
+			image, err := writer.CreateFormFile("image", "model.png")
+			require.NoError(t, err)
+			_, err = image.Write([]byte("alias\x00\xff"))
+			require.NoError(t, err)
+			require.NoError(t, writer.Close())
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", bytes.NewReader(body.Bytes()))
+			c.Request.Header.Set("Content-Type", writer.FormDataContentType())
+			original, err := common.GetBodyStorage(c)
+			require.NoError(t, err)
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			info := &relaycommon.RelayInfo{RelayMode: relayconstant.RelayModeImagesEdits, ChannelMeta: &relaycommon.ChannelMeta{IsModelMapped: true, UpstreamModelName: "upstream"}}
+			mapped, apiErr := mappedPassthroughBody(c, info, original)
+			if tc.invalid {
+				require.NotNil(t, apiErr)
+				return
+			}
+			require.Nil(t, apiErr)
+			defer mapped.Close()
+			wire, err := mapped.Bytes()
+			require.NoError(t, err)
+			form, err := multipart.NewReader(bytes.NewReader(wire), writer.Boundary()).ReadForm(1 << 20)
+			require.NoError(t, err)
+			defer form.RemoveAll()
+			assert.Equal(t, []string{"upstream"}, form.Value["model"])
+			assert.Equal(t, []string{"2"}, form.Value["n"])
+			require.Len(t, form.File["image"], 1)
+			file, err := form.File["image"][0].Open()
+			require.NoError(t, err)
+			defer file.Close()
+			data, err := io.ReadAll(file)
+			require.NoError(t, err)
+			assert.Equal(t, []byte("alias\x00\xff"), data)
+			raw, err := original.Bytes()
+			require.NoError(t, err)
+			assert.Equal(t, body.Bytes(), raw)
 		})
 	}
 }

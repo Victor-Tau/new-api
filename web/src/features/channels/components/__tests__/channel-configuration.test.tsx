@@ -1799,7 +1799,53 @@ test('a forced tier validates model selection and custom values before saving th
   })
 })
 
-test('a saved paid tier can be disabled without changing passthrough', async () => {
+test('tier choices use final upstream names without publishing them to clients', async () => {
+  editingChannel.models = '6.2astra,second,unchanged,alias@effort:high'
+  editingChannel.model_mapping =
+    '{"6.2astra":"6.3astra","second":"6.2astra","alias":"middle","middle":"final"}'
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
+  expect(
+    screen.queryByRole('button', { name: 'Add missing models' })
+  ).not.toBeInTheDocument()
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const panel = within(
+    screen.getByRole('group', { name: 'Force service tier' })
+  )
+  await user.click(panel.getByRole('radio', { name: 'Specific models' }))
+  await user.click(panel.getByRole('combobox', { name: 'Select models' }))
+  const target = await screen.findByRole('option', { name: '6.3astra' })
+  expect(
+    screen.queryByRole('option', { name: '6.2astra' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('option', { name: 'second' })
+  ).not.toBeInTheDocument()
+  expect(screen.getByRole('option', { name: 'unchanged' })).toBeVisible()
+  expect(screen.getByRole('option', { name: 'final' })).toBeVisible()
+  expect(
+    screen.queryByRole('option', { name: 'middle' })
+  ).not.toBeInTheDocument()
+  await user.click(target)
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledOnce())
+  const payload = put.mock.calls[0]?.[1] as { models: string; settings: string }
+  expect(payload.models).toBe('6.2astra,second,unchanged,alias@effort:high')
+  expect(JSON.parse(payload.settings).force_service_tier).toEqual({
+    models: ['6.3astra'],
+    value: 'priority',
+    billing: 'free',
+  })
+})
+
+test('a saved paid tier on a former alias is flagged and can be disabled without changing passthrough', async () => {
+  editingChannel.model_mapping = '{"custom-model":"new-upstream"}'
   editingChannel.settings = JSON.stringify({
     force_service_tier: {
       value: 'fast',
@@ -1821,6 +1867,11 @@ test('a saved paid tier can be disabled without changing passthrough', async () 
   )
   expect(panel.getByRole('radio', { name: 'Specific models' })).toBeChecked()
   expect(panel.getByText('custom-model')).toBeVisible()
+  expect(
+    panel.getByText(
+      'Some selected models are no longer upstream targets. Review them before saving.'
+    )
+  ).toBeVisible()
   expect(panel.getByRole('combobox', { name: 'Service Tier' })).toHaveValue(
     'fast'
   )
@@ -2763,7 +2814,7 @@ test('mapping guardrail alerts link to the tab that holds the fix', async () => 
   expect(connectionTab).toHaveAttribute('aria-selected', 'true')
 })
 
-test('redirecting a model from the model picker publishes it, adds a mapping row, and focuses its upstream field', async () => {
+test('redirecting a model from the model picker adds a mapping row and focuses its upstream field', async () => {
   const user = userEvent.setup()
   render(<ConfigurationHarness currentRow={editingChannel} />)
   await screen.findByDisplayValue('Existing channel')
@@ -2815,6 +2866,9 @@ test('fetched upstream models can be redirected in bulk with the model list sync
   ).not.toBeChecked()
   await user.click(dialog.getByRole('checkbox', { name: 'upstream-model' }))
   await user.type(dialog.getByRole('textbox', { name: 'Suffix' }), '-model')
+  await user.click(
+    dialog.getByRole('checkbox', { name: /Publish the request names/ })
+  )
   await user.click(dialog.getByRole('button', { name: 'Add 1 mapping(s)' }))
   await waitFor(() =>
     expect(
@@ -2852,6 +2906,9 @@ async function batchRedirectExistingModel(
   )
   await user.click(dialog.getByRole('checkbox', { name: model }))
   await user.type(dialog.getByRole('textbox', { name: 'Suffix' }), suffix)
+  await user.click(
+    dialog.getByRole('checkbox', { name: /Publish the request names/ })
+  )
   await user.click(dialog.getByRole('button', { name: 'Add 1 mapping(s)' }))
   await waitFor(() =>
     expect(
@@ -2944,7 +3001,7 @@ test('a fetched upstream model can be given a request name from its own row', as
   ).toHaveValue('upstream-model')
 })
 
-test('on wide screens redirecting a fetched model opens the floating panel beside the drawer and syncs the model list as the alias is typed', async () => {
+test('on wide screens redirecting a fetched model opens the floating panel beside the drawer and leaves the model list unchanged by default', async () => {
   useWideScreen()
   const user = userEvent.setup()
   render(<ConfigurationHarness currentRow={editingChannel} />)
@@ -2984,8 +3041,15 @@ test('on wide screens redirecting a fetched model opens the floating panel besid
     picker.queryByRole('button', { name: 'upstream' })
   ).not.toBeInTheDocument()
   await user.keyboard('{Enter}')
-  expect(screen.getByLabelText('Published as upstream')).toBeVisible()
-  expect(picker.getByRole('button', { name: 'upstream' })).toBeVisible()
+  expect(
+    panel.getByRole('checkbox', { name: /Publish the request names/ })
+  ).not.toBeChecked()
+  expect(
+    screen.queryByLabelText('Published as upstream')
+  ).not.toBeInTheDocument()
+  expect(
+    picker.queryByRole('button', { name: 'upstream' })
+  ).not.toBeInTheDocument()
   expect(picker.getByRole('button', { name: 'custom-model' })).toBeVisible()
   expect(picker.queryByRole('button', { name: 'ups' })).not.toBeInTheDocument()
 
@@ -3175,7 +3239,10 @@ test('the redirect panel batch action starts empty and only applies explicitly s
   expect(
     panel.getAllByRole('combobox', { name: 'Request Model Name' })
   ).toHaveLength(1)
-  expect(picker.getByRole('button', { name: 'gpt-4o' })).toBeVisible()
+  expect(
+    picker.queryByRole('button', { name: 'gpt-4o' })
+  ).not.toBeInTheDocument()
+  expect(picker.getByRole('button', { name: 'gpt-4o-all' })).toBeVisible()
   expect(picker.getByRole('button', { name: 'o3-all' })).toBeVisible()
   expect(picker.queryByRole('button', { name: 'o3' })).not.toBeInTheDocument()
   expect(screen.getByText('1 model(s) redirected')).toBeVisible()
@@ -3210,7 +3277,7 @@ test('on wide screens the quick options move into the header as a compact toggle
   ).not.toBeInTheDocument()
   expect(
     screen.queryByText(
-      'Preserve upstream-specific fields when API formats match; bypasses model redirect, parameter override and format conversion'
+      'Model mapping and forced service tiers still apply during body passthrough. Parameter overrides and format conversion are skipped.'
     )
   ).not.toBeInTheDocument()
   expect(screen.queryByText('Quick actions')).toBeVisible()

@@ -57,13 +57,9 @@ export function ConfigureModelsDialog(props: ConfigureModelsDialogProps) {
     ),
   ]
   const onRedirect = props.onRedirect
-  // Redirecting keeps the current picks and makes sure the redirected model is
-  // published, otherwise the alias could never be called.
   const handleRedirect = onRedirect
     ? (model: string) => {
-        props.onApply(
-          selected.includes(model) ? selected : [...selected, model]
-        )
+        props.onApply(selected)
         props.onOpenChange(false)
         onRedirect(model)
       }

@@ -571,8 +571,9 @@ func TestForcedServiceTierEndpoints(t *testing.T) {
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
 			c.Request = httptest.NewRequest(http.MethodPost, tc.path, nil)
 			common.SetContextKey(c, constant.ContextKeyOriginalModel, "client-model@effort:high")
+			common.SetContextKey(c, constant.ContextKeyChannelModelMapping, `{"client-model":"upstream-model@effort:medium"}`)
 			common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{
-				ForceServiceTier: &dto.ForcedServiceTier{Value: "priority", Models: []string{"client-model"}, Billing: "paid"},
+				ForceServiceTier: &dto.ForcedServiceTier{Value: "priority", Models: []string{"upstream-model"}, Billing: "paid"},
 			})
 			info, err := relaycommon.GenRelayInfo(c, tc.format, tc.request, nil)
 			require.NoError(t, err)
@@ -602,9 +603,9 @@ func TestForcedServiceTierWebSocket(t *testing.T) {
 	for _, tc := range []struct {
 		policy, input, want string
 	}{
-		{`{"models":["ws-billing"],"value":"priority","billing":"paid"}`, "", "priority"},
+		{`{"models":["gpt-4o"],"value":"priority","billing":"paid"}`, "", "priority"},
 		{`{"models":["*"],"value":"fast","billing":"free"}`, `,"service_tier":"priority"`, "fast"},
-		{`{"models":["other"],"value":"priority","billing":"paid"}`, `,"service_tier":"flex"`, ""},
+		{`{"models":["ws-billing"],"value":"priority","billing":"paid"}`, `,"service_tier":"flex"`, ""},
 	} {
 		fixture.channel.OtherSettings = `{"force_service_tier":` + tc.policy + `}`
 		require.NoError(t, fixture.channel.ValidateSettings())
@@ -627,29 +628,41 @@ func TestForcedServiceTierWebSocket(t *testing.T) {
 func TestForcedServiceTierRetry(t *testing.T) {
 	const expression = `tier("base", fixed(0.001)) * (param("service_tier") == "priority" ? 2 : 1) * (param("service_tier") == "flex" ? 3 : 1) * (param("service_tier") == "expensive" ? 300 : 1)`
 	fixture := newResponsesWSBillingTest(t, expression, nil)
-	const raw = `{"model":"ws-billing","input":"hello","service_tier":"flex","service_tier":"flex"}`
+	expressions, err := common.Marshal(map[string]string{"6.2astra": expression})
+	require.NoError(t, err)
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode": `{"6.2astra":"tiered_expr"}`,
+		"billing_setting.billing_expr": string(expressions),
+	}))
+	const raw = `{"model":"ignored","model":"6.2astra","vendor":{"model":"nested","id":9007199254740993},"input":"hello","service_tier":"flex","service_tier":"flex"}`
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(raw))
 	c.Request.Header.Set("Content-Type", "application/json")
 	t.Cleanup(func() { common.CleanupBodyStorage(c) })
-	common.SetContextKey(c, constant.ContextKeyOriginalModel, "ws-billing")
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "6.2astra")
 	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
 	common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
-	req := &dto.OpenAIResponsesRequest{Model: "ws-billing", Input: []byte(`"hello"`), ServiceTier: "flex"}
+	req := &dto.OpenAIResponsesRequest{Model: "6.2astra", Input: []byte(`"hello"`), ServiceTier: "flex"}
 	info := relaycommon.GenRelayInfoResponses(c, req)
 	info.UserId, info.TokenId, info.TokenKey = fixture.user.Id, fixture.token.Id, fixture.token.Key
 	info.UserSetting.BillingPreference = "wallet_only"
 	for i, tc := range []struct {
-		policy *dto.ForcedServiceTier
-		want   string
-		quota  int
+		passthrough bool
+		mapping     string
+		upstream    string
+		policy      *dto.ForcedServiceTier
+		want        string
+		quota       int
 	}{
-		{&dto.ForcedServiceTier{Value: "custom", Billing: "free"}, "custom", 500},
-		{&dto.ForcedServiceTier{Value: "priority", Billing: "paid"}, "priority", 1000},
-		{nil, "flex", 1500},
+		{true, `{"6.2astra":"6.3astra"}`, "6.3astra", &dto.ForcedServiceTier{Models: []string{"6.3astra"}, Value: "priority", Billing: "free"}, "priority", 500},
+		{false, `{"6.2astra":"6.3astra"}`, "6.3astra", &dto.ForcedServiceTier{Models: []string{"6.3astra"}, Value: "priority", Billing: "free"}, "priority", 500},
+		{false, `{"6.2astra":"middle","middle":"6.4astra"}`, "6.4astra", &dto.ForcedServiceTier{Models: []string{"6.4astra"}, Value: "priority", Billing: "paid"}, "priority", 1000},
+		{true, `{"6.2astra":"6.5astra"}`, "6.5astra", &dto.ForcedServiceTier{Models: []string{"6.2astra"}, Value: "priority", Billing: "free"}, "flex", 1500},
+		{true, "", "6.2astra", nil, "flex", 1500},
 	} {
+		common.SetContextKey(c, constant.ContextKeyChannelModelMapping, tc.mapping)
 		common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{AllowServiceTier: true, ForceServiceTier: tc.policy})
-		common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: i != 1})
+		common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: tc.passthrough})
 		common.SetContextKey(c, constant.ContextKeyChannelParamOverride, map[string]any{"service_tier": "other"})
 		if i == 0 {
 			require.Nil(t, relay.PrepareRequestBilling(c, info))
@@ -662,9 +675,16 @@ func TestForcedServiceTierRetry(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, closer.Close())
 		assert.Equal(t, tc.want, gjson.GetBytes(wire, "service_tier").String())
-		if tc.policy != nil {
+		if tc.mapping != "" {
+			assert.Equal(t, tc.upstream, gjson.GetBytes(wire, "model").String())
+			assert.NotContains(t, string(wire), `"ignored"`)
+		}
+		if tc.passthrough {
+			assert.Equal(t, `{"model":"nested","id":9007199254740993}`, gjson.GetBytes(wire, "vendor").Raw)
+		}
+		if tc.want == "priority" {
 			assert.Equal(t, 1, strings.Count(string(wire), `"service_tier"`))
-		} else {
+		} else if tc.mapping == "" {
 			assert.Equal(t, raw, string(wire))
 		}
 		ok, quota, result := service.TryTieredSettle(info, billingexpr.TokenParams{})

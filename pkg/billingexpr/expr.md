@@ -264,7 +264,7 @@ These factors are stored as ordinary multiplication in the final expression (for
 }
 ```
 
-- 省略 `models` 或使用 `["*"]` 可覆盖全部模型。指定列表时，匹配映射前的客户端模型名及其去掉推理后缀的基础名。
+- 省略 `models` 或使用 `["*"]` 可覆盖全部模型。指定列表时，匹配当前渠道最终映射的上游模型名及其去掉推理后缀的基础名。多个别名映射到同一目标时共享该规则。基础计费仍按客户端请求的模型执行。
 - `value` 是上游支持的服务等级字符串，最长 64 字节。强制值优先于客户端字段、`allow_service_tier` 和渠道参数覆盖，在请求体透传模式下也生效。
 - `billing` 必须明确设置为 `paid` 或 `free`。`paid` 让 `param("service_tier")` 读取强制值。只有模型表达式配置了相应规则才会产生加价。`free` 让该参数按缺失处理，即使客户端主动请求加速也只按其余规则计费。
 - Chat Completions、Completions、Responses（含 compact 和 WebSocket）及 Claude Messages 使用这项配置。用量日志记录实际发出的等级。重试切换渠道时重新匹配，预扣和结算使用同一渠道的规则。

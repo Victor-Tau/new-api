@@ -53,15 +53,13 @@ export function PassthroughWarningDialog(props: PassthroughWarningDialogProps) {
         'Enable when the upstream needs information from clients such as Codex or Claude Code, including User-Agent, client version or session headers. Usually leave this off.'
       )
   const intro = isBody
-    ? t(
-        'After enabling, the original request body is forwarded to the upstream without gateway rewriting:'
-      )
+    ? t('Body passthrough preserves client fields with these exceptions.')
     : t(
         'After enabling, client request headers are forwarded to the upstream, excluding standard authentication headers, cookies and transport headers:'
       )
   const effects = isBody
     ? [
-        t('Model redirect is unavailable'),
+        t('Model mapping and forced service tiers remain active.'),
         t('Parameter override and system prompt are unavailable'),
         t(
           'Format conversion is unavailable; the client must use a format the upstream supports'

@@ -38,28 +38,47 @@ func FinalizeTextRequest(c *gin.Context, info *relaycommon.RelayInfo, body []byt
 	return body, nil
 }
 
-// Only a forced tier needs new storage. Keep the original body available for
-// retries and leave unmodified disk-backed requests on disk.
-func prepareTextPassthrough(c *gin.Context, info *relaycommon.RelayInfo, storage common.BodyStorage) (common.ReplayableBody, io.Closer, *types.NewAPIError) {
-	var owned common.BodyStorage
-	if tier := info.ForcedServiceTier(c); tier != nil {
-		body, err := storage.Bytes()
-		if err != nil {
-			return nil, nil, types.NewError(err, types.ErrorCodeReadRequestBodyFailed, types.ErrOptionWithSkipRetry())
+// A mapped request owns its outbound storage for this attempt only. Leave
+// the original request available for retries, including disk-backed bodies.
+func mappedPassthroughBody(c *gin.Context, info *relaycommon.RelayInfo, storage common.BodyStorage) (common.BodyStorage, *types.NewAPIError) {
+	tier := info.ForcedServiceTier(c)
+	if !info.IsModelMapped && tier == nil {
+		return storage, nil
+	}
+	body, err := storage.Bytes()
+	if err != nil {
+		return nil, types.NewError(err, types.ErrorCodeReadRequestBodyFailed, types.ErrOptionWithSkipRetry())
+	}
+	if strings.HasPrefix(c.ContentType(), "multipart/form-data") {
+		body, err = requestplugin.MapFormModel(c.GetHeader("Content-Type"), body, info.UpstreamModelName)
+	} else {
+		doc := ojson.NewDoc(body)
+		if info.IsModelMapped {
+			err = relaycommon.SetJSONMember(doc, "", "model", info.UpstreamModelName)
 		}
-		body, err = withServiceTier(body, tier.Value)
-		if err != nil {
-			return nil, nil, newConvertRequestFailedError(c, info, err)
+		if err == nil && tier != nil {
+			err = relaycommon.SetJSONMember(doc, "", "service_tier", tier.Value)
 		}
-		owned, err = common.CreateBodyStorage(body)
-		if err != nil {
-			return nil, nil, newConvertRequestFailedError(c, info, err)
-		}
-		storage = owned
+		body = doc.Bytes()
+	}
+	if err != nil {
+		return nil, newConvertRequestFailedError(c, info, err)
+	}
+	mapped, err := common.CreateBodyStorage(body)
+	if err != nil {
+		return nil, newConvertRequestFailedError(c, info, err)
+	}
+	return mapped, nil
+}
+
+func prepareTextPassthrough(c *gin.Context, info *relaycommon.RelayInfo, original common.BodyStorage) (common.ReplayableBody, io.Closer, *types.NewAPIError) {
+	storage, apiErr := mappedPassthroughBody(c, info, original)
+	if apiErr != nil {
+		return nil, nil, apiErr
 	}
 	if apiErr := requestplugin.PassThrough(c, info, storage); apiErr != nil {
-		if owned != nil {
-			owned.Close()
+		if storage != original {
+			storage.Close()
 		}
 		return nil, nil, apiErr
 	}
@@ -70,8 +89,8 @@ func prepareTextPassthrough(c *gin.Context, info *relaycommon.RelayInfo, storage
 		}
 	}
 	reader := common.NewReplayableBodyReader(storage)
-	if owned != nil {
-		return reader, owned, nil
+	if storage != original {
+		return reader, storage, nil
 	}
 	return reader, io.NopCloser(reader), nil
 }

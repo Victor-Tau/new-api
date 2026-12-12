@@ -479,7 +479,7 @@ export const FIELD_DESCRIPTIONS = {
   BASE_URL: 'Custom API base URL. Leave empty to use provider default.',
   KEY: 'API key from the provider',
   MODELS:
-    'List of models supported by this channel. Use comma to separate multiple models.',
+    'List the model names users can request through this channel. Adding a mapping does not publish a model.',
   GROUP: 'User groups that can access this channel. ',
   MODEL_MAPPING:
     'For this channel, map the model name in client requests to the model name sent upstream.',

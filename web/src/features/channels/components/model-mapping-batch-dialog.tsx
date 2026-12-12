@@ -88,7 +88,7 @@ export function ModelMappingBatchDialog(props: ModelMappingBatchDialogProps) {
   const [affix, setAffix] = useState('')
   const [find, setFind] = useState('')
   const [replaceWith, setReplaceWith] = useState('')
-  const [syncModels, setSyncModels] = useState(true)
+  const [syncModels, setSyncModels] = useState(false)
   const candidates =
     source === 'upstream' ? upstreamModels : props.channelModels
   const rule = useMemo<ModelMappingRule>(() => {
