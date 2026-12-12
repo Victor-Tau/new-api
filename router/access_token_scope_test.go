@@ -284,6 +284,7 @@ func exerciseMonthlyUserConsumptionRanking(t *testing.T) {
 			Currency string `json:"currency"`
 			Entries  []struct {
 				Initial string           `json:"username_initial"`
+				Final   string           `json:"username_final"`
 				Rank    int              `json:"rank"`
 				Amount  string           `json:"amount"`
 				VIP     *int             `json:"vip_level"`
@@ -299,11 +300,14 @@ func exerciseMonthlyUserConsumptionRanking(t *testing.T) {
 	require.Len(t, payload.Data.Entries, 10)
 	first, second, third := payload.Data.Entries[0], payload.Data.Entries[1], payload.Data.Entries[2]
 	assert.Equal(t, "林", first.Initial)
+	assert.Equal(t, "例", first.Final)
 	assert.Equal(t, 1, first.Rank)
 	assert.Equal(t, "2.13", first.Amount)
 	assert.Equal(t, defaultAvatar, first.Pebble)
 	assert.Equal(t, "b", second.Initial)
 	assert.Equal(t, "g", third.Initial)
+	assert.Equal(t, "a", second.Final)
+	assert.Equal(t, "a", third.Final)
 	assert.Equal(t, "0.20", second.Amount)
 	assert.Equal(t, "0.20", third.Amount)
 	require.NotNil(t, second.VIP)

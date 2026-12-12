@@ -20,6 +20,7 @@ import (
 type monthlyUserConsumptionRankingEntry struct {
 	Rank            int              `json:"rank"`
 	UsernameInitial string           `json:"username_initial"`
+	UsernameFinal   string           `json:"username_final"`
 	Amount          string           `json:"amount"`
 	VIPLevel        *int             `json:"vip_level"`
 	Pebble          dto.PebbleAvatar `json:"pebble"`
@@ -77,10 +78,12 @@ func GetMonthlyUserConsumptionRanking(c *gin.Context) {
 			}
 		}
 		_, initialSize := utf8.DecodeRuneInString(row.Username)
+		_, finalSize := utf8.DecodeLastRuneInString(row.Username)
 		user := model.User{Id: row.UserID, Setting: row.Setting}
 		entries = append(entries, monthlyUserConsumptionRankingEntry{
 			Rank:            i + 1,
 			UsernameInitial: row.Username[:initialSize],
+			UsernameFinal:   row.Username[len(row.Username)-finalSize:],
 			Amount:          amount,
 			VIPLevel:        row.VIPLevel,
 			Pebble:          user.ResolvedPebbleAvatar(),

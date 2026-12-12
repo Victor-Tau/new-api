@@ -4,9 +4,13 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.1.25...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.1.26...main)
 
 暂无待发布的变更。
+
+## [v0.1.26](https://github.com/Victor-Tau/new-api/compare/v0.1.25...v0.1.26) - 2026-12-12
+
+- **新增** 月度消费排行榜 `GET /api/data/users/monthly-ranking` 的条目新增 `username_final` 字段，返回用户名的末字符；原有 `username_initial` 首字符字段保持不变。
 
 ## [v0.1.25](https://github.com/Victor-Tau/new-api/compare/v0.1.24...v0.1.25) - 2026-12-12
 
