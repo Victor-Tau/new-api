@@ -62,6 +62,8 @@ import {
   hasAnyCacheTokens,
   parseLogOther,
   isViolationFeeLog,
+  getLogErrorDetail,
+  logErrorSummary,
   logTokenName,
   renderAuditContent,
   renderLogContent,
@@ -139,6 +141,12 @@ function buildTypeDetailSegments(
   language: string,
   usageSchema?: BillingUsageSchema
 ): DetailSegment[] {
+  const error = getLogErrorDetail(log, other)
+  if (error) {
+    const text = logErrorSummary(error)
+    return text ? [{ text, danger: true }] : []
+  }
+
   // Top-up, audit, and login logs can carry a localized operation descriptor.
   if (log.type === 1 || log.type === 3 || log.type === 7) {
     const text = renderAuditContent(other, t) ?? renderLogContent(other, t)

@@ -78,9 +78,10 @@ function DetailPreview(props: {
   other: LogOtherData
   isAdmin: boolean
   type?: number
+  fields?: Partial<UsageLog>
 }) {
   const table = useReactTable({
-    data: [makeLog(props.other, props.type)],
+    data: [{ ...makeLog(props.other, props.type), ...props.fields }],
     columns: useCommonLogsColumns(props.isAdmin, false),
     getCoreRowModel: getCoreRowModel(),
   })
@@ -121,11 +122,21 @@ afterEach(() => {
   client.clear()
   useSystemConfigStore.getState().setConfig(previousConfig)
 })
-function renderPreview(other: LogOtherData, isAdmin = true, type?: number) {
+function renderPreview(
+  other: LogOtherData,
+  isAdmin = true,
+  type?: number,
+  fields?: Partial<UsageLog>
+) {
   render(
     <I18nextProvider i18n={i18n}>
       <QueryClientProvider client={client}>
-        <DetailPreview other={other} isAdmin={isAdmin} type={type} />
+        <DetailPreview
+          other={other}
+          isAdmin={isAdmin}
+          type={type}
+          fields={fields}
+        />
       </QueryClientProvider>
     </I18nextProvider>
   )
@@ -501,3 +512,81 @@ test.each(['missing schema', 'unsupported expression', 'unknown tier'])(
     )
   }
 )
+
+test('shows the failure code in the list and separates a failed response from a done stream', async () => {
+  const preview = renderPreview({}, true, 5, {
+    error_detail: {
+      status_code: 502,
+      error_code: 'cyber_policy',
+      error_type: 'new_api_error',
+      message: 'Upstream stream did not complete',
+      stream_status: {
+        status: 'error',
+        response_status: 'failed',
+        end_reason: 'done',
+        upstream_error_type: 'invalid_request',
+      },
+    },
+  })
+  expect(preview).toHaveTextContent('502 · cyber_policy')
+  fireEvent.click(preview)
+  const dialog = within(await screen.findByRole('dialog'))
+  for (const value of [
+    '502',
+    'cyber_policy',
+    'new_api_error',
+    'invalid_request',
+    'failed',
+    'done',
+    'Upstream stream did not complete',
+  ]) {
+    expect(dialog.getByText(value)).toBeVisible()
+  }
+})
+
+test('reads older error records from other and preserves the full message', async () => {
+  const message = 'bad input '.repeat(80).trim()
+  const preview = renderPreview(
+    { status_code: 400, error_code: 'bad_request', error_type: 'validation' },
+    false,
+    5,
+    { content: message }
+  )
+  expect(preview).toHaveTextContent('400 · bad_request')
+  fireEvent.click(preview)
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(dialog.getByText('validation')).toBeVisible()
+  expect(dialog.getByText(message)).toBeVisible()
+  expect(dialog.queryByText('Stream Status')).toBeNull()
+})
+
+test('keeps the original error visible when structured fields are absent', () => {
+  expect(
+    renderPreview({}, true, 5, { content: 'legacy failure' })
+  ).toHaveTextContent('legacy failure')
+})
+
+test('shows the incomplete reason and removes only the repeated status prefix on older servers', async () => {
+  const preview = renderPreview(
+    {
+      status_code: 502,
+      stream_status: {
+        status: 'error',
+        response_status: 'incomplete',
+        incomplete_reason: 'upstream_unavailable',
+        end_reason: 'eof',
+        end_error: 'connection closed',
+      },
+    },
+    true,
+    5,
+    { content: 'status_code=502, Upstream stream did not complete' }
+  )
+  expect(preview).toHaveTextContent('502 · upstream_unavailable')
+  expect(preview).not.toHaveTextContent('status_code=502')
+  fireEvent.click(preview)
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(dialog.getByText('upstream_unavailable')).toBeVisible()
+  expect(dialog.getByText('connection closed')).toBeVisible()
+  expect(dialog.getByText('Upstream stream did not complete')).toBeVisible()
+})

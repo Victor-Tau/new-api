@@ -280,3 +280,58 @@ func TestAcquireLogExportLock(t *testing.T) {
 		})
 	}
 }
+
+func TestLogErrorDetailsAfterRoleFiltering(t *testing.T) {
+	db, _ := newAuditTestDatabase(t, "sqlite", "")
+	useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Log{}))
+	now := time.Now().Unix()
+	log := model.Log{
+		UserId: 7, TokenId: 11, CreatedAt: now, Type: model.LogTypeError,
+		Content: "status_code=502, Upstream stream did not complete",
+		Other: `{"status_code":502,"error_code":"cyber_policy","error_type":"new_api_error",
+			"stream_status":{"status":"error","response_status":"failed","end_reason":"done","upstream_error_type":"invalid_request"},
+			"admin_info":{"reject_reason":"admin only"},"root_info":{"secret":"root only"}}`,
+	}
+	require.NoError(t, db.Create(&log).Error)
+	for _, tc := range []struct {
+		name    string
+		handler gin.HandlerFunc
+		role    int
+	}{
+		{"admin", GetAllLogs, common.RoleAdminUser},
+		{"self", GetUserLogs, common.RoleCommonUser},
+		{"token", func(c *gin.Context) { c.Set("token_id", 11); GetLogByKey(c) }, common.RoleCommonUser},
+		{"export", ExportUserLogs, common.RoleCommonUser},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := callLogHandler(t, tc.handler, 7, tc.role, "type=5")[0]
+			item := result
+			switch tc.name {
+			case "admin", "self":
+				item = result["data"].(map[string]any)["items"].([]any)[0].(map[string]any)
+			case "token":
+				item = result["data"].([]any)[0].(map[string]any)
+			}
+			assert.Equal(t, log.Content, item["content"])
+			assert.NotContains(t, item["other"], "root only")
+			if tc.role == common.RoleCommonUser {
+				assert.NotContains(t, item["other"], "admin only")
+			}
+			assert.Equal(t, map[string]any{
+				"status_code": float64(502), "error_code": "cyber_policy", "error_type": "new_api_error",
+				"message":       "Upstream stream did not complete",
+				"stream_status": map[string]any{"status": "error", "response_status": "failed", "end_reason": "done", "upstream_error_type": "invalid_request"},
+			}, item["error_detail"])
+		})
+	}
+}
+
+func TestLogResponseLegacyErrorFallback(t *testing.T) {
+	for _, other := range []string{"", "{", `{"message":"untrusted","status_code":"bad"}`} {
+		item := logForResponse(&model.Log{Type: model.LogTypeError, Content: "legacy error", Other: other})
+		require.NotNil(t, item.ErrorDetail)
+		assert.Equal(t, "legacy error", item.ErrorDetail.Message)
+	}
+	assert.Nil(t, logForResponse(&model.Log{Type: model.LogTypeConsume, Other: `{"error_code":"unrelated"}`}).ErrorDetail)
+}

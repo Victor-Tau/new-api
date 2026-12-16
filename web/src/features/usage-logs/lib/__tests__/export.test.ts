@@ -163,3 +163,27 @@ describe('usage log CSV export', () => {
     ).toBe(`"'=HYPERLINK(""x"")","-12.5","'+cmd","a""b","two\nlines"\r\n`)
   })
 })
+
+test('error export includes the recorded cause and the full message', async () => {
+  const t = await chineseTranslator()
+  const row = getLogCsvRow(
+    {
+      ...consumeLog,
+      type: 5,
+      content: 'stream failed',
+      error_detail: {
+        status_code: 502,
+        error_code: 'bad_response',
+        stream_status: {
+          response_status: 'incomplete',
+          incomplete_reason: 'upstream_unavailable',
+        },
+      },
+    },
+    true,
+    t
+  )
+  expect(row.at(-1)).toBe(
+    '502 · bad_response · upstream_unavailable · incomplete · stream failed'
+  )
+})

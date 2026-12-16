@@ -30,7 +30,11 @@ import {
 } from '@/features/pricing/lib/cache-pricing'
 import { translateServerText } from '@/lib/server-error-message'
 
-import type { UsageLog } from '../data/schema'
+import {
+  logErrorDetailSchema,
+  type LogErrorDetail,
+  type UsageLog,
+} from '../data/schema'
 import type { LogOtherData } from '../types'
 import { buildQuotaAuditOperation } from './quota-audit-operation'
 
@@ -172,6 +176,39 @@ export function parseLogOther(other: string): LogOtherData | null {
     console.error('Failed to parse log other field:', error)
     return null
   }
+}
+
+// Older servers only send the structured fields inside the other string.
+export function getLogErrorDetail(
+  log: UsageLog,
+  other: LogOtherData | null
+): LogErrorDetail | undefined {
+  if (log.type !== 5) return undefined
+  const parsed = logErrorDetailSchema.safeParse(log.error_detail ?? other)
+  const detail = parsed.success ? parsed.data : {}
+  if (log.error_detail && detail.message) return detail
+
+  let message = log.content ?? ''
+  const prefix = `status_code=${detail.status_code}, `
+  if (detail.status_code && message.startsWith(prefix)) {
+    message = message.slice(prefix.length)
+  }
+  return { ...detail, message }
+}
+
+export function logErrorSummary(detail: LogErrorDetail): string {
+  const stream = detail.stream_status
+  return [
+    detail.status_code,
+    detail.error_code,
+    stream?.upstream_error_type,
+    stream?.incomplete_reason,
+    stream?.response_status,
+    detail.error_type,
+    detail.message,
+  ]
+    .filter(Boolean)
+    .join(' · ')
 }
 
 export function getReasoningEffortVariant(

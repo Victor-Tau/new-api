@@ -53,6 +53,7 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
@@ -86,6 +87,7 @@ import {
   getFirstResponseTimeColor,
   getResponseTimeColor,
   getReasoningEffortVariant,
+  getLogErrorDetail,
   logTokenName,
   renderAuditContent,
   renderLogContent,
@@ -539,6 +541,8 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
   const other = parseLogOther(props.log.other)
   const typeConfig = getLogTypeConfig(props.log.type)
+  const error = getLogErrorDetail(props.log, other)
+  const stream = error ? error.stream_status : other?.stream_status
 
   const isViolation = isViolationFeeLog(other)
   const isRefund = props.log.type === 6
@@ -816,6 +820,112 @@ export function DetailsDialog(props: DetailsDialogProps) {
             />
           )}
         </div>
+
+        {error &&
+        (error.status_code ||
+          error.error_code ||
+          error.error_type ||
+          error.message) ? (
+          <DetailSection
+            label={t('Error Details')}
+            variant='danger'
+            icon={<AlertTriangle className='size-3.5' aria-hidden='true' />}
+          >
+            {error.status_code != null && (
+              <DetailRow
+                label={t('Status Code')}
+                value={error.status_code}
+                mono
+              />
+            )}
+            {error.error_code && (
+              <DetailRow
+                label={t('Error Code')}
+                value={error.error_code}
+                mono
+              />
+            )}
+            {error.error_type && (
+              <DetailRow
+                label={t('Error Type')}
+                value={error.error_type}
+                mono
+              />
+            )}
+            {error.message && (
+              <DetailRow
+                label={t('Error Message')}
+                value={
+                  <span className='flex min-w-0 items-start gap-1'>
+                    <span className='min-w-0 flex-1 whitespace-pre-wrap'>
+                      {error.message}
+                    </span>
+                    <CopyButton
+                      value={error.message}
+                      className='size-6'
+                      iconClassName='size-3'
+                    />
+                  </span>
+                }
+              />
+            )}
+          </DetailSection>
+        ) : null}
+
+        {/* Stream status details */}
+        {stream && (stream.status !== 'ok' || !!error) && (
+          <DetailSection label={t('Stream Status')}>
+            <DetailRow
+              label={t('Status')}
+              value={
+                <StatusBadge
+                  label={stream.status || t('Error')}
+                  variant={stream.status === 'ok' ? 'neutral' : 'red'}
+                  size='sm'
+                  copyable={false}
+                />
+              }
+            />
+            {stream.response_status && (
+              <DetailRow
+                label={t('Response Status')}
+                value={stream.response_status}
+                mono
+              />
+            )}
+            {stream.upstream_error_type && (
+              <DetailRow
+                label={t('Upstream Error Type')}
+                value={stream.upstream_error_type}
+                mono
+              />
+            )}
+            {stream.incomplete_reason && (
+              <DetailRow
+                label={t('Incomplete Reason')}
+                value={stream.incomplete_reason}
+                mono
+              />
+            )}
+            {stream.end_reason && (
+              <DetailRow label={t('End Reason')} value={stream.end_reason} />
+            )}
+            {(stream.error_count ?? 0) > 0 && (
+              <DetailRow
+                label={t('Soft Errors')}
+                value={String(stream.error_count)}
+              />
+            )}
+            {stream.end_error && (
+              <DetailRow label={t('End Error')} value={stream.end_error} />
+            )}
+            {Array.isArray(stream.errors) && stream.errors.length > 0 && (
+              <pre className='bg-background/60 mt-1 max-h-32 overflow-y-auto rounded border p-2 font-mono text-[11px] leading-relaxed wrap-break-word whitespace-pre-wrap'>
+                {stream.errors.join('\n')}
+              </pre>
+            )}
+          </DetailSection>
+        )}
 
         {/* Request conversion (admin only, not for refund) */}
         {showConversion && (
@@ -1298,47 +1408,6 @@ export function DetailsDialog(props: DetailsDialogProps) {
             />
           )}
 
-        {/* Stream status details */}
-        {other?.stream_status && other.stream_status.status !== 'ok' && (
-          <DetailSection label={t('Stream Status')}>
-            <DetailRow
-              label={t('Status')}
-              value={
-                <StatusBadge
-                  label={other.stream_status.status || t('Error')}
-                  variant='red'
-                  size='sm'
-                  copyable={false}
-                />
-              }
-            />
-            {other.stream_status.end_reason && (
-              <DetailRow
-                label={t('End Reason')}
-                value={other.stream_status.end_reason}
-              />
-            )}
-            {(other.stream_status.error_count ?? 0) > 0 && (
-              <DetailRow
-                label={t('Soft Errors')}
-                value={String(other.stream_status.error_count)}
-              />
-            )}
-            {other.stream_status.end_error && (
-              <DetailRow
-                label={t('End Error')}
-                value={other.stream_status.end_error}
-              />
-            )}
-            {Array.isArray(other.stream_status.errors) &&
-              other.stream_status.errors.length > 0 && (
-                <pre className='bg-background/60 mt-1 max-h-32 overflow-y-auto rounded border p-2 font-mono text-[11px] leading-relaxed wrap-break-word whitespace-pre-wrap'>
-                  {other.stream_status.errors.join('\n')}
-                </pre>
-              )}
-          </DetailSection>
-        )}
-
         {/* Subscription billing details */}
         {isSubscription && other && (
           <DetailSection label={t('Subscription Billing')}>
@@ -1431,7 +1500,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
         )}
 
         {/* Content */}
-        {details && (
+        {!error && details && (
           <div className='space-y-1.5'>
             <Label className='text-xs font-semibold'>{t('Content')}</Label>
             <div className='bg-muted/30 relative min-w-0 overflow-hidden rounded-md border p-2.5'>

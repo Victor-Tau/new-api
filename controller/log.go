@@ -3,6 +3,7 @@ package controller
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -54,6 +55,56 @@ func limitLogTimeRange(startTimestamp int64, endTimestamp int64) (int64, error) 
 	return startTimestamp, nil
 }
 
+// logResponse projects already role-filtered records without changing the
+// stored content or requiring clients to decode the legacy other string.
+type logResponse struct {
+	*model.Log
+	ErrorDetail *logErrorDetail `json:"error_detail,omitempty"`
+}
+
+type logErrorDetail struct {
+	StatusCode   int    `json:"status_code,omitempty"`
+	ErrorCode    string `json:"error_code,omitempty"`
+	ErrorType    string `json:"error_type,omitempty"`
+	Message      string `json:"message,omitempty"`
+	StreamStatus *struct {
+		Status            string   `json:"status,omitempty"`
+		ResponseStatus    string   `json:"response_status,omitempty"`
+		UpstreamErrorType string   `json:"upstream_error_type,omitempty"`
+		IncompleteReason  string   `json:"incomplete_reason,omitempty"`
+		EndReason         string   `json:"end_reason,omitempty"`
+		EndError          string   `json:"end_error,omitempty"`
+		ErrorCount        int      `json:"error_count,omitempty"`
+		Errors            []string `json:"errors,omitempty"`
+	} `json:"stream_status,omitempty"`
+}
+
+func logForResponse(log *model.Log) logResponse {
+	result := logResponse{Log: log}
+	if log.Type != model.LogTypeError {
+		return result
+	}
+	var detail logErrorDetail
+	if log.Other != "" && common.UnmarshalJsonStr(log.Other, &detail) != nil {
+		detail = logErrorDetail{}
+	}
+	// Only the stored, masked content is a source of message text.
+	detail.Message = log.Content
+	if detail.StatusCode != 0 {
+		detail.Message = strings.TrimPrefix(log.Content, "status_code="+strconv.Itoa(detail.StatusCode)+", ")
+	}
+	result.ErrorDetail = &detail
+	return result
+}
+
+func logsForResponse(logs []*model.Log) []logResponse {
+	items := make([]logResponse, len(logs))
+	for i, log := range logs {
+		items[i] = logForResponse(log)
+	}
+	return items
+}
+
 func GetAllLogs(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
 	logs, total, err := model.GetAllLogs(logFilterFromQuery(c, true), pageInfo.GetStartIdx(), pageInfo.GetPageSize())
@@ -67,7 +118,7 @@ func GetAllLogs(c *gin.Context) {
 		model.FormatRootLogs(logs)
 	}
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(logs)
+	pageInfo.SetItems(logsForResponse(logs))
 	common.ApiSuccess(c, pageInfo)
 	return
 }
@@ -89,7 +140,7 @@ func GetUserLogs(c *gin.Context) {
 		return
 	}
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(logs)
+	pageInfo.SetItems(logsForResponse(logs))
 	common.ApiSuccess(c, pageInfo)
 	return
 }
@@ -141,7 +192,7 @@ func exportLogs(c *gin.Context, all bool) {
 
 	count := 0
 	writeLog := func(log *model.Log) error {
-		line, err := common.Marshal(log)
+		line, err := common.Marshal(logForResponse(log))
 		if err != nil {
 			return err
 		}
@@ -196,7 +247,7 @@ func GetLogByKey(c *gin.Context) {
 	c.JSON(200, gin.H{
 		"success": true,
 		"message": "",
-		"data":    logs,
+		"data":    logsForResponse(logs),
 	})
 }
 

@@ -23,7 +23,7 @@ import type { RequestRuleTrace } from '@/features/pricing/lib/billing-expr'
 import type { PolicyEvent } from '@/features/system-settings/request-policies/api'
 import type { LocalizedTextValue } from '@/lib/localized-text'
 
-import type { UsageLog } from './data/schema'
+import type { LogErrorDetail, UsageLog } from './data/schema'
 // ============================================================================
 // Log Category Types
 // ============================================================================
@@ -199,7 +199,7 @@ export type RequestPluginAdminStep = {
   findings?: { rule: string; category?: string; count: number }[]
 }
 
-export interface LogOtherData {
+export interface LogOtherData extends Omit<LogErrorDetail, 'message'> {
   admin_info?: {
     request_policy?: PolicyEvent[]
     request_plugins?: RequestPluginAdminStep[]
@@ -337,13 +337,6 @@ export interface LogOtherData {
   request_plugins?: RequestPluginRecordItem[]
   billing_source?: string
   group?: string
-  stream_status?: {
-    status?: string
-    end_reason?: string
-    error_count?: number
-    end_error?: string
-    errors?: string[]
-  }
   // Violation fee fields
   violation_fee?: boolean
   violation_fee_code?: string

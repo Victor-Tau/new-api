@@ -4,9 +4,13 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.1.26...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.1.27...main)
 
 暂无待发布的变更。
+
+## [v0.1.27](https://github.com/Victor-Tau/new-api/compare/v0.1.26...v0.1.27) - 2026-12-16
+
+- **改进** 日志列表、按令牌查询和导出接口为错误记录新增 `error_detail`，保留原有 `content` 和 `other`。使用日志页面与 CSV 导出显示具体错误代码，详情页分别展示响应状态、上游错误类型、未完成原因和流结束原因。历史记录可直接查看，无需迁移。
 
 ## [v0.1.26](https://github.com/Victor-Tau/new-api/compare/v0.1.25...v0.1.26) - 2026-12-12
 

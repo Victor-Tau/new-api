@@ -22,6 +22,27 @@ For commercial licensing, please contact support@quantumnous.com
  */
 import { z } from 'zod'
 
+export const logErrorDetailSchema = z.object({
+  status_code: z.number().optional(),
+  error_code: z.string().optional(),
+  error_type: z.string().optional(),
+  message: z.string().optional(),
+  stream_status: z
+    .object({
+      status: z.string().optional(),
+      response_status: z.string().optional(),
+      upstream_error_type: z.string().optional(),
+      incomplete_reason: z.string().optional(),
+      end_reason: z.string().optional(),
+      error_count: z.number().optional(),
+      end_error: z.string().optional(),
+      errors: z.array(z.string()).optional(),
+    })
+    .optional(),
+})
+
+export type LogErrorDetail = z.infer<typeof logErrorDetailSchema>
+
 // Usage log schema
 export const usageLogSchema = z.object({
   id: z.number(),
@@ -29,6 +50,7 @@ export const usageLogSchema = z.object({
   created_at: z.number(),
   type: z.number(),
   content: z.string(),
+  error_detail: logErrorDetailSchema.optional(),
   username: z.string().default(''),
   token_name: z.string().default(''),
   model_name: z.string().default(''),
