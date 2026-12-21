@@ -18,32 +18,30 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, expect, test } from 'vitest'
 
-import { convertDetectedLanguage } from './languages'
+import {
+  INTERFACE_LANGUAGE_OPTIONS,
+  normalizeInterfaceLanguage,
+  toIntlLocale,
+} from './languages'
 
-describe('convertDetectedLanguage', () => {
-  test('maps browser BCP-47 Chinese tags onto interface codes', () => {
-    expect(convertDetectedLanguage('zh-TW')).toBe('zhTW')
-    expect(convertDetectedLanguage('zh-HK')).toBe('zhTW')
-    expect(convertDetectedLanguage('zh-MO')).toBe('zhTW')
-    expect(convertDetectedLanguage('zh-Hant-TW')).toBe('zhTW')
-    expect(convertDetectedLanguage('zh')).toBe('zhCN')
-    expect(convertDetectedLanguage('zh-CN')).toBe('zhCN')
-    expect(convertDetectedLanguage('zh-Hans')).toBe('zhCN')
+describe('interface languages', () => {
+  test('offers Simplified Chinese and English with valid Intl locales', () => {
+    expect(INTERFACE_LANGUAGE_OPTIONS.map(({ code }) => code)).toEqual([
+      'zhCN',
+      'en',
+    ])
+    expect(toIntlLocale('zhCN')).toBe('zh-CN')
+    expect(toIntlLocale('en')).toBe('en')
+    expect(toIntlLocale('invalid_locale!')).toBeUndefined()
   })
 
-  test('keeps already-normalized interface codes stable (localStorage round-trip)', () => {
-    // i18next caches `zhTW`/`zhCN` (the supportedLngs codes) to localStorage,
-    // and the detector runs this converter on the cached value at every page
-    // load — if `zhTW` does not survive the round-trip, a user who picked
-    // Traditional Chinese is flipped to Simplified on the next load and the
-    // cache is overwritten, making the flip permanent.
-    expect(convertDetectedLanguage('zhTW')).toBe('zhTW')
-    expect(convertDetectedLanguage('zhCN')).toBe('zhCN')
-  })
+  test.each(['zh', 'zh-CN', 'zhCN', 'zhTW', 'zh_HK', 'zh-Hant-TW'])(
+    'maps browser or saved language %s to Simplified Chinese',
+    (language) => expect(normalizeInterfaceLanguage(language)).toBe('zhCN')
+  )
 
-  test('passes non-Chinese values through unchanged', () => {
-    expect(convertDetectedLanguage('en')).toBe('en')
-    expect(convertDetectedLanguage('fr-FR')).toBe('fr-FR')
-    expect(convertDetectedLanguage('ja')).toBe('ja')
-  })
+  test.each(['en', 'en-US', 'fr', 'ja', 'ru', 'vi', null])(
+    'uses English for %s',
+    (language) => expect(normalizeInterfaceLanguage(language)).toBe('en')
+  )
 })

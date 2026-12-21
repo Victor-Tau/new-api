@@ -167,7 +167,7 @@ const IMAGE_REQUEST_KEYS = [
   "layer_decomposition_options",
 ];
 
-const IMAGE_UNIT_LABEL = { en: "image", zh: "张", "zh-TW": "張", fr: "image", ja: "枚", ru: "изображение", vi: "ảnh" };
+const IMAGE_UNIT_LABEL = { en: "image", zh: "张" };
 // Each output image is billed at its own pixel tier (official pricing bills
 // layers individually). Estimated at submit from the requested size and count;
 // settled from data[].size per successful image.

@@ -33,8 +33,6 @@ func normalizeLocale(locale string) (string, bool) {
 		return "zh", true
 	case "en":
 		return "en", true
-	case "ja":
-		return "ja", true
 	default:
 		return "", false
 	}

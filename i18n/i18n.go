@@ -2,7 +2,6 @@ package i18n
 
 import (
 	"embed"
-	"slices"
 	"strings"
 	"sync"
 
@@ -18,7 +17,6 @@ import (
 
 const (
 	LangZhCN    = "zh-CN"
-	LangZhTW    = "zh-TW"
 	LangEn      = "en"
 	DefaultLang = LangEn // Fallback to English if language not supported
 )
@@ -41,7 +39,7 @@ func Init() error {
 		bundle.RegisterUnmarshalFunc("yaml", yaml.Unmarshal)
 
 		// Load embedded translation files
-		files := []string{"locales/zh-CN.yaml", "locales/zh-TW.yaml", "locales/en.yaml"}
+		files := []string{"locales/zh-CN.yaml", "locales/en.yaml"}
 		for _, file := range files {
 			_, err := bundle.LoadMessageFileFS(localeFS, file)
 			if err != nil {
@@ -52,7 +50,6 @@ func Init() error {
 
 		// Pre-create localizers for supported languages
 		localizers[LangZhCN] = i18n.NewLocalizer(bundle, LangZhCN)
-		localizers[LangZhTW] = i18n.NewLocalizer(bundle, LangZhTW)
 		localizers[LangEn] = i18n.NewLocalizer(bundle, LangEn)
 
 		// Set the TranslateMessage function in common package
@@ -63,7 +60,7 @@ func Init() error {
 
 // GetLocalizer returns a localizer for the specified language
 func GetLocalizer(lang string) *i18n.Localizer {
-	lang = normalizeLang(lang)
+	lang = NormalizeLang(lang)
 
 	mu.RLock()
 	loc, ok := localizers[lang]
@@ -139,10 +136,7 @@ func StatedLang(c *gin.Context) string {
 	// 1. Try to get language from user settings (if already loaded by TokenAuth or other middleware)
 	userSetting, settingLoaded := common.GetContextKeyType[dto.UserSetting](c, constant.ContextKeyUserSetting)
 	if settingLoaded && userSetting.Language != "" {
-		normalized := normalizeLang(userSetting.Language)
-		if IsSupported(normalized) {
-			return normalized
-		}
+		return NormalizeLang(userSetting.Language)
 	}
 
 	// 2. Lazy load user language using user ID (for session-based auth where full settings aren't loaded).
@@ -153,10 +147,7 @@ func StatedLang(c *gin.Context) string {
 			if uid, ok := userId.(int); ok && uid > 0 {
 				lang := userLangLoaderFunc(uid)
 				if lang != "" {
-					normalized := normalizeLang(lang)
-					if IsSupported(normalized) {
-						return normalized
-					}
+					return NormalizeLang(lang)
 				}
 			}
 		}
@@ -164,10 +155,7 @@ func StatedLang(c *gin.Context) string {
 
 	// 3. Try to get language from context (set by I18n middleware from Accept-Language)
 	if lang := c.GetString(string(constant.ContextKeyLanguage)); lang != "" {
-		normalized := normalizeLang(lang)
-		if IsSupported(normalized) {
-			return normalized
-		}
+		return NormalizeLang(lang)
 	}
 
 	// 4. Try Accept-Language header directly (fallback if middleware didn't run)
@@ -183,35 +171,31 @@ func ParseAcceptLanguage(header string) string {
 	if first == "" || first == "*" {
 		return ""
 	}
-	return normalizeLang(first)
+	return NormalizeLang(first)
 }
 
-// normalizeLang normalizes language code to supported format
-func normalizeLang(lang string) string {
+// NormalizeLang maps browser tags and saved console preferences to a supported language.
+func NormalizeLang(lang string) string {
 	lang = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(lang), "_", "-"))
 
-	// Handle common variations. The web console saves its own codes zhCN and
-	// zhTW, and maps zh-HK, zh-MO and zh-Hant to Traditional Chinese.
-	switch {
-	case lang == "zhtw" || strings.HasPrefix(lang, "zh-tw") || strings.HasPrefix(lang, "zh-hk") ||
-		strings.HasPrefix(lang, "zh-mo") || strings.HasPrefix(lang, "zh-hant"):
-		return LangZhTW
-	case strings.HasPrefix(lang, "zh"):
+	if strings.HasPrefix(lang, "zh") {
 		return LangZhCN
-	case strings.HasPrefix(lang, "en"):
-		return LangEn
-	default:
-		return DefaultLang
 	}
+	return DefaultLang
 }
 
 // SupportedLanguages returns a list of supported language codes
 func SupportedLanguages() []string {
-	return []string{LangZhCN, LangZhTW, LangEn}
+	return []string{LangZhCN, LangEn}
 }
 
 // IsSupported checks if a language code is supported
 func IsSupported(lang string) bool {
-	lang = normalizeLang(lang)
-	return slices.Contains(SupportedLanguages(), lang)
+	lang = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(lang), "_", "-"))
+	switch lang {
+	case "zh", "zhcn", "zh-cn", "zh-hans", "en":
+		return true
+	default:
+		return strings.HasPrefix(lang, "en-")
+	}
 }

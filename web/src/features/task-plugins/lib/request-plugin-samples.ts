@@ -21,7 +21,7 @@ import type { RequestPluginSample } from '../types'
 /** A list item of a sample body that stands for the console's own image. */
 export const REQUEST_PLUGIN_SAMPLE_IMAGE = '[sample-image]'
 
-/** "zhCN", "zh-TW" and "zh" are all "zh"; "en-US" is "en". */
+/** "zhCN" and "zh-CN" both map to "zh"; "en-US" is "en". */
 function baseLanguage(tag: string) {
   const lower = tag.trim().toLowerCase()
   return lower.startsWith('zh') ? 'zh' : lower.split(/[-_]/)[0]

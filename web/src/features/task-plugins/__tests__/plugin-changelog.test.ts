@@ -149,11 +149,11 @@ describe('changelog path and language resolution', () => {
 
   test.each([
     ['zhCN', 'zh-CN'],
-    ['zhTW', 'zh-TW'],
+    ['zhTW', 'zh-CN'],
     ['zh', 'zh-CN'],
-    ['zh_TW', 'zh-TW'],
-    ['ja', 'ja'],
-    ['en-US', 'en-US'],
+    ['zh_TW', 'zh-CN'],
+    ['ja', 'en'],
+    ['en-US', 'en'],
     ['invalid_locale!', 'en'],
   ])('maps application language %s to %s', (input, expected) =>
     expect(documentLocale(input)).toBe(expected)
@@ -384,7 +384,7 @@ describe('changelog downloads', () => {
     )
   })
 
-  test.each(['fr', 'ru', 'vi', 'zhTW', 'en-US'])(
+  test.each(['fr', 'ru', 'vi', 'ja', 'en-US'])(
     'falls back to English for %s rather than another available translation',
     async (language) => {
       const fetchMock = vi.fn(async () => new Response(english))

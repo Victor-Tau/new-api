@@ -20,21 +20,24 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// The web console saves its own language codes (zhCN, zhTW, fr, ...) in the
+// The web console can have current or legacy language codes in the
 // user setting; backend messages must follow them, and languages without a
 // backend locale fall back to English.
 func TestLanguageFromUserSetting(t *testing.T) {
 	require.NoError(t, Init())
+	assert.ElementsMatch(t, []string{"zh-CN", "en"}, SupportedLanguages())
+	assert.False(t, IsSupported("zh-TW"))
+	assert.False(t, IsSupported("fr"))
 	for _, tc := range []struct {
 		saved string
 		want  string
 	}{
 		{"zhCN", LangZhCN},
-		{"zhTW", LangZhTW},
-		{"zh-HK", LangZhTW},
-		{"zh_TW", LangZhTW},
-		{"zh_HK", LangZhTW},
-		{"zh-Hant-TW", LangZhTW},
+		{"zhTW", LangZhCN},
+		{"zh-HK", LangZhCN},
+		{"zh_TW", LangZhCN},
+		{"zh_HK", LangZhCN},
+		{"zh-Hant-TW", LangZhCN},
 		{"zh", LangZhCN},
 		{"en", LangEn},
 		{"fr", LangEn},
@@ -69,7 +72,7 @@ func TestStatedLangLoadsTheUserOnlyWithoutLoadedSettings(t *testing.T) {
 	dashboard, _ := gin.CreateTestContext(httptest.NewRecorder())
 	dashboard.Request = httptest.NewRequest("GET", "/api/user/self", nil)
 	dashboard.Set("id", 7)
-	assert.Equal(t, LangZhTW, StatedLang(dashboard))
+	assert.Equal(t, LangZhCN, StatedLang(dashboard))
 	assert.Equal(t, 1, loads)
 }
 
@@ -95,7 +98,7 @@ func TestBackendMessageLanguage(t *testing.T) {
 		{"nothing stated with an English default", "en", "", "", english},
 		{"header wins over the default", "zh-CN", "", "en-US,en;q=0.9", english},
 		{"header in a language without a locale", "zh-CN", "", "fr-FR", english},
-		{"saved language wins over the header", "", "zhTW", "en-US", "使用者額度不足，剩餘額度：$0.10"},
+		{"saved language wins over the header", "", "zhTW", "en-US", chinese},
 		{"saved language", "zh-CN", "en", "", english},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

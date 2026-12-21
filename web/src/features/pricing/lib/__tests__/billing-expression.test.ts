@@ -215,7 +215,7 @@ describe('local billing expression evaluation', () => {
   })
   test.each([
     ['zhCN', 'weekday("UTC") == 1', '周一 (UTC)'],
-    ['zhTW', 'weekday("UTC") == 1', '週一 (UTC)'],
+    ['zhTW', 'weekday("UTC") == 1', '周一 (UTC)'],
     ['zhCN', 'len > 32000', 'Full input length > 32,000'],
     ['zhTW', 'len > 32000', 'Full input length > 32,000'],
   ])(

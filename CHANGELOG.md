@@ -6,7 +6,7 @@
 
 ## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.1.27...main)
 
-暂无待发布的变更。
+- **变更** 控制台、后端消息和模型元数据同步仅支持简体中文和英语。旧语言偏好中的中文变体回退到简体中文，其他已移除的语言回退到英语。调用模型元数据同步接口时，请将 `locale=ja` 改为 `en` 或 `zh`。
 
 ## [v0.1.27](https://github.com/Victor-Tau/new-api/compare/v0.1.26...v0.1.27) - 2026-12-16
 

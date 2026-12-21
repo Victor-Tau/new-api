@@ -182,7 +182,7 @@ const imageModel: PricingModel = {
     image_count: {
       type: 'number',
       unit: 'count',
-      unitLabel: { en: 'image', zh: '张', 'zh-TW': '張' },
+      unitLabel: { en: 'image', zh: '张' },
       description: { en: 'Image generation unit price', zh: '图片生成单价' },
     },
   },
@@ -243,7 +243,7 @@ it('updates count unit labels across cards, table cells and breakdowns with loca
   )
   for (const [language, unit] of [
     ['en', 'image'],
-    ['zhTW', '張'],
+    ['zhTW', '张'],
     ['zhCN', '张'],
     ['fr', 'image'],
   ]) {

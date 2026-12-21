@@ -123,7 +123,7 @@ const Z_IMAGE_PROMPT_EXTEND_RATIO = 2;
 // Base64 uploads on the OpenAI edits endpoint are bounded by DashScope's 10 MB input image limit.
 const MAX_INPUT_IMAGE_BYTES = 10485760;
 
-const IMAGE_UNIT_LABEL = { en: "image", zh: "张", "zh-TW": "張", fr: "image", ja: "枚", ru: "изображение", vi: "ảnh" };
+const IMAGE_UNIT_LABEL = { en: "image", zh: "张" };
 const IMAGE_COUNT_FIELD = {
   type: "number",
   unit: "count",
