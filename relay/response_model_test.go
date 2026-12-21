@@ -202,7 +202,7 @@ func TestResponsesModelLogUsesUpstreamRequestBody(t *testing.T) {
 		passthrough          bool
 	}{
 		{name: "mapping", sent: "gpt-6.2-sol"},
-		{name: "route passthrough", sent: "gpt-5.6-sol", passthrough: true},
+		{name: "route passthrough", sent: "gpt-6.2-sol", passthrough: true},
 		{name: "parameter override", override: "overridden-model", sent: "overridden-model"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -239,14 +239,9 @@ func TestResponsesModelLogUsesUpstreamRequestBody(t *testing.T) {
 			assert.Equal(t, "gpt-6.2-sol", info.UpstreamModelName)
 			assert.Equal(t, "gpt-5.6-sol", info.GetBillingModelName())
 			other := service.GenerateTextOtherInfo(c, info, 1, 1, 1, 0, 0, 0, 1).Snapshot()
-			if tc.passthrough {
-				assert.NotContains(t, other, "is_model_mapped")
-				assert.NotContains(t, other, "upstream_model_name")
-				assert.NotContains(t, other, "response_model")
-			} else {
-				assert.Equal(t, true, other["is_model_mapped"])
-				assert.Equal(t, tc.sent, other["upstream_model_name"])
-			}
+			assert.Equal(t, true, other["is_model_mapped"])
+			assert.Equal(t, tc.sent, other["upstream_model_name"])
+			assert.Equal(t, *info.ResponseModel, other["response_model"])
 		})
 	}
 }

@@ -108,6 +108,13 @@ func VerifyCodeWithKey(key string, code string, purpose string) bool {
 // ConsumeCodeWithKey atomically verifies and removes a single-use code so
 // concurrent requests cannot replay the same token.
 func ConsumeCodeWithKey(key string, code string, purpose string) bool {
+	if purpose == EmailVerificationPurpose {
+		normalized, err := NormalizeEmailVerificationCode(code)
+		if err != nil {
+			return false
+		}
+		code = normalized
+	}
 	verificationMutex.Lock()
 	defer verificationMutex.Unlock()
 	mapKey := purpose + key
@@ -119,7 +126,11 @@ func ConsumeCodeWithKey(key string, code string, purpose string) bool {
 		}
 		return false
 	}
-	if subtle.ConstantTimeCompare([]byte(code), []byte(value.code)) != 1 {
+	expected := value.code
+	if purpose == EmailVerificationPurpose {
+		expected = strings.ToUpper(expected)
+	}
+	if subtle.ConstantTimeCompare([]byte(code), []byte(expected)) != 1 {
 		return false
 	}
 	delete(verificationMap, mapKey)

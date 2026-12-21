@@ -258,6 +258,7 @@ func TestStripeSmallTopUpFeePreviewAndCheckout(t *testing.T) {
 	require.Error(t, model.UpdateOption(setting.StripeSmallTopUpFeeOption, `{"amount":-1,"waiver_cny":50}`))
 	require.Error(t, model.UpdateOption(setting.StripeSmallTopUpFeeOption, `{"amount":1,"waiver_cny":50.001}`))
 
+	var checkoutCount int
 	var checkoutMinor int64
 	transport := stripeTopUpTestTransport(func(req *http.Request) (*http.Response, error) {
 		var body string
@@ -282,7 +283,9 @@ func TestStripeSmallTopUpFeePreviewAndCheckout(t *testing.T) {
 				require.NoError(t, err)
 				checkoutMinor += feeMinor
 			}
-			body = `{"id":"cs_test_fixture","currency":"hkd","url":"https://checkout.stripe.com/test"}`
+			checkoutCount++
+			assert.Empty(t, req.Form.Get("client_reference_id"))
+			body = fmt.Sprintf(`{"id":"cs_test_fixture_%d","currency":"hkd","url":"https://checkout.stripe.com/test"}`, checkoutCount)
 		default:
 			return nil, fmt.Errorf("unexpected Stripe request: %s", req.URL.Path)
 		}
@@ -426,15 +429,15 @@ func TestStripeWebhookCheckoutEvents(t *testing.T) {
 			const initialQuota = 42
 			user := model.User{Username: fmt.Sprintf("stripe-webhook-%d", i), AffCode: fmt.Sprintf("wh%04d", i), Quota: initialQuota}
 			require.NoError(t, db.Create(&user).Error)
+			sessionID := fmt.Sprintf("cs_test_fixture_%d", i)
 			order := model.TopUp{
-				UserId: user.Id, TradeNo: fmt.Sprintf("ref_stripe_checkout_%d", i), Amount: 10, Money: 10,
+				UserId: user.Id, TradeNo: stripeTradeNo(sessionID), Amount: 10, Money: 10,
 				PaymentMethod: model.PaymentMethodStripe, PaymentProvider: model.PaymentProviderStripe, Status: common.TopUpStatusPending,
 			}
 			require.NoError(t, order.Insert())
 
-			const sessionID = "cs_test_fixture"
 			checkout := fmt.Sprintf(`{"id":%q,"object":"checkout.session","client_reference_id":%q,"customer":"cus_fixture","status":%q,"payment_status":%q,"amount_total":1345,"currency":"hkd"}`,
-				sessionID, order.TradeNo, tc.sessionStatus, tc.paymentStatus)
+				sessionID, "unrelated_reference", tc.sessionStatus, tc.paymentStatus)
 			payload := fmt.Sprintf(`{"id":"evt_fixture","object":"v2.core.event","type":"v1.%s","created":"2026-11-27T02:12:49.662Z","livemode":false,"related_object":{"id":%q,"type":"checkout.session","url":"/v1/checkout/sessions/%s"}}`,
 				tc.eventType, sessionID, sessionID)
 			if tc.snapshot {
