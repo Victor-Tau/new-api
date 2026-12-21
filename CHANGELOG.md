@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.1.27...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.1.28...main)
+
+## [v0.1.28](https://github.com/Victor-Tau/new-api/compare/v0.1.27...v0.1.28) - 2026-12-21
 
 - **升级前** 使用 Stripe 的站点请先核对未完成的充值和订阅订单。新订单按服务端创建的 Checkout Session ID 关联，旧订单的延迟回调无法自动匹配，需人工核对到账情况。
 - **安全** 注册和找回密码邮件改为异步发送，公开响应不再区分邮箱是否已注册，注册验证码只能使用一次。个人用量统计按用户 ID 隔离，接口和日志隐藏内部网络错误详情，自定义页脚过滤不安全的 HTML。
