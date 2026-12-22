@@ -79,9 +79,9 @@ if [[ $(uname -s) == Linux ]]; then
 fi
 # A skipped database subtest still exits with status 0. Require both cache
 # modes and every scenario before emitting a result set.
-expected=44
+expected=46
 if [[ ${TEST_RELAY_LONG_STREAM:-0} == 1 ]]; then
-  expected=46
+  expected=48
 fi
 actual=$(grep -c 'RELAY_RESULT ' "$work/test.log" || true)
 if [[ $actual != "$expected" ]]; then

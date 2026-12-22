@@ -70,7 +70,7 @@ func TestRelayLoad(t *testing.T) {
 				{"sse", 1, 1}, {"sse", 8, 8}, {"sse", 32, 32}, {"messages_sse", 8, 8},
 				{"slow_reader", 8, 8}, {"cancel", 8, 8}, {"burst_finish", 16, 16}, {"burst_finish", 32, 32},
 				{"hot", 32, 384}, {"users", 32, 384},
-				{"mixed", 20, 200}, {"trusted", 8, 96}, {"subscription", 8, 96},
+				{"mixed", 20, 200}, {"mixed", 40, 400}, {"trusted", 8, 96}, {"subscription", 8, 96},
 			}
 			if os.Getenv("TEST_RELAY_LONG_STREAM") == "1" {
 				cases = append(cases, relayLoadCase{"sustained", 8, 8})
@@ -246,6 +246,30 @@ type relayLoadResult struct {
 	err             error
 }
 
+// Measure calls into net/http, including socket backpressure and scheduling.
+// Flush time is a server observation, not an acknowledgement by the client.
+type relayLoadWriter struct {
+	http.ResponseWriter
+	longest         time.Duration
+	lastFlush, exit time.Time
+}
+
+func (w *relayLoadWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *relayLoadWriter) Write(p []byte) (int, error) {
+	start := time.Now()
+	n, err := w.ResponseWriter.Write(p)
+	w.longest = max(w.longest, time.Since(start))
+	return n, err
+}
+
+func (w *relayLoadWriter) Flush() {
+	start := time.Now()
+	w.ResponseWriter.(http.Flusher).Flush()
+	w.lastFlush = time.Now()
+	w.longest = max(w.longest, w.lastFlush.Sub(start))
+}
+
 // The fixed successful fixture reserves a small input charge and then pays a
 // larger final charge. Measure both updates including GORM transaction time.
 type quotaTiming struct {
@@ -417,6 +441,11 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB, c
 			frame = "data: " + `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}`
 			tail = "data: " + `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2000}}` + "\n\ndata: " + `{"type":"message_stop"}` + "\n\n"
 		}
+		if test.name == "slow_reader" {
+			// A handful of tiny frames fit in the kernel buffers even when
+			// the client stops reading. Pad a non-billable JSON field.
+			frame = strings.Replace(frame, "{", `{"padding":"`+strings.Repeat("x", 48<<10)+`",`, 1)
+		}
 		sent[idx] = time.Now()
 		_, _ = io.WriteString(w, frame+"\n\n")
 		flusher.Flush()
@@ -494,14 +523,38 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB, c
 		t.Cleanup(func() { _ = model.PurgeSubscriptionPlanCache() })
 	}
 	var completed sync.Map
-	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		engine.ServeHTTP(w, r)
-		completed.Store(w.Header().Get(common.RequestIdKey), time.Now())
+	gateway := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		probe := &relayLoadWriter{ResponseWriter: w}
+		engine.ServeHTTP(probe, r)
+		probe.exit = time.Now()
+		completed.Store(w.Header().Get(common.RequestIdKey), probe)
 	}))
+	if test.name == "slow_reader" {
+		gateway.Config.ConnState = func(conn net.Conn, state http.ConnState) {
+			if state == http.StateNew {
+				assert.NoError(t, conn.(*net.TCPConn).SetWriteBuffer(4096))
+			}
+		}
+	}
+	gateway.Start()
 	defer gateway.Close()
 	client := gateway.Client()
 	client.Timeout = 12*time.Second + time.Duration(frames)*interval
-	client.Transport.(*http.Transport).MaxIdleConnsPerHost = test.workers
+	transport := client.Transport.(*http.Transport)
+	transport.MaxIdleConnsPerHost = test.workers
+	if test.name == "slow_reader" {
+		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := new(net.Dialer).DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			if err := conn.(*net.TCPConn).SetReadBuffer(8192); err != nil {
+				conn.Close()
+				return nil, err
+			}
+			return conn, nil
+		}
+	}
 	body := strings.Replace(relayTestBody, "hello there", strings.Repeat("hello there ", 16), 1)
 	streamBody := strings.TrimSuffix(body, "}") + `,"stream":true}`
 	results := make([]relayLoadResult, test.requests)
@@ -543,8 +596,8 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB, c
 		key := 0
 		switch test.name {
 		case "mixed":
-			// Two workers share the hot account. Each other worker has its own.
-			key = max(worker-1, 0)
+			// 10% of workers share the hot account. Each other worker has its own.
+			key = max(worker-test.workers/10+1, 0)
 		case "tokens", "users", "channels", "paced_users":
 			key = worker
 		case "same_lane":
@@ -637,6 +690,7 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB, c
 		byRequest[row.RequestId] = row
 	}
 	var latency, gaps, lag, settle, dispatch []time.Duration
+	var short, streams, streamTail, clientWrite, postFlush []time.Duration
 	for _, result := range results {
 		require.NoError(t, result.err)
 		require.Equal(t, http.StatusOK, result.status)
@@ -652,13 +706,23 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB, c
 		require.NoError(t, err)
 		require.Greater(t, idx, 0)
 		require.LessOrEqual(t, idx, len(sent))
-		exit, ok := completed.Load(result.requestID)
+		value, ok := completed.Load(result.requestID)
 		require.True(t, ok)
-		settled = max(settled, exit.(time.Time).Sub(start))
+		probe := value.(*relayLoadWriter)
+		settled = max(settled, probe.exit.Sub(start))
 		if !finished[idx-1].IsZero() {
-			settle = append(settle, exit.(time.Time).Sub(finished[idx-1]))
+			settle = append(settle, probe.exit.Sub(finished[idx-1]))
 		}
-		if !sent[idx-1].IsZero() {
+		if sent[idx-1].IsZero() {
+			short = append(short, result.latency)
+		} else {
+			require.False(t, probe.lastFlush.IsZero())
+			clientWrite = append(clientWrite, probe.longest)
+			streams = append(streams, result.latency)
+			if !finished[idx-1].IsZero() {
+				streamTail = append(streamTail, probe.exit.Sub(finished[idx-1]))
+				postFlush = append(postFlush, probe.exit.Sub(probe.lastFlush))
+			}
 			require.False(t, result.first.IsZero())
 			lag = append(lag, result.first.Sub(sent[idx-1]))
 			gaps = append(gaps, result.gaps...)
@@ -676,7 +740,8 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB, c
 	require.Len(t, logs, test.requests)
 	require.EqualValues(t, test.requests, issued.Load())
 	if test.name == "mixed" {
-		require.Len(t, lag, 140)
+		require.Len(t, lag, test.requests*7/10)
+		require.Len(t, short, test.requests*3/10)
 	}
 	verifyRelayCharges(t, lastID, logs, subscription)
 	if common.WalletWriteReceipts && !subscription && test.name != "cancel" {
@@ -698,6 +763,8 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB, c
 		"redis": redisCosts, "streams": len(lag), "reads": readCount, "dispatch_us": relayPercentiles(dispatch), "settled_qps": float64(len(logs)) / settled.Seconds(),
 		"case": t.Name(), "ok": len(logs), "qps": float64(len(logs)) / elapsed.Seconds(),
 		"latency_us": relayPercentiles(latency), "first_lag_us": relayPercentiles(lag), "gap_us": relayPercentiles(gaps), "tail_us": relayPercentiles(settle),
+		"short_us": relayPercentiles(short), "stream_us": relayPercentiles(streams), "stream_tail_us": relayPercentiles(streamTail),
+		"max_write_us": relayPercentiles(clientWrite), "post_flush_us": relayPercentiles(postFlush), "hold": batchWindow(before.WalletHolds, stats.WalletHolds),
 		"user": batchWindow(before.WalletCharges, stats.WalletCharges), "channel": batchWindow(before.Channel, stats.Channel), "log": batchWindow(before.Log, stats.Log),
 		"main_wait_us": stats.MainPool.WaitMicros - before.MainPool.WaitMicros, "main_waits": stats.MainPool.WaitCount - before.MainPool.WaitCount,
 		"log_wait_us": logWait, "log_waits": logCount,
