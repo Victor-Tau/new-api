@@ -54,6 +54,7 @@ func UpdateQuotaData() {
 
 var CacheQuotaData = make(map[string]*QuotaData)
 var CacheQuotaDataLock = sync.Mutex{}
+var quotaDataFlushLock sync.Mutex
 
 func logQuotaDataCache(quotaData *QuotaData) {
 	key := fmt.Sprintf("%d\x00%s\x00%s\x00%d\x00%s\x00%d\x00%d\x00%s",
@@ -66,17 +67,16 @@ func logQuotaDataCache(quotaData *QuotaData) {
 		quotaData.ChannelID,
 		quotaData.NodeName,
 	)
-	count := quotaData.Count
-	quota := quotaData.Quota
-	tokenUsed := quotaData.TokenUsed
+	CacheQuotaDataLock.Lock()
+	defer CacheQuotaDataLock.Unlock()
 	cachedQuotaData, ok := CacheQuotaData[key]
 	if ok {
-		cachedQuotaData.Count += count
-		cachedQuotaData.Quota += quota
-		cachedQuotaData.TokenUsed += tokenUsed
+		cachedQuotaData.Count += quotaData.Count
+		cachedQuotaData.Quota += quotaData.Quota
+		cachedQuotaData.TokenUsed += quotaData.TokenUsed
 		cachedQuotaData.CacheReadTokens += quotaData.CacheReadTokens
 		cachedQuotaData.CacheCreationTokens += quotaData.CacheCreationTokens
-		quotaData = cachedQuotaData
+		return
 	}
 	CacheQuotaData[key] = quotaData
 }
@@ -100,52 +100,87 @@ func LogQuotaData(params QuotaDataLogParams) {
 		CacheCreationTokens: max(0, params.CacheCreationTokens),
 	}
 
-	CacheQuotaDataLock.Lock()
-	defer CacheQuotaDataLock.Unlock()
 	logQuotaDataCache(quotaData)
 }
 
 func SaveQuotaDataCache() {
+	// A shutdown flush must follow any periodic flush, including its retries.
+	// Request writers only take the cache lock, never the flush lock.
+	quotaDataFlushLock.Lock()
+	defer quotaDataFlushLock.Unlock()
+
 	CacheQuotaDataLock.Lock()
-	defer CacheQuotaDataLock.Unlock()
-	size := len(CacheQuotaData)
-	// 如果缓存中有数据，就保存到数据库中
-	// 1. 先查询数据库中是否有数据
-	// 2. 如果有数据，就更新数据
-	// 3. 如果没有数据，就插入数据
-	for _, quotaData := range CacheQuotaData {
-		quotaDataDB := &QuotaData{}
-		DB.Table("quota_data").
-			Where("user_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ? and node_name = ?",
-				quotaData.UserID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID, quotaData.NodeName).
-			First(quotaDataDB)
-		if quotaDataDB.Id > 0 {
-			//quotaDataDB.Count += quotaData.Count
-			//quotaDataDB.Quota += quotaData.Quota
-			//DB.Table("quota_data").Save(quotaDataDB)
-			increaseQuotaData(quotaData)
+	pending := CacheQuotaData
+	CacheQuotaData = make(map[string]*QuotaData)
+	CacheQuotaDataLock.Unlock()
+
+	saved, retained := 0, 0
+	var firstErr error
+	for _, delta := range pending {
+		retry, err := persistQuotaData(delta)
+		if err == nil {
+			saved++
+			continue
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+		if retry {
+			logQuotaDataCache(delta)
+			retained++
 		} else {
-			DB.Table("quota_data").Create(quotaData)
+			common.SysError(common.LogText("dashboard commit uncertain: user_id=%d, token_id=%d, channel_id=%d, model=%q, group=%q, node=%q, hour=%d, requests=%d, delta_quota=%d, error=%v",
+				delta.UserID, delta.TokenID, delta.ChannelID, delta.ModelName, delta.UseGroup, delta.NodeName, delta.CreatedAt, delta.Count, delta.Quota, err))
 		}
 	}
-	CacheQuotaData = make(map[string]*QuotaData)
-	common.SysLog(common.LogText("saved dashboard data, %d records", size))
+	dashboardSaved.Add(int64(saved))
+	dashboardRetried.Add(int64(retained))
+	dashboardUncertain.Add(int64(len(pending) - saved - retained))
+	if firstErr != nil {
+		common.SysError(common.LogText("dashboard save failed: retrying %d records, commit uncertain for %d records: %v", retained, len(pending)-saved-retained, firstErr))
+	}
+	common.SysLog(common.LogText("saved dashboard data, %d records", saved))
 }
 
-func increaseQuotaData(quotaData *QuotaData) {
-	err := DB.Table("quota_data").
+func persistQuotaData(quotaData *QuotaData) (retry bool, err error) {
+	// Multiple nodes can have inserted the same dimensions. Increment exactly
+	// one row so that SUM over the bucket only counts the new usage once.
+	var existing QuotaData
+	err = DB.Select("id").
 		Where("user_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ? and node_name = ?",
 			quotaData.UserID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID, quotaData.NodeName).
-		Updates(map[string]any{
-			"count":                 gorm.Expr("count + ?", quotaData.Count),
-			"quota":                 gorm.Expr("quota + ?", quotaData.Quota),
-			"token_used":            gorm.Expr("token_used + ?", quotaData.TokenUsed),
-			"cache_read_tokens":     gorm.Expr("cache_read_tokens + ?", quotaData.CacheReadTokens),
-			"cache_creation_tokens": gorm.Expr("cache_creation_tokens + ?", quotaData.CacheCreationTokens),
-		}).Error
+		Order("id").Limit(1).Find(&existing).Error
 	if err != nil {
-		common.SysLog(common.LogText("increaseQuotaData error: %s", err))
+		return true, err
 	}
+
+	// A failed COMMIT may already have applied the increment. Only replay
+	// failures that occurred before attempting to commit.
+	retry = true
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		var result *gorm.DB
+		if existing.Id == 0 {
+			row := *quotaData
+			result = tx.Create(&row)
+		} else {
+			result = tx.Model(&existing).Updates(map[string]any{
+				"count":                 gorm.Expr("count + ?", quotaData.Count),
+				"quota":                 gorm.Expr("quota + ?", quotaData.Quota),
+				"token_used":            gorm.Expr("token_used + ?", quotaData.TokenUsed),
+				"cache_read_tokens":     gorm.Expr("cache_read_tokens + ?", quotaData.CacheReadTokens),
+				"cache_creation_tokens": gorm.Expr("cache_creation_tokens + ?", quotaData.CacheCreationTokens),
+			})
+		}
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		retry = false
+		return nil
+	})
+	return retry, err
 }
 
 func GetQuotaDataByUsername(username string, startTime int64, endTime int64) (quotaData []*QuotaData, err error) {

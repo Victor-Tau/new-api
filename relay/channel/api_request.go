@@ -386,6 +386,12 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if err != nil {
 		return nil, fmt.Errorf("new request failed: %w", err)
 	}
+	// The SSE scanner can close a response body only after headers arrive.
+	// Propagate disconnects during dialing, upload and the header wait too.
+	if info.IsStream && (info.RelayMode == constant.RelayModeChatCompletions ||
+		info.RelayMode == constant.RelayModeCompletions || info.RelayFormat == types.RelayFormatClaude) {
+		req = req.WithContext(c.Request.Context())
+	}
 	ApplyUpstreamBodyMetadata(req, requestBody)
 	headers := req.Header
 	err = a.SetupRequestHeader(c, &headers, info)
@@ -596,6 +602,9 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	common2.SetContextKey(c, appconstant.ContextKeyUpstreamRequestOrigin, req.URL.Scheme+"://"+req.URL.Host)
 	resp, err := relayClient.Do(req)
 	if err != nil {
+		if cause := c.Request.Context().Err(); info.IsStream && cause != nil && errors.Is(err, cause) {
+			return nil, types.NewErrorWithStatusCode(cause, "request_cancelled", http.StatusRequestTimeout, types.ErrOptionWithSkipRetry())
+		}
 		// A url.Error quotes the request URL, whose query may carry a
 		// credential: log its operation, the host and the cause only.
 		reason := err.Error()

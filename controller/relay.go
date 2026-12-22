@@ -224,6 +224,13 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			channelID = channel.Id
 		}
 		if channelErr != nil {
+			if channelErr.GetErrorCode() == middleware.ChatOverloadCode {
+				// A local retry limit consumed no new channel attempt. Keep
+				// the previous failure log and run normal billing cleanup.
+				newAPIError, errorLogged = channelErr, true
+				relayInfo.PerformanceBusinessRejection = true
+				break
+			}
 			logger.LogError(c, channelErr.Error())
 			newAPIError = channelErr
 			break
@@ -269,6 +276,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		newAPIError = service.NormalizeViolationFeeError(newAPIError)
 		relayInfo.LastError = newAPIError
+		if relayInfo.IsStream && c.Request.Context().Err() != nil && newAPIError.GetErrorCode() == "request_cancelled" {
+			// The client left before headers. Refund normally, without
+			// retrying the request or penalizing the selected channel.
+			break
+		}
 
 		decision := service.DecideRelayRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry())
 		service.RecordPolicyFailure(c, channel.Id, newAPIError, decision)
@@ -357,6 +369,13 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 	}
 	if channel == nil {
 		return nil, types.NewError(errors.New(i18n.T(c, i18n.MsgRelayRetryNoAvailableChannel, map[string]any{"Group": selectGroup, "Model": info.OriginModelName})), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
+	}
+	// Auto selection may reset the group's retry count to zero. Check
+	// the selected channel against the slot held by this request.
+	if common.RelayMaxInFlightPerChannel > 0 {
+		if capacityErr := middleware.MoveChatChannelSlot(c, channel.Id); capacityErr != nil {
+			return nil, capacityErr
+		}
 	}
 
 	info.PriceData.GroupRatioInfo = helper.HandleGroupRatio(c, info)

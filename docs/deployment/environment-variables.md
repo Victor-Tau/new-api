@@ -91,6 +91,11 @@ cp deploy/.env.example .env
 | `RELAY_IDLE_CONN_TIMEOUT` | `90` | 空闲连接超时，单位秒，`0` 表示不限制 |
 | `RELAY_MAX_IDLE_CONNS` | `500` | 上游空闲连接总数上限 |
 | `RELAY_MAX_IDLE_CONNS_PER_HOST` | `100` | 每个上游主机的空闲连接上限 |
+| `RELAY_MAX_IN_FLIGHT` | `0` | 单个进程内同时处理的 HTTP 对话请求数，含 SSE 和同步结算，`0` 关闭 |
+| `RELAY_MAX_WAITING` | `0` | 进程对话并发已满时允许等待的人数，`0` 立即拒绝 |
+| `RELAY_QUEUE_TIMEOUT_MS` | `0` | 进程对话队列最长等候时间，单位毫秒，`0` 立即拒绝 |
+| `RELAY_MAX_IN_FLIGHT_PER_USER` | `0` | 每个用户在本进程的对话并发上限，跨令牌合计，`0` 关闭 |
+| `RELAY_MAX_IN_FLIGHT_PER_CHANNEL` | `0` | 每个渠道 ID 在本进程的对话并发上限，跨 HTTP/2 分片合计，`0` 关闭 |
 | `RELAY_HTTP2_PING_IDLE_TIMEOUT` | `0` | HTTP/2 连接空闲多少秒后发送 PING，`0` 表示关闭 |
 | `RELAY_HTTP2_PING_TIMEOUT` | `15` | 等待 PING 应答的秒数 |
 | `MAX_REQUEST_BODY_MB` | `128` | 解压后的请求体上限 |
@@ -105,6 +110,10 @@ cp deploy/.env.example .env
 | `AZURE_DEFAULT_API_VERSION` | `2025-04-01-preview` | Azure 渠道默认 API 版本 |
 | `COHERE_SAFETY_SETTING` | `NONE` | Cohere 安全模式：`NONE`、`CONTEXTUAL` 或 `STRICT` |
 | `DIFY_DEBUG` | `true` | 向客户端输出 Dify 工作流和节点信息 |
+
+上述对话并发保护仅用于 `POST /v1/chat/completions`、`POST /v1/completions` 和 `POST /v1/messages`。进程上限在鉴权前检查，只有总上限、等待人数、等待毫秒数均为正数时才排队。队列已满或等待超时返回 503。单用户、单渠道上限可独立开启，选定渠道后、预扣前检查，超限分别立即返回 429、503。重试切换渠道也会检查新渠道容量，未结算的预扣按原失败流程退还。
+
+同一上游地址配置成多个渠道时，各渠道独立计数。多实例部署需按单实例可承受的负载设置。以上限制不影响已在执行的结算、异步任务和 WebSocket。可通过根管理员接口 `GET /api/performance/stats` 的 `chat_admission` 和 `usage_writes` 观察排队、拒绝和写入耗时。详见[测试结果和指标说明](../p0.md)。
 
 ## 限流
 

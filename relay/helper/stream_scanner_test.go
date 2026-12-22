@@ -5,12 +5,15 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/QuantumNous/new-api/constant"
@@ -161,6 +164,9 @@ func TestNewStreamScanner_AllowsLargeStreamLine(t *testing.T) {
 	require.True(t, scanner.Scan())
 	assert.Equal(t, "data: "+payload, scanner.Text())
 	require.NoError(t, scanner.Err())
+	scanner = NewStreamScanner(strings.NewReader(strings.Repeat("x", 1<<20)+"\n"), 2<<20)
+	assert.False(t, scanner.Scan())
+	require.ErrorIs(t, scanner.Err(), bufio.ErrTooLong)
 }
 
 func TestStreamScannerHandler_EmptyBody(t *testing.T) {
@@ -724,7 +730,7 @@ func TestStreamScannerHandler_ClientGoneIsNotEndedWithoutEvent(t *testing.T) {
 }
 
 func TestNewStreamScannerCallerLimit(t *testing.T) {
-	// The smaller buffer must actually constrain a line; a preallocated 64 KiB
+	// The smaller buffer must actually constrain a line; a larger initial
 	// buffer would otherwise bypass this caller's 1 KiB limit in bufio.Scanner.
 	scanner := NewStreamScanner(strings.NewReader(strings.Repeat("x", 2048)+"\n"), 1024)
 	assert.False(t, scanner.Scan())
@@ -778,6 +784,32 @@ func TestSetEventStreamHeadersBoundsStreamWritesByBudget(t *testing.T) {
 	require.NotEmpty(t, recorder.deadlines)
 	assert.False(t, recorder.deadlines[0].Before(before.Add(streamWriteTimeout+450*time.Second)))
 	assert.Contains(t, recorder.Body.String(), "data: AAAA")
+}
+
+type blockedStreamWriter struct {
+	*httptest.ResponseRecorder
+	conn net.Conn
+}
+
+func (w *blockedStreamWriter) Write(p []byte) (int, error)        { return w.conn.Write(p) }
+func (w *blockedStreamWriter) WriteString(s string) (int, error)  { return w.conn.Write([]byte(s)) }
+func (w *blockedStreamWriter) SetWriteDeadline(d time.Time) error { return w.conn.SetWriteDeadline(d) }
+
+func TestStreamWriteDeadlineUnblocksStalledClient(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server, client := net.Pipe()
+		defer server.Close()
+		defer client.Close()
+		c, _ := gin.CreateTestContext(&blockedStreamWriter{httptest.NewRecorder(), server})
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		SetEventStreamHeaders(c)
+		// No client read. synctest advances to the connection deadline
+		// once the server is blocked, without any real-time sleeps.
+		_, err := c.Writer.WriteString("data: first\n\n")
+		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+		_, err = c.Writer.Write([]byte("data: second\n\n"))
+		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+	})
 }
 
 func TestStreamScannerHandler_WithFirstResponsePredicate(t *testing.T) {
@@ -840,4 +872,20 @@ func TestStreamScannerHandler_WithFirstResponsePredicate(t *testing.T) {
 		assert.True(t, info.IsFirstResponsePending())
 		assert.Equal(t, 2, info.ReceivedResponseCount)
 	})
+}
+
+func BenchmarkNewStreamScanner(b *testing.B) {
+	for _, size := range []int{192, 12 << 10, 96 << 10} {
+		line := "data: " + strings.Repeat("x", size) + "\n"
+		b.Run(fmt.Sprintf("%dB", size), func(b *testing.B) {
+			b.ReportAllocs()
+			b.SetBytes(int64(len(line)))
+			for b.Loop() {
+				scanner := NewStreamScanner(strings.NewReader(line))
+				if !scanner.Scan() || len(scanner.Bytes()) != len(line)-1 || scanner.Scan() || scanner.Err() != nil {
+					b.Fatal("incomplete frame", scanner.Err())
+				}
+			}
+		})
+	}
 }

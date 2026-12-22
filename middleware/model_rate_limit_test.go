@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -196,4 +198,119 @@ func TestModelRateLimitCountsConfiguredGroupsSeparately(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestChatAdmissionQueue(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	maxActive, maxPending, wait := common.RelayMaxInFlight, common.RelayMaxWaiting, common.RelayQueueTimeoutMS
+	t.Cleanup(func() {
+		common.RelayMaxInFlight, common.RelayMaxWaiting, common.RelayQueueTimeoutMS = maxActive, maxPending, wait
+	})
+	common.RelayMaxInFlight, common.RelayMaxWaiting, common.RelayQueueTimeoutMS = 1, 1, 80
+	for _, result := range []string{"release", "timeout", "cancel"} {
+		t.Run(result, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				before := GetChatAdmissionStats()
+				engine := gin.New()
+				engine.Use(ChatAdmission())
+				hold := make(chan struct{})
+				started := make(chan struct{})
+				engine.POST("/v1/messages", func(c *gin.Context) {
+					if c.GetHeader("Hold") != "" {
+						close(started)
+						<-hold
+					}
+					c.Status(http.StatusNoContent)
+				})
+				engine.POST("/v1/chat/completions", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+				engine.POST("/v1/embeddings", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+				first := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+				first.Header.Set("Hold", "yes")
+				go engine.ServeHTTP(httptest.NewRecorder(), first)
+				<-started
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				pending := httptest.NewRecorder()
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					engine.ServeHTTP(pending, httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", nil))
+				}()
+				synctest.Wait()
+				assert.EqualValues(t, 1, GetChatAdmissionStats().Waiting)
+				rejected := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+				req.Header.Set("x-api-key", "test-credential-must-never-appear")
+				engine.ServeHTTP(rejected, req)
+				assert.Equal(t, http.StatusServiceUnavailable, rejected.Code)
+				assert.Equal(t, "1", rejected.Header().Get("Retry-After"))
+				assert.Contains(t, rejected.Body.String(), "overloaded_error")
+				assert.NotContains(t, rejected.Body.String(), "test-credential-must-never-appear")
+				other := httptest.NewRecorder()
+				engine.ServeHTTP(other, httptest.NewRequest(http.MethodPost, "/v1/embeddings", nil))
+				assert.Equal(t, http.StatusNoContent, other.Code)
+				switch result {
+				case "release":
+					close(hold)
+					<-done
+					assert.Equal(t, http.StatusNoContent, pending.Code)
+				case "timeout":
+					<-done // synctest advances the virtual clock to the queue deadline.
+					assert.Equal(t, http.StatusServiceUnavailable, pending.Code)
+					assert.EqualValues(t, 1, GetChatAdmissionStats().TimedOut-before.TimedOut)
+					close(hold)
+				case "cancel":
+					cancel()
+					<-done
+					assert.Empty(t, pending.Body.String())
+					assert.EqualValues(t, 1, GetChatAdmissionStats().Canceled-before.Canceled)
+					close(hold)
+				}
+				synctest.Wait()
+				after := GetChatAdmissionStats()
+				assert.Zero(t, after.Active)
+				assert.Zero(t, after.Waiting)
+				assert.EqualValues(t, 1, after.Rejected-before.Rejected)
+			})
+		})
+	}
+}
+
+func TestChatTargetAdmissionRetryAndRelease(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	userLimit, channelLimit := common.RelayMaxInFlightPerUser, common.RelayMaxInFlightPerChannel
+	t.Cleanup(func() { common.RelayMaxInFlightPerUser, common.RelayMaxInFlightPerChannel = userLimit, channelLimit })
+	common.RelayMaxInFlightPerUser, common.RelayMaxInFlightPerChannel = 1, 1
+	engine := gin.New()
+	engine.Use(func(c *gin.Context) {
+		user, _ := strconv.Atoi(c.GetHeader("User"))
+		channel, _ := strconv.Atoi(c.GetHeader("Channel"))
+		c.Set("id", user)
+		c.Set("channel_id", channel)
+	}, ChatTargetAdmission())
+	send := func(user, channel string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		req.Header.Set("User", user)
+		req.Header.Set("Channel", channel)
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, req)
+		return recorder
+	}
+	engine.POST("/v1/chat/completions", func(c *gin.Context) {
+		switch c.GetInt("id") {
+		case 1:
+			assert.Equal(t, http.StatusTooManyRequests, send("1", "2").Code)
+			assert.Equal(t, http.StatusServiceUnavailable, send("3", "1").Code)
+			assert.Equal(t, http.StatusNoContent, send("2", "2").Code)
+			require.Nil(t, MoveChatChannelSlot(c, 2))
+			assert.Equal(t, http.StatusNoContent, send("3", "1").Code)
+			assert.Equal(t, http.StatusServiceUnavailable, send("3", "2").Code)
+		case 2:
+			require.NotNil(t, MoveChatChannelSlot(c, 1))
+			assert.Equal(t, http.StatusServiceUnavailable, send("3", "2").Code)
+		}
+		c.Status(http.StatusNoContent)
+	})
+	assert.Equal(t, http.StatusNoContent, send("1", "1").Code)
+	assert.Equal(t, http.StatusNoContent, send("3", "2").Code)
 }

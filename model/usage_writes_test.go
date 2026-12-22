@@ -1,0 +1,414 @@
+package model
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/http/httptest"
+	"os"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
+)
+
+func usageWriteDB(t *testing.T, dialect, prefix string, tables ...any) *gorm.DB {
+	t.Helper()
+	var driver gorm.Dialector
+	switch dialect {
+	case "sqlite":
+		driver = sqlite.Open(":memory:")
+	case "mysql":
+		dsn := os.Getenv("TEST_MYSQL_DSN")
+		if dsn == "" {
+			t.Skip("TEST_MYSQL_DSN is not configured")
+		}
+		driver = mysql.Open(dsn)
+	case "postgres":
+		dsn := os.Getenv("TEST_POSTGRES_DSN")
+		if dsn == "" {
+			t.Skip("TEST_POSTGRES_DSN is not configured")
+		}
+		driver = postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true})
+	}
+	db, err := gorm.Open(driver, &gorm.Config{
+		NamingStrategy: schema.NamingStrategy{TablePrefix: prefix},
+		PrepareStmt:    dialect != "postgres",
+	})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	if dialect == "sqlite" {
+		pool.SetMaxOpenConns(1)
+	}
+	t.Cleanup(func() {
+		assert.NoError(t, db.Migrator().DropTable(tables...))
+		assert.NoError(t, pool.Close())
+	})
+	require.NoError(t, db.AutoMigrate(tables...))
+	return db
+}
+
+func setupUsageWrites(t *testing.T, dialect string) {
+	t.Helper()
+	oldDB, oldLogs := DB, LOG_DB
+	mainType, logType := common.MainDatabaseType(), common.LogDatabaseType()
+	batch, consume, export := common.BatchUpdateEnabled, common.LogConsumeEnabled, common.DataExportEnabled
+	redis := common.RedisEnabled
+	oldCache := CacheQuotaData
+	t.Cleanup(func() {
+		DB, LOG_DB = oldDB, oldLogs
+		common.SetDatabaseTypes(mainType, logType)
+		common.BatchUpdateEnabled, common.LogConsumeEnabled, common.DataExportEnabled = batch, consume, export
+		common.RedisEnabled = redis
+		CacheQuotaData = oldCache
+		initCol()
+	})
+	DB = usageWriteDB(t, dialect, "usage_test_", &User{}, &Token{}, &Channel{}, &QuotaData{})
+	LOG_DB = usageWriteDB(t, dialect, "usage_log_test_", &Log{})
+	common.SetDatabaseTypes(common.DatabaseType(dialect), common.DatabaseType(dialect))
+	common.BatchUpdateEnabled, common.LogConsumeEnabled, common.DataExportEnabled = false, true, true
+	common.RedisEnabled = false
+	CacheQuotaData = make(map[string]*QuotaData)
+	initCol()
+}
+
+func TestConcurrentQuotaDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			setupUsageWrites(t, dialect)
+			user := User{Username: "wallet", Quota: 100}
+			require.NoError(t, DB.Create(&user).Error)
+			token := Token{UserId: user.Id, Key: "wallet-fixture", RemainQuota: 100}
+			require.NoError(t, DB.Create(&token).Error)
+			var reservedUser, reservedToken atomic.Int32
+			var group sync.WaitGroup
+			for range 4 {
+				group.Go(func() {
+					ok, err := TryReserveUserQuota(user.Id, 40)
+					assert.NoError(t, err)
+					if ok {
+						reservedUser.Add(1)
+					}
+					ok, err = TryReserveTokenQuota(token.Id, token.Key, 40, false)
+					assert.NoError(t, err)
+					if ok {
+						reservedToken.Add(1)
+					}
+				})
+			}
+			group.Wait()
+			require.EqualValues(t, 2, reservedUser.Load())
+			require.EqualValues(t, 2, reservedToken.Load())
+			// One request fails and is refunded. The other owes 5 more.
+			require.NoError(t, IncreaseUserQuota(user.Id, 40, false))
+			require.NoError(t, IncreaseTokenQuota(token.Id, token.Key, 40))
+			require.NoError(t, DecreaseUserQuota(user.Id, 5, false))
+			require.NoError(t, DecreaseTokenQuota(token.Id, token.Key, 5))
+			require.NoError(t, DB.First(&user, user.Id).Error)
+			require.NoError(t, DB.First(&token, token.Id).Error)
+			assert.Equal(t, 55, user.Quota)
+			assert.Equal(t, 55, token.RemainQuota)
+			assert.Equal(t, 45, token.UsedQuota)
+			// The cache-first path must detect a missing backing row.
+			require.NoError(t, persistUserQuotaDelta(user.Id, -7))
+			require.NoError(t, persistTokenQuotaDelta(token.Id, -7))
+			require.ErrorIs(t, persistUserQuotaDelta(user.Id+1, -7), gorm.ErrRecordNotFound)
+			require.ErrorIs(t, persistTokenQuotaDelta(token.Id+1, -7), gorm.ErrRecordNotFound)
+			require.NoError(t, DB.First(&user, user.Id).Error)
+			require.NoError(t, DB.First(&token, token.Id).Error)
+			assert.Equal(t, 48, user.Quota)
+			assert.Equal(t, 48, token.RemainQuota)
+			assert.Equal(t, 52, token.UsedQuota)
+		})
+	}
+}
+
+func TestUsageWritesDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			setupUsageWrites(t, dialect)
+			query := "SELECT version()"
+			if dialect == "sqlite" {
+				query = "SELECT sqlite_version()"
+			}
+			var version string
+			require.NoError(t, DB.Raw(query).Scan(&version).Error)
+			t.Logf("database version: %s", version)
+
+			user := User{Username: "usage", Quota: 500, UsedQuota: 10, RequestCount: 2}
+			channel := Channel{Name: "upstream", UsedQuota: 10}
+			require.NoError(t, DB.Create(&user).Error)
+			require.NoError(t, DB.Create(&channel).Error)
+			var wg sync.WaitGroup
+			for i, quota := range []int{50, 0, 75, 25} {
+				wg.Go(func() {
+					UpdateUserUsedQuotaAndRequestCount(user.Id, quota)
+					UpdateChannelUsedQuota(channel.Id, quota)
+					c, _ := gin.CreateTestContext(httptest.NewRecorder())
+					c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+					c.Set("username", "usage")
+					c.Set(common.RequestIdKey, fmt.Sprintf("req-%d", i))
+					other := NewLogOther()
+					other.MergePublic(map[string]any{"cache_tokens": 2, "cache_write_tokens": 1})
+					RecordConsumeLog(c, user.Id, RecordConsumeLogParams{
+						ChannelId: channel.Id, ModelName: "chat", Group: "VIP0", Quota: quota,
+						PromptTokens: 5, CompletionTokens: 3, Other: other,
+					})
+					value, _ := common.GetContextKey(c, constant.ContextKeyConsumeLog)
+					if params, ok := value.(*RecordConsumeLogParams); assert.True(t, ok) {
+						assert.Equal(t, quota, params.Quota)
+					}
+				})
+			}
+			wg.Wait()
+			UpdateChannelUsedQuota(channel.Id, -5)
+			require.NoError(t, DB.First(&user, user.Id).Error)
+			require.NoError(t, DB.First(&channel, channel.Id).Error)
+			assert.Equal(t, 500, user.Quota)
+			assert.Equal(t, 160, user.UsedQuota)
+			assert.Equal(t, 6, user.RequestCount)
+			assert.EqualValues(t, 155, channel.UsedQuota)
+			var logs []Log
+			require.NoError(t, LOG_DB.Order("request_id").Find(&logs).Error)
+			require.Len(t, logs, 4)
+			for i, quota := range []int{50, 0, 75, 25} {
+				assert.Equal(t, fmt.Sprintf("req-%d", i), logs[i].RequestId)
+				assert.Equal(t, quota, logs[i].Quota)
+				assert.Equal(t, "VIP0", logs[i].Group)
+				assert.Equal(t, LogTypeConsume, logs[i].Type)
+			}
+
+			// Multiple charges on a request can legitimately share its ID.
+			require.NoError(t, insertConsumeLogs(0, []*Log{
+				{UserId: user.Id, Type: LogTypeConsume, RequestId: "shared", Quota: 12},
+				{UserId: user.Id, Type: LogTypeConsume, RequestId: "shared", Quota: 13},
+			}))
+			var charges []int
+			require.NoError(t, LOG_DB.Model(&Log{}).Where("request_id = ?", "shared").Order("id").Pluck("quota", &charges).Error)
+			assert.Equal(t, []int{12, 13}, charges)
+
+			SaveQuotaDataCache()
+			var rows []QuotaData
+			require.NoError(t, DB.Model(&QuotaData{}).Select("sum(count) as count, sum(quota) as quota, sum(token_used) as token_used, sum(cache_read_tokens) as cache_read_tokens, sum(cache_creation_tokens) as cache_creation_tokens").Find(&rows).Error)
+			require.Len(t, rows, 1)
+			row := rows[0]
+			assert.Equal(t, 4, row.Count)
+			assert.Equal(t, 150, row.Quota)
+			assert.Equal(t, 32, row.TokenUsed)
+			assert.EqualValues(t, 8, row.CacheReadTokens)
+			assert.EqualValues(t, 4, row.CacheCreationTokens)
+
+			// Two nodes can have created a row for the same hourly bucket.
+			row = QuotaData{UserID: user.Id, CreatedAt: 3600, ModelName: "chat", Count: 4, Quota: 150}
+			require.NoError(t, DB.Create(&row).Error)
+			row.Id = 0
+			require.NoError(t, DB.Create(&row).Error)
+			LogQuotaData(QuotaDataLogParams{
+				UserID: row.UserID, Username: row.Username, ModelName: row.ModelName, CreatedAt: row.CreatedAt,
+				ChannelID: row.ChannelID, UseGroup: row.UseGroup, NodeName: row.NodeName, Quota: 17,
+			})
+			SaveQuotaDataCache()
+			require.NoError(t, DB.Where("created_at = ?", row.CreatedAt).Find(&rows).Error)
+			require.Len(t, rows, 2)
+			assert.Equal(t, 9, rows[0].Count+rows[1].Count)
+			assert.Equal(t, 317, rows[0].Quota+rows[1].Quota)
+		})
+	}
+}
+
+func TestDashboardFlushRetainsOnlyFailedDeltas(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		setupUsageWrites(t, "sqlite")
+		before := GetUsageWriteStats()
+		first := QuotaDataLogParams{UserID: 1, ModelName: "chat", CreatedAt: 3600, Quota: 12, CacheReadTokens: 5}
+		LogQuotaData(first)
+		LogQuotaData(QuotaDataLogParams{UserID: 2, CreatedAt: 3600, Quota: 7})
+		blocked, resume := make(chan struct{}), make(chan struct{})
+		fail := true
+		require.NoError(t, DB.Callback().Create().Before("gorm:create").Register("test:pause_dashboard", func(tx *gorm.DB) {
+			if row, ok := tx.Statement.Dest.(*QuotaData); ok && row.UserID == 1 && fail {
+				fail = false
+				close(blocked)
+				<-resume
+				tx.AddError(errors.New("dashboard write failed"))
+			}
+		}))
+		go SaveQuotaDataCache()
+		<-blocked
+		first.Quota = 3
+		LogQuotaData(first)
+		close(resume)
+		synctest.Wait()
+		retrying := GetUsageWriteStats()
+		assert.EqualValues(t, 1, retrying.DashboardRetried-before.DashboardRetried)
+		assert.Equal(t, 1, retrying.DashboardPending)
+		SaveQuotaDataCache()
+		assert.Zero(t, GetUsageWriteStats().DashboardPending)
+		var rows []QuotaData
+		require.NoError(t, DB.Order("user_id").Find(&rows).Error)
+		require.Len(t, rows, 2)
+		assert.Equal(t, 15, rows[0].Quota)
+		assert.Equal(t, 2, rows[0].Count)
+		assert.EqualValues(t, 10, rows[0].CacheReadTokens)
+		assert.Equal(t, 7, rows[1].Quota)
+		assert.Equal(t, 1, rows[1].Count)
+	})
+}
+
+func TestUsageCommitErrorDoesNotReplayAppliedWrites(t *testing.T) {
+	setupUsageWrites(t, "sqlite")
+	before := GetUsageWriteStats()
+	// Commit before GORM gets its acknowledgement. The outer Commit then
+	// returns ErrTxDone even though the rows are already durable.
+	for _, db := range []*gorm.DB{DB, LOG_DB} {
+		require.NoError(t, db.Callback().Create().After("gorm:create").Register("test:commit_early", func(tx *gorm.DB) {
+			require.NoError(t, tx.Statement.ConnPool.(gorm.TxCommitter).Commit())
+		}))
+	}
+	LogQuotaData(QuotaDataLogParams{UserID: 1, CreatedAt: 3600, Quota: 12})
+	SaveQuotaDataCache()
+	SaveQuotaDataCache()
+	var row QuotaData
+	require.NoError(t, DB.First(&row).Error)
+	assert.Equal(t, 12, row.Quota)
+	assert.Equal(t, 1, row.Count)
+	err := insertConsumeLogs(0, []*Log{
+		{Type: LogTypeConsume, RequestId: "one"},
+		{Type: LogTypeConsume, RequestId: "two"},
+	})
+	require.ErrorIs(t, err, sql.ErrTxDone)
+	after := GetUsageWriteStats()
+	assert.EqualValues(t, 1, after.DashboardUncertain-before.DashboardUncertain)
+	assert.EqualValues(t, 2, after.LogUncertainItems-before.LogUncertainItems)
+	assert.Equal(t, before.LogFallbackItems, after.LogFallbackItems)
+	var count int64
+	require.NoError(t, LOG_DB.Model(&Log{}).Count(&count).Error)
+	assert.EqualValues(t, 2, count)
+}
+
+func TestConcurrentUsageWritesWaitForOwnBatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		setupUsageWrites(t, "sqlite")
+		before := GetUsageWriteStats()
+		assert.False(t, before.SharedPool)
+		assert.NotNil(t, before.LogPool)
+		user := User{Username: "hot", Quota: 1000}
+		require.NoError(t, DB.Create(&user).Error)
+		var updates, inserts, finished atomic.Int32
+		unblockUpdate, unblockInsert := make(chan struct{}), make(chan struct{})
+		require.NoError(t, DB.Callback().Update().Before("gorm:update").Register("test:count_updates", func(tx *gorm.DB) {
+			if updates.Add(1) == 1 {
+				<-unblockUpdate
+			}
+		}))
+		require.NoError(t, LOG_DB.Callback().Create().Before("gorm:create").Register("test:count_inserts", func(tx *gorm.DB) {
+			if inserts.Add(1) == 1 {
+				<-unblockInsert
+			}
+		}))
+
+		for i, quota := range []int{10, 20, 0, 30} {
+			go func() {
+				UpdateUserUsedQuotaAndRequestCount(user.Id, quota)
+				finished.Add(1)
+			}()
+			go func() {
+				err := createLog(&Log{UserId: user.Id, Type: LogTypeConsume, RequestId: fmt.Sprintf("id-%d", i), Quota: quota})
+				assert.NoError(t, err)
+				finished.Add(1)
+			}()
+			synctest.Wait()
+			// Advance the virtual clock: the three queued requests
+			// will have waited 3, 2 and 1 ms when the first write ends.
+			<-time.After(time.Millisecond)
+		}
+		assert.Zero(t, finished.Load())
+		waiting := GetUsageWriteStats()
+		for _, stats := range []WriteBatchStats{waiting.User, waiting.Log} {
+			assert.Equal(t, 1, stats.ActiveBatches)
+			assert.Equal(t, 3, stats.WaitingItems)
+			assert.Equal(t, 1, stats.WaitingBatches)
+		}
+		close(unblockUpdate)
+		close(unblockInsert)
+		synctest.Wait()
+		require.EqualValues(t, 8, finished.Load())
+		after := GetUsageWriteStats()
+		assert.EqualValues(t, 4, after.User.Items-before.User.Items)
+		assert.EqualValues(t, 2, after.Log.Batches-before.Log.Batches)
+		assert.EqualValues(t, 6000, after.User.WaitMicros-before.User.WaitMicros)
+		assert.EqualValues(t, 6000, after.Log.WaitMicros-before.Log.WaitMicros)
+		assert.EqualValues(t, 4000, after.Log.WriteMicros-before.Log.WriteMicros)
+		assert.Zero(t, after.Log.WaitingItems+after.User.WaitingItems)
+		assert.EqualValues(t, 2, updates.Load())
+		assert.EqualValues(t, 2, inserts.Load())
+		require.NoError(t, DB.First(&user, user.Id).Error)
+		assert.Equal(t, 60, user.UsedQuota)
+		assert.Equal(t, 4, user.RequestCount)
+		assert.Equal(t, 1000, user.Quota)
+		var logs []Log
+		require.NoError(t, LOG_DB.Order("request_id").Find(&logs).Error)
+		require.Len(t, logs, 4)
+		for i, quota := range []int{10, 20, 0, 30} {
+			assert.Equal(t, fmt.Sprintf("id-%d", i), logs[i].RequestId)
+			assert.Equal(t, quota, logs[i].Quota)
+		}
+	})
+}
+
+func TestConsumeLogBatchIsolatesFailedRows(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		setupUsageWrites(t, "sqlite")
+		before := GetUsageWriteStats()
+		resume := make(chan struct{})
+		bad := errors.New("invalid log")
+		require.NoError(t, LOG_DB.Callback().Create().Before("gorm:create").Register("test:reject_invalid", func(tx *gorm.DB) {
+			if log, ok := tx.Statement.Dest.(*Log); ok {
+				switch log.RequestId {
+				case "first":
+					<-resume
+				case "invalid":
+					tx.AddError(bad)
+				}
+			}
+		}))
+		// Fail after INSERT to exercise rollback of populated database IDs.
+		require.NoError(t, LOG_DB.Callback().Create().After("gorm:create").Register("test:reject_batch", func(tx *gorm.DB) {
+			if tx.RowsAffected > 1 {
+				tx.AddError(bad)
+			}
+		}))
+		var errs [3]error
+		for i, id := range []string{"first", "invalid", "valid"} {
+			go func() {
+				errs[i] = createLog(&Log{UserId: 1, Type: LogTypeConsume, RequestId: id})
+			}()
+			synctest.Wait()
+		}
+		close(resume)
+		synctest.Wait()
+		assert.NoError(t, errs[0])
+		assert.ErrorIs(t, errs[1], bad)
+		assert.NoError(t, errs[2])
+		after := GetUsageWriteStats()
+		assert.EqualValues(t, 2, after.LogFallbackItems-before.LogFallbackItems)
+		assert.EqualValues(t, 1, after.LogFailedItems-before.LogFailedItems)
+		assert.EqualValues(t, 1, after.Log.FailedBatches-before.Log.FailedBatches)
+		var ids []string
+		require.NoError(t, LOG_DB.Model(&Log{}).Order("id").Pluck("request_id", &ids).Error)
+		assert.Equal(t, []string{"first", "valid"}, ids)
+	})
+}

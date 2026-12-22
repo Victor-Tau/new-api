@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relay/channel/openrouter"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -21,20 +22,42 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool) error {
-	if data == "" {
-		return nil
-	}
+type chatFrame struct {
+	data     string
+	response dto.ChatCompletionsStreamResponse
+	err      error
+}
 
+func parseChatFrame(data string) chatFrame {
+	frame := chatFrame{data: data}
+	frame.err = common.UnmarshalJsonStr(data, &frame.response)
+	return frame
+}
+
+// Only a possible final usage-only frame needs lookahead. A valid usage
+// snapshot in the middle of a stream must still be forwarded in order.
+func (frame *chatFrame) visibleIfLast(includeUsage bool) bool {
+	if includeUsage || frame.err != nil || !service.ValidUsage(frame.response.Usage) {
+		return true
+	}
+	for _, choice := range frame.response.Choices {
+		if choice.Delta.GetContentString() != "" || choice.Delta.GetReasoningContent() != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (frame *chatFrame) send(c *gin.Context, info *relaycommon.RelayInfo, forceFormat, thinkToContent bool) error {
 	if !forceFormat && !thinkToContent {
-		return helper.StringData(c, data)
+		return helper.StringData(c, frame.data)
 	}
-
-	var lastStreamResponse dto.ChatCompletionsStreamResponse
-	if err := common.UnmarshalJsonStr(data, &lastStreamResponse); err != nil {
-		return err
+	if frame.err != nil {
+		return frame.err
 	}
-
+	// Token counting and tool observation have finished before any conversion
+	// mutates choices. The raw data and usage remain available for settlement.
+	lastStreamResponse := frame.response
 	if !thinkToContent {
 		return helper.ObjectData(c, lastStreamResponse)
 	}
@@ -112,33 +135,44 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 	model := info.UpstreamModelName
 	var responseId string
-	var createAt int64 = 0
+	var createAt int64
 	var systemFingerprint string
 	var containStreamUsage bool
 	var responseTextBuilder strings.Builder
 	var toolCount int
 	var usage = &dto.Usage{}
-	var lastStreamData string
-	var secondLastStreamData string // 保留倒数第二个stream data；部分兼容网关把完整usage放在倒数第二个事件
+	var last chatFrame
+	var secondLastStreamData string
+	var pending bool
+	directChat := info.RelayFormat == types.RelayFormatOpenAI && info.RelayMode == relayconstant.RelayModeChatCompletions
+	force, think := info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent
 	seenStreamToolCalls := make(map[string]struct{})
 	var streamFunctionCallNames []string
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
-		if lastStreamData != "" {
-			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+		// A decoded chunk without usage cannot supply the fallback. Keep
+		// malformed chunks for the narrower usage-only decoder below.
+		secondLastStreamData = ""
+		if last.err != nil || last.response.Usage != nil {
+			secondLastStreamData = last.data
+		}
+		if pending {
+			if err := last.forward(c, info, force, think); err != nil {
 				common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
 				sr.Error(err)
 			}
 		}
-		if len(data) > 0 {
-			if lastStreamData != "" {
-				secondLastStreamData = lastStreamData
-			}
-
-			lastStreamData = data
-			observeStreamChoices(info, data, seenStreamToolCalls, &streamFunctionCallNames)
-			if err := processTokenData(info, data, &responseTextBuilder, &toolCount); err != nil {
-				logger.LogError(c, common.LogText("error processing stream token data: %s", err.Error()))
+		last = parseChatFrame(data)
+		observeStreamChoices(info, &last, seenStreamToolCalls, &streamFunctionCallNames)
+		if err := processTokenData(info, &last, &responseTextBuilder, &toolCount); err != nil {
+			logger.LogError(c, common.LogText("error processing stream token data: %s", err.Error()))
+			sr.Error(err)
+		}
+		// Converters need the final usage before finalizing their state.
+		pending = !directChat || !last.visibleIfLast(info.ShouldIncludeUsage)
+		if !pending {
+			if err := last.forward(c, info, force, think); err != nil {
+				common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
 				sr.Error(err)
 			}
 		}
@@ -146,21 +180,23 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 	info.StreamStatus.RequireTerminal()
 
-	// 处理最后的响应
-	shouldSendLastResp := true
-	if err := handleLastResponse(lastStreamData, &responseId, &createAt, &systemFingerprint, &model, &usage,
-		&containStreamUsage, info, &shouldSendLastResp); err != nil {
-		logger.LogError(c, common.LogText("error handling last response: %s, lastStreamData: [%s]", err.Error(), lastStreamData))
+	if last.err == nil && last.data != "" {
+		responseId, createAt, model = last.response.Id, last.response.Created, last.response.Model
+		systemFingerprint = last.response.GetSystemFingerprint()
+		if service.ValidUsage(last.response.Usage) {
+			containStreamUsage = true
+			usage = dto.MergeUsageNonZero(usage, last.response.Usage)
+		}
 	}
 
 	// 部分兼容网关把完整的累计usage附在倒数第二个事件上，随后发送一个空的最后事件。
 	// 仅当最后一个事件没有有效usage时，回退到倒数第二个事件的完整快照。
-	usageFrame := lastStreamData
+	usageFrame := last.data
 	if !containStreamUsage && secondLastStreamData != "" {
 		var streamResp struct {
 			Usage *dto.Usage `json:"usage"`
 		}
-		err := common.Unmarshal([]byte(secondLastStreamData), &streamResp)
+		err := common.UnmarshalJsonStr(secondLastStreamData, &streamResp)
 		if err == nil && streamResp.Usage != nil &&
 			streamResp.Usage.PromptTokens > 0 &&
 			(streamResp.Usage.CompletionTokens > 0 || streamResp.Usage.TotalTokens > 0) {
@@ -176,10 +212,8 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 	}
 
-	if info.RelayFormat == types.RelayFormatOpenAI {
-		if shouldSendLastResp {
-			_ = sendStreamData(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
-		}
+	if pending && info.RelayFormat == types.RelayFormatOpenAI && last.visibleIfLast(info.ShouldIncludeUsage) {
+		_ = last.send(c, info, force, think)
 	}
 
 	if !containStreamUsage {
@@ -193,19 +227,18 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
 	}
 
-	HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
+	HandleFinalResponse(c, info, last.data, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
 
 	return usage, nil
 }
 
 // observeStreamChoices collects billable function call names and records the
 // finish reason facts used by health sampling from one parsed chunk.
-func observeStreamChoices(info *relaycommon.RelayInfo, data string, seen map[string]struct{}, names *[]string) {
-	var streamResponse dto.ChatCompletionsStreamResponse
-	if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
+func observeStreamChoices(info *relaycommon.RelayInfo, frame *chatFrame, seen map[string]struct{}, names *[]string) {
+	if frame.err != nil {
 		return
 	}
-	for _, choice := range streamResponse.Choices {
+	for _, choice := range frame.response.Choices {
 		if choice.FinishReason != nil && *choice.FinishReason != "" {
 			if *choice.FinishReason == constant.FinishReasonContentFilter {
 				info.PerformanceBusinessRejection = true

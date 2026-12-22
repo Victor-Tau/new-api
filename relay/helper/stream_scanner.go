@@ -24,8 +24,8 @@ import (
 )
 
 const (
-	InitialScannerBufferSize    = 64 << 10  // 64KB (64*1024)
-	DefaultMaxScannerBufferSize = 128 << 20 // 64MB (64*1024*1024) default SSE buffer size
+	InitialScannerBufferSize    = 8 << 10   // Grow only when a stream carries a larger line.
+	DefaultMaxScannerBufferSize = 128 << 20 // 128 MiB per line
 	DefaultPingInterval         = 10 * time.Second
 	// streamWriteTimeout bounds a write blocked on a client that stopped
 	// reading so the unconditional wg.Wait() in cleanup can always finish.
@@ -372,6 +372,12 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			return
 		}
 		if err := scanner.Err(); err != nil {
+			// An upstream request bound to the client context can observe
+			// cancellation before the main loop runs its cleanup.
+			if cause := c.Request.Context().Err(); cause != nil && errors.Is(err, cause) {
+				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, cause)
+				return
+			}
 			if err != io.EOF {
 				logger.LogError(c, common.LogText("scanner error: %s", err.Error()))
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonScannerErr, err)

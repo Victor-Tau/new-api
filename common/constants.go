@@ -190,6 +190,10 @@ var RelayResponseHeaderTimeout int // unit is second
 var RelayMaxIdleConns int
 var RelayMaxIdleConnsPerHost int
 
+// Optional process-local admission limits for HTTP chat and messages.
+var RelayMaxInFlight, RelayMaxWaiting, RelayQueueTimeoutMS int
+var RelayMaxInFlightPerUser, RelayMaxInFlightPerChannel int
+
 var GeminiSafetySetting string
 
 // https://docs.cohere.com/docs/safety-modes Type; NONE/CONTEXTUAL/STRICT

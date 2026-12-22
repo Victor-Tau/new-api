@@ -1418,8 +1418,8 @@ func IncreaseUserQuota(id int, quota int, db bool) (err error) {
 	return nil
 }
 
-func increaseUserQuota(id int, quota int) (err error) {
-	result := DB.Model(&User{}).
+func increaseUserQuota(id int, quota int) error {
+	result := singleQuotaUpdate(&User{}).
 		Where("id = ? AND quota <= ?", id, common.MaxWalletQuota-quota).
 		Update("quota", gorm.Expr("quota + ?", quota))
 	if result.Error != nil {
@@ -1458,12 +1458,8 @@ func DecreaseUserQuota(id int, quota int, db bool) (err error) {
 	return nil
 }
 
-func decreaseUserQuota(id int, quota int) (err error) {
-	err = DB.Model(&User{}).Where("id = ?", id).Update("quota", gorm.Expr("quota - ?", quota)).Error
-	if err != nil {
-		return err
-	}
-	return err
+func decreaseUserQuota(id int, quota int) error {
+	return singleQuotaUpdate(&User{}).Where("id = ?", id).Update("quota", gorm.Expr("quota - ?", quota)).Error
 }
 
 func DeltaUpdateUserQuota(id int, delta int) (err error) {
@@ -1494,7 +1490,7 @@ func UpdateUserUsedQuotaAndRequestCount(id int, quota int) {
 		addNewRecord(BatchUpdateTypeRequestCount, id, 1)
 		return
 	}
-	updateUserUsedQuotaAndRequestCount(id, quota, 1)
+	recordUsage(&userUsageWrites, id, quota, updateUserUsedQuotaAndRequestCount)
 }
 
 // UpdateUserUsedQuota adjusts accumulated usage without changing request count.
@@ -1508,22 +1504,16 @@ func UpdateUserUsedQuota(id int, quota int) {
 	}
 }
 
-func updateUserUsedQuotaAndRequestCount(id int, quota int, count int) {
-	err := DB.Model(&User{}).Where("id = ?", id).Updates(
-		map[string]any{
+func updateUserUsedQuotaAndRequestCount(id int, quota int, count int) error {
+	err := singleQuotaUpdate(&User{}).Where("id = ?", id).
+		Updates(map[string]any{
 			"used_quota":    gorm.Expr("used_quota + ?", quota),
 			"request_count": gorm.Expr("request_count + ?", count),
-		},
-	).Error
+		}).Error
 	if err != nil {
-		common.SysLog(common.LogText("failed to update user used quota and request count: %s", err.Error()))
-		return
+		common.SysLog(common.LogText("failed to update user usage: user_id=%d, delta_quota=%d, requests=%d, error=%s", id, quota, count, err.Error()))
 	}
-
-	//// 更新缓存
-	//if err := invalidateUserCache(id); err != nil {
-	//	common.SysError("failed to invalidate user cache: " + err.Error())
-	//}
+	return err
 }
 
 func updateUserQuotaUsedQuotaAndRequestCount(id int, quota int, usedQuota int, requestCount int) {

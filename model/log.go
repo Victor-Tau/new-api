@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -97,9 +98,57 @@ func ensureLogRequestId(log *Log) {
 	}
 }
 
+var consumeLogWrites synchronousWrites[*Log]
+var errRetryConsumeLog = errors.New("retry consume log individually")
+
 func createLog(log *Log) error {
 	ensureLogRequestId(log)
-	return LOG_DB.Create(log).Error
+	if log.Type != LogTypeConsume || common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		return LOG_DB.Create(log).Error
+	}
+
+	// SQLite has one writer. Other log databases can insert independent
+	// batches concurrently while keeping one user's logs in the same lane.
+	lane := 0
+	if !common.UsingLogDatabase(common.DatabaseTypeSQLite) {
+		lane = log.UserId % 4
+	}
+	err := consumeLogWrites.submit(lane, log, insertConsumeLogs)
+	if err == errRetryConsumeLog {
+		// A rolled-back INSERT may already have populated generated IDs.
+		logFallbackItems.Add(1)
+		log.Id = 0
+		err = LOG_DB.Create(log).Error
+	}
+	if err != nil {
+		logFailedItems.Add(1)
+	}
+	return err
+}
+
+func insertConsumeLogs(_ int, logs []*Log) error {
+	if len(logs) == 1 {
+		// Just one INSERT, with no associations or dependent writes.
+		return LOG_DB.Session(&gorm.Session{SkipDefaultTransaction: true}).Create(logs[0]).Error
+	}
+	// Isolate malformed records by retrying individually only on a failed
+	// statement. A COMMIT error can mean the batch was already persisted.
+	committing := false
+	err := LOG_DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&logs).Error; err != nil {
+			return errRetryConsumeLog
+		}
+		committing = true
+		return nil
+	})
+	if err != nil && committing {
+		logUncertainItems.Add(int64(len(logs)))
+		for _, log := range logs {
+			common.SysError(common.LogText("consume log commit uncertain: request_id=%q, user_id=%d, token_id=%d, channel_id=%d, quota=%d",
+				log.RequestId, log.UserId, log.TokenId, log.ChannelId, log.Quota))
+		}
+	}
+	return err
 }
 
 func clickHouseLogOrder(prefix string) string {
@@ -339,7 +388,9 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	if !common.LogConsumeEnabled {
 		return
 	}
-	logger.LogInfo(c, common.LogText("record consume log: userId=%d, params=%s", userId, common.GetJsonString(params)))
+	if common.DebugEnabled {
+		logger.LogDebug(c, "record consume log: userId=%d, params=%s", userId, common.GetJsonString(params))
+	}
 	username := c.GetString("username")
 	requestId := c.GetString(common.RequestIdKey)
 	upstreamRequestId := c.GetString(common.UpstreamRequestIdKey)

@@ -16,8 +16,6 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 
-	"github.com/samber/lo"
-
 	"github.com/gin-gonic/gin"
 )
 
@@ -76,29 +74,42 @@ func hasOpenAIStreamOutput(data string) bool {
 	return false
 }
 
-// 辅助函数
+// HandleStreamFormat also accepts chunks constructed by other adaptors.
 func HandleStreamFormat(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool) error {
+	frame := chatFrame{data: data}
+	if info.RelayFormat != types.RelayFormatOpenAI || forceFormat || thinkToContent {
+		frame = parseChatFrame(data)
+	}
+	return frame.forward(c, info, forceFormat, thinkToContent)
+}
+
+func (frame *chatFrame) forward(c *gin.Context, info *relaycommon.RelayInfo, forceFormat, thinkToContent bool) error {
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
 		info.SendResponseCount++
-		return sendStreamData(c, info, data, forceFormat, thinkToContent)
+		if frame.data == "" {
+			return nil
+		}
+		return frame.send(c, info, forceFormat, thinkToContent)
 	case types.RelayFormatClaude:
 		info.SendResponseCount++
-		return handleClaudeFormat(c, data, info)
+		if frame.err != nil {
+			return frame.err
+		}
+		return handleClaudeFormat(c, frame.response, info)
 	case types.RelayFormatGemini:
 		// The stateful relaykit path owns its chunk counter so multi-hop and
 		// direct conversions observe the same stream state semantics.
-		return handleGeminiFormat(c, data, info)
+		if frame.err != nil {
+			logger.LogError(c, common.LogText("failed to unmarshal stream response: %s", frame.err.Error()))
+			return frame.err
+		}
+		return handleGeminiFormat(c, frame.response, info)
 	}
 	return nil
 }
 
-func handleClaudeFormat(c *gin.Context, data string, info *relaycommon.RelayInfo) error {
-	var streamResponse dto.ChatCompletionsStreamResponse
-	if err := common.Unmarshal(common.StringToByteSlice(data), &streamResponse); err != nil {
-		return err
-	}
-
+func handleClaudeFormat(c *gin.Context, streamResponse dto.ChatCompletionsStreamResponse, info *relaycommon.RelayInfo) error {
 	if streamResponse.Usage != nil {
 		info.EnsureClaudeConvertInfo().Usage = streamResponse.Usage
 	}
@@ -116,13 +127,7 @@ func handleClaudeFormat(c *gin.Context, data string, info *relaycommon.RelayInfo
 	return nil
 }
 
-func handleGeminiFormat(c *gin.Context, data string, info *relaycommon.RelayInfo) error {
-	var streamResponse dto.ChatCompletionsStreamResponse
-	if err := common.Unmarshal(common.StringToByteSlice(data), &streamResponse); err != nil {
-		logger.LogError(c, common.LogText("failed to unmarshal stream response: %s", err.Error()))
-		return err
-	}
-
+func handleGeminiFormat(c *gin.Context, streamResponse dto.ChatCompletionsStreamResponse, info *relaycommon.RelayInfo) error {
 	state, err := chatToGeminiStreamState(info, &streamResponse)
 	if err != nil {
 		return err
@@ -194,18 +199,17 @@ func ProcessStreamResponse(streamResponse dto.ChatCompletionsStreamResponse, res
 	return nil
 }
 
-func processTokenData(info *relaycommon.RelayInfo, data string, responseTextBuilder *strings.Builder, toolCount *int) error {
+func processTokenData(info *relaycommon.RelayInfo, frame *chatFrame, responseTextBuilder *strings.Builder, toolCount *int) error {
 	switch info.RelayMode {
 	case relayconstant.RelayModeChatCompletions:
-		var streamResponse dto.ChatCompletionsStreamResponse
-		if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
-			return err
+		if frame.err != nil {
+			return frame.err
 		}
-		info.ObserveResponseModel(streamResponse.Model)
-		return ProcessStreamResponse(streamResponse, responseTextBuilder, toolCount)
+		info.ObserveResponseModel(frame.response.Model)
+		return ProcessStreamResponse(frame.response, responseTextBuilder, toolCount)
 	case relayconstant.RelayModeCompletions:
 		var streamResponse dto.CompletionsStreamResponse
-		if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
+		if err := common.UnmarshalJsonStr(frame.data, &streamResponse); err != nil {
 			return err
 		}
 		processCompletionsStreamResponse(streamResponse, responseTextBuilder)
@@ -217,34 +221,6 @@ func processCompletionsStreamResponse(streamResponse dto.CompletionsStreamRespon
 	for _, choice := range streamResponse.Choices {
 		responseTextBuilder.WriteString(choice.Text)
 	}
-}
-
-func handleLastResponse(lastStreamData string, responseId *string, createAt *int64,
-	systemFingerprint *string, model *string, usage **dto.Usage,
-	containStreamUsage *bool, info *relaycommon.RelayInfo,
-	shouldSendLastResp *bool) error {
-
-	var lastStreamResponse dto.ChatCompletionsStreamResponse
-	if err := common.Unmarshal(common.StringToByteSlice(lastStreamData), &lastStreamResponse); err != nil {
-		return err
-	}
-
-	*responseId = lastStreamResponse.Id
-	*createAt = lastStreamResponse.Created
-	*systemFingerprint = lastStreamResponse.GetSystemFingerprint()
-	*model = lastStreamResponse.Model
-
-	if service.ValidUsage(lastStreamResponse.Usage) {
-		*containStreamUsage = true
-		*usage = dto.MergeUsageNonZero(*usage, lastStreamResponse.Usage)
-		if !info.ShouldIncludeUsage {
-			*shouldSendLastResp = lo.SomeBy(lastStreamResponse.Choices, func(choice dto.ChatCompletionsStreamResponseChoice) bool {
-				return choice.Delta.GetContentString() != "" || choice.Delta.GetReasoningContent() != ""
-			})
-		}
-	}
-
-	return nil
 }
 
 func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, lastStreamData string,

@@ -118,6 +118,11 @@ func InitEnv() {
 	RelayResponseHeaderTimeout = GetEnvOrDefault("RELAY_RESPONSE_HEADER_TIMEOUT", 1800)
 	RelayMaxIdleConns = GetEnvOrDefault("RELAY_MAX_IDLE_CONNS", 500)
 	RelayMaxIdleConnsPerHost = GetEnvOrDefault("RELAY_MAX_IDLE_CONNS_PER_HOST", 100)
+	RelayMaxInFlight = max(0, GetEnvOrDefault("RELAY_MAX_IN_FLIGHT", 0))
+	RelayMaxWaiting = max(0, GetEnvOrDefault("RELAY_MAX_WAITING", 0))
+	RelayQueueTimeoutMS = max(0, GetEnvOrDefault("RELAY_QUEUE_TIMEOUT_MS", 0))
+	RelayMaxInFlightPerUser = max(0, GetEnvOrDefault("RELAY_MAX_IN_FLIGHT_PER_USER", 0))
+	RelayMaxInFlightPerChannel = max(0, GetEnvOrDefault("RELAY_MAX_IN_FLIGHT_PER_CHANNEL", 0))
 
 	// Initialize string variables with GetEnvOrDefaultString
 	GeminiSafetySetting = GetEnvOrDefaultString("GEMINI_SAFETY_SETTING", "BLOCK_NONE")

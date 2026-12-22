@@ -563,20 +563,17 @@ func TestUpdateVideoTasksSlowChannelDoesNotBlockOtherChannels(t *testing.T) {
 	slowTask := seedPollingTask(t, slowChannelID, "task_public_slow", "upstream_slow_1")
 	fastFirst := seedPollingTask(t, fastChannelID, "task_public_fast_1", "upstream_fast_parallel_1")
 	fastSecond := seedPollingTask(t, fastChannelID, "task_public_fast_2", "upstream_fast_parallel_2")
+	// GORM updates the tasks in place. Snapshot the expected IDs before
+	// starting the worker, then observe its fetch events independently.
+	slowID := slowTask.GetUpstreamTaskID()
+	firstID, secondID := fastFirst.GetUpstreamTaskID(), fastSecond.GetUpstreamTaskID()
 
 	adaptor := &taskPollingFetchAdaptor{
 		fetched:      make(chan string, 4),
-		blockTaskID:  slowTask.GetUpstreamTaskID(),
+		blockTaskID:  slowID,
 		blockStarted: make(chan struct{}),
 		releaseBlock: make(chan struct{}),
 	}
-	var releaseOnce sync.Once
-	releaseBlockedTask := func() {
-		releaseOnce.Do(func() {
-			close(adaptor.releaseBlock)
-		})
-	}
-	t.Cleanup(releaseBlockedTask)
 	previousFactory := GetTaskAdaptorFunc
 	GetTaskAdaptorFunc = func(constant.TaskPlatform) TaskPollingAdaptor { return adaptor }
 	t.Cleanup(func() { GetTaskAdaptorFunc = previousFactory })
@@ -584,18 +581,19 @@ func TestUpdateVideoTasksSlowChannelDoesNotBlockOtherChannels(t *testing.T) {
 	errCh := make(chan error, 1)
 	gopool.Go(func() {
 		errCh <- UpdateVideoTasks(context.Background(), constant.TaskPlatform("kling"), map[int][]string{
-			slowChannelID: {
-				slowTask.GetUpstreamTaskID(),
-			},
-			fastChannelID: {
-				fastFirst.GetUpstreamTaskID(),
-				fastSecond.GetUpstreamTaskID(),
-			},
+			slowChannelID: {slowID},
+			fastChannelID: {firstID, secondID},
 		}, map[string]*model.Task{
-			slowTask.GetUpstreamTaskID():   slowTask,
-			fastFirst.GetUpstreamTaskID():  fastFirst,
-			fastSecond.GetUpstreamTaskID(): fastSecond,
+			slowID:   slowTask,
+			firstID:  fastFirst,
+			secondID: fastSecond,
 		})
+	})
+	// Always join the worker before restoring the shared test factory.
+	t.Cleanup(func() {
+		close(adaptor.releaseBlock)
+		require.NoError(t, <-errCh)
+		assert.ElementsMatch(t, []string{slowID, firstID, secondID}, adaptor.fetchedTaskIDs())
 	})
 
 	select {
@@ -604,20 +602,14 @@ func TestUpdateVideoTasksSlowChannelDoesNotBlockOtherChannels(t *testing.T) {
 		t.Fatal("slow channel did not start blocking")
 	}
 
-	require.Eventually(t, func() bool {
-		fetchedTaskIDs := adaptor.fetchedTaskIDs()
-		return len(fetchedTaskIDs) == 2 &&
-			fetchedTaskIDs[0] == fastFirst.GetUpstreamTaskID() &&
-			fetchedTaskIDs[1] == fastSecond.GetUpstreamTaskID()
-	}, 500*time.Millisecond, 10*time.Millisecond)
-
-	releaseBlockedTask()
-	require.NoError(t, <-errCh)
-	assert.ElementsMatch(t, []string{
-		slowTask.GetUpstreamTaskID(),
-		fastFirst.GetUpstreamTaskID(),
-		fastSecond.GetUpstreamTaskID(),
-	}, adaptor.fetchedTaskIDs())
+	for _, want := range []string{firstID, secondID} {
+		select {
+		case got := <-adaptor.fetched:
+			require.Equal(t, want, got)
+		case <-time.After(500 * time.Millisecond):
+			t.Fatalf("fast channel did not fetch %s while slow channel was blocked", want)
+		}
+	}
 }
 
 func TestUpdateVideoTasksMixedChannelSleepSettings(t *testing.T) {

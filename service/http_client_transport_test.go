@@ -709,3 +709,56 @@ func TestRelayHTTP2HealthCheck(t *testing.T) {
 		})
 	}
 }
+
+// Hold each SSE stream open before starting the next. Warm shards are then
+// deterministic, and a TCP connection count cannot be mistaken for the
+// number of admitted HTTP/2 requests.
+func TestConcurrentRelayStreamsReuseConnections(t *testing.T) {
+	withRelayHTTPTransportSettings(t)
+	for _, tc := range []struct {
+		name, protocol                  string
+		shards, protoMajor, connections int
+	}{
+		{"http1", dto.HTTPProtocolHTTP1, 1, 1, 8},
+		{"http2", dto.HTTPProtocolAuto, 1, 2, 1},
+		{"http2_sharded", dto.HTTPProtocolAuto, 4, 2, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			arrived := make(chan string, 8)
+			server := startHTTP2TLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				arrived <- r.RemoteAddr
+				_, _ = io.WriteString(w, "data: first\n\n")
+				w.(http.Flusher).Flush()
+				select {
+				case <-release:
+					_, _ = io.WriteString(w, "data: [DONE]\n\n")
+				case <-r.Context().Done():
+				}
+			}))
+			client := newHTTPClientWithPolicyAndTLS(HTTPTransportPolicy{Protocol: tc.protocol, Shards: tc.shards}, testTLSClientConfig(t, server))
+			defer client.CloseIdleConnections()
+			client.Timeout = 10 * time.Second
+			connections := map[string]bool{}
+			var streams []*http.Response
+			for range 8 {
+				resp, err := client.Get(server.URL)
+				require.NoError(t, err)
+				require.Equal(t, tc.protoMajor, resp.ProtoMajor)
+				streams = append(streams, resp)
+				connections[<-arrived] = true
+			}
+			assert.Len(t, connections, tc.connections)
+			unblock()
+			for _, resp := range streams {
+				data, err := io.ReadAll(resp.Body)
+				require.NoError(t, resp.Body.Close())
+				require.NoError(t, err)
+				assert.Equal(t, "data: first\n\ndata: [DONE]\n\n", string(data))
+			}
+		})
+	}
+}
