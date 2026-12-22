@@ -7,6 +7,7 @@
 ## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.1.28...main)
 
 - **部署变更** 环境变量样例移至 `deploy/.env.example`，systemd 服务样例移至 `deploy/new-api.service`，耗时测试脚本移至 `scripts/time_test.sh`。引用旧路径的部署脚本需同步修改。
+- **可选迁移** `WALLET_WRITE_RECEIPTS=true` 会在主库新增钱包事务回执表，默认关闭。先让主节点完成迁移再启用其他节点。可用回执核实提交确认丢失的预扣与补扣，回执持续保留，需规划存储和归档。
 - **修复** systemd 服务样例不再使用行尾注释，避免 `User`、`WorkingDirectory` 和启动参数解析错误。环境变量样例更正 `CHANNEL_UPDATE_FREQUENCY`（单位为分钟）和 `NODE_TYPE` 的说明，移除已失效的 `GEMINI_VISION_MAX_IMAGE_NUM`。
 - **性能** 高并发时合并同一用户、同一渠道的用量更新，SQLite、MySQL 和 PostgreSQL 批量写入消费日志并逐笔保留明细。服务端仅在调试模式下打印完整消费参数。
 - **修复** 看板写库期间可继续接收用量，同一小时存在重复统计行时不再重复累加。提交前失败的统计留待下次重试，提交结果不确定时记录错误，避免重复入账。

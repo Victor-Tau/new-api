@@ -29,3 +29,5 @@ P3 增加混合流量、信任额度旁路和有效订阅。每个缓存模式�
 `TEST_RELAY_POOLS=12/4 ./scripts/relay_load.sh` 按主库和日志库分别限制连接数。测试范围为主库 1 至 32、日志库 1 至 8，默认 `8/8`。`8/0` 表示两者共享一个上限为 8 的池，共享等待只计入 `main_wait_us`。每轮核对实际池上限。测试专用 PG 的连接上限为 50，包含采样连接。
 
 日志合批对照可设置 `CONSUME_LOG_LANES` 和 `CONSUME_LOG_WAIT_US`，输出的 `log_lanes`、`log_wait_target_us` 为本轮配置。记录中的 `log` 依次给出消费明细数、批次数、项目累计排队微秒和批次累计写入微秒。入队后仍须等待落库完成。
+
+使用 `WALLET_WRITE_RECEIPTS=true ./scripts/relay_load.sh` 在临时主库验证交易回执。脚本核对普通钱包的预扣与补扣回执之和、令牌和请求归属，信任旁路只验证补扣，取消与订阅另按原有余额及明细核对。

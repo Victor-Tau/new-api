@@ -273,7 +273,7 @@ func TestQuotaScriptsRecoverAfterFlush(t *testing.T) {
 		ok, err = TryReserveTokenQuota(token.Id, token.Key, 10, false)
 		require.NoError(t, err)
 		require.True(t, ok)
-		require.NoError(t, SettleWalletTokenUsage(user.Id, token.Id, token.Key, 5, 15))
+		require.NoError(t, SettleWalletTokenUsage("flush", user.Id, token.Id, token.Key, 5, 15))
 		require.NoError(t, common.WaitForBillingWorkers(t.Context()))
 		balance, err := GetSettledUserQuota(user.Id)
 		require.NoError(t, err)

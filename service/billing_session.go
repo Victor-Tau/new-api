@@ -67,7 +67,7 @@ func (s *BillingSession) settle(actualQuota int, recordWalletUsage bool) error {
 		var err error
 		switch {
 		case recordWalletUsage && !s.relayInfo.IsPlayground:
-			err = model.SettleWalletTokenUsage(s.relayInfo.UserId, s.relayInfo.TokenId, s.relayInfo.TokenKey, delta, actualQuota)
+			err = model.SettleWalletTokenUsage(s.relayInfo.RequestId, s.relayInfo.UserId, s.relayInfo.TokenId, s.relayInfo.TokenKey, delta, actualQuota)
 		case recordWalletUsage:
 			err = model.SettleWalletUsage(s.relayInfo.UserId, delta, actualQuota)
 		default:
@@ -446,7 +446,7 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 			if session.shouldTrust(c, userQuota) {
 				return nil, nil
 			}
-			reserved, reserveErr := model.TryReserveWalletUsage(relayInfo.UserId, relayInfo.TokenId, relayInfo.TokenKey, preConsumedQuota)
+			reserved, reserveErr := model.TryReserveWalletUsage(relayInfo.RequestId, relayInfo.UserId, relayInfo.TokenId, relayInfo.TokenKey, preConsumedQuota)
 			if reserveErr != nil {
 				return nil, types.NewError(reserveErr, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
 			}

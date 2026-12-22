@@ -89,6 +89,9 @@ func TestRelayLoad(t *testing.T) {
 	t.Setenv("LOG_SQL_MAX_OPEN_CONNS", logLimit)
 	t.Setenv("LOG_SQL_MAX_IDLE_CONNS", logLimit)
 
+	oldReceipts := common.WalletWriteReceipts
+	t.Cleanup(func() { common.WalletWriteReceipts = oldReceipts })
+	common.WalletWriteReceipts = common.GetEnvOrDefaultBool("WALLET_WRITE_RECEIPTS", false)
 	lanes, wait := common.ConsumeLogLanes, common.ConsumeLogWaitUS
 	t.Cleanup(func() { common.ConsumeLogLanes, common.ConsumeLogWaitUS = lanes, wait })
 	common.ConsumeLogLanes = common.GetEnvOrDefault("CONSUME_LOG_LANES", 4)
@@ -139,6 +142,9 @@ func TestRelayLoad(t *testing.T) {
 		t.Cleanup(func() { assert.NoError(t, pool.Close()) })
 	}
 	require.NoError(t, model.DB.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.Ability{}, &model.Log{}, &model.QuotaData{}, &model.Option{}, &model.UserSubscription{}, &model.SubscriptionPlan{}, &model.SubscriptionPreConsumeRecord{}, &model.UserAccessToken{}))
+	if common.WalletWriteReceipts {
+		require.NoError(t, model.DB.AutoMigrate(&model.WalletWriteReceipt{}))
+	}
 	require.NoError(t, i18n.Init())
 	ratio_setting.InitRatioSettings()
 	service.InitHttpClient()
@@ -660,6 +666,23 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB, c
 		require.Len(t, lag, 140)
 	}
 	verifyRelayCharges(t, lastID, logs, subscription)
+	if common.WalletWriteReceipts && !subscription && test.name != "cancel" {
+		var receipts []model.WalletWriteReceipt
+		require.NoError(t, model.DB.Where("user_id > ?", lastID).Find(&receipts).Error)
+		byID := make(map[string]model.WalletWriteReceipt, len(receipts))
+		for _, r := range receipts {
+			byID[r.ID] = r
+		}
+		for _, row := range logs {
+			settle := byID["settle:"+row.RequestId]
+			hold, exists := byID["hold:"+row.RequestId]
+			require.Equal(t, !trusted, exists)
+			require.Equal(t, row.UserId, settle.UserID)
+			require.Equal(t, row.TokenId, settle.TokenID)
+			require.EqualValues(t, row.Quota, settle.Debit+hold.Debit)
+			require.EqualValues(t, row.Quota, settle.Usage)
+		}
+	}
 	for _, stat := range []model.WriteBatchStats{stats.User, stats.Channel, stats.Log, stats.UserReserves, stats.TokenReserves, stats.UserDebits, stats.TokenDebits, stats.WalletSettlements, stats.WalletCharges, stats.WalletHolds} {
 		require.Zero(t, stat.WaitingItems+stat.WaitingBatches+stat.ActiveBatches)
 	}
@@ -671,6 +694,7 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB, c
 		logMax = stats.LogPool.MaxOpen
 	}
 	metrics := map[string]any{
+		"receipts":  common.WalletWriteReceipts,
 		"log_lanes": common.ConsumeLogLanes, "log_wait_target_us": common.ConsumeLogWaitUS, "main_limit": stats.MainPool.MaxOpen, "log_limit": logMax, "shared_pool": stats.SharedPool,
 		"redis": redisCosts, "streams": len(lag), "reads": readCount, "dispatch_us": relayPercentiles(dispatch), "settled_qps": float64(len(logs)) / settled.Seconds(),
 		"case": t.Name(), "ok": len(logs), "qps": float64(len(logs)) / elapsed.Seconds(),

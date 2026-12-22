@@ -738,11 +738,11 @@ func TestWalletHoldDatabaseMatrix(t *testing.T) {
 			require.NoError(t, err)
 			sub := UserSubscription{UserId: a.user, Status: "active", EndTime: common.GetTimestamp() + 3600}
 			require.NoError(t, DB.Create(&sub).Error)
-			ok, err := TryReserveWalletUsage(a.user, a.token, keys[0].Key, 15)
+			ok, err := TryReserveWalletUsage("switch", a.user, a.token, keys[0].Key, 15)
 			require.NoError(t, err)
 			assert.False(t, ok)
 			require.NoError(t, DB.Model(&sub).Update("status", "cancelled").Error)
-			ok, err = TryReserveWalletUsage(a.user, a.token, keys[0].Key, 15)
+			ok, err = TryReserveWalletUsage("switch", a.user, a.token, keys[0].Key, 15)
 			require.NoError(t, err)
 			assert.True(t, ok)
 			cached, err := cacheGetUserBase(a.user)
@@ -756,6 +756,58 @@ func TestWalletHoldDatabaseMatrix(t *testing.T) {
 			assert.Zero(t, users[0].RequestCount)
 			assert.Zero(t, users[0].UsedQuota)
 			assert.Equal(t, 25, getTokenFromDB(t, a.token).RemainQuota)
+		})
+	}
+}
+
+func TestWalletReceiptDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			setupUsageWrites(t, dialect)
+			previous := common.WalletWriteReceipts
+			common.WalletWriteReceipts = true
+			t.Cleanup(func() { common.WalletWriteReceipts = previous })
+			require.NoError(t, DB.AutoMigrate(&WalletWriteReceipt{}))
+			t.Cleanup(func() { assert.NoError(t, DB.Migrator().DropTable(&WalletWriteReceipt{})) })
+			user := createReserveTestUser(t, 100)
+			key := Token{Key: "receipt-fixture", UserId: user.Id, RemainQuota: 100}
+			require.NoError(t, DB.Create(&key).Error)
+			// Rejecting the token part of the hold must also remove its receipt.
+			ok, err := TryReserveWalletUsage("same-id", user.Id, key.Id+1, "", 10)
+			require.NoError(t, err)
+			require.False(t, ok)
+			ok, err = TryReserveWalletUsage("same-id", user.Id, key.Id, key.Key, 10)
+			require.NoError(t, err)
+			require.True(t, ok)
+			ok, err = TryReserveWalletUsage("same-id", user.Id, key.Id, key.Key, 10)
+			require.Error(t, err)
+			require.False(t, ok)
+			// Commit succeeds but the driver reports an error. The matching
+			// primary-database receipt resolves the outcome without replay.
+			var lost atomic.Bool
+			require.NoError(t, DB.Callback().Update().After("gorm:update").Register("test:receipt", func(tx *gorm.DB) {
+				if tx.Statement.Schema.ModelType.Name() == "Token" && lost.CompareAndSwap(false, true) {
+					require.NoError(t, tx.Statement.ConnPool.(gorm.TxCommitter).Commit())
+				}
+			}))
+			before := GetUsageWriteStats()
+			require.NoError(t, SettleWalletTokenUsage("same-id", user.Id, key.Id, key.Key, 5, 15))
+			assert.Equal(t, before.WalletConfirmedAfterError+1, GetUsageWriteStats().WalletConfirmedAfterError)
+			require.Error(t, SettleWalletTokenUsage("same-id", user.Id, key.Id, key.Key, 5, 15))
+			require.Error(t, SettleWalletTokenUsage("same-id", user.Id, key.Id, key.Key, 15, 25))
+			duplicate := &walletCharge{requestID: "same-id", user: user.Id, token: key.Id, debit: 5, usage: 15}
+			next := &walletCharge{requestID: "new-id", user: user.Id, token: key.Id, debit: 8, usage: 8}
+			require.Error(t, writeWalletCharges(0, []*walletCharge{duplicate, next}))
+			require.Error(t, duplicate.err)
+			require.NoError(t, next.err)
+			var receipts []WalletWriteReceipt
+			require.NoError(t, DB.Find(&receipts).Error)
+			require.Len(t, receipts, 3)
+			require.NoError(t, DB.First(&user, user.Id).Error)
+			assert.Equal(t, 77, user.Quota)
+			assert.Equal(t, 23, user.UsedQuota)
+			assert.Equal(t, 2, user.RequestCount)
+			assert.Equal(t, 77, getTokenFromDB(t, key.Id).RemainQuota)
 		})
 	}
 }

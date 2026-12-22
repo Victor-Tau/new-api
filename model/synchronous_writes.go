@@ -144,29 +144,31 @@ var dashboardSaved, dashboardRetried, dashboardUncertain atomic.Int64
 // UsageWriteStats contains process totals and current queue depths only.
 // IDs and SQL text must never become metric labels.
 type UsageWriteStats struct {
-	WalletHolds        WriteBatchStats           `json:"wallet_token_reserves"`
-	WalletCharges      WriteBatchStats           `json:"wallet_token_settlements"`
-	WalletSettlements  WriteBatchStats           `json:"wallet_settlements"`
-	RefundWorkers      common.BillingWorkerStats `json:"refund_workers"`
-	ReminderWorkers    common.BillingWorkerStats `json:"reminder_workers"`
-	TokenDeltaWorkers  common.BillingWorkerStats `json:"token_delta_workers"`
-	UserReserves       WriteBatchStats           `json:"user_reserves"`
-	TokenReserves      WriteBatchStats           `json:"token_reserves"`
-	UserDebits         WriteBatchStats           `json:"user_debits"`
-	TokenDebits        WriteBatchStats           `json:"token_debits"`
-	User               WriteBatchStats           `json:"user"`
-	Channel            WriteBatchStats           `json:"channel"`
-	Log                WriteBatchStats           `json:"log"`
-	LogFallbackItems   int64                     `json:"log_fallback_items"`
-	LogFailedItems     int64                     `json:"log_failed_items"`
-	LogUncertainItems  int64                     `json:"log_uncertain_items"`
-	DashboardPending   int                       `json:"dashboard_pending"`
-	DashboardSaved     int64                     `json:"dashboard_saved"`
-	DashboardRetried   int64                     `json:"dashboard_retried"`
-	DashboardUncertain int64                     `json:"dashboard_uncertain"`
-	SharedPool         bool                      `json:"shared_pool"`
-	MainPool           *WritePoolStats           `json:"main_pool,omitempty"`
-	LogPool            *WritePoolStats           `json:"log_pool,omitempty"`
+	WalletConfirmedAfterError int64                     `json:"wallet_confirmed_after_error"`
+	WalletUncertain           int64                     `json:"wallet_uncertain"`
+	WalletHolds               WriteBatchStats           `json:"wallet_token_reserves"`
+	WalletCharges             WriteBatchStats           `json:"wallet_token_settlements"`
+	WalletSettlements         WriteBatchStats           `json:"wallet_settlements"`
+	RefundWorkers             common.BillingWorkerStats `json:"refund_workers"`
+	ReminderWorkers           common.BillingWorkerStats `json:"reminder_workers"`
+	TokenDeltaWorkers         common.BillingWorkerStats `json:"token_delta_workers"`
+	UserReserves              WriteBatchStats           `json:"user_reserves"`
+	TokenReserves             WriteBatchStats           `json:"token_reserves"`
+	UserDebits                WriteBatchStats           `json:"user_debits"`
+	TokenDebits               WriteBatchStats           `json:"token_debits"`
+	User                      WriteBatchStats           `json:"user"`
+	Channel                   WriteBatchStats           `json:"channel"`
+	Log                       WriteBatchStats           `json:"log"`
+	LogFallbackItems          int64                     `json:"log_fallback_items"`
+	LogFailedItems            int64                     `json:"log_failed_items"`
+	LogUncertainItems         int64                     `json:"log_uncertain_items"`
+	DashboardPending          int                       `json:"dashboard_pending"`
+	DashboardSaved            int64                     `json:"dashboard_saved"`
+	DashboardRetried          int64                     `json:"dashboard_retried"`
+	DashboardUncertain        int64                     `json:"dashboard_uncertain"`
+	SharedPool                bool                      `json:"shared_pool"`
+	MainPool                  *WritePoolStats           `json:"main_pool,omitempty"`
+	LogPool                   *WritePoolStats           `json:"log_pool,omitempty"`
 }
 
 type WritePoolStats struct {
@@ -207,29 +209,31 @@ func GetUsageWriteStats() UsageWriteStats {
 		logPool = nil
 	}
 	return UsageWriteStats{
-		WalletHolds:        walletHolds.snapshot(),
-		WalletCharges:      walletCharges.snapshot(),
-		WalletSettlements:  walletSettlements.snapshot(),
-		RefundWorkers:      common.RefundWorkers.Stats(),
-		ReminderWorkers:    common.ReminderWorkers.Stats(),
-		TokenDeltaWorkers:  common.TokenDeltaWorkers.Stats(),
-		UserReserves:       userReserves.snapshot(),
-		TokenReserves:      tokenReserves.snapshot(),
-		UserDebits:         userDebits.snapshot(),
-		TokenDebits:        tokenDebits.snapshot(),
-		User:               userUsageWrites.snapshot(),
-		Channel:            channelUsageWrites.snapshot(),
-		Log:                consumeLogWrites.snapshot(),
-		LogFallbackItems:   logFallbackItems.Load(),
-		LogFailedItems:     logFailedItems.Load(),
-		LogUncertainItems:  logUncertainItems.Load(),
-		DashboardPending:   pending,
-		DashboardSaved:     dashboardSaved.Load(),
-		DashboardRetried:   dashboardRetried.Load(),
-		DashboardUncertain: dashboardUncertain.Load(),
-		SharedPool:         shared,
-		MainPool:           writePoolStats(mainPool),
-		LogPool:            writePoolStats(logPool),
+		WalletConfirmedAfterError: walletConfirmedAfterError.Load(),
+		WalletUncertain:           walletUncertain.Load(),
+		WalletHolds:               walletHolds.snapshot(),
+		WalletCharges:             walletCharges.snapshot(),
+		WalletSettlements:         walletSettlements.snapshot(),
+		RefundWorkers:             common.RefundWorkers.Stats(),
+		ReminderWorkers:           common.ReminderWorkers.Stats(),
+		TokenDeltaWorkers:         common.TokenDeltaWorkers.Stats(),
+		UserReserves:              userReserves.snapshot(),
+		TokenReserves:             tokenReserves.snapshot(),
+		UserDebits:                userDebits.snapshot(),
+		TokenDebits:               tokenDebits.snapshot(),
+		User:                      userUsageWrites.snapshot(),
+		Channel:                   channelUsageWrites.snapshot(),
+		Log:                       consumeLogWrites.snapshot(),
+		LogFallbackItems:          logFallbackItems.Load(),
+		LogFailedItems:            logFailedItems.Load(),
+		LogUncertainItems:         logUncertainItems.Load(),
+		DashboardPending:          pending,
+		DashboardSaved:            dashboardSaved.Load(),
+		DashboardRetried:          dashboardRetried.Load(),
+		DashboardUncertain:        dashboardUncertain.Load(),
+		SharedPool:                shared,
+		MainPool:                  writePoolStats(mainPool),
+		LogPool:                   writePoolStats(logPool),
 	}
 }
 

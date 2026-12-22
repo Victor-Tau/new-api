@@ -5,15 +5,31 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
+// WalletWriteReceipt is inserted before any balance mutation, on the same
+// physical transaction as both debits. The gateway generates the request ID.
+// Prefixes distinguish the initial hold from the positive settlement.
+type WalletWriteReceipt struct {
+	ID        string `gorm:"type:varchar(80);primaryKey"`
+	UserID    int
+	TokenID   int
+	Debit     int64
+	Usage     int64
+	CreatedAt int64 `gorm:"index"`
+}
+
+var walletConfirmedAfterError, walletUncertain atomic.Int64
+
 // All amounts are validated per request before grouping. At most 32
 // int32 charges reach the same row, even when every request shares an ID.
 type walletCharge struct {
+	requestID    string
 	user, token  int
 	debit, usage int
 	err          error
@@ -33,7 +49,7 @@ var errWalletCondition = errors.New("wallet reservation conditions not met")
 // TryReserveWalletUsage is the subscription-first fast path. Keep the
 // wallet and token in the same database transaction. The ordinary selector
 // handles active subscriptions, cold counters and insufficient balances.
-func TryReserveWalletUsage(userID, tokenID int, key string, amount int) (bool, error) {
+func TryReserveWalletUsage(requestID string, userID, tokenID int, key string, amount int) (bool, error) {
 	if common.BatchUpdateEnabled || userID <= 0 || tokenID <= 0 || amount <= 0 || amount > common.MaxQuota {
 		return false, nil
 	}
@@ -57,7 +73,7 @@ func TryReserveWalletUsage(userID, tokenID int, key string, amount int) (bool, e
 			return false, nil
 		}
 	}
-	item := &walletCharge{user: userID, token: tokenID, debit: amount, err: errWriteAborted}
+	item := &walletCharge{requestID: requestID, user: userID, token: tokenID, debit: amount, err: errWriteAborted}
 	walletHolds.submit(walletLane(userID), item, writeWalletCharges)
 	if item.err == nil {
 		return true, nil
@@ -89,11 +105,11 @@ func walletLane(userID int) int {
 // SettleWalletTokenUsage commits the positive text settlement and its token
 // charge together. Idle lanes start immediately. Only outstanding requests
 // waiting on the same lane can form a batch.
-func SettleWalletTokenUsage(userID, tokenID int, key string, debit, usage int) error {
+func SettleWalletTokenUsage(requestID string, userID, tokenID int, key string, debit, usage int) error {
 	if userID <= 0 || tokenID <= 0 || debit <= 0 || debit > usage || usage > common.MaxQuota {
 		return errors.New("invalid wallet or token settlement")
 	}
-	item := &walletCharge{user: userID, token: tokenID, debit: debit, usage: usage, err: errWriteAborted}
+	item := &walletCharge{requestID: requestID, user: userID, token: tokenID, debit: debit, usage: usage, err: errWriteAborted}
 	walletCharges.submit(walletLane(userID), item, writeWalletCharges)
 	if item.err != nil {
 		discardQuotaCache(userID)
@@ -109,17 +125,49 @@ func SettleWalletTokenUsage(userID, tokenID int, key string, debit, usage int) e
 }
 
 func writeWalletCharges(_ int, items []*walletCharge) error {
-	committing := false
+	var receipts []WalletWriteReceipt
+	committing, insertFailed := false, false
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		if common.WalletWriteReceipts {
+			receipts = make([]WalletWriteReceipt, len(items))
+			for i, item := range items {
+				if item.requestID == "" || len(item.requestID) > 64 {
+					return errors.New("invalid wallet receipt request ID")
+				}
+				stage := "settle:"
+				if item.usage == 0 {
+					stage = "hold:"
+				}
+				receipts[i] = WalletWriteReceipt{ID: stage + item.requestID, UserID: item.user, TokenID: item.token, Debit: int64(item.debit), Usage: int64(item.usage)}
+			}
+			if err := tx.Create(&receipts).Error; err != nil {
+				insertFailed = true
+				return err
+			}
+		}
 		if err := applyWalletCharges(tx, items); err != nil {
 			return err
 		}
 		committing = true
 		return nil
 	})
-	// Isolate a missing or reassigned account only after the transaction
-	// body was rejected. Never replay a COMMIT error or driver failure.
-	if !committing && len(items) > 1 && (errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, errWalletCondition)) {
+	// A uniqueness error is returned to the duplicate caller. It can never
+	// confirm a new mutation. Only a COMMIT error after a successful insert
+	// may be resolved by reading matching receipts on a fresh transaction.
+	if committing && err != nil {
+		if len(receipts) > 0 && walletReceiptsCommitted(receipts) {
+			walletConfirmedAfterError.Add(int64(len(items)))
+			err = nil
+		} else {
+			walletUncertain.Add(int64(len(items)))
+			for _, item := range items {
+				common.SysError(common.LogText("wallet commit uncertain: request_id=%q user_id=%d token_id=%d debit=%d usage=%d", item.requestID, item.user, item.token, item.debit, item.usage))
+			}
+		}
+	}
+	// Insert failure precedes all balance writes. Isolate a duplicate
+	// receipt or a missing account without replaying a possible commit.
+	if !committing && len(items) > 1 && (insertFailed || errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, errWalletCondition)) {
 		var first error
 		for i := range items {
 			if single := writeWalletCharges(0, items[i:i+1]); single != nil && first == nil {
@@ -132,6 +180,23 @@ func writeWalletCharges(_ int, items []*walletCharge) error {
 		item.err = err
 	}
 	return err
+}
+
+func walletReceiptsCommitted(receipts []WalletWriteReceipt) bool {
+	expected := make(map[string]WalletWriteReceipt, len(receipts))
+	for _, r := range receipts {
+		expected[r.ID] = r
+	}
+	var rows []WalletWriteReceipt
+	if err := DB.Where("id IN ?", slices.Collect(maps.Keys(expected))).Find(&rows).Error; err != nil || len(rows) != len(receipts) {
+		return false
+	}
+	for _, r := range rows {
+		if r != expected[r.ID] {
+			return false
+		}
+	}
+	return true
 }
 
 func applyWalletCharges(tx *gorm.DB, items []*walletCharge) error {

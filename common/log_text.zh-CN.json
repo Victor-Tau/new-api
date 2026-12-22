@@ -1,4 +1,5 @@
 {
+  "wallet commit uncertain: request_id=%q user_id=%d token_id=%d debit=%d usage=%d": "钱包事务提交结果待核对: request_id=%q user_id=%d token_id=%d debit=%d usage=%d",
   "funding settlement requires review: request_id=%q user_id=%d token_id=%d delta=%d": "资金结算需核对，request_id=%q user_id=%d token_id=%d delta=%d",
   "failed to sync token quota cache: %s": "同步令牌额度缓存失败: %s",
   "failed to invalidate quota cache: id=%d token=%t error=%v": "清理额度缓存失败: id=%d token=%t error=%v",

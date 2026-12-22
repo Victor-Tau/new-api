@@ -395,6 +395,11 @@ func migrateDB() error {
 	if err != nil {
 		return err
 	}
+	if common.WalletWriteReceipts {
+		if err := DB.AutoMigrate(&WalletWriteReceipt{}); err != nil {
+			return err
+		}
+	}
 	if err := cancelInvitationRewardsForDeletedInvitees(DB); err != nil {
 		return fmt.Errorf("cancel pending invitation rewards for deleted invitees: %w", err)
 	}

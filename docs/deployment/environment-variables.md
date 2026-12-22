@@ -68,6 +68,7 @@ cp deploy/.env.example .env
 | `LOG_SQL_MAX_LIFETIME` | 继承 `SQL_MAX_LIFETIME` | 独立日志库连接最大生命周期（秒），共用池时忽略 |
 | `CONSUME_LOG_LANES` | `4` | 消费明细并发写入队列数，限制为 1 至 4，SQLite 固定为 1，ClickHouse 不使用 |
 | `CONSUME_LOG_WAIT_US` | `0` | 空闲队列首笔消费明细的合批等待目标，限制为 0 至 1000 微秒，满 32 笔提前写入。ClickHouse 不使用 |
+| `WALLET_WRITE_RECEIPTS` | `false` | 在主库为钱包与令牌同事务的预扣和补扣写回执。先在主节点开启并完成迁移，再启用其余节点。回执持续保留，需要单独规划空间。详见[回执说明](../p0.md#wallet-receipts) |
 | `SQL_SLOW_THRESHOLD_MS` | `200` | 慢查询日志阈值，单位毫秒，`0` 表示关闭 |
 | `SKIP_64BIT_QUOTA_SCHEMA_CHECK` | `false` | 跳过额度列的 64 位检查 |
 
