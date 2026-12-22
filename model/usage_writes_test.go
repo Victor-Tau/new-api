@@ -681,6 +681,65 @@ func TestWalletBatchDatabaseMatrix(t *testing.T) {
 	}
 }
 
+func TestWalletSettlementCacheDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			setupUsageWrites(t, dialect)
+			useUserCacheMiniRedis(t)
+			user := User{Username: "settle", Quota: 100}
+			require.NoError(t, DB.Create(&user).Error)
+			keys := []Token{{UserId: user.Id, Key: "one", RemainQuota: 100}, {UserId: user.Id, Key: "two", RemainQuota: 100}}
+			require.NoError(t, DB.Create(&keys).Error)
+			_, err := GetUserCache(user.Id)
+			require.NoError(t, err)
+			for _, key := range keys {
+				_, err = GetTokenByKey(key.Key, true)
+				require.NoError(t, err)
+			}
+			charge := func(key Token, debit int) *walletCharge {
+				return &walletCharge{user: user.Id, token: key.Id, tokenKey: key.Key, debit: debit, usage: debit + 1}
+			}
+			missing := Token{Id: keys[1].Id + 1, Key: "missing"}
+			for _, tc := range []struct {
+				items                 []*walletCharge
+				wallet, first, second int
+				partial               bool
+			}{
+				{[]*walletCharge{charge(keys[0], 10), charge(keys[0], 7)}, 83, 83, 100, false},
+				{[]*walletCharge{charge(keys[0], 3), charge(keys[1], 8)}, 72, 80, 92, false},
+				{[]*walletCharge{charge(keys[1], 2), charge(missing, 12)}, 70, 80, 90, true},
+			} {
+				err := writeWalletSettlements(0, tc.items)
+				if tc.partial {
+					require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+					require.ErrorIs(t, tc.items[1].err, gorm.ErrRecordNotFound)
+				} else {
+					require.NoError(t, err)
+				}
+				var workers sync.WaitGroup
+				for _, item := range tc.items {
+					if item.err == nil {
+						workers.Go(item.syncCache)
+					}
+				}
+				workers.Wait()
+				require.NoError(t, common.WaitForBillingWorkers(t.Context()))
+				cached, err := cacheGetUserBase(user.Id)
+				require.NoError(t, err)
+				assert.Equal(t, tc.wallet, cached.Quota)
+				assert.Equal(t, tc.wallet, getUserQuotaFromDB(t, user.Id))
+				for i, remaining := range []int{tc.first, tc.second} {
+					token, err := cacheGetTokenByKey(keys[i].Key)
+					require.NoError(t, err)
+					assert.Equal(t, remaining, token.RemainQuota)
+					assert.Equal(t, 100-remaining, token.UsedQuota)
+					assert.Equal(t, remaining, getTokenFromDB(t, keys[i].Id).RemainQuota)
+				}
+			}
+		})
+	}
+}
+
 func TestConsumeLogWindowPreservesEachRequest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		setupUsageWrites(t, "sqlite")

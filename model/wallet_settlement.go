@@ -3,8 +3,10 @@ package model
 import (
 	"errors"
 	"maps"
+	"math"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/QuantumNous/new-api/common"
@@ -29,10 +31,11 @@ var walletConfirmedAfterError, walletUncertain atomic.Int64
 // All amounts are validated per request before grouping. At most 32
 // int32 charges reach the same row, even when every request shares an ID.
 type walletCharge struct {
-	requestID    string
-	user, token  int
-	debit, usage int
-	err          error
+	requestID, tokenKey string
+	syncBatchCache      func()
+	user, token         int
+	debit, usage        int
+	err                 error
 }
 
 type accountDelta struct {
@@ -109,19 +112,54 @@ func SettleWalletTokenUsage(requestID string, userID, tokenID int, key string, d
 	if userID <= 0 || tokenID <= 0 || debit <= 0 || debit > usage || usage > common.MaxQuota {
 		return errors.New("invalid wallet or token settlement")
 	}
-	item := &walletCharge{requestID: requestID, user: userID, token: tokenID, debit: debit, usage: usage, err: errWriteAborted}
-	walletCharges.submit(walletLane(userID), item, writeWalletCharges)
+	item := &walletCharge{requestID: requestID, user: userID, token: tokenID, tokenKey: key, debit: debit, usage: usage, err: errWriteAborted}
+	walletCharges.submit(walletLane(userID), item, writeWalletSettlements)
 	if item.err != nil {
 		discardQuotaCache(userID)
 		discardQuotaCache(tokenID, key)
 		return item.err
 	}
-	if err := cacheDecrUserQuota(userID, int64(debit)); err != nil {
-		discardQuotaCache(userID)
+	item.syncCache()
+	return nil
+}
+
+// Same-account streams often finish together. Publish the committed batch
+// once, outside the SQL lane, before any caller checks its reminder. Keep
+// per-request deltas for mixed identities or partially failed batches.
+func writeWalletSettlements(lane int, items []*walletCharge) error {
+	err := writeWalletCharges(lane, items)
+	if err != nil || !common.RedisEnabled || len(items) < 2 {
+		return err
+	}
+	first := items[0]
+	total := 0
+	for _, item := range items {
+		if item.user != first.user || item.token != first.token || item.tokenKey != first.tokenKey || item.debit > math.MaxInt-total {
+			return nil
+		}
+		total += item.debit
+	}
+	apply := sync.OnceFunc(func() { first.applyCacheDebit(total) })
+	for _, item := range items {
+		item.syncBatchCache = apply
+	}
+	return nil
+}
+
+func (item *walletCharge) syncCache() {
+	if item.syncBatchCache != nil {
+		item.syncBatchCache()
+		return
+	}
+	item.applyCacheDebit(item.debit)
+}
+
+func (item *walletCharge) applyCacheDebit(debit int) {
+	if err := cacheDecrUserQuota(item.user, int64(debit)); err != nil {
+		discardQuotaCache(item.user)
 		common.SysLog(common.LogText("failed to decrease user quota: %s", err.Error()))
 	}
-	queueTokenQuotaCacheDelta(tokenID, key, -debit)
-	return nil
+	queueTokenQuotaCacheDelta(item.token, item.tokenKey, -debit)
 }
 
 func writeWalletCharges(_ int, items []*walletCharge) error {
