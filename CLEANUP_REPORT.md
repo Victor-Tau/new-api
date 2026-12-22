@@ -89,7 +89,7 @@ docs/                                docs/
 | `go vet ./...`、`go build ./...`（根模块、`relaykit`、`tokenkit`、`pluginkit`） | 清理前后均通过 |
 | Go 测试（4 个模块） | 仅 `router` 包 1 个测试失败，清理前相同，见下文第 3 项 |
 | 前端类型检查、生产构建 | 通过 |
-| 前端测试 | **未完成**，中途按要求停止，没有结果；本分支没有修改 `web/` |
+| 前端测试 | **未完成**。分两片运行：第 1 片 1382 个通过、1 个失败、26 个跳过，另有 1 个测试文件整体失败；第 2 片按要求中途停止。失败项见下文第 9 项 |
 | `Dockerfile`、`Dockerfile.dev` 的 `COPY`/`ADD` 源路径 | 全部存在 |
 | Compose 和 workflow 的 YAML 语法 | 通过 |
 | `deploy/new-api.service` | `systemd-analyze verify` 未报告该文件的问题 |
@@ -108,3 +108,4 @@ docs/                                docs/
 6. **Electron 数据目录**：原文写的 `New API` 与 `package.json` 中的名称不符，但未在桌面端实测，文档改为以启动时打印的路径为准。
 7. **合并上游**：`.env.example`、`new-api.service`、`bin/` 和 `docs/` 的移动，以及 README 的重写，会增加下次合并上游时的冲突。
 8. **外部引用**：`docs/plugin-api/`、`.env.example` 等旧路径如果被仓库外的脚本或网页引用，需要同步修改。
+9. **前端测试失败**：`scripts/oxlint/__tests__/intl-locale.test.ts` 整体失败，`plugin-changelog-panel.test.tsx` 有 1 个用例失败。本分支没有修改 `web/`，但清理前没有跑完前端测试，无法确认是否为原有失败。请在 CI 或本机重跑前端测试。
