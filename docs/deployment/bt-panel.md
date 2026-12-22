@@ -1,8 +1,11 @@
 # 宝塔面板部署教程
 
-本文档提供使用宝塔面板 Docker 功能部署 New API 的图文教程。
+本文档说明如何使用宝塔面板的 Docker 功能部署 New API。
 
-> 📖 官方文档：[宝塔面板部署](https://docs.newapi.pro/zh/docs/installation/deployment-methods/bt-docker-installation)
+> [!NOTE]
+> 宝塔应用商店和 `calciumion/new-api` 镜像提供的是上游版本，不包含本仓库的[定制特性](../architecture/fork-features.md)。部署定制版本时，请先按[部署指南](./deployment.md#docker)构建镜像，再使用方法二并替换 `image`。
+
+> 📖 官方文档：[宝塔面板部署](https://docs.newapi.ai/zh/docs/installation/deployment-methods/bt-docker-installation)
 
 ***
 
@@ -43,8 +46,8 @@
    - **容器名称**：可自定义，默认为 `new-api`
    - **端口映射**：默认为 `3000:3000`
    - **环境变量**：
-     - `SESSION_SECRET`：会话密钥（**必填**，多机部署时必须一致）
-     - `CRYPTO_SECRET`：加密密钥（使用 Redis 时必填）
+     - `SESSION_SECRET`：会话密钥。应设为随机值，多机部署时必须一致；不设置时每次启动随机生成
+     - `CRYPTO_SECRET`：加密密钥，默认与 `SESSION_SECRET` 相同
 5. 点击 **确认** 开始安装
 6. 等待安装完成后，访问 `http://您的服务器IP:3000` 即可使用
 
@@ -54,7 +57,6 @@
 2. 创建 `docker-compose.yml` 文件：
 
 ```yaml
-version: '3'
 services:
   new-api:
     image: calciumion/new-api:latest
@@ -69,23 +71,25 @@ services:
       - TZ=Asia/Shanghai
 ```
 
-1. 在终端中进入目录并启动：
+3. 在终端中进入目录并启动：
 
 ```bash
 cd /www/wwwroot/new-api
-docker-compose up -d
+docker compose up -d
 ```
 
 ***
 
 ## 配置说明
 
-### 必要环境变量
+### 主要环境变量
+
+完整列表见[环境变量](./environment-variables.md)。
 
 | 变量名                 | 说明                 | 是否必填   |
 | ------------------- | ------------------ | ------ |
-| `SESSION_SECRET`    | 会话密钥，多机部署必须一致      | **必填** |
-| `CRYPTO_SECRET`     | 加密密钥，使用 Redis 时必填  | 条件必填   |
+| `SESSION_SECRET`    | 会话密钥，多机部署必须一致      | 生产环境必填 |
+| `CRYPTO_SECRET`     | 加密密钥，默认与 `SESSION_SECRET` 相同；共用 Redis 的节点必须一致 | 可选 |
 | `SQL_DSN`           | 数据库连接字符串（使用外部数据库时） | 可选     |
 | `REDIS_CONN_STRING` | Redis 连接字符串        | 可选     |
 
@@ -93,10 +97,10 @@ docker-compose up -d
 
 ```bash
 # 生成 SESSION_SECRET
-openssl rand -hex 16
+openssl rand -hex 32
 
 # 或使用 Linux 命令
-head -c 16 /dev/urandom | xxd -p
+head -c 32 /dev/urandom | xxd -p -c 64
 ```
 
 ***
@@ -111,7 +115,7 @@ head -c 16 /dev/urandom | xxd -p
 
 ### Q2：登录后提示会话失效？
 
-确保设置了 `SESSION_SECRET` 环境变量，且值不为空。
+设置固定的 `SESSION_SECRET`。不设置时每次启动都会随机生成，重启后所有用户需要重新登录。示例值 `random_string` 会导致程序拒绝启动。
 
 ### Q3：数据如何持久化？
 
@@ -128,17 +132,17 @@ volumes:
 # 拉取最新镜像
 docker pull calciumion/new-api:latest
 
-# 重启容器
-docker-compose down && docker-compose up -d
+# 用新镜像重建容器
+docker compose up -d
 ```
 
 ***
 
 ## 相关链接
 
-- [官方文档](https://docs.newapi.pro/zh/docs/installation)
-- [环境变量配置](https://docs.newapi.pro/zh/docs/installation/config-maintenance/environment-variables)
-- [常见问题](https://docs.newapi.pro/zh/docs/support/faq)
+- [官方文档](https://docs.newapi.ai/zh/docs/installation)
+- [环境变量配置](https://docs.newapi.ai/zh/docs/installation/config-maintenance/environment-variables)
+- [常见问题](https://docs.newapi.ai/zh/docs/support/faq)
 - [GitHub 仓库](https://github.com/QuantumNous/new-api)
 
 ***
@@ -146,6 +150,4 @@ docker-compose down && docker-compose up -d
 ## 截图示例
 
 ![宝塔面板 Docker 安装](https://github.com/user-attachments/assets/7a6fc03e-c457-45e4-b8f9-184508fc26b0)
-
-> ⚠️ 注意：密钥为环境变量 `SESSION_SECRET`，请务必设置！
 

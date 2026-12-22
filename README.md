@@ -39,13 +39,12 @@
 </p>
 
 <p align="center">
-  <a href="#screenshots">Screenshots</a> •
-  <a href="#capabilities">Capabilities</a> •
+  <a href="#features">Features</a> •
   <a href="#quick-start">Quick start</a> •
-  <a href="#deployment">Deployment</a> •
-  <a href="#development">Development</a> •
+  <a href="#repository-layout">Layout</a> •
+  <a href="#documentation">Documentation</a> •
   <a href="./CHANGELOG.md">Changelog (中文)</a> •
-  <a href="#documentation">Documentation</a>
+  <a href="#screenshots">Screenshots</a>
 </p>
 
 </div>
@@ -54,9 +53,9 @@
 
 ## 📝 Project Description
 
-New API is a self-hosted AI gateway for applications, agents, and teams. Connect upstream model services, expose a consistent API to your clients, and manage routing, access, usage, and costs in one place.
+New API is a self-hosted AI gateway for applications, agents, and teams. Connect upstream model services such as OpenAI, Anthropic, Google Gemini, Azure OpenAI, AWS Bedrock, Vertex AI, DeepSeek, and Qwen, expose a consistent API to your clients, and manage routing, access, usage, and costs in one place.
 
-Use it to share authorized model access across a team, switch providers without configuring every client again, or operate a private multi-model service with a web console. Upstreams include OpenAI, Anthropic, Google Gemini, Azure OpenAI, AWS Bedrock, Vertex AI, DeepSeek, Qwen, and other compatible services.
+This repository is a customized fork of [QuantumNous/new-api](https://github.com/QuantumNous/new-api) that regularly merges upstream.
 
 > [!IMPORTANT]
 > - This project is intended solely for lawful and authorized AI API gateway, organization-level authentication, multi-model management, usage analytics, cost accounting, and private deployment scenarios.
@@ -68,6 +67,138 @@ Use it to share authorized model access across a team, switch providers without 
 
 > [!WARNING]
 > When operating this project as a public generative AI service or API resale service, users should first complete all required filing, licensing, content safety, real-name verification, log retention, tax, payment, and upstream authorization obligations.
+
+---
+
+<a id="features"></a>
+
+## Features
+
+### Added in this fork
+
+| Area | Features |
+| --- | --- |
+| Membership | VIP levels with rolling growth points, top-up discounts by level, discount groups by verified email domain |
+| Referrals | Invitation rewards and top-up rebates, credited automatically after a configurable delay |
+| Payments and email | Stripe top-ups with a small-amount service fee, thin webhook events, and HTML account emails |
+| Routing | Forced service tier per channel, WebSocket-only Responses channels, model mapping during body passthrough |
+| Codex | Model catalog at `GET /v1/codex/models`, usage log labels for subagent and context compaction requests |
+
+See [fork features](./docs/architecture/fork-features.md) (中文) for the endpoints, options, and code behind each item.
+
+### Gateway
+
+| Area | Features |
+| --- | --- |
+| Protocols | OpenAI Chat Completions, Responses, and Realtime; Anthropic Messages; Gemini; embeddings, rerank, images, and audio, with conversion between the text protocols through [RelayKit](./relaykit/README.md) |
+| Routing | Model mappings, channel priorities and weights, retries, channel affinity, and multiple upstream keys |
+| Usage and costs | Quotas, subscriptions, usage logs, cache accounting, and expression-based pricing |
+| Access control | Users, groups, fine-grained permissions, API key restrictions, OAuth/OIDC, passkeys, two-factor authentication, and login session management |
+| Asynchronous tasks | Image, video, and other task APIs through [JavaScript plugins](./pluginkit/README.md) |
+| Web console | Channel, model, and user management, usage and audit logs, and a playground, in English and Simplified Chinese |
+
+Available features depend on the channel, upstream model, and conversion path. See the [endpoint list](./docs/guides/api-endpoints.md) (中文).
+
+<a id="quick-start"></a>
+
+## Quick start
+
+The published `calciumion/new-api` image contains the upstream project without the fork features. To run this fork, build the image from source:
+
+```bash
+git clone https://github.com/Victor-Tau/new-api.git
+cd new-api
+docker build -t new-api:local .
+
+mkdir -p data
+docker run --name new-api -d --restart unless-stopped \
+  -p 127.0.0.1:3000:3000 \
+  -e TZ=Asia/Shanghai \
+  -e SESSION_SECRET="$(openssl rand -hex 32)" \
+  -v "$(pwd)/data:/data" \
+  new-api:local
+```
+
+Open [http://localhost:3000](http://localhost:3000) and complete the setup wizard to create the administrator account. The `data` directory keeps the SQLite database across container replacements. Reuse the same `SESSION_SECRET` when you recreate the container, or users must sign in again.
+
+To make the first request:
+
+1. Add a channel with your upstream API key, models, and group, and run a channel test.
+2. Configure model pricing and make sure the user has quota or a valid subscription.
+3. Create an API key in the console and set it as `NEW_API_KEY`.
+
+```bash
+curl --fail-with-body http://localhost:3000/v1/responses \
+  -H "Authorization: Bearer ${NEW_API_KEY}" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"your-enabled-model","input":"Hello!"}'
+```
+
+For production, use the [Compose configuration](./docker-compose.yml) with PostgreSQL and Redis. Replace the example passwords and set `SESSION_SECRET` first; the [deployment guide](./docs/deployment/deployment.md) (中文) covers this, HTTPS, reverse proxies, multiple nodes, and upgrades. Server releases target Linux amd64 only.
+
+| Component | Options |
+| --- | --- |
+| Main database | SQLite, MySQL ≥ 5.7.8, or PostgreSQL ≥ 9.6 |
+| Separate log database | Optional; also supports ClickHouse |
+| Cache | In-memory, with optional Redis |
+
+<a id="repository-layout"></a>
+
+## Repository layout
+
+```text
+.
+├── main.go                  Server entry point; embeds web/dist
+├── router/ middleware/ controller/
+│                            HTTP routes, access checks, API handlers
+├── service/ model/          Business logic and persistence
+├── relay/                   Upstream adapters and request relay
+├── setting/ common/ constant/ dto/ types/ logger/ i18n/ oauth/
+│                            Settings, shared code, translations, sign-in providers
+├── pkg/                     Internal libraries (billing expressions, plugin registry, ...)
+├── relaykit/ tokenkit/ pluginkit/
+│                            Independent Go modules: protocols, token counting, plugin API
+├── plugins/tasks/           Built-in JavaScript task plugins
+├── web/                     React web console
+├── electron/                Desktop wrapper
+├── e2e/                     Cross-layer tests
+├── deploy/                  Environment and systemd samples
+├── scripts/                 Operations scripts
+├── docs/                    Documentation
+├── Dockerfile, docker-compose.yml
+└── Dockerfile.dev, docker-compose.dev.yml, makefile
+```
+
+For local development, start the containerized backend with `make dev-api` and the frontend with `make dev-web`. The [development guide](./docs/deployment/local-development.md) (中文) covers running from source, tests, and checks. Read [AGENTS.md](./AGENTS.md) before contributing.
+
+To merge upstream changes, add the original project as a remote:
+
+```bash
+git remote add upstream https://github.com/QuantumNous/new-api.git
+```
+
+<a id="documentation"></a>
+
+## Documentation
+
+Start with the [documentation index](./docs/README.md). Guides under `docs/` are in Simplified Chinese.
+
+| Topic | Document |
+| --- | --- |
+| Architecture | [Overview](./docs/architecture/overview.md) · [Fork features](./docs/architecture/fork-features.md) · [Authentication and sessions](./docs/architecture/authentication.md) |
+| Deployment | [Deployment](./docs/deployment/deployment.md) · [Environment variables](./docs/deployment/environment-variables.md) · [Local development](./docs/deployment/local-development.md) · [BT Panel](./docs/deployment/bt-panel.md) |
+| Usage | [API endpoints](./docs/guides/api-endpoints.md) · [Channel settings](./docs/guides/channel-settings.md) · OpenAPI: [management](./docs/openapi/api.json), [relay](./docs/openapi/relay.json) |
+| Extensions | [Task plugins](./pluginkit/README.md) · [Task Plugin API v1](./pluginkit/v1.md) · [RelayKit](./relaykit/README.md) · [TokenKit](./tokenkit/README.md) · [Desktop app](./electron/README.md) |
+| Contributing | [AGENTS.md](./AGENTS.md) · [Frontend conventions](./web/AGENTS.md) · [Security policy](./.github/SECURITY.md) |
+
+Upstream resources:
+
+| Resource | Link |
+| --- | --- |
+| Official documentation | [Guides](https://docs.newapi.ai/en/docs) · [Installation](https://docs.newapi.ai/en/docs/installation) · [Environment variables](https://docs.newapi.ai/en/docs/installation/config-maintenance/environment-variables) · [API reference](https://docs.newapi.ai/en/docs/api) |
+| Project exploration | [DeepWiki](https://deepwiki.com/QuantumNous/new-api) |
+| Questions and discussion | [FAQ](https://docs.newapi.ai/en/docs/support/faq) · [Community](https://docs.newapi.ai/en/docs/support/community-interaction) |
+| Upstream issues and releases | [GitHub Issues](https://github.com/QuantumNous/new-api/issues) · [Releases](https://github.com/QuantumNous/new-api/releases) |
 
 ---
 
@@ -122,179 +253,6 @@ Accounts, channels, plugin installation states, usage, prices, and costs shown b
 <p align="center">
   <strong>Thanks to <a href="https://www.jetbrains.com/?from=new-api">JetBrains</a> for providing free open-source development license for this project</strong>
 </p>
-
----
-
-<a id="capabilities"></a>
-
-## Capabilities
-
-| Area | What you can do |
-| --- | --- |
-| Model access | Use OpenAI Chat Completions, Responses, Anthropic Messages, and Gemini APIs; stream responses and use tools, reasoning, and multimodal inputs where supported |
-| Routing | Configure model mappings, channel priorities and weights, retries, channel affinity, and multiple upstream keys |
-| Usage and costs | Manage quotas, subscriptions, usage logs, cache accounting, and expression-based pricing for different usage tiers |
-| Access control | Manage users, groups, fine-grained permissions, and API key restrictions; use OAuth/OIDC, passkeys, two-factor authentication, and login session management |
-| Asynchronous tasks | Extend image, video, and other task APIs with JavaScript plugins, including task status and output retrieval |
-| Web console | Configure channels and models, inspect usage and audit logs, and try models in the playground; available in English and Simplified Chinese |
-
-### Protocols and endpoints
-
-| Interface | Common endpoints |
-| --- | --- |
-| OpenAI Chat / Responses | `POST /v1/chat/completions`, `POST /v1/responses` |
-| Anthropic Messages | `POST /v1/messages` |
-| Gemini | `POST /v1beta/models/{model}:generateContent`, `POST /v1beta/models/{model}:streamGenerateContent` |
-| Realtime / Responses WebSocket | `GET /v1/realtime`, `GET /v1/responses` (WebSocket upgrade) |
-| Images / audio | `/v1/images/generations`, `/v1/images/edits`, `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations` |
-| Embeddings / rerank | `POST /v1/embeddings`, `POST /v1/rerank` |
-| Task plugins | `POST /v1/tasks/{pluginKey}`, `GET /v1/tasks/{taskId}`, plus routes declared by each plugin |
-
-[RelayKit](./relaykit/README.md) provides request, response, and streaming conversion between the four text protocols. Available features depend on the channel, upstream model, and conversion path; protocol-specific tools and fields may not map exactly. WebSocket support also requires a compatible upstream and channel configuration.
-
-This README describes the current source tree. Check the release notes for the version you deploy.
-
-<a id="quick-start"></a>
-
-## Quick start
-
-### Try locally with Docker
-
-This starts a single instance with SQLite and binds it to localhost:
-
-```bash
-mkdir -p data
-docker run --name new-api -d --restart unless-stopped \
-  -p 127.0.0.1:3000:3000 \
-  -e TZ=Asia/Shanghai \
-  -v "$(pwd)/data:/data" \
-  calciumion/new-api:latest
-```
-
-Open [http://localhost:3000](http://localhost:3000) and complete the setup wizard to create the administrator account. The `data` directory persists the SQLite database across container replacements.
-
-### Make your first request
-
-1. Add a channel with your upstream API key, available models, and group assignment; run a channel test.
-2. Configure model pricing and ensure the user has quota or a valid subscription.
-3. Create an API key in the console with access to the same group and models.
-4. Set your client's base URL to `http://localhost:3000/v1` for OpenAI-compatible clients and use the **New API-issued key**.
-
-Set `NEW_API_KEY` in your shell to that key. List the models accessible to it:
-
-```bash
-curl --fail-with-body http://localhost:3000/v1/models \
-  -H "Authorization: Bearer ${NEW_API_KEY}"
-```
-
-Then call Responses, replacing `your-enabled-model` with an enabled model that supports this interface:
-
-```bash
-curl --fail-with-body http://localhost:3000/v1/responses \
-  -H "Authorization: Bearer ${NEW_API_KEY}" \
-  -H "Content-Type: application/json" \
-  -d '{"model":"your-enabled-model","input":"Hello!"}'
-```
-
-<a id="deployment"></a>
-
-## Deployment
-
-### Docker Compose
-
-The repository's [Compose configuration](./docker-compose.yml) starts **New API + PostgreSQL + Redis** by default. It also contains examples for MySQL and a separate ClickHouse log database.
-
-```bash
-git clone https://github.com/QuantumNous/new-api.git
-cd new-api
-```
-
-Before starting, edit `docker-compose.yml`: replace the database and Redis example passwords in both the services and connection strings, and set a persistent random `SESSION_SECRET` (generate one with `openssl rand -hex 32`). For an HTTPS console, configure `SESSION_COOKIE_SECURE=true` and `SESSION_COOKIE_TRUSTED_URL` with its exact public HTTPS origin.
-
-```bash
-docker compose up -d
-docker compose logs -f new-api
-```
-
-### Storage and configuration
-
-GitHub Releases for this repository publish a Linux amd64 (x86-64) server binary and SHA-256 checksum. To build locally, run `make build-web RELEASE_VERSION=v0.1.0` and `make build-linux-amd64 RELEASE_VERSION=v0.1.0`. The binary and checksum are written to `build/`.
-
-| Component | Options |
-| --- | --- |
-| Main database | SQLite, MySQL ≥ 5.7.8, or PostgreSQL ≥ 9.6 |
-| Separate log database | Configure with `LOG_SQL_DSN`; also supports ClickHouse |
-| Cache | Optional Redis plus in-memory caching; use shared Redis when application nodes need shared rate limits |
-| Container platform | Linux amd64 |
-
-| Variable | Purpose |
-| --- | --- |
-| `SQL_DSN` | Main database connection; unset uses SQLite |
-| `LOG_SQL_DSN` | Optional separate log database connection |
-| `REDIS_CONN_STRING` | Redis connection string |
-| `SESSION_SECRET` | Persistent authentication secret; all nodes must use the same value |
-| `CRYPTO_SECRET` | Defaults to `SESSION_SECRET`; nodes sharing Redis must use the same effective value |
-| `SESSION_COOKIE_SECURE` | Set to `true` for an HTTPS console; enables Secure refresh cookies and strict refresh/logout origin checks |
-| `SESSION_COOKIE_TRUSTED_URL` | Required in Secure mode: comma-separated exact HTTPS origins, without paths or wildcards; leave unset for local HTTP |
-| `TRUSTED_PROXIES` | Trusted reverse-proxy IPs/CIDRs, or `none`; explicitly configure for your network |
-
-See the [environment example](./deploy/.env.example), [environment reference](https://docs.newapi.ai/en/docs/installation/config-maintenance/environment-variables), and [authentication and session guide](./docs/authentication.md) for full configuration. Configure container variables in Compose's `environment` or `env_file`; copying `deploy/.env.example` alone does not inject variables into the container.
-
-For production, put the console behind HTTPS and configure your reverse proxy for streaming and WebSocket upgrades. Persist and back up the database and mounted data. Multi-node deployments must share the main database and authentication secrets; separate Redis instances or in-memory rate limiters count limits independently per node. The session guide describes propagation behavior for each topology.
-
-Pin an image version from [Releases](https://github.com/QuantumNous/new-api/releases), review its upgrade notes, and back up before upgrading. The `latest` tag follows published builds and can change; migrations and compatibility must be assessed for your existing installation.
-
-<a id="development"></a>
-
-## Development and extensions
-
-The backend uses Go and Gin. The web console uses React 19, TypeScript, Rsbuild, TanStack, and Tailwind CSS 4. Use Bun for frontend dependencies and scripts; see [go.mod](./go.mod) for the Go language baseline and [Dockerfile](./Dockerfile) for the container build toolchain.
-
-Build the frontend before starting the backend, which embeds `web/dist`:
-
-```bash
-# Repository root
-cd web
-bun install --frozen-lockfile
-bun run build
-cd ..
-go run .
-```
-
-In a second terminal, start the frontend development server:
-
-```bash
-cd web
-bun run dev -- --port 5173
-```
-
-Open [http://localhost:5173](http://localhost:5173); the development server proxies API requests to the backend on port 3000. For a containerized development backend, see [docker-compose.dev.yml](./docker-compose.dev.yml) and the `make dev` target in [makefile](./makefile).
-
-| Location | Responsibility |
-| --- | --- |
-| `router/`, `middleware/`, `controller/` | HTTP routes, access checks, and API handlers |
-| `relay/` | Upstream adapters and request routing |
-| `service/`, `model/` | Business logic and persistence |
-| [relaykit/](./relaykit/README.md) | Independently buildable Go module for protocol DTOs and conversions |
-| [plugins/tasks/](./plugins/tasks/) | JavaScript task plugins; see [Task Plugin API v1](./pluginkit/v1.md) for authoring and host boundaries |
-| `web/` | Web console; see [frontend conventions](./web/AGENTS.md) |
-| [electron/](./electron/README.md) | Desktop wrapper and packaging |
-
-Read [AGENTS.md](./AGENTS.md) before contributing. Run checks appropriate to your change, including `make test` for the Go modules and `bun check -b`, `bun run lint`, `bun run test`, and `bun run build` in `web/` for frontend changes. Changes to RelayKit must also pass `GOWORK=off go build ./...` from `relaykit/`.
-
-<a id="documentation"></a>
-
-## Documentation and community
-
-| Resource | Link |
-| --- | --- |
-| Official documentation | [Guides](https://docs.newapi.ai/en/docs) · [Installation](https://docs.newapi.ai/en/docs/installation) · [API reference](https://docs.newapi.ai/en/docs/api) |
-| Project exploration | [DeepWiki](https://deepwiki.com/QuantumNous/new-api) |
-| Questions and discussion | [FAQ](https://docs.newapi.ai/en/docs/support/faq) · [Community](https://docs.newapi.ai/en/docs/support/community-interaction) |
-| Bugs and feature requests | [GitHub Issues](https://github.com/QuantumNous/new-api/issues) |
-| Security reports | Follow the [security policy](./.github/SECURITY.md) for private reporting |
-
-For bug reports, include the version, deployment method, reproduction steps, and redacted logs. Documentation, translations, provider integrations, and focused regression tests are all welcome contributions.
 
 ---
 

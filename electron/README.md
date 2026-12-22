@@ -13,8 +13,14 @@ The Electron app requires the compiled Go binary to function. You have two optio
 cp ../new-api-macos ../new-api
 ```
 
-**Option B: Build from source (requires Go)**
-TODO
+**Option B: Build from source (requires Go and Bun)**
+
+The Go binary embeds `web/dist`, so build the frontend first:
+```bash
+# Repository root
+make build-web
+go build -o new-api   # new-api.exe on Windows
+```
 
 ### 2. Electron Dependencies
 ```bash
@@ -41,7 +47,7 @@ This will:
 - Use the Rsbuild frontend development server on port 5173
 - Open an Electron window with DevTools enabled
 - Create a system tray icon (menu bar on macOS)
-- Store database in `../data/new-api.db`
+- Use the database of the Go backend you started; Electron does not start a backend in development mode
 
 ## Building for Production
 
@@ -74,8 +80,8 @@ const PORT = 3000; // Change to desired port
 ```
 
 ### Database Location
-- **Development**: `../data/new-api.db` (project directory)
-- **Production**:
-  - macOS: `~/Library/Application Support/New API/data/`
-  - Windows: `%APPDATA%/New API/data/`
-  - Linux: `~/.config/New API/data/`
+- **Development**: decided by the Go backend, `one-api.db` in its working directory by default
+- **Production**: `data/new-api.db` inside Electron's `userData` directory. The app prints the full path at startup. The parent directory is:
+  - macOS: `~/Library/Application Support/`
+  - Windows: `%APPDATA%`
+  - Linux: `~/.config/`

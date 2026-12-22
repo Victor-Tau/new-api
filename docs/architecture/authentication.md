@@ -161,11 +161,15 @@ OAuth state、2FA pending、Passkey ceremony、Telegram bind 等临时状态存�
 
 标准 OAuth 绑定回调由 popup 通过同源 `postMessage` 交给 opener；只有 opener 使用自身内存中的 Bearer 调用后端绑定接口。Telegram 绑定先由已登录前端创建绑定 AuthFlow，再让 widget 回调携带路径中的 `flow_token`，回调时会重新确认原登录会话仍有效。Telegram 的已签名 widget assertion 也会登记为一次性凭据，重复回放会被拒绝。
 
-敏感操作使用有效期 1 分钟的 `X-Security-Proof`：
+敏感操作使用有效期 1 分钟、只能使用一次的 `X-Security-Proof`：
 
 - `channel.key.read`：查看渠道密钥；
-- `passkey.register`：注册 Passkey；
-- `passkey.delete`：删除 Passkey。
+- `passkey.register`、`passkey.delete`：注册、删除 Passkey；
+- `2fa.setup`、`2fa.disable`、`2fa.backup_codes.regenerate`：设置、关闭 2FA，重新生成备用码；
+- `account.password.set`、`account.password.change`：首次设置、修改密码；
+- `account.binding.bind`、`account.binding.unbind`：绑定、解绑邮箱或第三方账号；
+- `account.delete`：注销账号，超级管理员不可用；
+- `access_token.generate`、`access_token.update`、`access_token.revoke`：创建、修改、撤销 PAT，只能在浏览器登录会话中使用。
 
 管理员对其他用户执行的高风险操作同样要求 Proof，且 scope 的 context 绑定被操作用户，签发给某个用户的 Proof 不能改用于另一个用户或另一种动作：
 
@@ -173,6 +177,7 @@ OAuth state、2FA pending、Passkey ceremony、Telegram bind 等临时状态存�
 - `admin.user.manage`（`{"user_id","action"}`，action 为 `disable` / `enable` / `promote` / `demote`）：`POST /api/user/manage`；额度调整 `add_quota` 不要求 Proof；
 - `admin.user.update`（`{"user_id"}`）：`PUT /api/user/` 在请求包含新密码或 `admin_permissions` 时要求；仅修改显示名、分组、备注不要求；
 - `admin.user.create`（`{"role"}`）：`POST /api/user/` 创建管理员角色时要求；创建普通用户不要求；
+- `admin.user.referral`（`{"user_id"}`）：`PUT /api/user/:id/referral`；
 - `admin.user.passkey.reset`（`{"user_id"}`）：`DELETE /api/user/:id/reset_passkey`；
 - `admin.user.2fa.disable`（`{"user_id"}`）：`DELETE /api/user/:id/2fa`；
 - `admin.user.binding.clear`（`{"user_id","binding_type"}` 或 `{"user_id","provider_id"}`）：`DELETE /api/user/:id/bindings/:binding_type` 与 `DELETE /api/user/:id/oauth/bindings/:provider_id`。
@@ -181,7 +186,7 @@ OAuth state、2FA pending、Passkey ceremony、Telegram bind 等临时状态存�
 
 Proof 同时绑定用户、登录会话、用户鉴权版本、会话版本和 scope，不能跨用户、跨会话或跨用途复用。对 PAT 而言，Proof 绑定的“登录会话”就是令牌本身。
 
-启用了 2FA 的用户注册 Passkey 时，register begin 与 finish 都必须携带有效的 `passkey.register` Proof；finish 会在消费一次性 AuthFlow 之前重新验证 Proof。未启用 2FA 的首次 Passkey 注册不要求该请求头。
+注册 Passkey 时，register begin 必须携带有效的 `passkey.register` Proof，首次注册也不例外。用户已启用 2FA 或已有 Passkey 时使用其中一种方式验证，否则使用密码；没有密码时使用已绑定的 OAuth。begin 会把授权结果保存到一次性 AuthFlow，finish 不再需要该请求头，只重新校验保存的授权。
 
 ## 升级注意事项
 

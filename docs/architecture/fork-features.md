@@ -1,0 +1,68 @@
+# 定制特性
+
+本仓库基于 [QuantumNous/new-api](https://github.com/QuantumNous/new-api) 二次开发，并定期合并上游。本页列出相对上游提交 `712452ffe`（v0.1.28 合并基线）的定制内容。合并上游或清理代码时，请先核对这里，避免误删。
+
+各版本的变更记录见 [CHANGELOG.md](../../CHANGELOG.md)。
+
+## 用户与会员
+
+| 特性 | 说明 | 主要代码 |
+| --- | --- | --- |
+| VIP 等级与成长值 | `VIP0`–`VIP5`，按滚动窗口（默认 365 天）内的充值和兑换累计成长值，自动升降级；管理员可调整成长值 | `model/user_growth.go`、`model/vip_options.go`、`common/vip-group.go` |
+| VIP 充值折扣 | 各等级有独立的充值倍率，默认从 `VIP1` 的 0.99 到 `VIP5` 的 0.90 | `common/topup-ratio.go` |
+| 邮箱优惠分组 | 按已验证邮箱的域名后缀加入优惠分组，保留原有 VIP 等级，例如 `VIP2-edu` | `model/email_group.go` |
+| 邀请奖励与推荐返利 | 受邀用户付费充值或兑换后给邀请人返利；按配置的延迟自动到账，可按用户设置权限和比例 | `model/referral.go`、`controller/referral.go` |
+| Pebble 头像 | 用户可配置的生成式头像 | `model/pebble_avatar.go` |
+| 月度消费排行榜 | 北京时间当月消费前 10 名，用户名只返回首尾字符 | `controller/usedata_monthly_ranking.go` |
+
+## 支付与邮件
+
+| 特性 | 说明 | 主要代码 |
+| --- | --- | --- |
+| Stripe 充值 | 报价与 Checkout 使用同一规则；支持小额服务费和免收门槛、精简格式（thin）事件，订单按 Checkout Session ID 关联 | `controller/topup_stripe.go`、`setting/payment_stripe.go` |
+| 邮件模板 | 注册和找回密码使用统一的 HTML 模板，插图随邮件内嵌发送 | `service/email_template.go`、`common/email_mime.go`、`web/email_assets.go` |
+
+## 中转与渠道
+
+| 特性 | 说明 | 主要代码 |
+| --- | --- | --- |
+| Codex 模型目录 | `GET /v1/codex/models`，只返回当前令牌可用的渠道模型 | `controller/codex_models.go` |
+| 强制服务等级 | 渠道可为全部或指定的上游模型强制设置 `service_tier`，并选择是否加收费用 | `relay/service_tier.go` |
+| 仅限 Responses WebSocket | 渠道可拒绝 HTTP Responses 请求；没有其他可用渠道时返回 `426 Upgrade Required` | `middleware/distributor.go`、`relay/responses_websocket.go` |
+| 透传时应用模型映射 | 开启请求体透传后，渠道模型映射仍然生效 | `relay/service_tier.go`、`pkg/modelmapping/` |
+| 请求识别 | 日志标记 Codex 子代理请求以及 Codex、Claude 的上下文压缩请求 | `relay/common/responses_observation.go`、`relay/common/relay_info.go` |
+| 错误详情 | 日志接口和导出返回结构化的 `error_detail` | `controller/log.go` |
+
+渠道侧的配置方法见[渠道额外设置](../guides/channel-settings.md)。
+
+## 接口
+
+| 接口 | 权限 |
+| --- | --- |
+| `GET /api/user/self/growth` | 登录用户 |
+| `GET /api/user/referral/permissions`、`/invitees`、`/rebates` | 登录用户 |
+| `GET /api/data/users/monthly-ranking` | 登录用户 |
+| `PUT /api/user/:id/growth` | 管理员 |
+| `GET`、`PUT /api/user/:id/referral` | 管理员；修改需要二次验证 |
+| `PATCH /api/option/vip`、`PUT /api/option/referral` | 超级管理员 |
+| `GET /v1/codex/models` | API 令牌 |
+
+## 系统配置项
+
+以下选项保存在数据库的 `options` 表，在控制台的系统设置中修改：
+
+| 选项 | 用途 |
+| --- | --- |
+| `VipTierSetting` | VIP 开关、窗口天数和等级门槛 |
+| `EmailGroupRules` | 邮箱后缀与分组的对应规则 |
+| `TopupGroupRatio` | 各分组的充值倍率 |
+| `ReferralDefaultRebateRate` | 默认返利比例，单位为万分之一 |
+| `ReferralRebateExchangeRates` | 各币种对美元的汇率 |
+| `ReferralRebateDelayHours`、`InvitationRewardDelayHours` | 返利和邀请奖励的到账延迟（小时） |
+| `StripeSmallTopUpFeeSettings` | Stripe 小额服务费和免收门槛 |
+
+## 构建与语言
+
+- 服务端二进制和容器镜像只发布 Linux amd64。
+- `.github/workflows/build-linux-amd64.yml` 可手动构建二进制，不创建发布。
+- 控制台和后端只保留英语和简体中文。
