@@ -885,14 +885,11 @@ func HasActiveUserSubscription(userId int) (bool, error) {
 	if userId <= 0 {
 		return false, errors.New("invalid userId")
 	}
-	now := common.GetTimestamp()
-	var count int64
-	if err := DB.Model(&UserSubscription{}).
-		Where("user_id = ? AND status = ? AND end_time > ?", userId, "active", now).
-		Count(&count).Error; err != nil {
-		return false, err
-	}
-	return count > 0, nil
+	var active int
+	result := DB.Model(&UserSubscription{}).Select("1").
+		Where("user_id = ? AND status = ? AND end_time > ?", userId, "active", common.GetTimestamp()).
+		Limit(1).Find(&active)
+	return active == 1, result.Error
 }
 
 // UserActiveSubscriptionsAllowWalletOverflow returns whether wallet balance may be used

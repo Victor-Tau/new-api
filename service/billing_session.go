@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -381,6 +382,11 @@ func (s *BillingSession) syncRelayInfo() {
 // NewBillingSession 工厂 — 根据计费偏好创建会话并处理回退
 // ---------------------------------------------------------------------------
 
+// Only a hint to check the database before a speculative wallet hold.
+// A collision evicts a hint, never an entitlement. No negative caching:
+// the guarded hold still checks for new subscriptions in its transaction.
+var subscriptionHints [8192]atomic.Int64
+
 // NewBillingSession 根据用户计费偏好创建 BillingSession，处理 subscription_first / wallet_first 的回退。
 func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preConsumedQuota int) (*BillingSession, *types.NewAPIError) {
 	if relayInfo == nil {
@@ -491,17 +497,37 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 	case "subscription_first":
 		fallthrough
 	default:
-		if relayInfo.UserId > 0 && relayInfo.TokenId > 0 && preConsumedQuota > 0 && !relayInfo.IsPlayground && !relayInfo.TokenUnlimited && !common.BatchUpdateEnabled {
-			if session, err := tryWallet(true); session != nil || err != nil {
-				return session, err
+		userID := relayInfo.UserId
+		canProbe := userID > 0 && relayInfo.TokenId > 0 && preConsumedQuota > 0 && !relayInfo.IsPlayground && !relayInfo.TokenUnlimited && !common.BatchUpdateEnabled
+		hint := &subscriptionHints[uint(userID)%uint(len(subscriptionHints))]
+		var hasSub bool
+		var err error
+		if canProbe && hint.Load() == int64(userID) {
+			hasSub, err = model.HasActiveUserSubscription(userID)
+			if err != nil {
+				return nil, types.NewError(err, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
+			}
+			if !hasSub {
+				// An expired hint must not bypass paired holds or receipts.
+				hint.CompareAndSwap(int64(userID), 0)
 			}
 		}
-		hasSub, subCheckErr := model.HasActiveUserSubscription(relayInfo.UserId)
-		if subCheckErr != nil {
-			return nil, types.NewError(subCheckErr, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
-		}
 		if !hasSub {
-			return tryWallet(false)
+			if canProbe {
+				if session, err := tryWallet(true); session != nil || err != nil {
+					return session, err
+				}
+			}
+			// Even a previously inactive subscription may have changed
+			// during the hold. Recheck before using the fallback wallet.
+			hasSub, err = model.HasActiveUserSubscription(userID)
+			if err != nil {
+				return nil, types.NewError(err, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
+			}
+			if !hasSub {
+				return tryWallet(false)
+			}
+			hint.Store(int64(userID))
 		}
 		session, apiErr := trySubscription()
 		if apiErr != nil {
