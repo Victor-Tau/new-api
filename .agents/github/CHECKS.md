@@ -96,7 +96,7 @@ Write the body as a briefing for a maintainer who did not see the conversation. 
 - One instruction or one fact per sentence. Split sentences longer than about 25 words.
 - Say who does what, in active voice and present tense: "the relay drops `stream_options`", not "`stream_options` is dropped".
 - Put the condition before the action: "If pass-through is on, the relay skips conversion."
-- Give each word one meaning, and call each thing by one name. Use the new-api terms from `docs/translation-glossary.md`.
+- Give each word one meaning, and call each thing by one name. Use the new-api terms that the locale files in `web/src/i18n/locales/` use.
 - Write the real symbol, file, flag, endpoint, or command in code font, not a description of it.
 - Keep "only" and "not" next to the word they change. Make every "it", "this", and "they" point at one thing; repeat the noun when in doubt.
 - Write whole sentences with articles and verbs. Spell out arrows and abbreviations.
