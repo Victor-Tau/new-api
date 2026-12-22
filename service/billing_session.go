@@ -65,9 +65,12 @@ func (s *BillingSession) settle(actualQuota int, recordWalletUsage bool) error {
 	// 1) 调整资金来源（仅在尚未提交时执行，防止重复调用）
 	if !s.fundingSettled {
 		var err error
-		if recordWalletUsage {
+		switch {
+		case recordWalletUsage && !s.relayInfo.IsPlayground:
+			err = model.SettleWalletTokenUsage(s.relayInfo.UserId, s.relayInfo.TokenId, s.relayInfo.TokenKey, delta, actualQuota)
+		case recordWalletUsage:
 			err = model.SettleWalletUsage(s.relayInfo.UserId, delta, actualQuota)
-		} else {
+		default:
 			err = s.funding.Settle(delta)
 		}
 		if err != nil {
@@ -81,7 +84,7 @@ func (s *BillingSession) settle(actualQuota int, recordWalletUsage bool) error {
 	}
 	// 2) 调整令牌额度
 	var tokenErr error
-	if !s.relayInfo.IsPlayground {
+	if !recordWalletUsage && !s.relayInfo.IsPlayground {
 		if delta > 0 {
 			tokenErr = model.DecreaseTokenQuota(s.relayInfo.TokenId, s.relayInfo.TokenKey, delta)
 		} else {

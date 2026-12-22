@@ -251,7 +251,7 @@ func observeRelaySQL(t *testing.T) (map[string]*quotaTiming, *atomic.Int64) {
 			column, subject = "remain_quota", "token"
 		}
 		expr, ok := values[column].(clause.Expr)
-		if !ok || len(expr.Vars) != 1 {
+		if !ok || len(expr.Vars) == 0 {
 			return
 		}
 		phase := "settle_"
@@ -652,7 +652,7 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB, c
 		require.Len(t, lag, 140)
 	}
 	verifyRelayCharges(t, lastID, logs, subscription)
-	for _, stat := range []model.WriteBatchStats{stats.User, stats.Channel, stats.Log, stats.UserReserves, stats.TokenReserves, stats.UserDebits, stats.TokenDebits, stats.WalletSettlements} {
+	for _, stat := range []model.WriteBatchStats{stats.User, stats.Channel, stats.Log, stats.UserReserves, stats.TokenReserves, stats.UserDebits, stats.TokenDebits, stats.WalletSettlements, stats.WalletCharges} {
 		require.Zero(t, stat.WaitingItems+stat.WaitingBatches+stat.ActiveBatches)
 	}
 	var logWait, logCount int64
@@ -667,7 +667,7 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB, c
 		"redis": redisCosts, "streams": len(lag), "reads": readCount, "dispatch_us": relayPercentiles(dispatch), "settled_qps": float64(len(logs)) / settled.Seconds(),
 		"case": t.Name(), "ok": len(logs), "qps": float64(len(logs)) / elapsed.Seconds(),
 		"latency_us": relayPercentiles(latency), "first_lag_us": relayPercentiles(lag), "gap_us": relayPercentiles(gaps), "tail_us": relayPercentiles(settle),
-		"user": batchWindow(before.WalletSettlements, stats.WalletSettlements), "channel": batchWindow(before.Channel, stats.Channel), "log": batchWindow(before.Log, stats.Log),
+		"user": batchWindow(before.WalletCharges, stats.WalletCharges), "channel": batchWindow(before.Channel, stats.Channel), "log": batchWindow(before.Log, stats.Log),
 		"main_wait_us": stats.MainPool.WaitMicros - before.MainPool.WaitMicros, "main_waits": stats.MainPool.WaitCount - before.MainPool.WaitCount,
 		"log_wait_us": logWait, "log_waits": logCount,
 		"tables": tables, "wal": wal, "lock_wait_samples": locks.Load(), "samples": samples.Load(), "connections": upstreamConns.Load(),
@@ -677,8 +677,8 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB, c
 		for name, window := range map[string][]int64{
 			"reserve_user":  batchWindow(before.UserReserves, stats.UserReserves),
 			"reserve_token": batchWindow(before.TokenReserves, stats.TokenReserves),
-			"settle_user":   batchWindow(before.WalletSettlements, stats.WalletSettlements),
-			"settle_token":  batchWindow(before.TokenDebits, stats.TokenDebits),
+			"settle_user":   batchWindow(before.WalletCharges, stats.WalletCharges),
+			"settle_token":  batchWindow(before.WalletCharges, stats.WalletCharges),
 		} {
 			expected := test.requests
 			if trusted && strings.HasPrefix(name, "reserve_") {

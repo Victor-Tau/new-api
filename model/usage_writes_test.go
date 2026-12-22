@@ -627,3 +627,56 @@ func TestLogPoolDatabaseMatrix(t *testing.T) {
 		})
 	}
 }
+
+func TestWalletBatchDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			setupUsageWrites(t, dialect)
+			users := []User{{Username: "batch-a", AffCode: "ba", Quota: 100}, {Username: "batch-b", AffCode: "bb", Quota: 200}}
+			require.NoError(t, DB.Create(&users).Error)
+			keys := []Token{{UserId: users[0].Id, Key: "batch-a1", RemainQuota: 100}, {UserId: users[1].Id, Key: "batch-b", RemainQuota: 200}, {UserId: users[0].Id, Key: "batch-a2", RemainQuota: 100}}
+			require.NoError(t, DB.Create(&keys).Error)
+			a := &walletCharge{user: users[0].Id, token: keys[0].Id, debit: 10, usage: 12}
+			b := &walletCharge{user: users[1].Id, token: keys[1].Id, debit: 15, usage: 17}
+			c := &walletCharge{user: users[0].Id, token: keys[2].Id, debit: 3, usage: 5}
+			require.NoError(t, writeWalletCharges(0, []*walletCharge{b, c, a}))
+			wrong := &walletCharge{user: users[1].Id, token: keys[2].Id, debit: 8, usage: 9}
+			require.ErrorIs(t, writeWalletCharges(0, []*walletCharge{a, wrong}), gorm.ErrRecordNotFound)
+			require.NoError(t, a.err)
+			require.ErrorIs(t, wrong.err, gorm.ErrRecordNotFound)
+			var got []User
+			require.NoError(t, DB.Order("id").Find(&got).Error)
+			require.Len(t, got, 2)
+			assert.Equal(t, []int{77, 29, 3}, []int{got[0].Quota, got[0].UsedQuota, got[0].RequestCount})
+			assert.Equal(t, []int{185, 17, 1}, []int{got[1].Quota, got[1].UsedQuota, got[1].RequestCount})
+			for i, want := range []int{20, 15, 3} {
+				key := getTokenFromDB(t, keys[i].Id)
+				assert.Equal(t, want, key.UsedQuota)
+				assert.Equal(t, keys[i].RemainQuota-want, key.RemainQuota)
+			}
+			// The second statement fails. No user charge can escape the transaction.
+			failure := errors.New("token update rejected")
+			commit := false
+			require.NoError(t, DB.Callback().Update().After("gorm:update").Register("test:token_failure", func(tx *gorm.DB) {
+				if tx.Statement.Schema.ModelType.Name() != "Token" {
+					return
+				}
+				if commit {
+					require.NoError(t, tx.Statement.ConnPool.(gorm.TxCommitter).Commit())
+					return
+				}
+				tx.AddError(failure)
+			}))
+			require.ErrorIs(t, writeWalletCharges(0, []*walletCharge{a, b}), failure)
+			assert.Equal(t, 77, getUserQuotaFromDB(t, a.user))
+			assert.Equal(t, 185, getUserQuotaFromDB(t, b.user))
+			assert.Equal(t, 80, getTokenFromDB(t, a.token).RemainQuota)
+			commit = true
+			require.ErrorIs(t, writeWalletCharges(0, []*walletCharge{a, b}), sql.ErrTxDone)
+			assert.Equal(t, 67, getUserQuotaFromDB(t, a.user))
+			assert.Equal(t, 170, getUserQuotaFromDB(t, b.user))
+			assert.Equal(t, 70, getTokenFromDB(t, a.token).RemainQuota)
+			assert.Equal(t, 170, getTokenFromDB(t, b.token).RemainQuota)
+		})
+	}
+}

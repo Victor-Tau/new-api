@@ -123,6 +123,7 @@ var dashboardSaved, dashboardRetried, dashboardUncertain atomic.Int64
 // UsageWriteStats contains process totals and current queue depths only.
 // IDs and SQL text must never become metric labels.
 type UsageWriteStats struct {
+	WalletCharges      WriteBatchStats           `json:"wallet_token_settlements"`
 	WalletSettlements  WriteBatchStats           `json:"wallet_settlements"`
 	RefundWorkers      common.BillingWorkerStats `json:"refund_workers"`
 	ReminderWorkers    common.BillingWorkerStats `json:"reminder_workers"`
@@ -184,6 +185,7 @@ func GetUsageWriteStats() UsageWriteStats {
 		logPool = nil
 	}
 	return UsageWriteStats{
+		WalletCharges:      walletCharges.snapshot(),
 		WalletSettlements:  walletSettlements.snapshot(),
 		RefundWorkers:      common.RefundWorkers.Stats(),
 		ReminderWorkers:    common.ReminderWorkers.Stats(),

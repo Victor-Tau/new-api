@@ -409,7 +409,12 @@ func adjustTokenQuota(id int, key string, delta int) error {
 		discardQuotaCache(id, key)
 		return err
 	}
-	// Publish only after persistence (or acceptance by the legacy batch updater).
+	queueTokenQuotaCacheDelta(id, key, delta)
+	return nil
+}
+
+// Publish only after persistence (or acceptance by the legacy batch updater).
+func queueTokenQuotaCacheDelta(id int, key string, delta int) {
 	if common.RedisEnabled && key != "" {
 		common.TokenDeltaWorkers.Go(func() {
 			if _, err := cacheApplyTokenQuotaDelta(id, key, int64(delta)); err != nil {
@@ -418,7 +423,6 @@ func adjustTokenQuota(id int, key string, delta int) error {
 			}
 		})
 	}
-	return nil
 }
 
 func increaseTokenQuota(id int, quota int) error {
