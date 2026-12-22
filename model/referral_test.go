@@ -252,6 +252,10 @@ func exerciseInvitationRewards(t *testing.T) {
 	var reward InvitationReward
 	require.NoError(t, DB.Where("invitee_id = ?", delayed.Id).First(&reward).Error)
 	assert.Equal(t, delayed.CreatedAt+5*3600, reward.AvailableAt)
+	// GORM timestamps the reward insert separately from user registration.
+	// Cross a second explicitly so the list must prefer the reward timestamp.
+	reward.CreatedAt = delayed.CreatedAt + 1
+	require.NoError(t, DB.Model(&reward).UpdateColumn("created_at", reward.CreatedAt).Error)
 	require.Error(t, UpdateOption(InvitationRewardDelayOption, "-1"))
 	require.NoError(t, UpdateOption(InvitationRewardDelayOption, "0"))
 	require.NoError(t, ReconcileInvitationRewards(t.Context()))
@@ -280,7 +284,7 @@ func exerciseInvitationRewards(t *testing.T) {
 		RecordType: "invitation_reward",
 		ReferralRebate: ReferralRebate{
 			Id: reward.Id, InviteeUsername: delayed.Username, PaidAmount: "0", PaidCurrency: "USD",
-			Quota: 7500, CreatedAt: delayed.CreatedAt, AvailableAt: reward.AvailableAt,
+			Quota: 7500, CreatedAt: reward.CreatedAt, AvailableAt: reward.AvailableAt,
 		},
 	})
 	require.NoError(t, ReconcileReferralRebates(t.Context()))
