@@ -940,3 +940,25 @@ func BenchmarkSSELine(b *testing.B) {
 		}
 	}
 }
+
+func TestStreamScannerStopsBeforeReadingPastTerminalCallback(t *testing.T) {
+	for _, panicHandler := range []bool{false, true} {
+		c, resp, info := setupStreamTest(t, strings.NewReader("data: final\n\ndata: unexpected\n\ndata: [DONE]\n\n"))
+		info.DisablePing = true
+		var received []string
+		StreamScannerHandler(c, resp, info, func(line string, sr *StreamResult) {
+			received = append(received, line)
+			if panicHandler {
+				panic("handler failed")
+			}
+			sr.Done()
+		}, WithInlineStreamHandler(true))
+		assert.Equal(t, []string{"final"}, received)
+		assert.Equal(t, 1, info.ReceivedResponseCount)
+		if panicHandler {
+			assert.Equal(t, relaycommon.StreamEndReasonPanic, info.StreamStatus.EndReason)
+		} else {
+			assert.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason)
+		}
+	}
+}

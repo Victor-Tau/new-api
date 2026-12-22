@@ -61,7 +61,7 @@ func NewStreamScanner(reader io.Reader, maxBytes ...int) *bufio.Scanner {
 
 // The reader stays small even after an isolated large tool call. Only
 // fragmented lines borrow scratch space, and no pooled slice escapes into
-// the asynchronous data handler.
+// a data handler that retains the string.
 var sseScratch = sync.Pool{New: func() any { return new(bytes.Buffer) }}
 
 func readSSELine(reader *bufio.Reader, limit int) (string, error) {
@@ -156,7 +156,15 @@ func (w *streamResponseWriter) Unwrap() http.ResponseWriter {
 // StreamScannerOption customizes StreamScannerHandler behavior.
 type StreamScannerOption func(*streamScannerConfig)
 
+// WithInlineStreamHandler delivers frames without read-ahead when pings
+// are disabled. Use only for protocols whose callbacks never wait on a
+// subsequent read or on a parallel scanner observing terminal events.
+func WithInlineStreamHandler(enabled bool) StreamScannerOption {
+	return func(cfg *streamScannerConfig) { cfg.inline = enabled }
+}
+
 type streamScannerConfig struct {
+	inline          bool
 	isFirstResponse func(data string) bool
 }
 
@@ -202,7 +210,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	streamingTimeout := time.Duration(constant.StreamingTimeout) * time.Second
 
 	var (
-		stopChan    = make(chan bool, 3) // 增加缓冲区避免阻塞
+		stopChan    = make(chan bool)
 		lineLimit   = getScannerBufferSize()
 		reader      = bufio.NewReaderSize(resp.Body, min(InitialScannerBufferSize, lineLimit))
 		ticker      = time.NewTicker(streamingTimeout)
@@ -309,37 +317,43 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		})
 	}
 
-	dataChan := make(chan string, 10)
+	// Chat can apply backpressure at the reader. Other protocols (notably
+	// Responses) need the scanner to observe EOF during a terminal flush.
 	sr := newStreamResult(info.StreamStatus)
-
-	wg.Add(1)
-	gopool.Go(func() {
-		defer func() {
-			if r := recover(); r != nil {
-				logger.LogError(c, common.LogText("data handler goroutine panic: %v", r))
-				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonPanic, fmt.Errorf("handler panic: %v", r))
-			}
-			stop()
-			wg.Done()
-		}()
-		for data := range dataChan {
-			sr.reset()
-			func() {
-				writeMutex.Lock()
-				defer writeMutex.Unlock()
-				dataHandler(data, sr)
+	var dataChan chan string
+	if !cfg.inline || pingEnabled {
+		dataChan = make(chan string, 10)
+		wg.Add(1)
+		gopool.Go(func() {
+			defer func() {
+				if r := recover(); r != nil {
+					logger.LogError(c, common.LogText("data handler goroutine panic: %v", r))
+					info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonPanic, fmt.Errorf("handler panic: %v", r))
+				}
+				stop()
+				wg.Done()
 			}()
-			if sr.IsStopped() {
-				return
+			for data := range dataChan {
+				sr.reset()
+				func() {
+					writeMutex.Lock()
+					defer writeMutex.Unlock()
+					dataHandler(data, sr)
+				}()
+				if sr.IsStopped() {
+					return
+				}
 			}
-		}
-	})
+		})
+	}
 
 	// Scanner goroutine with improved error handling
 	wg.Add(1)
 	common.RelayCtxGo(ctx, func() {
 		defer func() {
-			close(dataChan)
+			if dataChan != nil {
+				close(dataChan)
+			}
 			if r := recover(); r != nil {
 				logger.LogError(c, common.LogText("scanner goroutine panic: %v", r))
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonPanic, fmt.Errorf("scanner panic: %v", r))
@@ -391,6 +405,14 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 				}
 				info.ReceivedResponseCount++
 
+				if dataChan == nil {
+					sr.reset()
+					dataHandler(data, sr)
+					if sr.IsStopped() {
+						return
+					}
+					continue
+				}
 				select {
 				case dataChan <- data:
 				case <-ctx.Done():
