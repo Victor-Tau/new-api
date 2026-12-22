@@ -98,6 +98,7 @@ cp deploy/.env.example .env
 | `RELAY_MAX_IDLE_CONNS` | `500` | 上游空闲连接总数上限 |
 | `RELAY_MAX_IDLE_CONNS_PER_HOST` | `100` | 每个上游主机的空闲连接上限 |
 | `RELAY_MAX_IN_FLIGHT` | `0` | 单个进程内同时处理的 HTTP 对话请求数，含 SSE 和同步结算，`0` 关闭 |
+| `RELAY_MAX_STREAMS` | `0` | 单进程流式对话上限，`0` 关闭。解析请求后、心跳和预扣前检查，含重试和同步结算。超限直接返回 503。设为小于总上限的正值可限制长流占用，进入解析前仍共用总队列 |
 | `RELAY_MAX_WAITING` | `0` | 进程对话并发已满时允许等待的人数，`0` 立即拒绝 |
 | `RELAY_QUEUE_TIMEOUT_MS` | `0` | 进程对话队列最长等候时间，单位毫秒，`0` 立即拒绝 |
 | `RELAY_MAX_IN_FLIGHT_PER_USER` | `0` | 每个用户在本进程的对话并发上限，跨令牌合计，`0` 关闭 |

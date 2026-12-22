@@ -19,6 +19,8 @@ import (
 const ChatOverloadCode types.ErrorCode = "overloaded_error"
 
 type ChatAdmissionStats struct {
+	ActiveStreams   int64 `json:"active_streams"`
+	StreamRejected  int64 `json:"stream_rejected"`
 	Active          int64 `json:"active"`
 	Waiting         int64 `json:"waiting"`
 	WaitMicros      int64 `json:"wait_us"`
@@ -30,6 +32,7 @@ type ChatAdmissionStats struct {
 }
 
 var chatRequests struct {
+	activeStreams, streamRejected atomic.Int64
 	active, waiting, waitMicros   atomic.Int64
 	rejected, timedOut, canceled  atomic.Int64
 	userRejected, channelRejected atomic.Int64
@@ -37,6 +40,8 @@ var chatRequests struct {
 
 func GetChatAdmissionStats() ChatAdmissionStats {
 	return ChatAdmissionStats{
+		ActiveStreams:   chatRequests.activeStreams.Load(),
+		StreamRejected:  chatRequests.streamRejected.Load(),
 		Active:          chatRequests.active.Load(),
 		Waiting:         chatRequests.waiting.Load(),
 		WaitMicros:      chatRequests.waitMicros.Load(),
@@ -125,6 +130,26 @@ func ChatAdmission() gin.HandlerFunc {
 		chatRequests.active.Add(1)
 		defer chatRequests.active.Add(-1)
 		c.Next()
+	}
+}
+
+// AdmitChatStream uses the validated streaming flag after ingress, before
+// heartbeats and billing. Never queue again while holding a global slot.
+func AdmitChatStream(c *gin.Context) (release func(), err *types.NewAPIError) {
+	limit := int64(common.RelayMaxStreams)
+	if limit <= 0 || !isChatRequest(c) {
+		return nil, nil
+	}
+	for {
+		active := chatRequests.activeStreams.Load()
+		if active >= limit {
+			chatRequests.streamRejected.Add(1)
+			c.Header("Retry-After", "1")
+			return nil, types.NewOpenAIError(errors.New(i18n.T(c, i18n.MsgRelayBusy)), ChatOverloadCode, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+		}
+		if chatRequests.activeStreams.CompareAndSwap(active, active+1) {
+			return func() { chatRequests.activeStreams.Add(-1) }, nil
+		}
 	}
 }
 

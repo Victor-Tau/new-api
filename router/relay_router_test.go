@@ -222,6 +222,70 @@ func (h *relayHarness) postConcurrentChat(t *testing.T, name string) int {
 	return resp.StatusCode
 }
 
+func TestChatStreamAdmissionLeavesRoomForShortRequests(t *testing.T) {
+	total, streams := common.RelayMaxInFlight, common.RelayMaxStreams
+	common.RelayMaxInFlight, common.RelayMaxStreams = 2, 1
+	t.Cleanup(func() { common.RelayMaxInFlight, common.RelayMaxStreams = total, streams })
+	h := newRelayHarness(t)
+	h.install(t, h.newChannel(constant.ChannelTypeOpenAI, "fixture"))
+	release := make(chan struct{})
+	drain := sync.OnceFunc(func() { close(release) })
+	defer drain()
+	h.upstream.respond = func(w http.ResponseWriter, attempt int, request capturedRequest) {
+		if attempt == 1 {
+			w.Header().Set("Content-Type", "text/event-stream")
+			first, rest, _ := strings.Cut(chatStream, "\n\n")
+			_, _ = io.WriteString(w, first+"\n\n")
+			w.(http.Flusher).Flush()
+			<-release
+			_, _ = io.WriteString(w, rest)
+			return
+		}
+		writeChat(w, request)
+	}
+	stream := strings.TrimSuffix(relayTestBody, "}") + `,"stream":true}`
+	send := func(path, body string) *http.Response {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		t.Cleanup(cancel)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.gateway.URL+path, strings.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer "+relayTestToken)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := h.gateway.Client().Do(req)
+		require.NoError(t, err)
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp
+	}
+	before := middleware.GetChatAdmissionStats()
+	first := send("/v1/chat/completions", stream)
+	require.Equal(t, http.StatusOK, first.StatusCode)
+	require.EqualValues(t, 1, middleware.GetChatAdmissionStats().ActiveStreams)
+	var token model.Token
+	require.NoError(t, model.DB.First(&token, h.tokenID).Error)
+	balance := token.RemainQuota
+	for _, path := range []string{"/v1/chat/completions", "/v1/messages"} {
+		rejected := send(path, stream)
+		payload, err := io.ReadAll(rejected.Body)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusServiceUnavailable, rejected.StatusCode)
+		assert.Equal(t, "1", rejected.Header.Get("Retry-After"))
+		assert.Contains(t, string(payload), `"type":"overloaded_error"`)
+	}
+	require.NoError(t, model.DB.First(&token, h.tokenID).Error)
+	assert.Equal(t, balance, token.RemainQuota)
+	assert.Len(t, h.upstream.captured(), 1)
+	assert.Equal(t, http.StatusOK, h.postConcurrentChat(t, relayTestModel))
+	drain()
+	_, err := io.Copy(io.Discard, first.Body)
+	require.NoError(t, err)
+	h.waitIdle(t)
+	after := middleware.GetChatAdmissionStats()
+	assert.Zero(t, after.ActiveStreams)
+	assert.EqualValues(t, 2, after.StreamRejected-before.StreamRejected)
+	assert.Equal(t, http.StatusOK, h.post(t, "/v1/chat/completions", stream).status)
+	assert.Len(t, h.upstream.captured(), 3)
+}
+
 func TestChatAdmissionProtectsSettledRequestsDuringLogStall(t *testing.T) {
 	prev, waiting := common.RelayMaxInFlight, common.RelayMaxWaiting
 	export, cache := common.DataExportEnabled, model.CacheQuotaData

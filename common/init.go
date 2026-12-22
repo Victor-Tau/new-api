@@ -122,6 +122,7 @@ func InitEnv() {
 	RelayMaxIdleConns = GetEnvOrDefault("RELAY_MAX_IDLE_CONNS", 500)
 	RelayMaxIdleConnsPerHost = GetEnvOrDefault("RELAY_MAX_IDLE_CONNS_PER_HOST", 100)
 	RelayMaxInFlight = max(0, GetEnvOrDefault("RELAY_MAX_IN_FLIGHT", 0))
+	RelayMaxStreams = max(0, GetEnvOrDefault("RELAY_MAX_STREAMS", 0))
 	RelayMaxWaiting = max(0, GetEnvOrDefault("RELAY_MAX_WAITING", 0))
 	RelayQueueTimeoutMS = max(0, GetEnvOrDefault("RELAY_QUEUE_TIMEOUT_MS", 0))
 	RelayMaxInFlightPerUser = max(0, GetEnvOrDefault("RELAY_MAX_IN_FLIGHT_PER_USER", 0))

@@ -172,6 +172,17 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		return
 	}
 	relayInfo.SetRequestPluginIngress(ingressSteps, ingressRecord)
+	if relayInfo.IsStream {
+		release, admissionErr := middleware.AdmitChatStream(c)
+		if admissionErr != nil {
+			// As with global admission, avoid a DB error log on overload.
+			newAPIError, errorLogged = admissionErr, true
+			return
+		}
+		if release != nil {
+			defer release()
+		}
+	}
 
 	defer func() {
 		recovered := recover()

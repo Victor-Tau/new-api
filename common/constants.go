@@ -194,7 +194,7 @@ var RelayMaxIdleConns int
 var RelayMaxIdleConnsPerHost int
 
 // Optional process-local admission limits for HTTP chat and messages.
-var RelayMaxInFlight, RelayMaxWaiting, RelayQueueTimeoutMS int
+var RelayMaxInFlight, RelayMaxStreams, RelayMaxWaiting, RelayQueueTimeoutMS int
 var RelayMaxInFlightPerUser, RelayMaxInFlightPerChannel int
 
 var GeminiSafetySetting string
