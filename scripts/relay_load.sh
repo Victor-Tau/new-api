@@ -70,9 +70,9 @@ if ! (cd router && "$work/relay.test" -test.v -test.run '^TestRelayLoad$' -test.
 fi
 # A skipped database subtest still exits with status 0. Require both cache
 # modes and every scenario before emitting a result set.
-expected=38
+expected=44
 if [[ ${TEST_RELAY_LONG_STREAM:-0} == 1 ]]; then
-  expected=40
+  expected=46
 fi
 actual=$(grep -c 'RELAY_RESULT ' "$work/test.log" || true)
 if [[ $actual != "$expected" ]]; then

@@ -105,7 +105,7 @@ func TestRelayLoad(t *testing.T) {
 		pool.SetMaxIdleConns(8)
 		t.Cleanup(func() { assert.NoError(t, pool.Close()) })
 	}
-	require.NoError(t, model.DB.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.Ability{}, &model.Log{}, &model.QuotaData{}, &model.Option{}, &model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}, &model.UserAccessToken{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.Ability{}, &model.Log{}, &model.QuotaData{}, &model.Option{}, &model.UserSubscription{}, &model.SubscriptionPlan{}, &model.SubscriptionPreConsumeRecord{}, &model.UserAccessToken{}))
 	require.NoError(t, i18n.Init())
 	ratio_setting.InitRatioSettings()
 	service.InitHttpClient()
@@ -115,6 +115,7 @@ func TestRelayLoad(t *testing.T) {
 	SetRelayRouter(engine)
 	for _, mode := range []string{"db", "redis"} {
 		t.Run(mode, func(t *testing.T) {
+			var costs relayRedisCosts
 			if mode == "redis" {
 				addr := os.Getenv("TEST_RELAY_REDIS_SOCKET")
 				if addr == "" {
@@ -126,6 +127,7 @@ func TestRelayLoad(t *testing.T) {
 				n, err := client.DBSize(t.Context()).Result()
 				require.NoError(t, err)
 				require.Zero(t, n, "use an empty, disposable Redis instance")
+				client.AddHook(&costs)
 				common.RDB, common.RedisEnabled = client, true
 			}
 			cases := []relayLoadCase{
@@ -135,18 +137,44 @@ func TestRelayLoad(t *testing.T) {
 				{"sse", 1, 1}, {"sse", 8, 8}, {"sse", 32, 32}, {"messages_sse", 8, 8},
 				{"slow_reader", 8, 8}, {"cancel", 8, 8}, {"burst_finish", 16, 16}, {"burst_finish", 32, 32},
 				{"hot", 32, 384}, {"users", 32, 384},
+				{"mixed", 20, 200}, {"trusted", 8, 96}, {"subscription", 8, 96},
 			}
 			if os.Getenv("TEST_RELAY_LONG_STREAM") == "1" {
 				cases = append(cases, relayLoadCase{"sustained", 8, 8})
 			}
 			for _, test := range cases {
 				t.Run(fmt.Sprintf("%s_%d", test.name, test.workers), func(t *testing.T) {
-					test.run(t, engine, admin)
+					test.run(t, engine, admin, &costs)
 				})
 			}
 		})
 	}
 }
+
+// Count logical client calls, including NOSCRIPT fallbacks. Internal driver
+// retries are not visible to hooks. Do not capture keys or command arguments.
+type relayRedisCosts struct {
+	calls, commands, eval, evalsha atomic.Int64
+}
+
+func (r *relayRedisCosts) BeforeProcess(ctx context.Context, cmd redis.Cmder) (context.Context, error) {
+	r.calls.Add(1)
+	r.commands.Add(1)
+	switch cmd.Name() {
+	case "eval":
+		r.eval.Add(1)
+	case "evalsha":
+		r.evalsha.Add(1)
+	}
+	return ctx, nil
+}
+func (*relayRedisCosts) AfterProcess(context.Context, redis.Cmder) error { return nil }
+func (r *relayRedisCosts) BeforeProcessPipeline(ctx context.Context, cmds []redis.Cmder) (context.Context, error) {
+	r.calls.Add(1)
+	r.commands.Add(int64(len(cmds)))
+	return ctx, nil
+}
+func (*relayRedisCosts) AfterProcessPipeline(context.Context, []redis.Cmder) error { return nil }
 
 const relayLoadBalance = 1_000_000
 
@@ -267,10 +295,18 @@ func relayTables(t *testing.T) map[string]relayTableStats {
 	return stats
 }
 
-func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB) {
+func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB, costs *relayRedisCosts) {
 	// Each streaming worker opens one stream. Short-request workers run
 	// sequential calls, with either an open schedule or a closed loop.
 	stream := test.requests == test.workers
+	trusted := test.name == "trusted"
+	subscription := test.name == "subscription"
+	if trusted {
+		setting := operation_setting.GetQuotaSetting()
+		old := setting.TrustQuotaUSD
+		setting.TrustQuotaUSD = 0.01
+		t.Cleanup(func() { setting.TrustQuotaUSD = old })
+	}
 	paced := strings.HasPrefix(test.name, "paced_")
 	frames, interval, sampleInterval := 4, 12*time.Millisecond, 3*time.Millisecond
 	if test.name == "sustained" {
@@ -291,7 +327,19 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB) {
 	allStarted := make(chan struct{})
 	release := make(chan struct{})
 	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
+		streaming := stream
+		if test.name == "mixed" {
+			var request struct {
+				Stream bool `json:"stream"`
+			}
+			if err := common.DecodeJson(r.Body, &request); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			streaming = request.Stream
+		} else {
+			_, _ = io.Copy(io.Discard, r.Body)
+		}
 		idx := int(issued.Add(1)) - 1
 		if idx >= test.requests {
 			w.WriteHeader(http.StatusBadGateway)
@@ -299,7 +347,7 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB) {
 		}
 		w.Header().Set(common.RequestIdKey, strconv.Itoa(idx+1))
 		time.Sleep(2 * time.Millisecond)
-		if !stream {
+		if !streaming {
 			w.Header().Set("Content-Type", "application/json")
 			finished[idx] = time.Now()
 			if claude {
@@ -386,6 +434,13 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB) {
 			require.NoError(t, err)
 		}
 	}
+	if subscription {
+		plan := model.SubscriptionPlan{Title: "load", Enabled: true, TotalAmount: relayLoadBalance, QuotaResetPeriod: model.SubscriptionResetNever}
+		require.NoError(t, model.DB.Create(&plan).Error)
+		now := common.GetTimestamp()
+		require.NoError(t, model.DB.Create(&model.UserSubscription{UserId: users[0].Id, PlanId: plan.Id, AmountTotal: relayLoadBalance, StartTime: now, EndTime: now + 3600, Status: "active"}).Error)
+		t.Cleanup(func() { _ = model.PurgeSubscriptionPlanCache() })
+	}
 	var completed sync.Map
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		engine.ServeHTTP(w, r)
@@ -396,9 +451,7 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB) {
 	client.Timeout = 12*time.Second + time.Duration(frames)*interval
 	client.Transport.(*http.Transport).MaxIdleConnsPerHost = test.workers
 	body := strings.Replace(relayTestBody, "hello there", strings.Repeat("hello there ", 16), 1)
-	if stream {
-		body = strings.TrimSuffix(body, "}") + `,"stream":true}`
-	}
+	streamBody := strings.TrimSuffix(body, "}") + `,"stream":true}`
 	results := make([]relayLoadResult, test.requests)
 	tablesBefore := relayTables(t)
 	var walStart string
@@ -424,6 +477,8 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB) {
 			}
 		}
 	})
+	calls, commands := costs.calls.Load(), costs.commands.Load()
+	eval, evalsha := costs.eval.Load(), costs.evalsha.Load()
 	before := model.GetUsageWriteStats()
 	phases, reads := observeRelaySQL(t)
 	var mem, live, after runtime.MemStats
@@ -435,6 +490,9 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB) {
 	for worker := range test.workers {
 		key := 0
 		switch test.name {
+		case "mixed":
+			// Two workers share the hot account. Each other worker has its own.
+			key = max(worker-1, 0)
 		case "tokens", "users", "channels", "paced_users":
 			key = worker
 		case "same_lane":
@@ -452,7 +510,12 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB) {
 					time.Sleep(time.Until(due))
 					delay = time.Since(due)
 				}
-				result := test.send(client, gateway.URL+path, body, tokens[key].Key, stream, frames)
+				streaming := stream || test.name == "mixed" && (i/test.workers+worker)%10 < 7
+				payload := body
+				if streaming {
+					payload = streamBody
+				}
+				result := test.send(client, gateway.URL+path, payload, tokens[key].Key, streaming, frames)
 				result.userID, result.tokenID = tokens[key].UserId, tokens[key].Id
 				result.dispatchDelay = delay
 				results[i] = result
@@ -501,6 +564,7 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB) {
 		runtime.GC()
 	}
 	runtime.ReadMemStats(&after)
+	redisCosts := map[string]int64{"calls": costs.calls.Load() - calls, "commands": costs.commands.Load() - commands, "eval": costs.eval.Load() - eval, "evalsha": costs.evalsha.Load() - evalsha}
 	stats := model.GetUsageWriteStats()
 	readCount := reads.Load()
 	model.SaveQuotaDataCache()
@@ -542,7 +606,7 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB) {
 		if !finished[idx-1].IsZero() {
 			settle = append(settle, exit.(time.Time).Sub(finished[idx-1]))
 		}
-		if stream {
+		if !sent[idx-1].IsZero() {
 			require.False(t, result.first.IsZero())
 			lag = append(lag, result.first.Sub(sent[idx-1]))
 			gaps = append(gaps, result.gaps...)
@@ -559,12 +623,15 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB) {
 	}
 	require.Len(t, logs, test.requests)
 	require.EqualValues(t, test.requests, issued.Load())
-	verifyRelayCharges(t, lastID, logs)
+	if test.name == "mixed" {
+		require.Len(t, lag, 140)
+	}
+	verifyRelayCharges(t, lastID, logs, subscription)
 	for _, stat := range []model.WriteBatchStats{stats.User, stats.Channel, stats.Log, stats.UserReserves, stats.TokenReserves, stats.UserDebits, stats.TokenDebits, stats.WalletSettlements} {
 		require.Zero(t, stat.WaitingItems+stat.WaitingBatches+stat.ActiveBatches)
 	}
 	metrics := map[string]any{
-		"reads": readCount, "dispatch_us": relayPercentiles(dispatch), "settled_qps": float64(len(logs)) / settled.Seconds(),
+		"redis": redisCosts, "streams": len(lag), "reads": readCount, "dispatch_us": relayPercentiles(dispatch), "settled_qps": float64(len(logs)) / settled.Seconds(),
 		"case": t.Name(), "ok": len(logs), "qps": float64(len(logs)) / elapsed.Seconds(),
 		"latency_us": relayPercentiles(latency), "first_lag_us": relayPercentiles(lag), "gap_us": relayPercentiles(gaps), "tail_us": relayPercentiles(settle),
 		"user": batchWindow(before.WalletSettlements, stats.WalletSettlements), "channel": batchWindow(before.Channel, stats.Channel), "log": batchWindow(before.Log, stats.Log),
@@ -573,21 +640,27 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB) {
 		"tables": tables, "wal": wal, "lock_wait_samples": locks.Load(), "samples": samples.Load(), "connections": upstreamConns.Load(),
 		"alloc_per_req": (after.TotalAlloc - mem.TotalAlloc) / uint64(len(logs)), "gc": after.NumGC - mem.NumGC, "goroutines_after_delta": runtime.NumGoroutine() - idleGoroutines,
 	}
-	if test.name != "cancel" {
+	if test.name != "cancel" && !subscription {
 		for name, window := range map[string][]int64{
 			"reserve_user":  batchWindow(before.UserReserves, stats.UserReserves),
 			"reserve_token": batchWindow(before.TokenReserves, stats.TokenReserves),
 			"settle_user":   batchWindow(before.WalletSettlements, stats.WalletSettlements),
 			"settle_token":  batchWindow(before.TokenDebits, stats.TokenDebits),
 		} {
-			require.EqualValues(t, test.requests, window[0], name)
+			expected := test.requests
+			if trusted && strings.HasPrefix(name, "reserve_") {
+				expected = 0
+			}
+			require.EqualValues(t, expected, window[0], name)
 			require.Equal(t, window[1], phases[name].count.Load(), name)
 		}
 		if common.RedisEnabled {
 			// burst_finish explicitly flushes one prior-hour dashboard row
 			// inside the timed window while the upstream is paused.
 			var expectedReads int64
-			if test.name == "burst_finish" {
+			if trusted {
+				expectedReads = int64(test.requests)
+			} else if test.name == "burst_finish" {
 				expectedReads = 1
 			}
 			require.Equal(t, expectedReads, readCount)
@@ -595,7 +668,7 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB) {
 	}
 	for name, phase := range phases {
 		metrics[name] = []int64{phase.count.Load(), phase.micros.Load()}
-		if test.name != "cancel" {
+		if test.name != "cancel" && !subscription && !(trusted && strings.HasPrefix(name, "reserve_")) {
 			require.Positive(t, phase.count.Load(), name)
 			require.LessOrEqual(t, phase.count.Load(), int64(test.requests), name)
 		}
@@ -676,7 +749,7 @@ func (test relayLoadCase) send(client *http.Client, target, body, key string, st
 	return
 }
 
-func verifyRelayCharges(t *testing.T, lastID int, logs []model.Log) {
+func verifyRelayCharges(t *testing.T, lastID int, logs []model.Log, subscription bool) {
 	t.Helper()
 	userCost, userCount, tokenCost, channelCost := map[int]int{}, map[int]int{}, map[int]int{}, map[int]int64{}
 	var total, tokens int
@@ -693,7 +766,14 @@ func verifyRelayCharges(t *testing.T, lastID int, logs []model.Log) {
 	require.NoError(t, model.DB.Where("id > ?", lastID).Find(&users).Error)
 	require.NotEmpty(t, users)
 	for _, u := range users {
-		assert.Equal(t, userCost[u.Id], relayLoadBalance-u.Quota)
+		if subscription && u.RequestCount > 0 {
+			var sub model.UserSubscription
+			require.NoError(t, model.DB.Where("user_id = ?", u.Id).First(&sub).Error)
+			assert.EqualValues(t, userCost[u.Id], sub.AmountUsed)
+			assert.Equal(t, relayLoadBalance, u.Quota)
+		} else {
+			assert.Equal(t, userCost[u.Id], relayLoadBalance-u.Quota)
+		}
 		assert.Equal(t, userCost[u.Id], u.UsedQuota)
 		assert.Equal(t, userCount[u.Id], u.RequestCount)
 		if common.RedisEnabled && u.RequestCount > 0 {
