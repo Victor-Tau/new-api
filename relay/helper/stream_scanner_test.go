@@ -962,3 +962,17 @@ func TestStreamScannerStopsBeforeReadingPastTerminalCallback(t *testing.T) {
 		}
 	}
 }
+
+func TestStringDataWireFormat(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	c.Writer.Header().Set("Cache-Control", "no-store")
+	require.NoError(t, StringData(c, "场景\r\nline"))
+	require.NoError(t, StringData(c, ""))
+	require.NoError(t, StringData(c, "[DONE]"))
+	assert.Equal(t, "data: 场景\\r\nline\n\ndata: \n\ndata: [DONE]\n\n", recorder.Body.String())
+	assert.Equal(t, "text/event-stream", recorder.Header().Get("Content-Type"))
+	assert.Equal(t, "no-store", recorder.Header().Get("Cache-Control"))
+	assert.True(t, recorder.Flushed)
+}

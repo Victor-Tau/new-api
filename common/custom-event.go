@@ -85,3 +85,25 @@ func (r CustomEvent) WriteContentType(w http.ResponseWriter) {
 		header["Cache-Control"] = noCache
 	}
 }
+
+// StreamData renders the data field and its delimiter in one write. Preserve
+// CustomEvent's handling of carriage returns, newlines and response headers.
+type StreamData string
+
+func (data StreamData) WriteContentType(w http.ResponseWriter) {
+	CustomEvent{}.WriteContentType(w)
+}
+
+func (data StreamData) Render(w http.ResponseWriter) error {
+	data.WriteContentType(w)
+	text := strings.ReplaceAll(string(data), "\r", `\r`)
+	frame := make([]byte, 0, len("data: ")+len(text)+2)
+	frame = append(frame, "data: "...)
+	frame = append(frame, text...)
+	frame = append(frame, '\n', '\n')
+	n, err := w.Write(frame)
+	if err == nil && n != len(frame) {
+		return io.ErrShortWrite
+	}
+	return err
+}
