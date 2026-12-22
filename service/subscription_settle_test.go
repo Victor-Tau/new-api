@@ -14,6 +14,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -269,6 +270,34 @@ func TestRecalculateTaskQuota_SubscriptionOverrunCapsPlan(t *testing.T) {
 	require.NotNil(t, log)
 	assert.Equal(t, model.LogTypeConsume, log.Type)
 	assert.Equal(t, actualQuota-preConsumed, log.Quota)
+}
+
+func TestWalletProbeRechecksStaleIngressQuota(t *testing.T) {
+	setupSubscriptionSettleTables(t)
+	const id = 942
+	seedUser(t, id, 100)
+	seedToken(t, id, id, "stale-ingress", 300)
+	c := newBillingTestContext(t)
+	c.Set("token_quota", 300)
+	setting := operation_setting.GetQuotaSetting()
+	previous := setting.TrustQuotaUSD
+	t.Cleanup(func() { setting.TrustQuotaUSD = previous })
+	setting.TrustQuotaUSD = 150 / common.QuotaPerUnit
+	request := func(name string, snapshot int, force bool) *relaycommon.RelayInfo {
+		return &relaycommon.RelayInfo{RequestId: name, UserId: id, TokenId: id, TokenKey: "stale-ingress", UserQuota: snapshot, ForcePreConsume: force, UserSetting: dto.UserSetting{BillingPreference: "subscription_first"}}
+	}
+	// An inflated snapshot cannot grant trust or authorize an overdraft.
+	first := request("no-trust", 200, false)
+	require.Nil(t, PreConsumeBilling(c, 40, first))
+	assert.Equal(t, 40, first.FinalPreConsumedQuota)
+	rejected := PreConsumeBilling(c, 70, request("insufficient", 200, true))
+	require.NotNil(t, rejected)
+	assert.Equal(t, types.ErrorCodeInsufficientUserQuota, rejected.GetErrorCode())
+	assert.Equal(t, 60, getUserQuota(t, id))
+	assert.Equal(t, 260, getTokenRemainQuota(t, id))
+	require.Nil(t, PreConsumeBilling(c, 10, request("recovered", 1, true)))
+	assert.Equal(t, 50, getUserQuota(t, id))
+	assert.Equal(t, 250, getTokenRemainQuota(t, id))
 }
 
 func TestSubscriptionFirstWalletSwitch(t *testing.T) {

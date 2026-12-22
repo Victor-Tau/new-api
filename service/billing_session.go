@@ -229,7 +229,7 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 	effectiveQuota := quota
 
 	// ---- 信任额度旁路 ----
-	if s.shouldTrust(c, s.relayInfo.UserQuota) {
+	if threshold, eligible := walletTrustThreshold(c, s.relayInfo); s.funding.Source() == BillingSourceWallet && eligible && float64(s.relayInfo.UserQuota) > threshold {
 		s.trusted = true
 		effectiveQuota = 0
 		logger.LogInfo(c, common.LogText("user %d has enough quota, trusted without pre-consume (funding=%s)", s.relayInfo.UserId, s.funding.Source()))
@@ -344,40 +344,17 @@ func (s *BillingSession) reserveToken(delta int) error {
 	return nil
 }
 
-// shouldTrust 统一信任额度检查，适用于钱包和订阅。
-func (s *BillingSession) shouldTrust(c *gin.Context, walletQuota int) bool {
-	// 异步任务（ForcePreConsume=true）必须预扣全额，不允许信任旁路
-	if s.relayInfo.ForcePreConsume {
-		return false
+// Only the wallet may skip a hold. Subscriptions always need a positive
+// pre-consumption record, and asynchronous tasks force a full reservation.
+func walletTrustThreshold(c *gin.Context, info *relaycommon.RelayInfo) (float64, bool) {
+	if info.ForcePreConsume {
+		return 0, false
 	}
-
-	trustQuota := operation_setting.GetQuotaSetting().TrustQuotaUSD * common.QuotaPerUnit
-	if trustQuota <= 0 || math.IsNaN(trustQuota) || math.IsInf(trustQuota, 0) {
-		return false
+	threshold := operation_setting.GetQuotaSetting().TrustQuotaUSD * common.QuotaPerUnit
+	if threshold <= 0 || math.IsNaN(threshold) || math.IsInf(threshold, 0) {
+		return 0, false
 	}
-
-	// 检查令牌是否充足
-	tokenTrusted := s.relayInfo.TokenUnlimited
-	if !tokenTrusted {
-		tokenQuota := c.GetInt("token_quota")
-		tokenTrusted = float64(tokenQuota) > trustQuota
-	}
-	if !tokenTrusted {
-		return false
-	}
-
-	switch s.funding.Source() {
-	case BillingSourceWallet:
-		return float64(walletQuota) > trustQuota
-	case BillingSourceSubscription:
-		// 订阅不能启用信任旁路。原因：
-		// 1. PreConsumeUserSubscription 要求 amount>0 来创建预扣记录并锁定订阅
-		// 2. SubscriptionFunding.PreConsume 忽略参数，始终用 s.amount 预扣
-		// 3. 若信任旁路将 effectiveQuota 设为 0，会导致 preConsumedQuota 与实际订阅预扣不一致
-		return false
-	default:
-		return false
-	}
+	return threshold, info.TokenUnlimited || float64(c.GetInt("token_quota")) > threshold
 }
 
 // syncRelayInfo 将 BillingSession 的状态同步到 RelayInfo 的兼容字段上。
@@ -417,7 +394,14 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 	// must run the full preference decision. Never bypass a subscription
 	// on the strength of a cached wallet balance.
 	tryWallet := func(probe bool) (*BillingSession, *types.NewAPIError) {
-		userQuota, err := model.GetUserQuota(relayInfo.UserId, false)
+		// A sufficient ingress snapshot is only a hint to attempt the
+		// guarded hold. Never grant trust or reject on a stale balance.
+		userQuota := relayInfo.UserQuota
+		threshold, eligible := walletTrustThreshold(c, relayInfo)
+		var err error
+		if !probe || eligible || userQuota < preConsumedQuota {
+			userQuota, err = model.GetUserQuota(relayInfo.UserId, false)
+		}
 		if probe && (err != nil || userQuota < preConsumedQuota) {
 			return nil, nil
 		}
@@ -443,7 +427,7 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 			lang:      i18n.StatedLang(c),
 		}
 		if probe {
-			if session.shouldTrust(c, userQuota) {
+			if eligible && float64(userQuota) > threshold {
 				return nil, nil
 			}
 			reserved, reserveErr := model.TryReserveWalletUsage(relayInfo.RequestId, relayInfo.UserId, relayInfo.TokenId, relayInfo.TokenKey, preConsumedQuota)
