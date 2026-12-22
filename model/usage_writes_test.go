@@ -680,3 +680,30 @@ func TestWalletBatchDatabaseMatrix(t *testing.T) {
 		})
 	}
 }
+
+func TestConsumeLogWindowPreservesEachRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		setupUsageWrites(t, "sqlite")
+		old := common.ConsumeLogWaitUS
+		common.ConsumeLogWaitUS = 500
+		defer func() { common.ConsumeLogWaitUS = old }()
+		before := GetUsageWriteStats()
+		var group sync.WaitGroup
+		for i := range 3 {
+			group.Go(func() {
+				assert.NoError(t, createLog(&Log{Type: LogTypeConsume, UserId: i + 1, RequestId: fmt.Sprintf("window-%d", i), Quota: i + 1}))
+			})
+		}
+		group.Wait()
+		var logs []Log
+		require.NoError(t, LOG_DB.Order("user_id").Find(&logs).Error)
+		require.Len(t, logs, 3)
+		for i, row := range logs {
+			assert.Equal(t, i+1, row.Quota)
+			assert.Equal(t, fmt.Sprintf("window-%d", i), row.RequestId)
+		}
+		after := GetUsageWriteStats()
+		assert.EqualValues(t, 1, after.Log.Batches-before.Log.Batches)
+		assert.Zero(t, after.Log.WaitingItems)
+	})
+}

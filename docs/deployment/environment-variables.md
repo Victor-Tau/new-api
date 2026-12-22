@@ -66,6 +66,8 @@ cp deploy/.env.example .env
 | `LOG_SQL_MAX_IDLE_CONNS` | 继承 `SQL_MAX_IDLE_CONNS` | 独立日志库最大空闲连接数，共用池时忽略 |
 | `LOG_SQL_MAX_OPEN_CONNS` | 继承 `SQL_MAX_OPEN_CONNS` | 独立日志库最大打开连接数，共用池时忽略 |
 | `LOG_SQL_MAX_LIFETIME` | 继承 `SQL_MAX_LIFETIME` | 独立日志库连接最大生命周期（秒），共用池时忽略 |
+| `CONSUME_LOG_LANES` | `4` | 消费明细并发写入队列数，限制为 1 至 4，SQLite 固定为 1，ClickHouse 不使用 |
+| `CONSUME_LOG_WAIT_US` | `0` | 空闲队列首笔消费明细的合批等待目标，限制为 0 至 1000 微秒，满 32 笔提前写入。ClickHouse 不使用 |
 | `SQL_SLOW_THRESHOLD_MS` | `200` | 慢查询日志阈值，单位毫秒，`0` 表示关闭 |
 | `SKIP_64BIT_QUOTA_SCHEMA_CHECK` | `false` | 跳过额度列的 64 位检查 |
 

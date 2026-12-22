@@ -111,6 +111,8 @@ func InitEnv() {
 	// Initialize variables with GetEnvOrDefault
 	SyncFrequency = GetEnvOrDefault("SYNC_FREQUENCY", 60)
 	BatchUpdateInterval = GetEnvOrDefault("BATCH_UPDATE_INTERVAL", 5)
+	ConsumeLogLanes = min(4, max(1, GetEnvOrDefault("CONSUME_LOG_LANES", 4)))
+	ConsumeLogWaitUS = min(1000, max(0, GetEnvOrDefault("CONSUME_LOG_WAIT_US", 0)))
 	RelayTimeout = GetEnvOrDefault("RELAY_TIMEOUT", 0)
 	RelayIdleConnTimeout = GetEnvOrDefault("RELAY_IDLE_CONN_TIMEOUT", 90)
 	RelayHTTP2PingIdleTimeout = GetEnvOrDefault("RELAY_HTTP2_PING_IDLE_TIMEOUT", 0)

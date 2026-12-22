@@ -11,9 +11,8 @@ import (
 	"github.com/QuantumNous/new-api/common"
 )
 
-// Group only writes that would already have to wait behind an in-flight
-// write. No timer or worker: the first caller writes immediately, and all
-// callers wait for their own batch to finish before returning.
+// Callers wait for their own batch. By default only requests waiting
+// behind an in-flight write are grouped. Logs can opt into a short window.
 const maxSynchronousBatch = 32
 
 type synchronousWrites[T any] struct {
@@ -29,6 +28,7 @@ type writeBatch[T any] struct {
 	err       error
 	queuedAt  time.Time
 	joinDelay time.Duration
+	full      chan struct{}
 }
 
 // WaitMicros sums each queued item's wait until its batch starts. WriteMicros
@@ -53,12 +53,21 @@ func (w *synchronousWrites[T]) snapshot() WriteBatchStats {
 var errWriteAborted = errors.New("batch write aborted")
 
 func (w *synchronousWrites[T]) submit(key int, item T, write func(int, []T) error) error {
+	return w.submitWithin(key, item, 0, write)
+}
+
+// Only the first batch on an idle lane may wait for a collection window.
+// Queued batches already overlap another write and incur no extra delay.
+func (w *synchronousWrites[T]) submitWithin(key int, item T, window time.Duration, write func(int, []T) error) error {
 	w.mu.Lock()
 	previous := w.tail[key]
 	if previous != nil && !previous.started && len(previous.items) < maxSynchronousBatch {
 		previous.joinDelay += time.Since(previous.queuedAt)
 		w.stats.WaitingItems++
 		previous.items = append(previous.items, item)
+		if previous.full != nil && len(previous.items) == maxSynchronousBatch {
+			close(previous.full)
+		}
 		w.mu.Unlock()
 		<-previous.done
 		return previous.err
@@ -68,18 +77,30 @@ func (w *synchronousWrites[T]) submit(key int, item T, write func(int, []T) erro
 	}
 	batch := &writeBatch[T]{
 		items:   []T{item},
-		started: previous == nil,
+		started: previous == nil && window <= 0,
 		done:    make(chan struct{}),
 		err:     errWriteAborted,
 	}
 	w.tail[key] = batch
 	var waited time.Duration
-	if previous != nil {
+	if !batch.started {
+		if previous == nil {
+			batch.full = make(chan struct{})
+		}
 		batch.queuedAt = time.Now()
 		w.stats.WaitingBatches++
 		w.stats.WaitingItems++
 		w.mu.Unlock()
-		<-previous.done
+		if previous != nil {
+			<-previous.done
+		} else {
+			timer := time.NewTimer(window)
+			select {
+			case <-timer.C:
+			case <-batch.full:
+				timer.Stop()
+			}
+		}
 		w.mu.Lock()
 		batch.started = true
 		w.stats.WaitingBatches--

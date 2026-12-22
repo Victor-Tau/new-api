@@ -89,6 +89,14 @@ func TestRelayLoad(t *testing.T) {
 	t.Setenv("LOG_SQL_MAX_OPEN_CONNS", logLimit)
 	t.Setenv("LOG_SQL_MAX_IDLE_CONNS", logLimit)
 
+	lanes, wait := common.ConsumeLogLanes, common.ConsumeLogWaitUS
+	t.Cleanup(func() { common.ConsumeLogLanes, common.ConsumeLogWaitUS = lanes, wait })
+	common.ConsumeLogLanes = common.GetEnvOrDefault("CONSUME_LOG_LANES", 4)
+	common.ConsumeLogWaitUS = common.GetEnvOrDefault("CONSUME_LOG_WAIT_US", 0)
+	require.GreaterOrEqual(t, common.ConsumeLogLanes, 1)
+	require.LessOrEqual(t, common.ConsumeLogLanes, 4)
+	require.GreaterOrEqual(t, common.ConsumeLogWaitUS, 0)
+	require.LessOrEqual(t, common.ConsumeLogWaitUS, 1000)
 	db, logs, cache := model.DB, model.LOG_DB, model.CacheQuotaData
 	mainType, logType := common.MainDatabaseType(), common.LogDatabaseType()
 	master, memory, batch := common.IsMasterNode, common.MemoryCacheEnabled, common.BatchUpdateEnabled
@@ -663,7 +671,7 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB, c
 		logMax = stats.LogPool.MaxOpen
 	}
 	metrics := map[string]any{
-		"main_limit": stats.MainPool.MaxOpen, "log_limit": logMax, "shared_pool": stats.SharedPool,
+		"log_lanes": common.ConsumeLogLanes, "log_wait_target_us": common.ConsumeLogWaitUS, "main_limit": stats.MainPool.MaxOpen, "log_limit": logMax, "shared_pool": stats.SharedPool,
 		"redis": redisCosts, "streams": len(lag), "reads": readCount, "dispatch_us": relayPercentiles(dispatch), "settled_qps": float64(len(logs)) / settled.Seconds(),
 		"case": t.Name(), "ok": len(logs), "qps": float64(len(logs)) / elapsed.Seconds(),
 		"latency_us": relayPercentiles(latency), "first_lag_us": relayPercentiles(lag), "gap_us": relayPercentiles(gaps), "tail_us": relayPercentiles(settle),

@@ -111,9 +111,9 @@ func createLog(log *Log) error {
 	// batches concurrently while keeping one user's logs in the same lane.
 	lane := 0
 	if !common.UsingLogDatabase(common.DatabaseTypeSQLite) {
-		lane = log.UserId % 4
+		lane = log.UserId % common.ConsumeLogLanes
 	}
-	err := consumeLogWrites.submit(lane, log, insertConsumeLogs)
+	err := consumeLogWrites.submitWithin(lane, log, time.Duration(common.ConsumeLogWaitUS)*time.Microsecond, insertConsumeLogs)
 	if err == errRetryConsumeLog {
 		// A rolled-back INSERT may already have populated generated IDs.
 		logFallbackItems.Add(1)
