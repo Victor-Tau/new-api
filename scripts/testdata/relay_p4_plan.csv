@@ -1,0 +1,7 @@
+run,build,case,ok,settled_qps,short_p99_us,stream_p99_us,first_p50_us,tail_p99_us,post_flush_p99_us,max_write_p99_us,hold_items,hold_wait_us,settle_wait_us,channel_wait_us,log_wait_us,channel_batches,settle_batches,log_batches,log_write_us,main_pool_wait_us,redis_calls,reads,wallet_attempts,alloc_per_request
+1,hint,subscription_8,96,261.08,50678,0,0,0,0,0,8,5848,0,2276,9172,96,0,96,111572,0,809,386,9,227991
+2,plan,subscription_8,96,280.46,52898,0,0,0,0,0,8,3748,0,220,9594,96,0,96,104275,0,705,385,9,198270
+3,plan,subscription_8,96,280.89,52387,0,0,0,0,0,8,4570,0,4183,9270,96,0,95,106576,0,705,385,9,197831
+4,hint,subscription_8,96,269.27,47226,0,0,0,0,0,8,2161,0,4287,10299,95,0,94,96628,0,805,387,9,227716
+5,hint,subscription_8,96,267.73,53421,0,0,0,0,0,8,2806,0,2886,7246,96,0,95,106000,0,803,386,9,226780
+6,plan,subscription_8,96,273.84,58613,0,0,0,0,0,8,6839,0,880,12865,96,0,95,108396,0,705,385,9,197802

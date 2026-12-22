@@ -322,7 +322,7 @@ func checkSubscriptionFirstWalletSwitch(t *testing.T) {
 	require.NoError(t, SettleBilling(c, wallet, 15))
 	assert.Equal(t, 85, getUserQuota(t, id))
 	assert.Equal(t, 85, getTokenRemainQuota(t, id))
-	sub := seedSubscriptionPlanAndInstance(t, id, 10, 0, false, time.Hour)
+	sub := seedSubscriptionPlanAndInstance(t, id, 12, 0, false, time.Hour)
 	t.Cleanup(func() {
 		assert.NoError(t, model.DB.Where("user_subscription_id = ?", sub.Id).Delete(&model.SubscriptionPreConsumeRecord{}).Error)
 		assert.NoError(t, model.DB.Delete(sub).Error)
@@ -332,14 +332,26 @@ func checkSubscriptionFirstWalletSwitch(t *testing.T) {
 	subscribed := request("subscription")
 	require.Nil(t, PreConsumeBilling(c, 10, subscribed))
 	assert.Equal(t, BillingSourceSubscription, subscribed.BillingSource)
-	require.NoError(t, SettleBilling(c, subscribed, 10))
+	assert.Equal(t, sub.PlanId, subscribed.SubscriptionPlanId)
+	assert.Equal(t, "Plan-12", subscribed.SubscriptionPlanTitle)
+	replay := &SubscriptionFunding{requestId: subscribed.RequestId, userId: id, amount: 10}
+	require.NoError(t, replay.PreConsume(10))
+	assert.Equal(t, sub.PlanId, replay.PlanId)
+	assert.Equal(t, "Plan-12", replay.PlanTitle)
 	assert.EqualValues(t, 10, getSubscriptionUsed(t, sub.Id))
+	require.NoError(t, SettleBilling(c, subscribed, 12))
+	assert.EqualValues(t, 12, getSubscriptionUsed(t, sub.Id))
+	var saved model.UserSubscription
+	require.NoError(t, model.DB.First(&saved, sub.Id).Error)
+	assert.Equal(t, sub.EndTime, saved.EndTime)
+	assert.Equal(t, sub.PlanId, saved.PlanId)
+	assert.Equal(t, "active", saved.Status)
 	holds := model.GetUsageWriteStats().WalletHolds.Items
 	rejected := PreConsumeBilling(c, 10, request("exhausted"))
 	require.NotNil(t, rejected)
 	assert.Equal(t, types.ErrorCodeInsufficientUserQuota, rejected.GetErrorCode())
 	assert.Equal(t, 85, getUserQuota(t, id))
-	assert.Equal(t, 75, getTokenRemainQuota(t, id))
+	assert.Equal(t, 73, getTokenRemainQuota(t, id))
 	// A known subscriber with a strict plan must not incur another
 	// speculative wallet hold, even after exhausting that plan.
 	assert.Equal(t, holds, model.GetUsageWriteStats().WalletHolds.Items)
@@ -348,7 +360,7 @@ func checkSubscriptionFirstWalletSwitch(t *testing.T) {
 	require.Nil(t, PreConsumeBilling(c, 5, overflow))
 	assert.Equal(t, BillingSourceWallet, overflow.BillingSource)
 	assert.Equal(t, 80, getUserQuota(t, id))
-	assert.Equal(t, 70, getTokenRemainQuota(t, id))
+	assert.Equal(t, 68, getTokenRemainQuota(t, id))
 	overflow.Billing.Refund(c)
 	require.NoError(t, common.WaitForBillingWorkers(t.Context()))
 	require.NoError(t, model.DB.Model(sub).Update("status", "cancelled").Error)
@@ -360,7 +372,7 @@ func checkSubscriptionFirstWalletSwitch(t *testing.T) {
 	aborted.Billing.Refund(c)
 	require.NoError(t, common.WaitForBillingWorkers(t.Context()))
 	assert.Equal(t, 85, getUserQuota(t, id))
-	assert.Equal(t, 75, getTokenRemainQuota(t, id))
+	assert.Equal(t, 73, getTokenRemainQuota(t, id))
 }
 
 func TestBillingSessionFailedSettlement(t *testing.T) {

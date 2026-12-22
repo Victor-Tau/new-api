@@ -105,8 +105,13 @@ func (s *SubscriptionFunding) PreConsume(_ int) error {
 	s.preConsumed = res.PreConsumed
 	s.AmountTotal = res.AmountTotal
 	s.AmountUsedAfter = res.AmountUsedAfter
-	// 获取订阅计划信息
-	if planInfo, err := model.GetSubscriptionPlanInfoByUserSubscriptionId(res.UserSubscriptionId); err == nil && planInfo != nil {
+	// A new hold already loaded its plan for the reset check. A replay
+	// can return before that check and still needs the original lookup.
+	planInfo := res.PlanInfo
+	if planInfo == nil {
+		planInfo, _ = model.GetSubscriptionPlanInfoByUserSubscriptionId(res.UserSubscriptionId)
+	}
+	if planInfo != nil {
 		s.PlanId = planInfo.PlanId
 		s.PlanTitle = planInfo.PlanTitle
 	}

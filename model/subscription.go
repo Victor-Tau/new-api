@@ -1145,6 +1145,7 @@ func AdminResetPlanSubscriptions(planId int, advanceResetTime bool) (*Subscripti
 }
 
 type SubscriptionPreConsumeResult struct {
+	PlanInfo           *SubscriptionPlanInfo
 	UserSubscriptionId int
 	PreConsumed        int64
 	AmountTotal        int64
@@ -1395,10 +1396,12 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 				}
 				return err
 			}
+			// Reset changes have already been saved under the same lock.
 			sub.AmountUsed += amount
-			if err := tx.Save(&sub).Error; err != nil {
+			if err := tx.Model(&sub).Update("amount_used", sub.AmountUsed).Error; err != nil {
 				return err
 			}
+			returnValue.PlanInfo = &SubscriptionPlanInfo{PlanId: sub.PlanId, PlanTitle: plan.Title}
 			returnValue.UserSubscriptionId = sub.Id
 			returnValue.PreConsumed = amount
 			returnValue.AmountTotal = sub.AmountTotal
@@ -1561,7 +1564,7 @@ func SettleUserSubscriptionDelta(userSubscriptionId int, delta int64) (applied i
 	}
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		var sub UserSubscription
-		if err := lockForUpdate(tx).
+		if err := lockForUpdate(tx).Select("id", "amount_total", "amount_used").
 			Where("id = ?", userSubscriptionId).
 			First(&sub).Error; err != nil {
 			return err
@@ -1576,8 +1579,7 @@ func SettleUserSubscriptionDelta(userSubscriptionId int, delta int64) (applied i
 		}
 		newUsed := max(sub.AmountUsed+charge, 0)
 		applied = newUsed - sub.AmountUsed
-		sub.AmountUsed = newUsed
-		return tx.Save(&sub).Error
+		return tx.Model(&sub).Update("amount_used", newUsed).Error
 	})
 	if err != nil {
 		return 0, err
