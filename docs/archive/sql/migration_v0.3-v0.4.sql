@@ -1,3 +1,4 @@
+-- [DEPRECATED] 仅适用于文件名所示的 One API 早期版本升级，不要在当前数据库上执行。
 INSERT INTO abilities (`group`, model, channel_id, enabled)
 SELECT c.`group`, m.model, c.id, 1
 FROM channels c

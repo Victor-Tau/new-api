@@ -30,7 +30,6 @@ tiktoken_cache
 electron/node_modules
 electron/dist
 /data/
-.gomodcache/
 .gocache-temp
 .gopath
 .test
@@ -44,3 +43,14 @@ relaykit/relayconvert/chat_responses_live_local_test.go
 service/openaicompat/chat_responses_live_local_test.go
 go.work
 go.work.sum
+
+# Backup, log and editor leftovers.
+*.log
+*.bak
+*.old
+*.orig
+*.rej
+*.tmp
+*.swp
+*~
+Thumbs.db

@@ -6,6 +6,9 @@
 
 ## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.1.28...main)
 
+- **部署变更** 环境变量样例移至 `deploy/.env.example`，systemd 服务样例移至 `deploy/new-api.service`，耗时测试脚本移至 `scripts/time_test.sh`。引用旧路径的部署脚本需同步修改。
+- **修复** systemd 服务样例不再使用行尾注释，避免 `User`、`WorkingDirectory` 和启动参数解析错误。环境变量样例更正 `CHANNEL_UPDATE_FREQUENCY`（单位为分钟）和 `NODE_TYPE` 的说明，移除已失效的 `GEMINI_VISION_MAX_IMAGE_NUM`。
+
 ## [v0.1.28](https://github.com/Victor-Tau/new-api/compare/v0.1.27...v0.1.28) - 2026-12-21
 
 - **升级前** 使用 Stripe 的站点请先核对未完成的充值和订阅订单。新订单按服务端创建的 Checkout Session ID 关联，旧订单的延迟回调无法自动匹配，需人工核对到账情况。
