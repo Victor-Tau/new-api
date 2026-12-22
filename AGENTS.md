@@ -25,7 +25,23 @@ This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI pro
 - `tokenkit/` is an independent Go module for text and image token counting and estimation; request parsing, file loading, and billing stay in the host.
 - `pluginkit/` is an independent Go module for the plugin API v1 contract, its documents, the plugin utilities and the moejs execution layer; `pkg/jsplugin/` keeps the registry, routing and CLI and re-exports pluginkit's names.
 - JavaScript task plugins live in `plugins/tasks/`, run through `pluginkit/` and `pkg/jsplugin/`, and integrate with host task polling and settlement.
+- `setting/` holds runtime settings; `common/`, `constant/`, `dto/`, `types/`, and `logger/` hold shared code; `oauth/` holds sign-in providers; `pkg/` holds internal libraries, including `billingexpr/`.
 - `web/` is the React frontend (see `web/AGENTS.md`); `electron/` is the desktop wrapper.
+- `deploy/` holds deployment samples, `scripts/` holds operations scripts, and `docs/` holds documentation.
+
+## Commands
+
+| Task | Command |
+| --- | --- |
+| Backend in Docker (port 3000) | `make dev-api`; after Go changes `make dev-api-rebuild` |
+| Frontend dev server (port 5173) | `make dev-web` |
+| Build the frontend | `make build-web` |
+| Run the backend from source | `go run .` (needs `web/dist`) |
+| Vet and build Go | `GOWORK=off go vet ./...`, `GOWORK=off go build ./...`; repeat in each independent module you changed |
+| Test all Go modules | `make test` |
+| Frontend checks, in `web/` | `bun check -b`, `bun run lint`, `bun run test` |
+
+`web/dist` is not in Git, and the root package does not compile without it. For backend-only work, run `mkdir -p web/dist && touch web/dist/index.html`.
 
 ## Internationalization (i18n)
 
@@ -49,6 +65,15 @@ This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI pro
 ### Release builds
 
 Build and publish server releases only for Linux amd64. Use `make build-web RELEASE_VERSION=<tag>` and `make build-linux-amd64 RELEASE_VERSION=<tag>`. Publish the server binary with its SHA-256 checksum and use only `linux/amd64` for published container images. The manual Electron workflow is for development artifacts.
+
+### Repository Maintenance
+
+- **Fork-only features:** Before removing code or merging upstream, check `docs/architecture/fork-features.md`: the features listed there exist only in this fork.
+- **Moving or deleting files:** First search for the path in Go code, the Dockerfiles, compose files, `makefile`, `.github/workflows/`, `electron/package.json`, and Markdown links.
+- **Embedded files:** `//go:embed` compiles in `web/dist`, `web/public/email-assets/*.png`, `service/email_templates/email.html`, `plugins/tasks/`, `pluginkit/v1.schema.json`, `pluginkit/v1.d.ts`, `i18n/locales/*.yaml`, `common/log_text.zh-CN.json`, and `common/limiter/lua/rate_limit.lua`. Update the directive when you move one.
+- **`VERSION`:** Keep this file. It is empty on purpose; the Dockerfiles, `makefile`, and image workflows read or write it.
+- **Root directory:** Put scripts in `scripts/` and list them in `scripts/README.md`, deployment samples in `deploy/`, and documents in `docs/`. Do not leave logs, backups, or drafts in the repository.
+- **Environment variables:** When you add, change, or remove one, update `docs/deployment/environment-variables.md`, and `deploy/.env.example` if it lists the variable.
 
 ### Changelog
 
@@ -165,7 +190,8 @@ Tasks that touch none of these (for example unrelated frontend work, authenticat
 
 **Documentation files:**
 
-- Do NOT add new files under `docs/` or any of its subdirectories unless the user explicitly requests it.
+- Do NOT add new files under `docs/` or any of its subdirectories unless the user explicitly requests it. Link every new document from `docs/README.md`.
+- Check documentation statements against the code. Move outdated documents to `docs/archive/`, mark them `[DEPRECATED]`, and list them in `docs/archive/README.md`.
 - Do NOT create or generate documentation files in this repository's plugin directories under `plugins/`, including `plugins/tasks/<plugin>/` and their subdirectories. This includes README files, changelogs, usage guides, and other documentation files, regardless of format.
 
 ### Frontend Rules
