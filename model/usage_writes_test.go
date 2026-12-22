@@ -527,3 +527,76 @@ func TestWalletSettlementDebitsOnlyDifference(t *testing.T) {
 	assert.Equal(t, 110, user.UsedQuota)
 	assert.Equal(t, 1, user.RequestCount)
 }
+
+func TestQuotaFailureDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			setupUsageWrites(t, dialect)
+			server := useUserCacheMiniRedis(t)
+			user := createReserveTestUser(t, 100)
+			token := createReserveTestToken(t, 100)
+			injected := errors.New("lost update acknowledgement")
+			var before, after bool
+			require.NoError(t, DB.Callback().Update().Before("gorm:update").Register("test:before", func(tx *gorm.DB) {
+				if before {
+					tx.AddError(injected)
+				}
+			}))
+			require.NoError(t, DB.Callback().Update().After("gorm:update").Register("test:after", func(tx *gorm.DB) {
+				if after {
+					tx.AddError(injected)
+				}
+			}))
+			for _, committed := range []bool{false, true} {
+				before, after = !committed, committed
+				require.NoError(t, populateUserCache(user))
+				_, err := GetTokenByKey(token.Key, true)
+				require.NoError(t, err)
+				ok, err := TryReserveUserQuota(user.Id, 60)
+				require.ErrorIs(t, err, injected)
+				assert.False(t, ok)
+				ok, err = TryReserveTokenQuota(token.Id, token.Key, 60, false)
+				require.ErrorIs(t, err, injected)
+				assert.False(t, ok)
+				assert.False(t, server.Exists(getUserCacheKey(user.Id)))
+				assert.False(t, server.Exists(getTokenCacheKey(token.Key)))
+				server.FastForward((tokenCacheFenceSeconds + 1) * time.Second)
+				want := 100
+				if committed {
+					want = 40
+				}
+				cached, err := GetUserCache(user.Id)
+				require.NoError(t, err)
+				assert.Equal(t, want, cached.Quota)
+				key, err := GetTokenByKey(token.Key, false)
+				require.NoError(t, err)
+				assert.Equal(t, want, key.RemainQuota)
+				assert.Equal(t, 100-want, key.UsedQuota)
+			}
+			before, after = false, false
+			// A stale high cache after a Redis outage cannot authorize debt.
+			require.NoError(t, common.RDB.HSet(t.Context(), getUserCacheKey(user.Id), "Quota", 100).Err())
+			require.NoError(t, common.RDB.HSet(t.Context(), getTokenCacheKey(token.Key), "RemainQuota", 100).Err())
+			ok, err := TryReserveUserQuota(user.Id, 50)
+			require.NoError(t, err)
+			assert.False(t, ok)
+			ok, err = TryReserveTokenQuota(token.Id, token.Key, 50, false)
+			require.NoError(t, err)
+			assert.False(t, ok)
+			assert.Equal(t, 40, getUserQuotaFromDB(t, user.Id))
+			assert.Equal(t, 40, getTokenFromDB(t, token.Id).RemainQuota)
+			for _, adjust := range []func(int, string, int) error{IncreaseTokenQuota, DecreaseTokenQuota} {
+				server.FastForward((tokenCacheFenceSeconds + 1) * time.Second)
+				_, err = GetTokenByKey(token.Key, true)
+				require.NoError(t, err)
+				before = true
+				require.ErrorIs(t, adjust(token.Id, token.Key, 5), injected)
+				require.NoError(t, common.WaitForBillingWorkers(t.Context()))
+				assert.False(t, server.Exists(getTokenCacheKey(token.Key)))
+				assert.Equal(t, 40, getTokenFromDB(t, token.Id).RemainQuota)
+				before = false
+				require.ErrorIs(t, adjust(token.Id+100, "", 5), gorm.ErrRecordNotFound)
+			}
+		})
+	}
+}

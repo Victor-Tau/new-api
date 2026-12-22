@@ -103,6 +103,23 @@ func cacheApplyTokenQuotaDelta(id int, key string, delta int64) (cacheQuotaResul
 	return quotaResultFromLua(result, err)
 }
 
+// An error can arrive after the debit commits. Discard the cached balance
+// instead of assuming a rollback and granting a compensating credit.
+func discardQuotaCache(id int, tokenKey ...string) {
+	if !common.RedisEnabled || common.BatchUpdateEnabled {
+		return
+	}
+	var err error
+	if len(tokenKey) == 0 {
+		err = invalidateUserCache(id)
+	} else {
+		err = invalidateTokenCacheForMutation(tokenKey[0])
+	}
+	if err != nil {
+		common.SysError(common.LogText("failed to invalidate quota cache: id=%d token=%t error=%v", id, len(tokenKey) > 0, err))
+	}
+}
+
 // singleQuotaUpdate is only for one atomic UPDATE, without associations or
 // dependent writes. Keep the balance predicate and the delta in that same
 // statement. Multi-step operations still need their own transaction.
@@ -145,7 +162,7 @@ func (r *reservation) persist(id int, token bool) (bool, error) {
 			group := pending[:n]
 			pending = pending[n:]
 			ok, err := first.update(id, total, token)
-			if !ok && err == nil && n > 1 && !first.cached {
+			if !ok && err == nil && n > 1 {
 				for _, item := range group {
 					item.reserved, item.err = item.update(id, item.amount, token)
 				}
@@ -176,9 +193,7 @@ func (r *reservation) update(id, amount int, token bool) (bool, error) {
 				Where("user_id = ? AND status = ? AND end_time > ?", r.walletUser, "active", common.GetTimestamp())
 			tx = tx.Where("user_id = ? AND NOT EXISTS (?)", r.walletUser, sub)
 		}
-		if !r.cached {
-			tx = tx.Where("remain_quota >= ?", amount)
-		}
+		tx = tx.Where("remain_quota >= ?", amount)
 		result = tx.Updates(map[string]any{
 			"remain_quota":  gorm.Expr("remain_quota + ?", -amount),
 			"used_quota":    gorm.Expr("used_quota + ?", amount),
@@ -186,16 +201,20 @@ func (r *reservation) update(id, amount int, token bool) (bool, error) {
 		})
 	} else {
 		tx := singleQuotaUpdate(&User{}).Where("id = ?", id)
-		if !r.cached {
-			tx = tx.Where("quota >= ?", amount)
-		}
+		tx = tx.Where("quota >= ?", amount)
 		result = tx.Update("quota", gorm.Expr("quota + ?", -amount))
 	}
 	if result.Error != nil {
 		return false, result.Error
 	}
 	if result.RowsAffected == 0 && r.cached && r.walletUser == 0 {
-		return false, gorm.ErrRecordNotFound
+		// Only on a cache/DB disagreement, distinguish a missing row
+		// from an insufficient balance. Never retry an ambiguous write.
+		var row any = &User{}
+		if token {
+			row = &Token{}
+		}
+		return false, DB.Select("id").Where("id = ?", id).Take(row).Error
 	}
 	return result.RowsAffected == 1, nil
 }
@@ -220,7 +239,7 @@ func reserveUserQuotaDB(id, amount int) (bool, error) {
 }
 
 // TryReserveUserQuota atomically checks and deducts a user's wallet quota.
-// 缓存命中时以缓存余额为准（避免批量模式下过期的数据库余额放大并发超扣）；
+// 同步预扣必须同时满足数据库余额下限。异步批更新仍以缓存余额为准。
 // Redis 异常或水合失败时降级为数据库条件更新，保证服务可用。
 func TryReserveUserQuota(id int, quota int) (bool, error) {
 	if quota < 0 {
@@ -252,14 +271,11 @@ func TryReserveUserQuota(id int, quota int) (bool, error) {
 		addNewRecord(BatchUpdateTypeUserQuota, id, -quota)
 		return true, nil
 	}
-	if _, err = (&reservation{amount: quota, cached: true}).persist(id, false); err != nil {
-		compensated, compensateErr := cacheApplyUserQuotaDelta(id, int64(quota))
-		if compensateErr != nil || compensated != cacheQuotaOK {
-			common.SysError(common.LogText("failed to compensate reserved user quota: result=%d error=%v", compensated, compensateErr))
-		}
-		return false, err
+	ok, err := (&reservation{amount: quota, cached: true}).persist(id, false)
+	if !ok {
+		discardQuotaCache(id)
 	}
-	return true, nil
+	return ok, err
 }
 
 // TryReserveTokenQuota atomically checks and deducts a token quota. Unlimited
@@ -314,17 +330,22 @@ func reserveToken(id int, key string, quota, walletUser int) (bool, error) {
 	}
 	request.cached = true
 	ok, err := request.persist(id, true)
-	if !ok {
-		compensated, compensateErr := cacheApplyTokenQuotaDelta(id, key, int64(quota))
-		if compensateErr != nil || compensated != cacheQuotaOK {
-			common.SysError(common.LogText("failed to compensate reserved token quota: result=%d error=%v", compensated, compensateErr))
-			if err == nil {
-				return false, errors.New("token quota compensation failed")
-			}
-		}
+	if ok {
+		return true, nil
+	}
+	if err != nil || walletUser == 0 {
+		discardQuotaCache(id, key)
 		return false, err
 	}
-	return true, nil
+	// A subscription probe that matched no row definitely did not
+	// debit the token. Restore its reservation before the full decision.
+	compensated, compensateErr := cacheApplyTokenQuotaDelta(id, key, int64(quota))
+	if compensateErr != nil || compensated != cacheQuotaOK {
+		discardQuotaCache(id, key)
+		common.SysError(common.LogText("failed to compensate reserved token quota: result=%d error=%v", compensated, compensateErr))
+		return false, errors.New("token quota compensation failed")
+	}
+	return false, nil
 }
 
 type walletSettlement struct {
@@ -361,6 +382,7 @@ func SettleWalletUsage(id, debit, usage int) error {
 		return nil
 	})
 	if err != nil {
+		discardQuotaCache(id)
 		return err
 	}
 	if cacheErr := cacheDecrUserQuota(id, int64(debit)); cacheErr != nil {

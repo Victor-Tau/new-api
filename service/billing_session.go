@@ -29,12 +29,13 @@ import (
 type BillingSession struct {
 	relayInfo        *relaycommon.RelayInfo
 	funding          FundingSource
-	preConsumedQuota int    // 实际预扣额度（信任用户可能为 0）
-	tokenConsumed    int    // 令牌额度实际扣减量
-	extraReserved    int    // 发送前补充预扣的额度（订阅退款时需要单独回滚）
-	trusted          bool   // 是否命中信任额度旁路
-	fundingSettled   bool   // funding.Settle 已成功，资金来源已提交
-	settled          bool   // Settle 全部完成（资金 + 令牌）
+	preConsumedQuota int  // 实际预扣额度（信任用户可能为 0）
+	tokenConsumed    int  // 令牌额度实际扣减量
+	extraReserved    int  // 发送前补充预扣的额度（订阅退款时需要单独回滚）
+	trusted          bool // 是否命中信任额度旁路
+	fundingSettled   bool // funding.Settle 已成功，资金来源已提交
+	settled          bool // 结算已终止，禁止重放非幂等写入
+	settleErr        error
 	refunded         bool   // Refund 已调用
 	lang             string // 请求声明的语言，为空表示未声明
 	mu               sync.Mutex
@@ -50,8 +51,11 @@ func (s *BillingSession) Settle(actualQuota int) error {
 func (s *BillingSession) settle(actualQuota int, recordWalletUsage bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.settled {
-		return nil
+	if s.settled || s.refunded {
+		return s.settleErr
+	}
+	if actualQuota < 0 || actualQuota > common.MaxQuota {
+		return errors.New("invalid settlement quota")
 	}
 	delta := actualQuota - s.preConsumedQuota
 	if delta == 0 {
@@ -67,6 +71,10 @@ func (s *BillingSession) settle(actualQuota int, recordWalletUsage bool) error {
 			err = s.funding.Settle(delta)
 		}
 		if err != nil {
+			// A lost commit acknowledgement must not lead to another
+			// debit or an automatic refund of a completed request.
+			s.settled, s.settleErr = true, err
+			common.SysError(common.LogText("funding settlement requires review: request_id=%q user_id=%d token_id=%d delta=%d", s.relayInfo.RequestId, s.relayInfo.UserId, s.relayInfo.TokenId, delta))
 			return err
 		}
 		s.fundingSettled = true
@@ -81,15 +89,15 @@ func (s *BillingSession) settle(actualQuota int, recordWalletUsage bool) error {
 		}
 		if tokenErr != nil {
 			// 资金来源已提交，令牌调整失败只能记录日志；标记 settled 防止 Refund 误退资金
-			common.SysLog(common.LogText("error adjusting token quota after funding settled (userId=%d, tokenId=%d, delta=%d): %s",
-				s.relayInfo.UserId, s.relayInfo.TokenId, delta, tokenErr.Error()))
+			common.SysLog(common.LogText("error adjusting token quota after funding settled (request_id=%q, userId=%d, tokenId=%d, delta=%d): %s",
+				s.relayInfo.RequestId, s.relayInfo.UserId, s.relayInfo.TokenId, delta, tokenErr.Error()))
 		}
 	}
 	// 3) 更新 relayInfo 上的订阅 PostDelta（用于日志），按实际生效的差额计
 	if sub, ok := s.funding.(*SubscriptionFunding); ok {
 		s.relayInfo.SubscriptionPostDelta += sub.settledDelta
 	}
-	s.settled = true
+	s.settled, s.settleErr = true, tokenErr
 	return tokenErr
 }
 

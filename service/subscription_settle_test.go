@@ -307,3 +307,19 @@ func TestSubscriptionFirstWalletSwitch(t *testing.T) {
 	assert.Equal(t, 85, getUserQuota(t, id))
 	assert.Equal(t, 75, getTokenRemainQuota(t, id))
 }
+
+func TestBillingSessionFailedSettlement(t *testing.T) {
+	setupSubscriptionSettleTables(t)
+	seedUser(t, 929, 80)
+	session := &BillingSession{relayInfo: &relaycommon.RelayInfo{UserId: 929, TokenId: 930, RequestId: "failed-settlement"},
+		funding: &WalletFunding{userId: 929, consumed: 20}, preConsumedQuota: 20, tokenConsumed: 20}
+	require.Error(t, session.Settle(-1))
+	require.Error(t, session.Settle(35))
+	assert.False(t, session.NeedsRefund())
+	seedToken(t, 930, 929, "failed-settlement", 80)
+	require.Error(t, session.Settle(35))
+	session.Refund(newBillingTestContext(t))
+	require.NoError(t, common.WaitForBillingWorkers(t.Context()))
+	assert.Equal(t, 65, getUserQuota(t, 929))
+	assert.Equal(t, 80, getTokenRemainQuota(t, 930))
+}

@@ -1,4 +1,7 @@
 {
+  "funding settlement requires review: request_id=%q user_id=%d token_id=%d delta=%d": "资金结算需核对，request_id=%q user_id=%d token_id=%d delta=%d",
+  "failed to sync token quota cache: %s": "同步令牌额度缓存失败: %s",
+  "failed to invalidate quota cache: id=%d token=%t error=%v": "清理额度缓存失败: id=%d token=%t error=%v",
   "Timed out waiting for billing workers during shutdown": "关停时等待计费任务超时",
   "%d quota points": "%d 点额度",
   "%s after refresh: %s": "%s（刷新凭证后重试）: %s",
@@ -414,7 +417,7 @@
   "encode task protocol view failed: %s": "任务协议: 序列化任务数据失败: %s",
   "epay topup": "易支付充值",
   "epay topup failed: %s": "易支付充值失败: %s",
-  "error adjusting token quota after funding settled (userId=%d, tokenId=%d, delta=%d): %s": "资金来源已结算，调整令牌额度时出错 (userId=%d, tokenId=%d, delta=%d): %s",
+  "error adjusting token quota after funding settled (request_id=%q, userId=%d, tokenId=%d, delta=%d): %s": "资金来源已结算，调整令牌额度时出错 (request_id=%q, userId=%d, tokenId=%d, delta=%d): %s",
   "error closing websocket connection: %s": "关闭 WebSocket 连接出错: %s",
   "error consuming Midjourney quota: %s": "Midjourney 扣费出错: %s",
   "error converting Claude stream response: %s": "转换 Claude 流式响应出错: %s",

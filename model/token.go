@@ -378,62 +378,71 @@ func DeleteTokenById(id int, userId int) (err error) {
 	return token.Delete()
 }
 
-func IncreaseTokenQuota(tokenId int, key string, quota int) (err error) {
+func IncreaseTokenQuota(id int, key string, quota int) error {
 	if quota < 0 {
 		return errors.New("quota cannot be negative")
 	}
-	if common.RedisEnabled {
+	return adjustTokenQuota(id, key, quota)
+}
+
+func DecreaseTokenQuota(id int, key string, quota int) error {
+	if quota < 0 {
+		return errors.New("quota cannot be negative")
+	}
+	return adjustTokenQuota(id, key, -quota)
+}
+
+func adjustTokenQuota(id int, key string, delta int) error {
+	if delta == 0 {
+		return nil
+	}
+	var err error
+	switch {
+	case common.BatchUpdateEnabled:
+		addNewRecord(BatchUpdateTypeTokenQuota, id, delta)
+	case delta < 0:
+		err = debitQuota(&tokenDebits, id, -delta, decreaseTokenQuota)
+	default:
+		err = increaseTokenQuota(id, delta)
+	}
+	if err != nil {
+		discardQuotaCache(id, key)
+		return err
+	}
+	// Publish only after persistence (or acceptance by the legacy batch updater).
+	if common.RedisEnabled && key != "" {
 		common.TokenDeltaWorkers.Go(func() {
-			// 守卫式增量：哈希不存在时跳过，由下次读取从数据库水合，
-			// 绝不创建只有配额字段的残缺哈希。
-			if _, err := cacheApplyTokenQuotaDelta(tokenId, key, int64(quota)); err != nil {
-				common.SysLog(common.LogText("failed to increase token quota: %s", err.Error()))
+			if _, err := cacheApplyTokenQuotaDelta(id, key, int64(delta)); err != nil {
+				discardQuotaCache(id, key)
+				common.SysLog(common.LogText("failed to sync token quota cache: %s", err.Error()))
 			}
 		})
 	}
-	if common.BatchUpdateEnabled {
-		addNewRecord(BatchUpdateTypeTokenQuota, tokenId, quota)
-		return nil
-	}
-	return increaseTokenQuota(tokenId, quota)
+	return nil
 }
 
 func increaseTokenQuota(id int, quota int) error {
-	return singleQuotaUpdate(&Token{}).Where("id = ?", id).Updates(
-		map[string]any{
-			"remain_quota":  gorm.Expr("remain_quota + ?", quota),
-			"used_quota":    gorm.Expr("used_quota - ?", quota),
-			"accessed_time": common.GetTimestamp(),
-		},
-	).Error
-}
-
-func DecreaseTokenQuota(id int, key string, quota int) (err error) {
-	if quota < 0 {
-		return errors.New("quota cannot be negative")
+	result := singleQuotaUpdate(&Token{}).Where("id = ?", id).Updates(map[string]any{
+		"remain_quota":  gorm.Expr("remain_quota + ?", quota),
+		"used_quota":    gorm.Expr("used_quota - ?", quota),
+		"accessed_time": common.GetTimestamp(),
+	})
+	if result.Error == nil && result.RowsAffected == 0 && quota != 0 {
+		return gorm.ErrRecordNotFound
 	}
-	if common.RedisEnabled {
-		common.TokenDeltaWorkers.Go(func() {
-			if _, err := cacheApplyTokenQuotaDelta(id, key, int64(-quota)); err != nil {
-				common.SysLog(common.LogText("failed to decrease token quota: %s", err.Error()))
-			}
-		})
-	}
-	if common.BatchUpdateEnabled {
-		addNewRecord(BatchUpdateTypeTokenQuota, id, -quota)
-		return nil
-	}
-	return debitQuota(&tokenDebits, id, quota, decreaseTokenQuota)
+	return result.Error
 }
 
 func decreaseTokenQuota(id int, quota int) error {
-	return singleQuotaUpdate(&Token{}).Where("id = ?", id).Updates(
-		map[string]any{
-			"remain_quota":  gorm.Expr("remain_quota - ?", quota),
-			"used_quota":    gorm.Expr("used_quota + ?", quota),
-			"accessed_time": common.GetTimestamp(),
-		},
-	).Error
+	result := singleQuotaUpdate(&Token{}).Where("id = ?", id).Updates(map[string]any{
+		"remain_quota":  gorm.Expr("remain_quota - ?", quota),
+		"used_quota":    gorm.Expr("used_quota + ?", quota),
+		"accessed_time": common.GetTimestamp(),
+	})
+	if result.Error == nil && result.RowsAffected == 0 && quota != 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return result.Error
 }
 
 // CountUserTokens returns total number of tokens for the given user, used for pagination

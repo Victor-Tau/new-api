@@ -1410,6 +1410,7 @@ func IncreaseUserQuota(id int, quota int, db bool) (err error) {
 		return nil
 	}
 	if err := increaseUserQuota(id, quota); err != nil {
+		discardQuotaCache(id)
 		return err
 	}
 	if cacheErr := cacheIncrUserQuota(id, int64(quota)); cacheErr != nil {
@@ -1450,6 +1451,7 @@ func DecreaseUserQuota(id int, quota int, db bool) (err error) {
 		return nil
 	}
 	if err := debitQuota(&userDebits, id, quota, decreaseUserQuota); err != nil {
+		discardQuotaCache(id)
 		return err
 	}
 	if cacheErr := cacheDecrUserQuota(id, int64(quota)); cacheErr != nil {
@@ -1459,7 +1461,11 @@ func DecreaseUserQuota(id int, quota int, db bool) (err error) {
 }
 
 func decreaseUserQuota(id int, quota int) error {
-	return singleQuotaUpdate(&User{}).Where("id = ?", id).Update("quota", gorm.Expr("quota - ?", quota)).Error
+	result := singleQuotaUpdate(&User{}).Where("id = ?", id).Update("quota", gorm.Expr("quota - ?", quota))
+	if result.Error == nil && result.RowsAffected == 0 && quota != 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return result.Error
 }
 
 func DeltaUpdateUserQuota(id int, delta int) (err error) {
