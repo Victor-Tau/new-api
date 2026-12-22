@@ -229,7 +229,7 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 	effectiveQuota := quota
 
 	// ---- 信任额度旁路 ----
-	if s.tokenConsumed == 0 && s.shouldTrust(c, s.relayInfo.UserQuota) {
+	if s.shouldTrust(c, s.relayInfo.UserQuota) {
 		s.trusted = true
 		effectiveQuota = 0
 		logger.LogInfo(c, common.LogText("user %d has enough quota, trusted without pre-consume (funding=%s)", s.relayInfo.UserId, s.funding.Source()))
@@ -238,7 +238,7 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 	}
 
 	// ---- 1) 预扣令牌额度 ----
-	if effectiveQuota > 0 && s.tokenConsumed == 0 {
+	if effectiveQuota > 0 {
 		if err := PreConsumeTokenQuota(s.relayInfo, effectiveQuota); err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodePreConsumeTokenQuotaFailed, http.StatusForbidden, types.ErrOptionWithSkipRetry())
 		}
@@ -436,16 +436,17 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 				types.ErrorCodeInsufficientUserQuota, http.StatusForbidden,
 				types.ErrOptionWithSkipRetry())
 		}
+		wallet := &WalletFunding{userId: relayInfo.UserId}
 		session := &BillingSession{
 			relayInfo: relayInfo,
-			funding:   &WalletFunding{userId: relayInfo.UserId},
+			funding:   wallet,
 			lang:      i18n.StatedLang(c),
 		}
 		if probe {
 			if session.shouldTrust(c, userQuota) {
 				return nil, nil
 			}
-			reserved, reserveErr := model.TryReserveWalletToken(relayInfo.UserId, relayInfo.TokenId, relayInfo.TokenKey, preConsumedQuota)
+			reserved, reserveErr := model.TryReserveWalletUsage(relayInfo.UserId, relayInfo.TokenId, relayInfo.TokenKey, preConsumedQuota)
 			if reserveErr != nil {
 				return nil, types.NewError(reserveErr, types.ErrorCodeQueryDataError, types.ErrOptionWithSkipRetry())
 			}
@@ -453,6 +454,11 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 				return nil, nil
 			}
 			session.tokenConsumed = preConsumedQuota
+			session.preConsumedQuota = preConsumedQuota
+			wallet.consumed = preConsumedQuota
+			relayInfo.UserQuota = userQuota
+			session.syncRelayInfo()
+			return session, nil
 		}
 		relayInfo.UserQuota = userQuota
 		if apiErr := session.preConsume(c, preConsumedQuota); apiErr != nil {

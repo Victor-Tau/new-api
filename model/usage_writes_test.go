@@ -707,3 +707,55 @@ func TestConsumeLogWindowPreservesEachRequest(t *testing.T) {
 		assert.Zero(t, after.Log.WaitingItems)
 	})
 }
+
+func TestWalletHoldDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			setupUsageWrites(t, dialect)
+			users := []User{{Username: "hold-a", AffCode: "ha", Quota: 80, AuthVersion: 1}, {Username: "hold-b", AffCode: "hb", Quota: 90, AuthVersion: 1}}
+			require.NoError(t, DB.Create(&users).Error)
+			keys := []Token{{UserId: users[0].Id, Key: "hold-a", RemainQuota: 100}, {UserId: users[1].Id, Key: "hold-b", RemainQuota: 20}}
+			require.NoError(t, DB.Create(&keys).Error)
+			a := &walletCharge{user: users[0].Id, token: keys[0].Id, debit: 30}
+			b := &walletCharge{user: users[1].Id, token: keys[1].Id, debit: 21}
+			require.ErrorIs(t, writeWalletCharges(0, []*walletCharge{b, a}), errWalletCondition)
+			require.NoError(t, a.err)
+			require.ErrorIs(t, b.err, errWalletCondition)
+			assert.Equal(t, 90, getUserQuotaFromDB(t, b.user))
+			assert.Equal(t, 20, getTokenFromDB(t, b.token).RemainQuota)
+			// The combined amount exceeds the remaining wallet, so only the
+			// first request is eligible after the full transaction rolls back.
+			c := &walletCharge{user: a.user, token: a.token, debit: 25}
+			require.ErrorIs(t, writeWalletCharges(0, []*walletCharge{a, c}), errWalletCondition)
+			require.NoError(t, a.err)
+			require.ErrorIs(t, c.err, errWalletCondition)
+			assert.Equal(t, 20, getUserQuotaFromDB(t, a.user))
+			assert.Equal(t, 40, getTokenFromDB(t, a.token).RemainQuota)
+			useUserCacheMiniRedis(t)
+			_, err := GetUserCache(a.user)
+			require.NoError(t, err)
+			_, err = GetTokenByKey(keys[0].Key, true)
+			require.NoError(t, err)
+			sub := UserSubscription{UserId: a.user, Status: "active", EndTime: common.GetTimestamp() + 3600}
+			require.NoError(t, DB.Create(&sub).Error)
+			ok, err := TryReserveWalletUsage(a.user, a.token, keys[0].Key, 15)
+			require.NoError(t, err)
+			assert.False(t, ok)
+			require.NoError(t, DB.Model(&sub).Update("status", "cancelled").Error)
+			ok, err = TryReserveWalletUsage(a.user, a.token, keys[0].Key, 15)
+			require.NoError(t, err)
+			assert.True(t, ok)
+			cached, err := cacheGetUserBase(a.user)
+			require.NoError(t, err)
+			assert.Equal(t, 5, cached.Quota)
+			token, err := cacheGetTokenByKey(keys[0].Key)
+			require.NoError(t, err)
+			assert.Equal(t, 25, token.RemainQuota)
+			require.NoError(t, DB.First(&users[0], a.user).Error)
+			assert.Equal(t, 5, users[0].Quota)
+			assert.Zero(t, users[0].RequestCount)
+			assert.Zero(t, users[0].UsedQuota)
+			assert.Equal(t, 25, getTokenFromDB(t, a.token).RemainQuota)
+		})
+	}
+}

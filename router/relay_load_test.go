@@ -660,7 +660,7 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB, c
 		require.Len(t, lag, 140)
 	}
 	verifyRelayCharges(t, lastID, logs, subscription)
-	for _, stat := range []model.WriteBatchStats{stats.User, stats.Channel, stats.Log, stats.UserReserves, stats.TokenReserves, stats.UserDebits, stats.TokenDebits, stats.WalletSettlements, stats.WalletCharges} {
+	for _, stat := range []model.WriteBatchStats{stats.User, stats.Channel, stats.Log, stats.UserReserves, stats.TokenReserves, stats.UserDebits, stats.TokenDebits, stats.WalletSettlements, stats.WalletCharges, stats.WalletHolds} {
 		require.Zero(t, stat.WaitingItems+stat.WaitingBatches+stat.ActiveBatches)
 	}
 	var logWait, logCount int64
@@ -683,8 +683,8 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB, c
 	}
 	if test.name != "cancel" && !subscription {
 		for name, window := range map[string][]int64{
-			"reserve_user":  batchWindow(before.UserReserves, stats.UserReserves),
-			"reserve_token": batchWindow(before.TokenReserves, stats.TokenReserves),
+			"reserve_user":  batchWindow(before.WalletHolds, stats.WalletHolds),
+			"reserve_token": batchWindow(before.WalletHolds, stats.WalletHolds),
 			"settle_user":   batchWindow(before.WalletCharges, stats.WalletCharges),
 			"settle_token":  batchWindow(before.WalletCharges, stats.WalletCharges),
 		} {
