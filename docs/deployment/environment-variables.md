@@ -211,4 +211,4 @@ cp deploy/.env.example .env
 
 `new-api plugin` 子命令用于开发和检查任务插件，见 [pluginkit/v1.md](../../pluginkit/v1.md)。
 
-`TEST_RELAY_POOLS` 仅由隔离测试读取，默认 `8/8`。详见[测试脚本](../../scripts/README.md)。
+`TEST_RELAY_POOLS` 仅由隔离测试读取，默认 `8/8`。`TEST_RELAY_PARENT_PID` 由 Linux 双进程用例内部传递，部署时无需配置。详见[测试脚本](../../scripts/README.md)。

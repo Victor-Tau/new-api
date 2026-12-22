@@ -68,6 +68,15 @@ if ! (cd router && "$work/relay.test" -test.v -test.run '^TestRelayLoad$' -test.
   tail -80 "$work/test.log" >&2
   exit 1
 fi
+# Check independent gateway processes outside the measurement window.
+# The workers use another schema and Redis DB 1 on the disposable instance.
+if [[ $(uname -s) == Linux ]]; then
+  if ! (cd router && "$work/relay.test" -test.v -test.run '^TestRelaySharedWallet$' -test.timeout 1m) >"$work/peers.log" 2>&1 ||
+     ! grep -q '^--- PASS: TestRelaySharedWallet ' "$work/peers.log"; then
+    tail -80 "$work/peers.log" >&2
+    exit 1
+  fi
+fi
 # A skipped database subtest still exits with status 0. Require both cache
 # modes and every scenario before emitting a result set.
 expected=44

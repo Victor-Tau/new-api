@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -44,6 +45,47 @@ import (
 // a fresh Redis socket. Neither the application's DSNs nor its Redis client
 // are used. Each invocation owns one schema in the relay_benchmark database.
 func TestRelayLoad(t *testing.T) {
+	engine, admin := newRelayLoadGateway(t, false)
+	for _, mode := range []string{"db", "redis"} {
+		t.Run(mode, func(t *testing.T) {
+			var costs relayRedisCosts
+			if mode == "redis" {
+				addr := os.Getenv("TEST_RELAY_REDIS_SOCKET")
+				if addr == "" {
+					t.Skip("set TEST_RELAY_REDIS_SOCKET for warm cache tests")
+				}
+				require.True(t, filepath.IsAbs(addr))
+				client := redis.NewClient(&redis.Options{Network: "unix", Addr: addr, PoolSize: 8})
+				t.Cleanup(func() { common.RedisEnabled = false; assert.NoError(t, client.Close()) })
+				n, err := client.DBSize(t.Context()).Result()
+				require.NoError(t, err)
+				require.Zero(t, n, "use an empty, disposable Redis instance")
+				client.AddHook(&costs)
+				common.RDB, common.RedisEnabled = client, true
+			}
+			cases := []relayLoadCase{
+				{"paced_hot", 8, 96}, {"paced_users", 8, 96},
+				{"hot", 8, 96}, {"tokens", 8, 96}, {"users", 8, 96}, {"channels", 8, 96},
+				{"same_lane", 8, 96}, {"different_lanes", 8, 96}, {"messages", 8, 96},
+				{"sse", 1, 1}, {"sse", 8, 8}, {"sse", 32, 32}, {"messages_sse", 8, 8},
+				{"slow_reader", 8, 8}, {"cancel", 8, 8}, {"burst_finish", 16, 16}, {"burst_finish", 32, 32},
+				{"hot", 32, 384}, {"users", 32, 384},
+				{"mixed", 20, 200}, {"trusted", 8, 96}, {"subscription", 8, 96},
+			}
+			if os.Getenv("TEST_RELAY_LONG_STREAM") == "1" {
+				cases = append(cases, relayLoadCase{"sustained", 8, 8})
+			}
+			for _, test := range cases {
+				t.Run(fmt.Sprintf("%s_%d", test.name, test.workers), func(t *testing.T) {
+					test.run(t, engine, admin, &costs)
+				})
+			}
+		})
+	}
+}
+
+func newRelayLoadGateway(t *testing.T, peer bool) (*gin.Engine, *sql.DB) {
+	t.Helper()
 	socket := os.Getenv("TEST_RELAY_PG_SOCKET")
 	if socket == "" {
 		t.Skip("set TEST_RELAY_PG_SOCKET to the isolated PostgreSQL socket directory")
@@ -55,16 +97,20 @@ func TestRelayLoad(t *testing.T) {
 	admin.SetMaxOpenConns(1)
 	t.Cleanup(func() { assert.NoError(t, admin.Close()) })
 	schema := fmt.Sprintf("relay_test_%d", os.Getpid())
-	_, err = admin.Exec("CREATE SCHEMA " + schema)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		_, err := admin.Exec("DROP SCHEMA " + schema + " CASCADE")
-		assert.NoError(t, err)
-	})
+	if peer {
+		schema = fmt.Sprintf("relay_test_%d", os.Getppid())
+	} else {
+		_, err = admin.Exec("CREATE SCHEMA " + schema)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_, err := admin.Exec("DROP SCHEMA " + schema + " CASCADE")
+			assert.NoError(t, err)
+		})
+		bootstrap, err := gorm.Open(postgres.New(postgres.Config{Conn: admin}))
+		require.NoError(t, err)
+		require.NoError(t, bootstrap.Table(schema+".options").AutoMigrate(&model.Option{}))
+	}
 	dsn += "&search_path=" + schema
-	bootstrap, err := gorm.Open(postgres.New(postgres.Config{Conn: admin}))
-	require.NoError(t, err)
-	require.NoError(t, bootstrap.Table(schema+".options").AutoMigrate(&model.Option{}))
 	t.Setenv("SQL_DSN", dsn)
 	pools := os.Getenv("TEST_RELAY_POOLS")
 	if pools == "" {
@@ -141,9 +187,11 @@ func TestRelayLoad(t *testing.T) {
 		require.Equal(t, limit, pool.Stats().MaxOpenConnections)
 		t.Cleanup(func() { assert.NoError(t, pool.Close()) })
 	}
-	require.NoError(t, model.DB.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.Ability{}, &model.Log{}, &model.QuotaData{}, &model.Option{}, &model.UserSubscription{}, &model.SubscriptionPlan{}, &model.SubscriptionPreConsumeRecord{}, &model.UserAccessToken{}))
-	if common.WalletWriteReceipts {
-		require.NoError(t, model.DB.AutoMigrate(&model.WalletWriteReceipt{}))
+	if !peer {
+		require.NoError(t, model.DB.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.Ability{}, &model.Log{}, &model.QuotaData{}, &model.Option{}, &model.UserSubscription{}, &model.SubscriptionPlan{}, &model.SubscriptionPreConsumeRecord{}, &model.UserAccessToken{}))
+		if common.WalletWriteReceipts {
+			require.NoError(t, model.DB.AutoMigrate(&model.WalletWriteReceipt{}))
+		}
 	}
 	require.NoError(t, i18n.Init())
 	ratio_setting.InitRatioSettings()
@@ -152,42 +200,7 @@ func TestRelayLoad(t *testing.T) {
 	engine := gin.New()
 	engine.Use(middleware.RequestId())
 	SetRelayRouter(engine)
-	for _, mode := range []string{"db", "redis"} {
-		t.Run(mode, func(t *testing.T) {
-			var costs relayRedisCosts
-			if mode == "redis" {
-				addr := os.Getenv("TEST_RELAY_REDIS_SOCKET")
-				if addr == "" {
-					t.Skip("set TEST_RELAY_REDIS_SOCKET for warm cache tests")
-				}
-				require.True(t, filepath.IsAbs(addr))
-				client := redis.NewClient(&redis.Options{Network: "unix", Addr: addr, PoolSize: 8})
-				t.Cleanup(func() { common.RedisEnabled = false; assert.NoError(t, client.Close()) })
-				n, err := client.DBSize(t.Context()).Result()
-				require.NoError(t, err)
-				require.Zero(t, n, "use an empty, disposable Redis instance")
-				client.AddHook(&costs)
-				common.RDB, common.RedisEnabled = client, true
-			}
-			cases := []relayLoadCase{
-				{"paced_hot", 8, 96}, {"paced_users", 8, 96},
-				{"hot", 8, 96}, {"tokens", 8, 96}, {"users", 8, 96}, {"channels", 8, 96},
-				{"same_lane", 8, 96}, {"different_lanes", 8, 96}, {"messages", 8, 96},
-				{"sse", 1, 1}, {"sse", 8, 8}, {"sse", 32, 32}, {"messages_sse", 8, 8},
-				{"slow_reader", 8, 8}, {"cancel", 8, 8}, {"burst_finish", 16, 16}, {"burst_finish", 32, 32},
-				{"hot", 32, 384}, {"users", 32, 384},
-				{"mixed", 20, 200}, {"trusted", 8, 96}, {"subscription", 8, 96},
-			}
-			if os.Getenv("TEST_RELAY_LONG_STREAM") == "1" {
-				cases = append(cases, relayLoadCase{"sustained", 8, 8})
-			}
-			for _, test := range cases {
-				t.Run(fmt.Sprintf("%s_%d", test.name, test.workers), func(t *testing.T) {
-					test.run(t, engine, admin, &costs)
-				})
-			}
-		})
-	}
+	return engine, admin
 }
 
 // Count logical client calls, including NOSCRIPT fallbacks. Internal driver
@@ -667,21 +680,7 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB, c
 	}
 	verifyRelayCharges(t, lastID, logs, subscription)
 	if common.WalletWriteReceipts && !subscription && test.name != "cancel" {
-		var receipts []model.WalletWriteReceipt
-		require.NoError(t, model.DB.Where("user_id > ?", lastID).Find(&receipts).Error)
-		byID := make(map[string]model.WalletWriteReceipt, len(receipts))
-		for _, r := range receipts {
-			byID[r.ID] = r
-		}
-		for _, row := range logs {
-			settle := byID["settle:"+row.RequestId]
-			hold, exists := byID["hold:"+row.RequestId]
-			require.Equal(t, !trusted, exists)
-			require.Equal(t, row.UserId, settle.UserID)
-			require.Equal(t, row.TokenId, settle.TokenID)
-			require.EqualValues(t, row.Quota, settle.Debit+hold.Debit)
-			require.EqualValues(t, row.Quota, settle.Usage)
-		}
+		verifyRelayReceipts(t, lastID, logs, trusted)
 	}
 	for _, stat := range []model.WriteBatchStats{stats.User, stats.Channel, stats.Log, stats.UserReserves, stats.TokenReserves, stats.UserDebits, stats.TokenDebits, stats.WalletSettlements, stats.WalletCharges, stats.WalletHolds} {
 		require.Zero(t, stat.WaitingItems+stat.WaitingBatches+stat.ActiveBatches)
@@ -891,4 +890,151 @@ func relayPercentiles(values []time.Duration) []int64 {
 
 func batchWindow(before, after model.WriteBatchStats) []int64 {
 	return []int64{after.Items - before.Items, after.Batches - before.Batches, after.WaitMicros - before.WaitMicros, after.WriteMicros - before.WriteMicros}
+}
+
+func verifyRelayReceipts(t *testing.T, lastID int, logs []model.Log, trusted bool) {
+	t.Helper()
+	var receipts []model.WalletWriteReceipt
+	require.NoError(t, model.DB.Where("user_id > ?", lastID).Find(&receipts).Error)
+	byID := make(map[string]model.WalletWriteReceipt, len(receipts))
+	for _, r := range receipts {
+		byID[r.ID] = r
+	}
+	expected := len(logs)
+	if !trusted {
+		expected *= 2
+	}
+	require.Len(t, receipts, expected)
+	for _, row := range logs {
+		settle := byID["settle:"+row.RequestId]
+		hold, exists := byID["hold:"+row.RequestId]
+		require.Equal(t, !trusted, exists)
+		if exists {
+			require.Equal(t, row.UserId, hold.UserID)
+			require.Equal(t, row.TokenId, hold.TokenID)
+		}
+		require.Equal(t, row.UserId, settle.UserID)
+		require.Equal(t, row.TokenId, settle.TokenID)
+		require.EqualValues(t, row.Quota, settle.Debit+hold.Debit)
+		require.EqualValues(t, row.Quota, settle.Usage)
+	}
+}
+
+// Two processes use independently initialized pools, write queues and
+// in-memory caches. The parent owns the schema and simulated upstream.
+func TestRelaySharedWallet(t *testing.T) {
+	addr := os.Getenv("TEST_RELAY_REDIS_SOCKET")
+	if runtime.GOOS != "linux" || addr == "" || os.Getenv("TEST_RELAY_PG_SOCKET") == "" {
+		t.Skip("requires Linux and disposable PostgreSQL and Redis sockets")
+	}
+	require.True(t, filepath.IsAbs(addr))
+	t.Setenv("TEST_RELAY_POOLS", "4/0")
+	t.Setenv("WALLET_WRITE_RECEIPTS", "true")
+	peer := os.Getenv("TEST_RELAY_PARENT_PID") == strconv.Itoa(os.Getppid())
+	engine, _ := newRelayLoadGateway(t, peer)
+	secret := common.CryptoSecret
+	client := redis.NewClient(&redis.Options{Network: "unix", Addr: addr, DB: 1, PoolSize: 4})
+	t.Cleanup(func() {
+		common.CryptoSecret = secret
+		assert.NoError(t, client.Close())
+	})
+	common.RDB, common.RedisEnabled, common.CryptoSecret = client, true, "shared-wallet-test-fixture"
+	const key = "sharedwalletfixture"
+	const perPeer = 32
+	if peer {
+		model.InitChannelCache()
+		ready := os.NewFile(3, "ready")
+		require.NotNil(t, ready)
+		_, err := ready.Write([]byte{1})
+		require.NoError(t, err)
+		require.NoError(t, ready.Close())
+		_, err = io.ReadFull(os.Stdin, make([]byte, 1))
+		require.NoError(t, err)
+		body := strings.Replace(relayTestBody, "hello there", strings.Repeat("hello there ", 16), 1)
+		var workers sync.WaitGroup
+		for range 4 {
+			workers.Go(func() {
+				for range perPeer / 4 {
+					req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+					req.Header.Set("Authorization", "Bearer "+key)
+					req.Header.Set("Content-Type", "application/json")
+					w := httptest.NewRecorder()
+					engine.ServeHTTP(w, req)
+					assert.Equal(t, http.StatusOK, w.Code)
+					assert.Contains(t, w.Body.String(), `"hi"`)
+				}
+			})
+		}
+		workers.Wait()
+		require.NoError(t, common.WaitForBillingWorkers(t.Context()))
+		model.SaveQuotaDataCache()
+		return
+	}
+	n, err := client.DBSize(t.Context()).Result()
+	require.NoError(t, err)
+	require.Zero(t, n, "use an empty disposable Redis DB 1")
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, chatReply)
+	}))
+	defer upstream.Close()
+	channel := model.Channel{Type: constant.ChannelTypeOpenAI, Key: "fixture", Name: "shared", Models: relayTestModel, Group: common.BaseVIPGroup, Status: common.ChannelStatusEnabled, BaseURL: &upstream.URL}
+	require.NoError(t, model.DB.Create(&channel).Error)
+	require.NoError(t, channel.AddAbilities(nil))
+	user := model.User{Username: "shared-wallet", AffCode: "shared", Group: "VIP2", Status: common.UserStatusEnabled, Quota: relayLoadBalance}
+	require.NoError(t, model.DB.Create(&user).Error)
+	token := model.Token{UserId: user.Id, Key: key, Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: relayLoadBalance}
+	require.NoError(t, model.DB.Create(&token).Error)
+	_, err = model.GetUserCache(user.Id)
+	require.NoError(t, err)
+	_, err = model.GetTokenByKey(key, false)
+	require.NoError(t, err)
+	runRelayPeers(t)
+	var logs []model.Log
+	require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeConsume).Find(&logs).Error)
+	require.Len(t, logs, 2*perPeer)
+	for _, row := range logs {
+		require.Equal(t, 675, row.Quota)
+	}
+	verifyRelayCharges(t, 0, logs, false)
+	verifyRelayReceipts(t, 0, logs, false)
+}
+
+// Release both gateways only when both can serve requests. Close the
+// parent's ready writer so startup failures produce EOF, not a hung test.
+func runRelayPeers(t *testing.T) {
+	t.Helper()
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	startRead, startWrite, err := os.Pipe()
+	require.NoError(t, err)
+	defer startRead.Close()
+	defer startWrite.Close()
+	readyRead, readyWrite, err := os.Pipe()
+	require.NoError(t, err)
+	defer readyRead.Close()
+	defer readyWrite.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	defer cancel()
+	errs := make(chan error, 2)
+	for range 2 {
+		cmd := exec.CommandContext(ctx, exe, "-test.run", "^TestRelaySharedWallet$", "-test.timeout", "40s")
+		cmd.Env = append(os.Environ(), "TEST_RELAY_PARENT_PID="+strconv.Itoa(os.Getpid()))
+		cmd.Stdin = startRead
+		cmd.ExtraFiles = []*os.File{readyWrite}
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		require.NoError(t, cmd.Start())
+		workers.Go(func() { errs <- cmd.Wait() })
+	}
+	require.NoError(t, readyWrite.Close())
+	_, err = io.ReadFull(readyRead, make([]byte, 2))
+	require.NoError(t, err)
+	_, err = startWrite.Write([]byte{1, 1})
+	require.NoError(t, err)
+	for range 2 {
+		require.NoError(t, <-errs)
+	}
 }
