@@ -600,3 +600,30 @@ func TestQuotaFailureDatabaseMatrix(t *testing.T) {
 		})
 	}
 }
+
+func TestLogPoolDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			setupUsageWrites(t, dialect)
+			pool, err := LOG_DB.DB()
+			require.NoError(t, err)
+			t.Setenv("SQL_MAX_OPEN_CONNS", "5")
+			t.Setenv("SQL_MAX_IDLE_CONNS", "3")
+			t.Setenv("LOG_SQL_MAX_OPEN_CONNS", "")
+			t.Setenv("LOG_SQL_MAX_IDLE_CONNS", "")
+			t.Setenv("LOG_SQL_MAX_LIFETIME", "")
+			configureLogPool(pool)
+			require.Equal(t, 5, GetUsageWriteStats().LogPool.MaxOpen)
+			t.Setenv("LOG_SQL_MAX_OPEN_CONNS", "2")
+			t.Setenv("LOG_SQL_MAX_IDLE_CONNS", "1")
+			t.Setenv("LOG_SQL_MAX_LIFETIME", "120")
+			configureLogPool(pool)
+			require.Equal(t, 2, GetUsageWriteStats().LogPool.MaxOpen)
+			require.NoError(t, createLog(&Log{UserId: 1, Type: LogTypeConsume, RequestId: "pool-check"}))
+			var row Log
+			require.NoError(t, LOG_DB.Where("request_id = ?", "pool-check").First(&row).Error)
+			assert.Equal(t, 1, row.UserId)
+			assert.Equal(t, 1, pool.Stats().Idle)
+		})
+	}
+}

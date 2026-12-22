@@ -1,6 +1,7 @@
 package model
 
 import (
+	"database/sql"
 	"fmt"
 	"log"
 	"net/url"
@@ -233,6 +234,15 @@ func InitDB() (err error) {
 	return err
 }
 
+// Only a separate log DSN owns a pool. Unspecified limits inherit each
+// primary setting individually, including explicit zero values.
+func configureLogPool(pool *sql.DB) {
+	pool.SetMaxOpenConns(common.GetEnvOrDefault("LOG_SQL_MAX_OPEN_CONNS", common.GetEnvOrDefault("SQL_MAX_OPEN_CONNS", 1000)))
+	pool.SetMaxIdleConns(common.GetEnvOrDefault("LOG_SQL_MAX_IDLE_CONNS", common.GetEnvOrDefault("SQL_MAX_IDLE_CONNS", 100)))
+	lifetime := common.GetEnvOrDefault("LOG_SQL_MAX_LIFETIME", common.GetEnvOrDefault("SQL_MAX_LIFETIME", 60))
+	pool.SetConnMaxLifetime(time.Second * time.Duration(lifetime))
+}
+
 func InitLogDB() (err error) {
 	logDSN := os.Getenv("LOG_SQL_DSN")
 	// A local log DSN uses the same SQLite path as the main database.
@@ -263,9 +273,7 @@ func InitLogDB() (err error) {
 		if err != nil {
 			return err
 		}
-		sqlDB.SetMaxIdleConns(common.GetEnvOrDefault("SQL_MAX_IDLE_CONNS", 100))
-		sqlDB.SetMaxOpenConns(common.GetEnvOrDefault("SQL_MAX_OPEN_CONNS", 1000))
-		sqlDB.SetConnMaxLifetime(time.Second * time.Duration(common.GetEnvOrDefault("SQL_MAX_LIFETIME", 60)))
+		configureLogPool(sqlDB)
 
 		if !common.IsMasterNode {
 			return nil

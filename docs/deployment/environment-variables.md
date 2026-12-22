@@ -63,6 +63,9 @@ cp deploy/.env.example .env
 | `SQL_MAX_IDLE_CONNS` | `100` | 最大空闲连接数 |
 | `SQL_MAX_OPEN_CONNS` | `1000` | 最大打开连接数 |
 | `SQL_MAX_LIFETIME` | `60` | 连接最大生命周期，单位秒 |
+| `LOG_SQL_MAX_IDLE_CONNS` | 继承 `SQL_MAX_IDLE_CONNS` | 独立日志库最大空闲连接数，共用池时忽略 |
+| `LOG_SQL_MAX_OPEN_CONNS` | 继承 `SQL_MAX_OPEN_CONNS` | 独立日志库最大打开连接数，共用池时忽略 |
+| `LOG_SQL_MAX_LIFETIME` | 继承 `SQL_MAX_LIFETIME` | 独立日志库连接最大生命周期（秒），共用池时忽略 |
 | `SQL_SLOW_THRESHOLD_MS` | `200` | 慢查询日志阈值，单位毫秒，`0` 表示关闭 |
 | `SKIP_64BIT_QUOTA_SCHEMA_CHECK` | `false` | 跳过额度列的 64 位检查 |
 
@@ -204,3 +207,5 @@ cp deploy/.env.example .env
 | `--help` | | 输出帮助后退出 |
 
 `new-api plugin` 子命令用于开发和检查任务插件，见 [pluginkit/v1.md](../../pluginkit/v1.md)。
+
+`TEST_RELAY_POOLS` 仅由隔离测试读取，默认 `8/8`。详见[测试脚本](../../scripts/README.md)。

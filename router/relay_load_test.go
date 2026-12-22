@@ -66,9 +66,28 @@ func TestRelayLoad(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, bootstrap.Table(schema+".options").AutoMigrate(&model.Option{}))
 	t.Setenv("SQL_DSN", dsn)
+	pools := os.Getenv("TEST_RELAY_POOLS")
+	if pools == "" {
+		pools = "8/8"
+	}
+	mainLimit, logLimit, ok := strings.Cut(pools, "/")
+	require.True(t, ok)
+	mainMax, err := strconv.Atoi(mainLimit)
+	require.NoError(t, err)
+	require.Positive(t, mainMax)
+	logMax, err := strconv.Atoi(logLimit)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, logMax, 0)
+	require.LessOrEqual(t, mainMax, 32)
+	require.LessOrEqual(t, logMax, 8)
+	t.Setenv("SQL_MAX_OPEN_CONNS", mainLimit)
+	t.Setenv("SQL_MAX_IDLE_CONNS", mainLimit)
 	t.Setenv("LOG_SQL_DSN", dsn)
-	t.Setenv("SQL_MAX_OPEN_CONNS", "8")
-	t.Setenv("SQL_MAX_IDLE_CONNS", "8")
+	if logMax == 0 {
+		t.Setenv("LOG_SQL_DSN", "")
+	}
+	t.Setenv("LOG_SQL_MAX_OPEN_CONNS", logLimit)
+	t.Setenv("LOG_SQL_MAX_IDLE_CONNS", logLimit)
 
 	db, logs, cache := model.DB, model.LOG_DB, model.CacheQuotaData
 	mainType, logType := common.MainDatabaseType(), common.LogDatabaseType()
@@ -98,11 +117,17 @@ func TestRelayLoad(t *testing.T) {
 	model.CacheQuotaData = make(map[string]*model.QuotaData)
 	require.NoError(t, model.InitDB())
 	require.NoError(t, model.InitLogDB())
-	for _, db := range []*gorm.DB{model.DB, model.LOG_DB} {
+	limits := map[*gorm.DB]int{model.DB: mainMax}
+	if logMax > 0 {
+		require.NotSame(t, model.DB, model.LOG_DB)
+		limits[model.LOG_DB] = logMax
+	} else {
+		require.Same(t, model.DB, model.LOG_DB)
+	}
+	for db, limit := range limits {
 		pool, err := db.DB()
 		require.NoError(t, err)
-		pool.SetMaxOpenConns(8)
-		pool.SetMaxIdleConns(8)
+		require.Equal(t, limit, pool.Stats().MaxOpenConnections)
 		t.Cleanup(func() { assert.NoError(t, pool.Close()) })
 	}
 	require.NoError(t, model.DB.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.Ability{}, &model.Log{}, &model.QuotaData{}, &model.Option{}, &model.UserSubscription{}, &model.SubscriptionPlan{}, &model.SubscriptionPreConsumeRecord{}, &model.UserAccessToken{}))
@@ -630,13 +655,21 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB, c
 	for _, stat := range []model.WriteBatchStats{stats.User, stats.Channel, stats.Log, stats.UserReserves, stats.TokenReserves, stats.UserDebits, stats.TokenDebits, stats.WalletSettlements} {
 		require.Zero(t, stat.WaitingItems+stat.WaitingBatches+stat.ActiveBatches)
 	}
+	var logWait, logCount int64
+	var logMax int
+	if stats.LogPool != nil {
+		logWait = stats.LogPool.WaitMicros - before.LogPool.WaitMicros
+		logCount = stats.LogPool.WaitCount - before.LogPool.WaitCount
+		logMax = stats.LogPool.MaxOpen
+	}
 	metrics := map[string]any{
+		"main_limit": stats.MainPool.MaxOpen, "log_limit": logMax, "shared_pool": stats.SharedPool,
 		"redis": redisCosts, "streams": len(lag), "reads": readCount, "dispatch_us": relayPercentiles(dispatch), "settled_qps": float64(len(logs)) / settled.Seconds(),
 		"case": t.Name(), "ok": len(logs), "qps": float64(len(logs)) / elapsed.Seconds(),
 		"latency_us": relayPercentiles(latency), "first_lag_us": relayPercentiles(lag), "gap_us": relayPercentiles(gaps), "tail_us": relayPercentiles(settle),
 		"user": batchWindow(before.WalletSettlements, stats.WalletSettlements), "channel": batchWindow(before.Channel, stats.Channel), "log": batchWindow(before.Log, stats.Log),
 		"main_wait_us": stats.MainPool.WaitMicros - before.MainPool.WaitMicros, "main_waits": stats.MainPool.WaitCount - before.MainPool.WaitCount,
-		"log_wait_us": stats.LogPool.WaitMicros - before.LogPool.WaitMicros, "log_waits": stats.LogPool.WaitCount - before.LogPool.WaitCount,
+		"log_wait_us": logWait, "log_waits": logCount,
 		"tables": tables, "wal": wal, "lock_wait_samples": locks.Load(), "samples": samples.Load(), "connections": upstreamConns.Load(),
 		"alloc_per_req": (after.TotalAlloc - mem.TotalAlloc) / uint64(len(logs)), "gc": after.NumGC - mem.NumGC, "goroutines_after_delta": runtime.NumGoroutine() - idleGoroutines,
 	}

@@ -54,7 +54,7 @@ export PGHOST="$work" TEST_RELAY_PG_SOCKET="$work" TEST_RELAY_REDIS_SOCKET="$wor
 go test -p 1 -c -o "$work/relay.test" ./router
 initdb -D "$work/pg" -A trust --no-locale -E UTF8 --no-sync >"$work/init.log"
 pg_ctl -D "$work/pg" -l "$work/pg.log" -w start \
-  -o "-k $work -h '' -p 5432 -c max_connections=24 -c shared_buffers=24MB -c work_mem=1MB -c max_parallel_workers=0 -c max_worker_processes=2 -c jit=off" >&2
+  -o "-k $work -h '' -p 5432 -c max_connections=50 -c shared_buffers=24MB -c work_mem=1MB -c max_parallel_workers=0 -c max_worker_processes=2 -c jit=off" >&2
 createdb relay_benchmark
 redis-server --port 0 --unixsocket "$TEST_RELAY_REDIS_SOCKET" --unixsocketperm 700 \
   --dir "$work" --appendonly no --save "" --maxmemory 24mb --logfile "$work/redis.log" &
