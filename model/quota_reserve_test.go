@@ -256,3 +256,36 @@ func TestTokenCacheInitPreservesLiveQuotaAndFenceBlocksStaleSnapshot(t *testing.
 	require.NoError(t, err)
 	assert.Equal(t, 100, cached.RemainQuota)
 }
+
+func TestQuotaScriptsRecoverAfterFlush(t *testing.T) {
+	setupUsageWrites(t, "sqlite")
+	useUserCacheMiniRedis(t)
+	user := createReserveTestUser(t, 100)
+	token := createReserveTestToken(t, 100)
+	require.NoError(t, populateUserCache(user))
+	_, err := GetTokenByKey(token.Key, true)
+	require.NoError(t, err)
+	for _, want := range []int{85, 70} {
+		require.NoError(t, common.RDB.ScriptFlush(t.Context()).Err())
+		ok, err := TryReserveUserQuota(user.Id, 10)
+		require.NoError(t, err)
+		require.True(t, ok)
+		ok, err = TryReserveTokenQuota(token.Id, token.Key, 10, false)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.NoError(t, SettleWalletTokenUsage(user.Id, token.Id, token.Key, 5, 15))
+		require.NoError(t, common.WaitForBillingWorkers(t.Context()))
+		balance, err := GetSettledUserQuota(user.Id)
+		require.NoError(t, err)
+		assert.Equal(t, want, balance)
+		assert.Equal(t, want, getUserQuotaFromDB(t, user.Id))
+		cached, err := cacheGetTokenByKey(token.Key)
+		require.NoError(t, err)
+		assert.Equal(t, want, cached.RemainQuota)
+		assert.Equal(t, 100-want, cached.UsedQuota)
+	}
+	require.NoError(t, common.RDB.HSet(t.Context(), getUserCacheKey(user.Id), "Quota", "bad").Err())
+	balance, err := GetSettledUserQuota(user.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 70, balance)
+}

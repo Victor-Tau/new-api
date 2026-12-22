@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"sync"
 	"time"
 
@@ -25,6 +26,18 @@ func quotaReminderKey(userId int) string {
 // to the database balance so the reminder check sees the settled amount.
 func GetSettledUserQuota(userId int) (int, error) {
 	if common.RedisEnabled {
+		// Only the notification latch needs this mutable counter. Never
+		// use it for authentication, authorization or spending decisions.
+		fields, err := common.RDB.HMGet(context.Background(), getUserCacheKey(userId), "Id", "CacheSchema", "Quota", "CacheExpiresAt").Result()
+		if err == nil && len(fields) == 4 && fields[0] == strconv.Itoa(userId) && fields[1] == strconv.Itoa(userCacheSchemaVersion) {
+			rawQuota, _ := fields[2].(string)
+			rawExpiry, _ := fields[3].(string)
+			quota, parseErr := strconv.Atoi(rawQuota)
+			expiry, expiryErr := strconv.ParseInt(rawExpiry, 10, 64)
+			if parseErr == nil && expiryErr == nil && expiry > time.Now().UnixMilli() {
+				return quota, nil
+			}
+		}
 		return GetUserQuota(userId, false)
 	}
 	quota, err := GetUserQuota(userId, true)
