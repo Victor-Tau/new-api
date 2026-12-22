@@ -93,7 +93,7 @@ func TestPublicEmailDeliveryRequiresEnabledFlowAndTurnstile(t *testing.T) {
 			if tc.path == "/api/reset_password" {
 				email, purpose = existingEmail, common.PasswordResetPurpose
 			}
-			common.RegisterVerificationCodeWithKey(email, "previous", purpose)
+			common.RegisterVerificationCodeWithKey(email, "PREV12", purpose)
 			t.Cleanup(func() { common.DeleteKey(email, purpose) })
 			var recipients []string
 			http.DefaultTransport = authEmailTransport(func(req *http.Request) (*http.Response, error) {
@@ -139,7 +139,7 @@ func TestPublicEmailDeliveryRequiresEnabledFlowAndTurnstile(t *testing.T) {
 				assert.Equal(t, []string{email}, recipients)
 			} else {
 				assert.Empty(t, recipients)
-				assert.True(t, common.VerifyCodeWithKey(email, "previous", purpose), "a rejected request must not replace an existing code")
+				assert.True(t, common.VerifyCodeWithKey(email, "PREV12", purpose), "a rejected request must not replace an existing code")
 			}
 		})
 	}
