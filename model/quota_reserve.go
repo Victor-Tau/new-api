@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"math"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
@@ -109,60 +110,113 @@ func singleQuotaUpdate(row any) *gorm.DB {
 	return DB.Session(&gorm.Session{SkipDefaultTransaction: true}).Model(row)
 }
 
-// persistUserQuotaDelta 把已在缓存侧预扣成功的增量落库；批量模式下入队，
-// 直写模式下要求行存在（用户已删除时报错，交由调用方补偿缓存）。
-func persistUserQuotaDelta(id int, delta int) error {
-	if common.BatchUpdateEnabled {
-		addNewRecord(BatchUpdateTypeUserQuota, id, delta)
+// The balance check must cover the entire sum. A zero-row conditional
+// UPDATE changes nothing, so smaller callers can compete individually.
+// Never retry an error: the database may already have committed the debit.
+type reservation struct {
+	amount     int
+	cached     bool // Redis already checked and deducted this amount
+	walletUser int  // only reserve if this user has no active subscription
+	reserved   bool
+	err        error
+}
+
+var userReserves, tokenReserves synchronousWrites[*reservation]
+var userDebits, tokenDebits synchronousWrites[int]
+
+func (r *reservation) persist(id int, token bool) (bool, error) {
+	queue := &userReserves
+	if token {
+		queue = &tokenReserves
+	}
+	r.err = errWriteAborted
+	queue.submit(id, r, func(id int, pending []*reservation) error {
+		batch := pending
+		for len(pending) > 0 {
+			first := pending[0]
+			total, n := first.amount, 1
+			for _, next := range pending[1:] {
+				if next.cached != first.cached || next.walletUser != first.walletUser || next.amount > math.MaxInt-total {
+					break
+				}
+				total += next.amount
+				n++
+			}
+			group := pending[:n]
+			pending = pending[n:]
+			ok, err := first.update(id, total, token)
+			if !ok && err == nil && n > 1 && !first.cached {
+				for _, item := range group {
+					item.reserved, item.err = item.update(id, item.amount, token)
+				}
+				continue
+			}
+			for _, item := range group {
+				item.reserved, item.err = ok, err
+			}
+		}
+		// Return a representative failure for batch metrics. Each caller
+		// observes only its own outcome, including a partial fallback.
+		for _, item := range batch {
+			if item.err != nil {
+				return item.err
+			}
+		}
 		return nil
-	}
-	result := singleQuotaUpdate(&User{}).Where("id = ?", id).Update("quota", gorm.Expr("quota + ?", delta))
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected != 1 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
+	})
+	return r.reserved, r.err
 }
 
-func persistTokenQuotaDelta(id int, delta int) error {
-	if common.BatchUpdateEnabled {
-		addNewRecord(BatchUpdateTypeTokenQuota, id, delta)
-		return nil
-	}
-	result := singleQuotaUpdate(&Token{}).Where("id = ?", id).Updates(
-		map[string]any{
-			"remain_quota":  gorm.Expr("remain_quota + ?", delta),
-			"used_quota":    gorm.Expr("used_quota - ?", delta),
-			"accessed_time": common.GetTimestamp(),
-		},
-	)
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected != 1 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
-}
-
-func reserveUserQuotaDB(id int, quota int) (bool, error) {
-	result := singleQuotaUpdate(&User{}).
-		Where("id = ? AND quota >= ?", id, quota).
-		Update("quota", gorm.Expr("quota - ?", quota))
-	return result.RowsAffected == 1, result.Error
-}
-
-func reserveTokenQuotaDB(id int, quota int) (bool, error) {
-	result := singleQuotaUpdate(&Token{}).
-		Where("id = ? AND remain_quota >= ?", id, quota).
-		Updates(map[string]any{
-			"remain_quota":  gorm.Expr("remain_quota - ?", quota),
-			"used_quota":    gorm.Expr("used_quota + ?", quota),
+func (r *reservation) update(id, amount int, token bool) (bool, error) {
+	var result *gorm.DB
+	if token {
+		tx := singleQuotaUpdate(&Token{}).Where("id = ?", id)
+		if r.walletUser > 0 {
+			sub := DB.Model(&UserSubscription{}).Select("1").
+				Where("user_id = ? AND status = ? AND end_time > ?", r.walletUser, "active", common.GetTimestamp())
+			tx = tx.Where("user_id = ? AND NOT EXISTS (?)", r.walletUser, sub)
+		}
+		if !r.cached {
+			tx = tx.Where("remain_quota >= ?", amount)
+		}
+		result = tx.Updates(map[string]any{
+			"remain_quota":  gorm.Expr("remain_quota + ?", -amount),
+			"used_quota":    gorm.Expr("used_quota + ?", amount),
 			"accessed_time": common.GetTimestamp(),
 		})
-	return result.RowsAffected == 1, result.Error
+	} else {
+		tx := singleQuotaUpdate(&User{}).Where("id = ?", id)
+		if !r.cached {
+			tx = tx.Where("quota >= ?", amount)
+		}
+		result = tx.Update("quota", gorm.Expr("quota + ?", -amount))
+	}
+	if result.Error != nil {
+		return false, result.Error
+	}
+	if result.RowsAffected == 0 && r.cached && r.walletUser == 0 {
+		return false, gorm.ErrRecordNotFound
+	}
+	return result.RowsAffected == 1, nil
+}
+
+// Only combine positive debits. Credits have separate upper bounds and
+// refunds must not offset a concurrent reservation.
+func debitQuota(w *synchronousWrites[int], id, amount int, debit func(int, int) error) error {
+	if amount <= 0 || amount > math.MaxInt/maxSynchronousBatch {
+		return debit(id, amount)
+	}
+	return w.submit(id, amount, func(id int, amounts []int) error {
+		total := 0
+		for _, value := range amounts {
+			total += value
+		}
+		return debit(id, total)
+	})
+}
+
+func reserveUserQuotaDB(id, amount int) (bool, error) {
+	return (&reservation{amount: amount}).persist(id, false)
 }
 
 // TryReserveUserQuota atomically checks and deducts a user's wallet quota.
@@ -194,7 +248,11 @@ func TryReserveUserQuota(id int, quota int) (bool, error) {
 	if result == cacheQuotaInsufficient {
 		return false, nil
 	}
-	if err = persistUserQuotaDelta(id, -quota); err != nil {
+	if common.BatchUpdateEnabled {
+		addNewRecord(BatchUpdateTypeUserQuota, id, -quota)
+		return true, nil
+	}
+	if _, err = (&reservation{amount: quota, cached: true}).persist(id, false); err != nil {
 		compensated, compensateErr := cacheApplyUserQuotaDelta(id, int64(quota))
 		if compensateErr != nil || compensated != cacheQuotaOK {
 			common.SysError(common.LogText("failed to compensate reserved user quota: result=%d error=%v", compensated, compensateErr))
@@ -216,8 +274,23 @@ func TryReserveTokenQuota(id int, key string, quota int, unlimited bool) (bool, 
 	if unlimited {
 		return true, DecreaseTokenQuota(id, key, quota)
 	}
+	return reserveToken(id, key, quota, 0)
+}
+
+// TryReserveWalletToken folds subscription selection into the first token
+// UPDATE. A miss requires the normal funding decision. No subscription state
+// survives the statement. This path requires immediate persistence.
+func TryReserveWalletToken(userID, id int, key string, quota int) (bool, error) {
+	if userID <= 0 || quota <= 0 || common.BatchUpdateEnabled {
+		return false, nil
+	}
+	return reserveToken(id, key, quota, userID)
+}
+
+func reserveToken(id int, key string, quota, walletUser int) (bool, error) {
+	request := &reservation{amount: quota, walletUser: walletUser}
 	if !common.RedisEnabled {
-		return reserveTokenQuotaDB(id, quota)
+		return request.persist(id, true)
 	}
 
 	result, err := cacheTryReserveTokenQuota(id, key, int64(quota))
@@ -230,17 +303,68 @@ func TryReserveTokenQuota(id int, key string, quota int, unlimited bool) (bool, 
 		if err != nil {
 			common.SysLog(common.LogText("token quota cache reserve unavailable, falling back to database: %s", err.Error()))
 		}
-		return reserveTokenQuotaDB(id, quota)
+		return request.persist(id, true)
 	}
 	if result == cacheQuotaInsufficient {
 		return false, nil
 	}
-	if err = persistTokenQuotaDelta(id, -quota); err != nil {
+	if common.BatchUpdateEnabled {
+		addNewRecord(BatchUpdateTypeTokenQuota, id, -quota)
+		return true, nil
+	}
+	request.cached = true
+	ok, err := request.persist(id, true)
+	if !ok {
 		compensated, compensateErr := cacheApplyTokenQuotaDelta(id, key, int64(quota))
 		if compensateErr != nil || compensated != cacheQuotaOK {
 			common.SysError(common.LogText("failed to compensate reserved token quota: result=%d error=%v", compensated, compensateErr))
+			if err == nil {
+				return false, errors.New("token quota compensation failed")
+			}
 		}
 		return false, err
 	}
 	return true, nil
+}
+
+type walletSettlement struct {
+	debit int
+	usage int
+}
+
+var walletSettlements synchronousWrites[walletSettlement]
+
+// SettleWalletUsage applies the remaining charge and the full request's
+// usage to the same row in one statement. A failed UPDATE must not trigger
+// another charge or a separate counter increment.
+func SettleWalletUsage(id, debit, usage int) error {
+	if debit <= 0 || debit > usage || usage > common.MaxQuota {
+		return errors.New("invalid wallet settlement")
+	}
+	err := walletSettlements.submit(id, walletSettlement{debit, usage}, func(id int, items []walletSettlement) error {
+		var debitTotal, usageTotal int64
+		for _, item := range items {
+			debitTotal += int64(item.debit)
+			usageTotal += int64(item.usage)
+		}
+		result := singleQuotaUpdate(&User{}).Where("id = ?", id).Updates(map[string]any{
+			"quota":         gorm.Expr("quota - ?", debitTotal),
+			"used_quota":    gorm.Expr("used_quota + ?", usageTotal),
+			"request_count": gorm.Expr("request_count + ?", len(items)),
+		})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return gorm.ErrRecordNotFound
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if cacheErr := cacheDecrUserQuota(id, int64(debit)); cacheErr != nil {
+		common.SysLog(common.LogText("failed to decrease user quota: %s", cacheErr.Error()))
+	}
+	return nil
 }

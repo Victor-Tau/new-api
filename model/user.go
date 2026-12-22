@@ -1449,7 +1449,7 @@ func DecreaseUserQuota(id int, quota int, db bool) (err error) {
 		}
 		return nil
 	}
-	if err := decreaseUserQuota(id, quota); err != nil {
+	if err := debitQuota(&userDebits, id, quota, decreaseUserQuota); err != nil {
 		return err
 	}
 	if cacheErr := cacheDecrUserQuota(id, int64(quota)); cacheErr != nil {

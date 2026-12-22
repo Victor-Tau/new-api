@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
@@ -63,6 +64,23 @@ func PreConsumeBilling(c *gin.Context, preConsumedQuota int, relayInfo *relaycom
 // SettleBilling 执行计费结算。如果 RelayInfo 上有 BillingSession 则通过 session 结算，
 // 否则回退到旧的 PostConsumeQuota 路径（兼容按次计费等场景）。
 func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuota int) error {
+	return settleBilling(ctx, relayInfo, actualQuota, false)
+}
+
+func settleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuota int, recordUsage bool) error {
+	var combined *BillingSession
+	if recordUsage {
+		if session, ok := relayInfo.Billing.(*BillingSession); ok && !common.BatchUpdateEnabled && actualQuota > session.preConsumedQuota {
+			if wallet, ok := session.funding.(*WalletFunding); ok && wallet.userId == relayInfo.UserId {
+				combined = session
+			}
+		}
+		if combined == nil {
+			model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, actualQuota)
+		}
+		model.UpdateChannelUsedQuota(relayInfo.ChannelId, actualQuota)
+	}
+
 	if relayInfo.Billing != nil {
 		preConsumed := relayInfo.Billing.GetPreConsumedQuota()
 		delta := actualQuota - preConsumed
@@ -85,7 +103,13 @@ func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuo
 			))
 		}
 
-		if err := relayInfo.Billing.Settle(actualQuota); err != nil {
+		var err error
+		if combined != nil {
+			err = combined.settle(actualQuota, true)
+		} else {
+			err = relayInfo.Billing.Settle(actualQuota)
+		}
+		if err != nil {
 			return err
 		}
 

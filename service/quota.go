@@ -17,8 +17,6 @@ import (
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 
-	"github.com/bytedance/gopkg/util/gopool"
-
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 )
@@ -490,50 +488,52 @@ func checkAndSendQuotaNotify(relayInfo *relaycommon.RelayInfo) {
 		return
 	}
 	userSetting := relayInfo.UserSetting
+	userID, email := relayInfo.UserId, relayInfo.UserEmail
 	threshold, on := quotaReminderThreshold(userSetting)
 	if !on {
 		return
 	}
-	gopool.Go(func() {
-		balanceAfter, due := walletQuotaReminderDue(relayInfo.UserId, threshold)
+	common.ReminderWorkers.Go(func() {
+		balanceAfter, due := walletQuotaReminderDue(userID, threshold)
 		if !due {
 			return
 		}
 		lang := userSetting.Language
 		prompt := i18n.Translate(lang, i18n.MsgNotifyQuotaLowTitle)
-		err := notifyLowQuota(relayInfo.UserId, relayInfo.UserEmail, userSetting, prompt, logger.FormatQuota(balanceAfter))
+		err := notifyLowQuota(userID, email, userSetting, prompt, logger.FormatQuota(balanceAfter))
 		if err != nil {
 			if !errors.Is(err, errNotificationLimitExceeded) {
-				if clearErr := model.ClearWalletQuotaReminder(relayInfo.UserId); clearErr != nil {
-					common.SysLog(common.LogText("failed to clear the quota reminder mark of user %d: %s", relayInfo.UserId, clearErr.Error()))
+				if clearErr := model.ClearWalletQuotaReminder(userID); clearErr != nil {
+					common.SysLog(common.LogText("failed to clear the quota reminder mark of user %d: %s", userID, clearErr.Error()))
 				}
 			}
-			common.SysError(common.LogText("failed to send quota notify to user %d: %s", relayInfo.UserId, err.Error()))
+			common.SysError(common.LogText("failed to send quota notify to user %d: %s", userID, err.Error()))
 		}
 	})
 }
 
 func checkAndSendSubscriptionQuotaNotify(relayInfo *relaycommon.RelayInfo) {
-	gopool.Go(func() {
-		if relayInfo == nil {
-			return
-		}
-		if relayInfo.SubscriptionId == 0 || relayInfo.SubscriptionAmountTotal <= 0 {
-			return
-		}
+	if relayInfo == nil {
+		return
+	}
+	if relayInfo.SubscriptionId == 0 || relayInfo.SubscriptionAmountTotal <= 0 {
+		return
+	}
 
-		userSetting := relayInfo.UserSetting
-		usedBefore := relayInfo.SubscriptionAmountUsedAfterPreConsume - relayInfo.SubscriptionPreConsumed
-		usedAfter := relayInfo.SubscriptionAmountUsedAfterPreConsume + relayInfo.SubscriptionPostDelta
-		remaining := relayInfo.SubscriptionAmountTotal - usedAfter
-		if !quotaReminderDue(userSetting, relayInfo.SubscriptionAmountTotal-usedBefore, remaining) {
-			return
-		}
+	userSetting := relayInfo.UserSetting
+	userID, email := relayInfo.UserId, relayInfo.UserEmail
+	usedBefore := relayInfo.SubscriptionAmountUsedAfterPreConsume - relayInfo.SubscriptionPreConsumed
+	usedAfter := relayInfo.SubscriptionAmountUsedAfterPreConsume + relayInfo.SubscriptionPostDelta
+	remaining := relayInfo.SubscriptionAmountTotal - usedAfter
+	if !quotaReminderDue(userSetting, relayInfo.SubscriptionAmountTotal-usedBefore, remaining) {
+		return
+	}
 
+	common.ReminderWorkers.Go(func() {
 		lang := userSetting.Language
 		prompt := i18n.Translate(lang, i18n.MsgNotifySubscriptionQuotaLowTitle)
-		if err := notifyLowQuota(relayInfo.UserId, relayInfo.UserEmail, userSetting, prompt, logger.FormatQuota(int(remaining))); err != nil {
-			common.SysError(common.LogText("failed to send subscription quota notify to user %d: %s", relayInfo.UserId, err.Error()))
+		if err := notifyLowQuota(userID, email, userSetting, prompt, logger.FormatQuota(int(remaining))); err != nil {
+			common.SysError(common.LogText("failed to send subscription quota notify to user %d: %s", userID, err.Error()))
 		}
 	})
 }

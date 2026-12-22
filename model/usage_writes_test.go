@@ -76,7 +76,7 @@ func setupUsageWrites(t *testing.T, dialect string) {
 		CacheQuotaData = oldCache
 		initCol()
 	})
-	DB = usageWriteDB(t, dialect, "usage_test_", &User{}, &Token{}, &Channel{}, &QuotaData{})
+	DB = usageWriteDB(t, dialect, "usage_test_", &User{}, &Token{}, &Channel{}, &QuotaData{}, &UserSubscription{})
 	LOG_DB = usageWriteDB(t, dialect, "usage_log_test_", &Log{})
 	common.SetDatabaseTypes(common.DatabaseType(dialect), common.DatabaseType(dialect))
 	common.BatchUpdateEnabled, common.LogConsumeEnabled, common.DataExportEnabled = false, true, true
@@ -123,15 +123,41 @@ func TestConcurrentQuotaDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, 55, token.RemainQuota)
 			assert.Equal(t, 45, token.UsedQuota)
 			// The cache-first path must detect a missing backing row.
-			require.NoError(t, persistUserQuotaDelta(user.Id, -7))
-			require.NoError(t, persistTokenQuotaDelta(token.Id, -7))
-			require.ErrorIs(t, persistUserQuotaDelta(user.Id+1, -7), gorm.ErrRecordNotFound)
-			require.ErrorIs(t, persistTokenQuotaDelta(token.Id+1, -7), gorm.ErrRecordNotFound)
+			for _, isToken := range []bool{false, true} {
+				id := user.Id
+				if isToken {
+					id = token.Id
+				}
+				ok, err := (&reservation{amount: 7, cached: true}).persist(id, isToken)
+				require.NoError(t, err)
+				require.True(t, ok)
+				_, err = (&reservation{amount: 7, cached: true}).persist(id+1, isToken)
+				require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+			}
 			require.NoError(t, DB.First(&user, user.Id).Error)
 			require.NoError(t, DB.First(&token, token.Id).Error)
 			assert.Equal(t, 48, user.Quota)
 			assert.Equal(t, 48, token.RemainQuota)
 			assert.Equal(t, 52, token.UsedQuota)
+			// A purchase immediately changes the funding decision. Check
+			// the SQL predicate again after cancellation and expiration.
+			sub := UserSubscription{UserId: user.Id, Status: "active", EndTime: common.GetTimestamp() + 3600}
+			require.NoError(t, DB.Create(&sub).Error)
+			for _, tc := range []struct {
+				status string
+				end    int64
+				want   bool
+			}{
+				{"active", sub.EndTime, false}, {"cancelled", sub.EndTime, true}, {"active", 1, true},
+			} {
+				require.NoError(t, DB.Model(&sub).Updates(map[string]any{"status": tc.status, "end_time": tc.end}).Error)
+				ok, err := TryReserveWalletToken(user.Id, token.Id, token.Key, 5)
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, ok)
+			}
+			require.NoError(t, DB.First(&token, token.Id).Error)
+			assert.Equal(t, 38, token.RemainQuota)
+			assert.Equal(t, 62, token.UsedQuota)
 		})
 	}
 }
@@ -411,4 +437,93 @@ func TestConsumeLogBatchIsolatesFailedRows(t *testing.T) {
 		require.NoError(t, LOG_DB.Model(&Log{}).Order("id").Pluck("request_id", &ids).Error)
 		assert.Equal(t, []string{"first", "valid"}, ids)
 	})
+}
+
+func TestQueuedReservationsPreserveIndividualResults(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("error=%t", failed), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				setupUsageWrites(t, "sqlite")
+				user := User{Username: "queued", Quota: 100}
+				require.NoError(t, DB.Create(&user).Error)
+				release := make(chan struct{})
+				var updates atomic.Int32
+				injected := errors.New("confirmation lost")
+				require.NoError(t, DB.Callback().Update().Before("gorm:update").Register("test:block", func(tx *gorm.DB) {
+					if updates.Add(1) == 1 {
+						<-release
+					}
+				}))
+				require.NoError(t, DB.Callback().Update().After("gorm:update").Register("test:lost", func(tx *gorm.DB) {
+					if failed && updates.Load() == 2 {
+						tx.AddError(injected)
+					}
+				}))
+				amounts := []int{10, 70, 40, 20}
+				if failed {
+					amounts = []int{10, 20, 30}
+				}
+				results := make([]bool, len(amounts))
+				errs := make([]error, len(amounts))
+				for i, amount := range amounts {
+					go func() { results[i], errs[i] = TryReserveUserQuota(user.Id, amount) }()
+					synctest.Wait()
+				}
+				assert.Equal(t, len(amounts)-1, GetUsageWriteStats().UserReserves.WaitingItems)
+				close(release)
+				synctest.Wait()
+				require.NoError(t, DB.First(&user, user.Id).Error)
+				require.NoError(t, errs[0])
+				if failed {
+					assert.Equal(t, 40, user.Quota, "the committed batch must not be replayed")
+					assert.Equal(t, []bool{true, false, false}, results)
+					require.ErrorIs(t, errs[1], injected)
+					require.ErrorIs(t, errs[2], injected)
+					return
+				}
+				for _, err := range errs {
+					require.NoError(t, err)
+				}
+				assert.Equal(t, []bool{true, true, false, true}, results)
+				assert.Zero(t, user.Quota)
+			})
+		})
+	}
+}
+
+func TestWalletProbeCompensatesActiveSubscription(t *testing.T) {
+	setupUsageWrites(t, "sqlite")
+	useUserCacheMiniRedis(t)
+	token := createReserveTestToken(t, 30)
+	require.NoError(t, DB.Create(&UserSubscription{UserId: token.UserId, EndTime: common.GetTimestamp() + 3600, Status: "active"}).Error)
+	_, err := GetTokenByKey(token.Key, true)
+	require.NoError(t, err)
+	ok, err := TryReserveWalletToken(token.UserId, token.Id, token.Key, 30)
+	require.NoError(t, err)
+	require.False(t, ok)
+	cached, err := cacheGetTokenByKey(token.Key)
+	require.NoError(t, err)
+	assert.Equal(t, 30, cached.RemainQuota)
+	assert.Zero(t, cached.UsedQuota)
+	assert.Equal(t, 30, getTokenFromDB(t, token.Id).RemainQuota)
+	ok, err = TryReserveTokenQuota(token.Id, token.Key, 30, false)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Zero(t, getTokenFromDB(t, token.Id).RemainQuota)
+}
+
+func TestWalletSettlementDebitsOnlyDifference(t *testing.T) {
+	setupUsageWrites(t, "sqlite")
+	user := User{Username: "settled", Quota: 20}
+	require.NoError(t, DB.Create(&user).Error)
+	// The first 80 units have already been reserved. An overrun after
+	// generation can leave debt, but counts the complete request once.
+	require.NoError(t, SettleWalletUsage(user.Id, 30, 110))
+	require.Error(t, SettleWalletUsage(user.Id, -10, 10))
+	require.Error(t, SettleWalletUsage(user.Id, 20, 10))
+	require.ErrorIs(t, SettleWalletUsage(user.Id+1, 1, 1), gorm.ErrRecordNotFound)
+	require.NoError(t, DB.First(&user, user.Id).Error)
+	assert.Equal(t, -10, user.Quota)
+	assert.Equal(t, 110, user.UsedQuota)
+	assert.Equal(t, 1, user.RequestCount)
 }

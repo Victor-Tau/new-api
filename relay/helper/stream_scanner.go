@@ -2,6 +2,7 @@ package helper
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -56,6 +57,38 @@ func NewStreamScanner(reader io.Reader, maxBytes ...int) *bufio.Scanner {
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, min(InitialScannerBufferSize, limit)), limit)
 	return scanner
+}
+
+// The reader stays small even after an isolated large tool call. Only
+// fragmented lines borrow scratch space, and no pooled slice escapes into
+// the asynchronous data handler.
+var sseScratch = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
+func readSSELine(reader *bufio.Reader, limit int) (string, error) {
+	part, err := reader.ReadSlice('\n')
+	if err != bufio.ErrBufferFull {
+		return string(bytes.TrimSuffix(bytes.TrimSuffix(part, []byte{'\n'}), []byte{'\r'})), err
+	}
+	scratch := sseScratch.Get().(*bytes.Buffer)
+	defer func() {
+		if scratch.Cap() <= 128<<10 {
+			scratch.Reset()
+			sseScratch.Put(scratch)
+		}
+	}()
+	for err == bufio.ErrBufferFull {
+		if len(part) >= limit-scratch.Len() {
+			return "", bufio.ErrTooLong
+		}
+		scratch.Write(part)
+		part, err = reader.ReadSlice('\n')
+	}
+	if len(part) > limit-scratch.Len() {
+		return "", bufio.ErrTooLong
+	}
+	scratch.Write(part)
+	line := scratch.Bytes()
+	return string(bytes.TrimSuffix(bytes.TrimSuffix(line, []byte{'\n'}), []byte{'\r'})), err
 }
 
 func copyCodexSSEHeaders(c *gin.Context, resp *http.Response) {
@@ -170,7 +203,8 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 
 	var (
 		stopChan    = make(chan bool, 3) // 增加缓冲区避免阻塞
-		scanner     = NewStreamScanner(resp.Body)
+		lineLimit   = getScannerBufferSize()
+		reader      = bufio.NewReaderSize(resp.Body, min(InitialScannerBufferSize, lineLimit))
 		ticker      = time.NewTicker(streamingTimeout)
 		pingTicker  *time.Ticker
 		writeMutex  sync.Mutex     // Mutex to protect concurrent writes
@@ -221,7 +255,6 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	// Ensure gin.Context is not returned to Gin's pool while any stream goroutine can still use it.
 	defer cleanup()
 
-	scanner.Split(bufio.ScanLines)
 	copyCodexSSEHeaders(c, resp)
 	SetEventStreamHeaders(c)
 
@@ -316,7 +349,13 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			wg.Done()
 		}()
 
-		for scanner.Scan() {
+		var readErr error
+		for readErr == nil {
+			var data string
+			data, readErr = readSSELine(reader, lineLimit)
+			if readErr != nil && data == "" {
+				break
+			}
 			// 检查是否需要停止
 			select {
 			case <-stopChan:
@@ -327,7 +366,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			}
 
 			ticker.Reset(streamingTimeout)
-			data := scanner.Text()
+
 			logger.LogDebug(c, "stream scanner data: %s", data)
 
 			data, hasDataPrefix := strings.CutPrefix(data, "data:")
@@ -371,7 +410,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		if ctx.Err() != nil {
 			return
 		}
-		if err := scanner.Err(); err != nil {
+		if err := readErr; err != nil {
 			// An upstream request bound to the client context can observe
 			// cancellation before the main loop runs its cleanup.
 			if cause := c.Request.Context().Err(); cause != nil && errors.Is(err, cause) {

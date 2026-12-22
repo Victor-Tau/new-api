@@ -9,7 +9,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [系统架构](./architecture/overview.md) | 模块职责、请求链路、后台任务、内嵌资源 |
-| [P0 高并发写入优化与 P1 端到端验证](./p0.md) | 统计合并、并发保护、SSE 首段转发、三库对账与复现脚本 |
+| [P0–P2 高并发优化与端到端验证](./p0.md) | 额度与统计合并、并发保护、SSE 转发、三库对账与复现脚本 |
 | [定制特性](./architecture/fork-features.md) | 相对上游新增或改变的功能、接口、配置项和代码位置 |
 | [用户鉴权与登录会话](./architecture/authentication.md) | Access Token、Refresh Cookie、PAT、二次验证、可信代理 |
 

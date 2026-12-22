@@ -270,3 +270,40 @@ func TestRecalculateTaskQuota_SubscriptionOverrunCapsPlan(t *testing.T) {
 	assert.Equal(t, model.LogTypeConsume, log.Type)
 	assert.Equal(t, actualQuota-preConsumed, log.Quota)
 }
+
+func TestSubscriptionFirstWalletSwitch(t *testing.T) {
+	setupSubscriptionSettleTables(t)
+	const id = 907
+	seedUser(t, id, 100)
+	seedToken(t, id, id, "funding-switch", 100)
+	c := newBillingTestContext(t)
+	request := func(name string) *relaycommon.RelayInfo {
+		return &relaycommon.RelayInfo{RequestId: name, UserId: id, TokenId: id, TokenKey: "funding-switch", ForcePreConsume: true, OriginModelName: "test-model", UserSetting: dto.UserSetting{BillingPreference: "subscription_first", QuotaWarningEnabled: common.GetPointer(false)}}
+	}
+	wallet := request("wallet")
+	require.Nil(t, PreConsumeBilling(c, 10, wallet))
+	assert.Equal(t, BillingSourceWallet, wallet.BillingSource)
+	require.NoError(t, SettleBilling(c, wallet, 15))
+	assert.Equal(t, 85, getUserQuota(t, id))
+	assert.Equal(t, 85, getTokenRemainQuota(t, id))
+	sub := seedSubscriptionPlanAndInstance(t, id, 10, 0, false, time.Hour)
+	subscribed := request("subscription")
+	require.Nil(t, PreConsumeBilling(c, 10, subscribed))
+	assert.Equal(t, BillingSourceSubscription, subscribed.BillingSource)
+	require.NoError(t, SettleBilling(c, subscribed, 10))
+	assert.EqualValues(t, 10, getSubscriptionUsed(t, sub.Id))
+	rejected := PreConsumeBilling(c, 10, request("exhausted"))
+	require.NotNil(t, rejected)
+	assert.Equal(t, types.ErrorCodeInsufficientUserQuota, rejected.GetErrorCode())
+	assert.Equal(t, 85, getUserQuota(t, id))
+	assert.Equal(t, 75, getTokenRemainQuota(t, id))
+	require.NoError(t, model.DB.Model(sub).Update("status", "cancelled").Error)
+	aborted := request("cancelled")
+	require.Nil(t, PreConsumeBilling(c, 10, aborted))
+	assert.Equal(t, BillingSourceWallet, aborted.BillingSource)
+	aborted.Billing.Refund(c)
+	aborted.Billing.Refund(c)
+	require.NoError(t, common.WaitForBillingWorkers(t.Context()))
+	assert.Equal(t, 85, getUserQuota(t, id))
+	assert.Equal(t, 75, getTokenRemainQuota(t, id))
+}

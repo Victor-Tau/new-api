@@ -889,3 +889,54 @@ func BenchmarkNewStreamScanner(b *testing.B) {
 		})
 	}
 }
+
+func TestSSELineBoundaries(t *testing.T) {
+	const limit = 16 << 10
+	payload := strings.Repeat("x", limit-2)
+	reader := bufio.NewReaderSize(strings.NewReader(payload+"\r\nnext\n"+payload), InitialScannerBufferSize)
+	first, err := readSSELine(reader, limit)
+	require.NoError(t, err)
+	next, err := readSSELine(reader, limit)
+	require.NoError(t, err)
+	assert.Equal(t, "next", next)
+	last, err := readSSELine(reader, limit)
+	require.ErrorIs(t, err, io.EOF)
+	assert.Equal(t, payload, last)
+	assert.Equal(t, payload, first)
+	reader = bufio.NewReaderSize(strings.NewReader(payload+"xx\n"), InitialScannerBufferSize)
+	line, err := readSSELine(reader, limit)
+	require.ErrorIs(t, err, bufio.ErrTooLong)
+	assert.Empty(t, line)
+}
+
+func BenchmarkSSELine(b *testing.B) {
+	for _, size := range []int{192, 12 << 10, 96 << 10} {
+		line := "data: " + strings.Repeat("x", size) + "\n"
+		for _, mode := range []string{"scanner", "reader"} {
+			b.Run(fmt.Sprintf("%dB/%s", size, mode), func(b *testing.B) {
+				b.ReportAllocs()
+				b.SetBytes(int64(len(line)))
+				for b.Loop() {
+					var text string
+					if mode == "scanner" {
+						scanner := NewStreamScanner(strings.NewReader(line))
+						if !scanner.Scan() {
+							b.Fatal(scanner.Err())
+						}
+						text = scanner.Text()
+					} else {
+						reader := bufio.NewReaderSize(strings.NewReader(line), InitialScannerBufferSize)
+						var err error
+						text, err = readSSELine(reader, DefaultMaxScannerBufferSize)
+						if err != nil {
+							b.Fatal(err)
+						}
+					}
+					if text != line[:len(line)-1] {
+						b.Fatal("bad frame")
+					}
+				}
+			})
+		}
+	}
+}

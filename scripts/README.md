@@ -9,9 +9,11 @@
 
 `relay_load.sh` 需要普通用户、Go、PostgreSQL 服务器与客户端工具、`redis-server` 和 `redis-cli`。WAL 采样使用 PostgreSQL 10 起提供的函数。在 Linux 上还需要 `taskset`。脚本将 CPU 亲和性收窄至已有范围的前两个逻辑 CPU，数据库和缓存子进程继承该范围。可用 `taskset` 在调用脚本前指定核心。应在有足够内存和磁盘空间的隔离测试机运行。
 
-脚本在临时目录下创建私有 PostgreSQL 和 Redis 实例，只使用 Unix 套接字。网关与模拟上游只监听回环随机端口。退出时停止自建实例并清理数据。不会使用配置中的主库、日志库和真实模型。默认输出 32 行，如果发生跳过而未收齐结果，脚本会退出并报告错误。执行 `TEST_RELAY_LONG_STREAM=1 ./scripts/relay_load.sh > /tmp/relay-long.jsonl` 可加测两组各一分钟的 8 路 SSE。
+脚本在临时目录下创建私有 PostgreSQL 和 Redis 实例，只使用 Unix 套接字。网关与模拟上游只监听回环随机端口。退出时停止自建实例并清理数据。不会使用配置中的主库、日志库和真实模型。默认输出 38 行，如果发生跳过而未收齐结果，脚本会退出并报告错误。执行 `TEST_RELAY_LONG_STREAM=1 ./scripts/relay_load.sh > /tmp/relay-long.jsonl` 可加测两组各一分钟的 8 路 SSE。
 
-复现条件及指标单位见[高并发测试记录](../docs/p0.md#p1-verify)。本轮[端到端数据](./testdata/relay_load_20261222.csv)、[微基准数据](./testdata/relay_micro_20261222.csv)和[每帧 CPU 数据](./testdata/relay_cpu_20261222.csv)各自按轮保存。
+P2 新增 32 路集中结束、32 路同账户和分散账户短请求。支持时采样 `pg_stat_user_tables` 的更新数、HOT 更新数和死元组估计变化。见 [P2 测量口径](../docs/p0.md#p2)、[P2 逐轮数据](./testdata/relay_p2_20261222.csv)和[单行基准](./testdata/relay_p2_micro_20261222.csv)。
+
+P1 复现条件及指标单位见[高并发测试记录](../docs/p0.md#p1-verify)。本轮[端到端数据](./testdata/relay_load_20261222.csv)、[微基准数据](./testdata/relay_micro_20261222.csv)和[每帧 CPU 数据](./testdata/relay_cpu_20261222.csv)各自按轮保存。
 
 以下脚本与所在模块绑定，保留在原位：
 

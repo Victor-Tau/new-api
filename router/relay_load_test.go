@@ -133,7 +133,8 @@ func TestRelayLoad(t *testing.T) {
 				{"hot", 8, 96}, {"tokens", 8, 96}, {"users", 8, 96}, {"channels", 8, 96},
 				{"same_lane", 8, 96}, {"different_lanes", 8, 96}, {"messages", 8, 96},
 				{"sse", 1, 1}, {"sse", 8, 8}, {"sse", 32, 32}, {"messages_sse", 8, 8},
-				{"slow_reader", 8, 8}, {"cancel", 8, 8}, {"burst_finish", 16, 16},
+				{"slow_reader", 8, 8}, {"cancel", 8, 8}, {"burst_finish", 16, 16}, {"burst_finish", 32, 32},
+				{"hot", 32, 384}, {"users", 32, 384},
 			}
 			if os.Getenv("TEST_RELAY_LONG_STREAM") == "1" {
 				cases = append(cases, relayLoadCase{"sustained", 8, 8})
@@ -177,7 +178,13 @@ func observeRelaySQL(t *testing.T) (map[string]*quotaTiming, *atomic.Int64) {
 	phases := map[string]*quotaTiming{"reserve_user": {}, "reserve_token": {}, "settle_user": {}, "settle_token": {}}
 	reads := new(atomic.Int64)
 	callbacks := model.DB.Callback()
-	require.NoError(t, callbacks.Query().After("gorm:query").Register("load:reads", func(*gorm.DB) { reads.Add(1) }))
+	require.NoError(t, callbacks.Query().After("gorm:query").Register("load:reads", func(tx *gorm.DB) {
+		// GORM also executes query callbacks when rendering a subquery
+		// inside UPDATE. That step does not send a standalone SELECT.
+		if !tx.DryRun {
+			reads.Add(1)
+		}
+	}))
 	require.NoError(t, callbacks.Update().Before("gorm:begin_transaction").Register("load:start", func(tx *gorm.DB) {
 		tx.Statement.Settings.Store("load:start", time.Now())
 	}))
@@ -196,8 +203,8 @@ func observeRelaySQL(t *testing.T) (map[string]*quotaTiming, *atomic.Int64) {
 		}
 		phase := "settle_"
 		delta, _ := expr.Vars[0].(int)
-		// Direct reservations use a conditional balance check. On a warm
-		// Redis hit the reserved amount is persisted as a negative delta.
+		// Reservations use a balance predicate or a negative delta.
+		// The fixed settlement fixture uses a positive subtraction.
 		if strings.Contains(tx.Statement.SQL.String(), ">=") || delta < 0 {
 			phase = "reserve_"
 		}
@@ -212,6 +219,52 @@ func observeRelaySQL(t *testing.T) (map[string]*quotaTiming, *atomic.Int64) {
 		assert.NoError(t, callbacks.Update().Remove("load:finish"))
 	})
 	return phases, reads
+}
+
+// Flush only the private benchmark backends. Without that barrier a short
+// scenario can inherit the previous scenario's delayed statistics. Dead
+// tuples are estimates and may decrease as pages are pruned.
+type relayTableStats struct {
+	Updates int64 `json:"updates"`
+	HOT     int64 `json:"hot"`
+	Dead    int64 `json:"dead"`
+}
+
+func relayTables(t *testing.T) map[string]relayTableStats {
+	t.Helper()
+	pool, err := model.DB.DB()
+	require.NoError(t, err)
+	var supported bool
+	require.NoError(t, pool.QueryRow("SELECT to_regprocedure('pg_catalog.pg_stat_force_next_flush()') IS NOT NULL").Scan(&supported))
+	if !supported {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var conns []*sql.Conn
+	for range pool.Stats().OpenConnections {
+		conn, err := pool.Conn(ctx)
+		require.NoError(t, err)
+		defer conn.Close()
+		conns = append(conns, conn)
+	}
+	for _, conn := range conns {
+		_, err = conn.ExecContext(ctx, "SELECT pg_stat_force_next_flush()")
+		require.NoError(t, err)
+	}
+	rows, err := conns[0].QueryContext(ctx, "SELECT relname,n_tup_upd,n_tup_hot_upd,n_dead_tup FROM pg_stat_user_tables WHERE schemaname=current_schema() AND relname IN ('users','tokens','channels')")
+	require.NoError(t, err)
+	defer rows.Close()
+	stats := make(map[string]relayTableStats)
+	for rows.Next() {
+		var name string
+		var row relayTableStats
+		require.NoError(t, rows.Scan(&name, &row.Updates, &row.HOT, &row.Dead))
+		stats[name] = row
+	}
+	require.NoError(t, rows.Err())
+	require.Len(t, stats, 3)
+	return stats
 }
 
 func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB) {
@@ -347,6 +400,7 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB) {
 		body = strings.TrimSuffix(body, "}") + `,"stream":true}`
 	}
 	results := make([]relayLoadResult, test.requests)
+	tablesBefore := relayTables(t)
 	var walStart string
 	require.NoError(t, admin.QueryRow("select pg_current_wal_insert_lsn()").Scan(&walStart))
 	var locks, samples atomic.Int64
@@ -452,6 +506,14 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB) {
 	model.SaveQuotaDataCache()
 	var wal int64
 	require.NoError(t, admin.QueryRow("select pg_wal_lsn_diff(pg_current_wal_insert_lsn(),$1)::bigint", walStart).Scan(&wal))
+	tables := relayTables(t)
+	for name, row := range tables {
+		prev := tablesBefore[name]
+		row.Updates -= prev.Updates
+		row.HOT -= prev.HOT
+		row.Dead -= prev.Dead
+		tables[name] = row
+	}
 	var logs []model.Log
 	require.NoError(t, model.LOG_DB.Where("user_id > ? AND type = ?", lastID, model.LogTypeConsume).Find(&logs).Error)
 	byRequest := map[string]model.Log{}
@@ -498,23 +560,44 @@ func (test relayLoadCase) run(t *testing.T, engine *gin.Engine, admin *sql.DB) {
 	require.Len(t, logs, test.requests)
 	require.EqualValues(t, test.requests, issued.Load())
 	verifyRelayCharges(t, lastID, logs)
-	for _, stat := range []model.WriteBatchStats{stats.User, stats.Channel, stats.Log} {
+	for _, stat := range []model.WriteBatchStats{stats.User, stats.Channel, stats.Log, stats.UserReserves, stats.TokenReserves, stats.UserDebits, stats.TokenDebits, stats.WalletSettlements} {
 		require.Zero(t, stat.WaitingItems+stat.WaitingBatches+stat.ActiveBatches)
 	}
 	metrics := map[string]any{
 		"reads": readCount, "dispatch_us": relayPercentiles(dispatch), "settled_qps": float64(len(logs)) / settled.Seconds(),
 		"case": t.Name(), "ok": len(logs), "qps": float64(len(logs)) / elapsed.Seconds(),
 		"latency_us": relayPercentiles(latency), "first_lag_us": relayPercentiles(lag), "gap_us": relayPercentiles(gaps), "tail_us": relayPercentiles(settle),
-		"user": batchWindow(before.User, stats.User), "channel": batchWindow(before.Channel, stats.Channel), "log": batchWindow(before.Log, stats.Log),
+		"user": batchWindow(before.WalletSettlements, stats.WalletSettlements), "channel": batchWindow(before.Channel, stats.Channel), "log": batchWindow(before.Log, stats.Log),
 		"main_wait_us": stats.MainPool.WaitMicros - before.MainPool.WaitMicros, "main_waits": stats.MainPool.WaitCount - before.MainPool.WaitCount,
 		"log_wait_us": stats.LogPool.WaitMicros - before.LogPool.WaitMicros, "log_waits": stats.LogPool.WaitCount - before.LogPool.WaitCount,
-		"wal": wal, "lock_wait_samples": locks.Load(), "samples": samples.Load(), "connections": upstreamConns.Load(),
+		"tables": tables, "wal": wal, "lock_wait_samples": locks.Load(), "samples": samples.Load(), "connections": upstreamConns.Load(),
 		"alloc_per_req": (after.TotalAlloc - mem.TotalAlloc) / uint64(len(logs)), "gc": after.NumGC - mem.NumGC, "goroutines_after_delta": runtime.NumGoroutine() - idleGoroutines,
+	}
+	if test.name != "cancel" {
+		for name, window := range map[string][]int64{
+			"reserve_user":  batchWindow(before.UserReserves, stats.UserReserves),
+			"reserve_token": batchWindow(before.TokenReserves, stats.TokenReserves),
+			"settle_user":   batchWindow(before.WalletSettlements, stats.WalletSettlements),
+			"settle_token":  batchWindow(before.TokenDebits, stats.TokenDebits),
+		} {
+			require.EqualValues(t, test.requests, window[0], name)
+			require.Equal(t, window[1], phases[name].count.Load(), name)
+		}
+		if common.RedisEnabled {
+			// burst_finish explicitly flushes one prior-hour dashboard row
+			// inside the timed window while the upstream is paused.
+			var expectedReads int64
+			if test.name == "burst_finish" {
+				expectedReads = 1
+			}
+			require.Equal(t, expectedReads, readCount)
+		}
 	}
 	for name, phase := range phases {
 		metrics[name] = []int64{phase.count.Load(), phase.micros.Load()}
 		if test.name != "cancel" {
-			require.EqualValues(t, test.requests, phase.count.Load(), name)
+			require.Positive(t, phase.count.Load(), name)
+			require.LessOrEqual(t, phase.count.Load(), int64(test.requests), name)
 		}
 	}
 	if peak > 0 {
