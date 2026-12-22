@@ -791,6 +791,7 @@ type blockedStreamWriter struct {
 	conn net.Conn
 }
 
+func (w *blockedStreamWriter) Flush()                             { _, _ = w.conn.Write([]byte("buffered")) }
 func (w *blockedStreamWriter) Write(p []byte) (int, error)        { return w.conn.Write(p) }
 func (w *blockedStreamWriter) WriteString(s string) (int, error)  { return w.conn.Write([]byte(s)) }
 func (w *blockedStreamWriter) SetWriteDeadline(d time.Time) error { return w.conn.SetWriteDeadline(d) }
@@ -803,12 +804,21 @@ func TestStreamWriteDeadlineUnblocksStalledClient(t *testing.T) {
 		c, _ := gin.CreateTestContext(&blockedStreamWriter{httptest.NewRecorder(), server})
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 		SetEventStreamHeaders(c)
+		before := GetStreamWriteStats()
 		// No client read. synctest advances to the connection deadline
 		// once the server is blocked, without any real-time sleeps.
 		_, err := c.Writer.WriteString("data: first\n\n")
 		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
 		_, err = c.Writer.Write([]byte("data: second\n\n"))
 		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+		// The last deadline expired. Give the simulated buffered flush
+		// its own write budget and let the virtual clock advance again.
+		require.NoError(t, server.SetWriteDeadline(time.Now().Add(streamWriteTimeout)))
+		c.Writer.Flush()
+		after := GetStreamWriteStats()
+		assert.EqualValues(t, 2, after.SlowWrites-before.SlowWrites)
+		assert.EqualValues(t, 1, after.SlowFlushes-before.SlowFlushes)
+		assert.GreaterOrEqual(t, after.SlowMicros-before.SlowMicros, 3*streamWriteTimeout.Microseconds())
 	})
 }
 

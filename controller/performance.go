@@ -14,11 +14,13 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/gin-gonic/gin"
 )
 
 // PerformanceStats 性能统计信息
 type PerformanceStats struct {
+	StreamWrites  helper.StreamWriteStats       `json:"stream_writes"`
 	ChatAdmission middleware.ChatAdmissionStats `json:"chat_admission"`
 	UsageWrites   model.UsageWriteStats         `json:"usage_writes"`
 	// 缓存统计
@@ -123,6 +125,7 @@ func GetPerformanceStats(c *gin.Context) {
 	diskSpaceInfo = common.GetDiskSpaceInfo()
 
 	stats := PerformanceStats{
+		StreamWrites:  helper.GetStreamWriteStats(),
 		ChatAdmission: middleware.GetChatAdmissionStats(),
 		UsageWrites:   model.GetUsageWriteStats(),
 		CacheStats:    cacheStats,

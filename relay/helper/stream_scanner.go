@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -130,6 +131,35 @@ func (b *StreamWriteBudget) Deadline(now time.Time, n int) time.Time {
 	return b.drainBy.Add(streamWriteTimeout)
 }
 
+// Count completed slow writer calls, including scheduler delays. Do not
+// take a shared lock or increment a shared counter on every successful frame.
+const slowStreamWrite = 50 * time.Millisecond
+
+var slowWrites, slowFlushes, slowWriteMicros atomic.Int64
+
+type StreamWriteStats struct {
+	ThresholdMS int64 `json:"threshold_ms"`
+	SlowWrites  int64 `json:"slow_writes"`
+	SlowFlushes int64 `json:"slow_flushes"`
+	SlowMicros  int64 `json:"slow_us"`
+}
+
+func GetStreamWriteStats() StreamWriteStats {
+	return StreamWriteStats{
+		ThresholdMS: slowStreamWrite.Milliseconds(),
+		SlowWrites:  slowWrites.Load(),
+		SlowFlushes: slowFlushes.Load(),
+		SlowMicros:  slowWriteMicros.Load(),
+	}
+}
+
+func recordSlowStreamCall(start time.Time, calls *atomic.Int64) {
+	if elapsed := time.Since(start); elapsed >= slowStreamWrite {
+		calls.Add(1)
+		slowWriteMicros.Add(elapsed.Microseconds())
+	}
+}
+
 // streamResponseWriter sets the connection write deadline from its budget
 // before every write. Writers that don't support deadlines (e.g. httptest
 // recorders) are silently ignored.
@@ -139,13 +169,25 @@ type streamResponseWriter struct {
 }
 
 func (w *streamResponseWriter) Write(p []byte) (int, error) {
-	_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(w.budget.Deadline(time.Now(), len(p)))
-	return w.ResponseWriter.Write(p)
+	start := time.Now()
+	_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(w.budget.Deadline(start, len(p)))
+	n, err := w.ResponseWriter.Write(p)
+	recordSlowStreamCall(start, &slowWrites)
+	return n, err
 }
 
 func (w *streamResponseWriter) WriteString(s string) (int, error) {
-	_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(w.budget.Deadline(time.Now(), len(s)))
-	return w.ResponseWriter.WriteString(s)
+	start := time.Now()
+	_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(w.budget.Deadline(start, len(s)))
+	n, err := w.ResponseWriter.WriteString(s)
+	recordSlowStreamCall(start, &slowWrites)
+	return n, err
+}
+
+func (w *streamResponseWriter) Flush() {
+	start := time.Now()
+	w.ResponseWriter.Flush()
+	recordSlowStreamCall(start, &slowFlushes)
 }
 
 // Unwrap lets http.ResponseController reach the connection.
