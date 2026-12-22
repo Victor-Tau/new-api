@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.1.28...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.1.29...main)
+
+## [v0.1.29](https://github.com/Victor-Tau/new-api/compare/v0.1.28...v0.1.29) - 2026-12-22
 
 - **部署变更** 环境变量样例移至 `deploy/.env.example`，systemd 服务样例移至 `deploy/new-api.service`，耗时测试脚本移至 `scripts/time_test.sh`。引用旧路径的部署脚本需同步修改。
 - **可选迁移** `WALLET_WRITE_RECEIPTS=true` 会在主库新增钱包事务回执表，默认关闭。先让主节点完成迁移再启用其他节点。可用回执核实提交确认丢失的预扣与补扣，回执持续保留，需规划存储和归档。
