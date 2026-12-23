@@ -86,8 +86,30 @@ beforeEach(() => {
   respondWithRelease()
   client = createAppQueryClient()
   client.setQueryData(STATUS_QUERY_KEY, { version: 'v1.0.0-rc.35' })
-  vi.spyOn(api, 'get').mockResolvedValue({
-    data: { success: true, data: { version: 'v1.0.0-rc.35' } },
+  vi.spyOn(api, 'get').mockImplementation(async (url, options) => {
+    if (url === '/api/status') {
+      return { data: { success: true, data: { version: 'v1.0.0-rc.35' } } }
+    }
+    if (url === '/api/system-update/status') {
+      return {
+        data: {
+          success: true,
+          data: {
+            version: 'v1.0.0-rc.35',
+            channel: 'rc',
+            managed: true,
+            enabled: true,
+            state: { phase: 'idle' },
+          },
+        },
+      }
+    }
+    const response = await fetchMock(url, {
+      signal: options?.signal as AbortSignal,
+    })
+    if (!response.ok) throw { isAxiosError: true, response }
+    const data: unknown = await response.json().catch(() => null)
+    return { data: { success: true, data } }
   })
 })
 
@@ -135,14 +157,10 @@ describe('administrator update entry', () => {
       expect(button).toHaveAttribute('aria-haspopup', 'dialog')
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
       expect(fetchMock).toHaveBeenCalledTimes(1)
-      const [url, options] = fetchMock.mock.calls[0]
-      expect(String(url)).toBe(
+      expect(fetchMock.mock.calls[0][0]).toBe('/api/system-update/releases')
+      expect(fetchMock.mock.calls[0][0]).not.toBe(
         'https://api.github.com/repos/QuantumNous/new-api/releases?per_page=100'
       )
-      expect(options?.credentials).toBe('omit')
-      expect(options?.headers).toEqual({
-        Accept: 'application/vnd.github+json',
-      })
     }
   )
 
@@ -172,6 +190,7 @@ describe('administrator update entry', () => {
       'hidden'
     )
 
+    expect(within(buttons[1]).getByText('v1.0.0-rc.35')).toBeVisible()
     buttons[0].focus()
     await user.keyboard('{Enter}')
     const dialog = await screen.findByRole('dialog', { name: 'System updates' })
@@ -190,7 +209,8 @@ describe('administrator update entry', () => {
       within(dialog).getByRole('link', { name: 'Go to GitHub' })
     ).toHaveAttribute(
       'href',
-      'https://github.com/QuantumNous/new-api/releases/tag/v1.0.0-rc.36'
+      // https://github.com/QuantumNous/new-api/releases/tag/v1.0.0-rc.36 belongs to the upstream project.
+      'https://github.com/Victor-Tau/new-api/releases/tag/v1.0.0-rc.36'
     )
     await user.keyboard('{Escape}')
     await waitFor(() =>
@@ -441,7 +461,7 @@ describe('version label presentation', () => {
       'truncate',
       'max-w-32',
       'hidden',
-      '@min-[22rem]/system-brand:inline'
+      '@min-[10rem]/system-brand:inline'
     )
     await waitFor(() => expect(trigger).toHaveAttribute('aria-busy', 'false'))
   })
@@ -616,7 +636,7 @@ describe('update cache and scheduling', () => {
       await vi.advanceTimersByTimeAsync(1)
     })
     expect(hook.result.current.hasUpdate).toBe(true)
-    vi.mocked(api.get).mockResolvedValue({
+    vi.mocked(api.get).mockResolvedValueOnce({
       data: { success: true, data: { version: release.tag_name } },
     })
     await act(async () => {
@@ -631,10 +651,10 @@ describe('update cache and scheduling', () => {
     await waitFor(() => expect(first.result.current.hasUpdate).toBe(true))
     first.unmount()
     client.clear()
-    const saved = localStorage.getItem('system-update:v1')
+    const saved = localStorage.getItem('system-update:v2')
     expect(saved).not.toBeNull()
     useSystemUpdateStore.setState({ snapshot: null })
-    localStorage.setItem('system-update:v1', String(saved))
+    localStorage.setItem('system-update:v2', String(saved))
     await useSystemUpdateStore.persist.rehydrate()
     client = createAppQueryClient()
     client.setQueryData(STATUS_QUERY_KEY, { version: 'v1.0.0-rc.35' })
@@ -647,11 +667,11 @@ describe('update cache and scheduling', () => {
     'keeps checking when persisted storage is %s',
     async (state) => {
       if (state === 'corrupt') {
-        localStorage.setItem('system-update:v1', '{bad json')
+        localStorage.setItem('system-update:v2', '{bad json')
         await useSystemUpdateStore.persist.rehydrate()
       } else if (state === 'future') {
         localStorage.setItem(
-          'system-update:v1',
+          'system-update:v2',
           JSON.stringify({
             state: {
               snapshot: {
@@ -807,4 +827,116 @@ describe('update cache and scheduling', () => {
     expect(hook.result.current.hasUpdate).toBe(false)
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
+})
+test('root downloads a verified release and must confirm before restarting', async () => {
+  const user = userEvent.setup()
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  let phase = 'idle'
+  const pending = release.tag_name
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    let data: unknown = { version: 'v1.0.0-rc.35' }
+    if (url === '/api/verify/methods') {
+      data = {
+        scope: 'system.update',
+        methods: [{ method: '2fa', available: true }],
+        oauth_providers: [],
+        password_encryption_enabled: false,
+      }
+    }
+    if (url === '/api/system-update/releases') data = [release]
+    if (url === '/api/system-update/status') {
+      data = {
+        managed: true,
+        enabled: true,
+        channel: 'rc',
+        version: 'v1.0.0-rc.35',
+        state: { phase, pending },
+      }
+    }
+    return { data: { success: true, data } }
+  })
+  const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+    if (url === '/api/verify') {
+      return {
+        data: {
+          success: true,
+          data: {
+            scope: 'system.update',
+            method: '2fa',
+            expires_at: Math.floor(Date.now() / 1000) + 60,
+            proof_token: 'proof',
+          },
+        },
+      }
+    }
+    phase = 'ready'
+    return { data: { success: true, data: { phase, pending } } }
+  })
+  render(<SystemUpdateAction presentation='version' />, { wrapper: Wrapper })
+  await user.click(
+    await screen.findByRole('button', {
+      name: /System updates, current version/,
+    })
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'Download update' })
+  )
+  await user.type(
+    await screen.findByLabelText('Authenticator code or backup code'),
+    '123456'
+  )
+  await user.click(screen.getByRole('button', { name: 'Verify' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Restart service' })
+  )
+  expect(post).toHaveBeenCalledWith(
+    '/api/system-update/',
+    { action: 'download', channel: 'rc', target: pending },
+    { headers: { 'X-Security-Proof': 'proof' } }
+  )
+  const confirm = await screen.findByRole('alertdialog')
+  await user.click(within(confirm).getByRole('button', { name: 'Cancel' }))
+  expect(post).toHaveBeenCalledTimes(2)
+})
+test('shows the release notes but prevents an incompatible online install', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  fetchMock.mockImplementation(
+    async () =>
+      new Response(JSON.stringify([{ ...release, docker_only: true }]))
+  )
+  render(<SystemUpdateAction presentation='version' />, { wrapper: Wrapper })
+  await userEvent.click(
+    await screen.findByRole('button', {
+      name: /System updates, current version/,
+    })
+  )
+  await screen.findByText(
+    'This version requires a Docker image upgrade. See the release notes.'
+  )
+  expect(screen.getByRole('button', { name: 'Download update' })).toBeDisabled()
+  await screen.findByText(release.body)
+})
+test('an administrator can switch channels but cannot install a release', async () => {
+  const user = userEvent.setup()
+  render(<SystemUpdateAction presentation='version' />, { wrapper: Wrapper })
+  await user.click(
+    await screen.findByRole('button', {
+      name: /System updates, current version/,
+    })
+  )
+  await screen.findByText('Only the root administrator can install updates.')
+  expect(
+    screen.queryByRole('button', { name: 'Download update' })
+  ).not.toBeInTheDocument()
+  respondWithRelease('v1.0.0')
+  await user.click(screen.getByRole('button', { name: 'Stable' }))
+  await screen.findByText('v1.0.0')
+  expect(api.get).toHaveBeenCalledWith(
+    '/api/system-update/releases',
+    expect.objectContaining({ params: { channel: 'stable' } })
+  )
 })

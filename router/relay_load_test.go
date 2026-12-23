@@ -148,7 +148,7 @@ func newRelayLoadGateway(t *testing.T, peer bool) (*gin.Engine, *sql.DB) {
 	require.LessOrEqual(t, common.ConsumeLogWaitUS, 1000)
 	db, logs, cache := model.DB, model.LOG_DB, model.CacheQuotaData
 	mainType, logType := common.MainDatabaseType(), common.LogDatabaseType()
-	master, memory, batch := common.IsMasterNode, common.MemoryCacheEnabled, common.BatchUpdateEnabled
+	memory, batch := common.MemoryCacheEnabled, common.BatchUpdateEnabled
 	consume, export, timeout := common.LogConsumeEnabled, common.DataExportEnabled, constant.StreamingTimeout
 	trust, retries := operation_setting.GetQuotaSetting().TrustQuotaUSD, common.RetryTimes
 	countTokens := constant.CountToken
@@ -157,14 +157,14 @@ func newRelayLoadGateway(t *testing.T, peer bool) (*gin.Engine, *sql.DB) {
 	t.Cleanup(func() {
 		model.DB, model.LOG_DB, model.CacheQuotaData = db, logs, cache
 		common.SetDatabaseTypes(mainType, logType)
-		common.IsMasterNode, common.MemoryCacheEnabled, common.BatchUpdateEnabled = master, memory, batch
+		common.MemoryCacheEnabled, common.BatchUpdateEnabled = memory, batch
 		common.LogConsumeEnabled, common.DataExportEnabled, constant.StreamingTimeout = consume, export, timeout
 		operation_setting.GetQuotaSetting().TrustQuotaUSD, common.RetryTimes = trust, retries
 		constant.CountToken = countTokens
 		common.RDB, common.RedisEnabled, common.SyncFrequency = rdb, enabled, syncFrequency
 		common.RelayMaxIdleConns, common.RelayMaxIdleConnsPerHost = idle, idlePerHost
 	})
-	common.IsMasterNode, common.MemoryCacheEnabled, common.BatchUpdateEnabled = false, true, false
+	common.MemoryCacheEnabled, common.BatchUpdateEnabled = true, false
 	common.LogConsumeEnabled, common.DataExportEnabled, constant.StreamingTimeout = true, true, 10
 	operation_setting.GetQuotaSetting().TrustQuotaUSD, common.RetryTimes = 0, 0
 	constant.CountToken = true
@@ -172,7 +172,7 @@ func newRelayLoadGateway(t *testing.T, peer bool) (*gin.Engine, *sql.DB) {
 	common.RDB, common.RedisEnabled, common.SyncFrequency = nil, false, 600
 	common.RelayMaxIdleConns, common.RelayMaxIdleConnsPerHost = 500, 100
 	model.CacheQuotaData = make(map[string]*model.QuotaData)
-	require.NoError(t, model.InitDB())
+	require.NoError(t, model.OpenPrimaryDatabase())
 	require.NoError(t, model.InitLogDB())
 	limits := map[*gorm.DB]int{model.DB: mainMax}
 	if logMax > 0 {

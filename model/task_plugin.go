@@ -59,7 +59,6 @@ func UnbindTaskPlugin(channelID int, key string) (bool, error) {
 	if err = DB.Model(&Channel{}).Where("id = ?", channelID).Update("setting", channel.Setting).Error; err != nil {
 		return true, err
 	}
-	BumpSyncTopic(SyncTopicChannels)
 	return true, nil
 }
 
@@ -136,9 +135,6 @@ func SaveTaskPlugin(plugin *TaskPlugin) error {
 		plugin.Active = count == 0
 		return tx.Create(plugin).Error
 	})
-	if err == nil {
-		BumpSyncTopic(SyncTopicPlugins)
-	}
 	return err
 }
 
@@ -190,7 +186,7 @@ type TaskPluginSyncSnapshot struct {
 // GetTaskPluginSyncSnapshot returns the enabled override set together with a
 // deterministic revision of every active database override. Nodes can compare
 // the revision even though their local routing-generation counters differ.
-// The query skips the source and icon columns: every node polls this every
+// The query skips the source and icon columns: the gateway polls every
 // 30 seconds, and plugin sources may be several MiB each.
 func GetTaskPluginSyncSnapshot() (TaskPluginSyncSnapshot, error) {
 	var activePlugins []TaskPlugin
@@ -261,9 +257,6 @@ func ActivateTaskPlugin(key, version string) error {
 		}
 		return tx.Model(&target).Updates(map[string]any{"active": true, "enabled": true}).Error
 	})
-	if err == nil {
-		BumpSyncTopic(SyncTopicPlugins)
-	}
 	return err
 }
 
@@ -275,7 +268,6 @@ func SetTaskPluginEnabled(key string, enabled bool) error {
 	if result.RowsAffected == 0 {
 		return gorm.ErrRecordNotFound
 	}
-	BumpSyncTopic(SyncTopicPlugins)
 	return nil
 }
 
@@ -317,9 +309,6 @@ func DeleteTaskPluginVersion(key, version string) (TaskPluginDeleteResult, error
 		result.Promoted = &promoted
 		return nil
 	})
-	if err == nil {
-		BumpSyncTopic(SyncTopicPlugins)
-	}
 	return result, err
 }
 
@@ -328,7 +317,7 @@ func DeleteTaskPluginVersion(key, version string) (TaskPluginDeleteResult, error
 const TaskPluginGatewayIDKey = "TaskPluginGatewayID"
 
 // GetTaskPluginGatewayID returns the gateway id, creating it on first use. The
-// first node to insert the row wins, so every node reads the same value.
+// first insert wins if concurrent requests attempt to initialize it.
 func GetTaskPluginGatewayID() (string, error) {
 	var option Option
 	err := DB.Where(&Option{Key: TaskPluginGatewayIDKey}).First(&option).Error

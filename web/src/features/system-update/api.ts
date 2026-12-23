@@ -16,6 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { isAxiosError } from 'axios'
+
+import { api } from '@/lib/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
+
 import { selectLatestRelease, type SystemRelease } from './releases'
 
 export type UpdateCheckErrorCode =
@@ -32,7 +37,8 @@ export class UpdateCheckError extends Error {
 }
 
 export async function fetchLatestSystemRelease(
-  signal: AbortSignal
+  signal: AbortSignal,
+  channel?: string
 ): Promise<SystemRelease | null> {
   const controller = new AbortController()
   const cancel = () => controller.abort()
@@ -41,26 +47,25 @@ export async function fetchLatestSystemRelease(
   const timeout = setTimeout(cancel, 10_000)
 
   try {
-    const response = await fetch(
-      'https://api.github.com/repos/QuantumNous/new-api/releases?per_page=100',
-      {
-        credentials: 'omit',
-        headers: { Accept: 'application/vnd.github+json' },
-        signal: controller.signal,
-      }
-    )
-    if (response.status === 403 || response.status === 429) {
-      throw new UpdateCheckError('rate-limit')
-    }
-    if (!response.ok) throw new UpdateCheckError('network')
-
+    // The upstream catalog https://api.github.com/repos/QuantumNous/new-api/releases?per_page=100
+    // cannot authorize updates for this distribution.
+    const response = await api.get('/api/system-update/releases', {
+      params: channel ? { channel } : undefined,
+      signal: controller.signal,
+    })
+    const releases: unknown = requireServerSuccess(response.data).data
     try {
-      return selectLatestRelease(await response.json())
-    } catch (error) {
-      if (controller.signal.aborted) throw error
+      return selectLatestRelease(releases)
+    } catch {
       throw new UpdateCheckError('payload')
     }
   } catch (error) {
+    if (
+      isAxiosError(error) &&
+      [403, 429].includes(error.response?.status ?? 0)
+    ) {
+      throw new UpdateCheckError('rate-limit')
+    }
     if (signal.aborted) throw error
     if (controller.signal.aborted) throw new UpdateCheckError('timeout')
     if (error instanceof UpdateCheckError) throw error
@@ -69,4 +74,34 @@ export async function fetchLatestSystemRelease(
     clearTimeout(timeout)
     signal.removeEventListener('abort', cancel)
   }
+}
+
+export type UpdateState = {
+  progress?: number
+  active: string
+  previous?: string
+  pending?: string
+  phase:
+    | 'idle'
+    | 'downloading'
+    | 'ready'
+    | 'restarting'
+    | 'starting'
+    | 'succeeded'
+    | 'failed'
+    | 'rolled_back'
+  id?: string
+}
+export type UpdateInfo = {
+  managed: boolean
+  enabled: boolean
+  channel: string
+  commit: string
+  built_at: string
+  version: string
+  state: UpdateState
+}
+export async function getUpdateInfo(): Promise<UpdateInfo> {
+  const response = await api.get('/api/system-update/status', { timeout: 5000 })
+  return requireServerSuccess(response.data).data
 }

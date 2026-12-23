@@ -145,8 +145,8 @@ func PluginCredentialHookContext(ctx context.Context, plugin *jsplugin.LoadedPlu
 }
 
 // PluginCredentialRefresher refreshes plugin credentials with one plugin call
-// per credential at a time: single-flight on this node, and a refresh lock of
-// the channel for every node. The plugin call holds no channel lock.
+// per credential at a time. A per-channel refresh lock also serializes calls
+// that started from different snapshots.
 type PluginCredentialRefresher struct {
 	group singleflight.Group
 }
@@ -155,7 +155,7 @@ var pluginCredentialRefresher = &PluginCredentialRefresher{}
 
 // RefreshPluginCredential refreshes the credential line a request or the
 // background scan used, at keyIndex of the channel's keys. It returns the line
-// to use from now on: the refreshed one, or the one another node stored
+// to use from now on: the refreshed one, or the one another request stored
 // meanwhile.
 func RefreshPluginCredential(ctx context.Context, channelID, keyIndex int, line string) (string, error) {
 	return pluginCredentialRefresher.Refresh(ctx, channelID, keyIndex, line)
@@ -211,7 +211,7 @@ func refreshPluginCredentialLine(channelID, keyIndex int, used string) (string, 
 			return ErrPluginCredentialRemoved
 		}
 		if lines[index] != used {
-			// Another node refreshed or a login replaced it meanwhile.
+			// Another request refreshed or a login replaced it meanwhile.
 			current, storedElsewhere = lines[index], true
 			return nil
 		}
@@ -262,7 +262,7 @@ func refreshPluginCredentialLine(channelID, keyIndex int, used string) (string, 
 		return "", err
 	}
 	if storedElsewhere {
-		// This node's cache may still hold the line the request used, and
+		// The cache may still hold the line the request used, and
 		// would send every request here until the next cache sync.
 		model.CacheUpdateChannelKey(channelID, storedKey)
 	}
@@ -296,12 +296,11 @@ func DisablePluginCredentialForLogin(channelID int, channelName string, multiKey
 // returned no valid result; the plugin's own message may quote the vendor.
 var ErrPluginKeyExchangeFailed = errors.New("plugin key exchange failed")
 
-// pluginTokenCacheLimit bounds the tokens a node keeps; past it the cache
+// pluginTokenCacheLimit bounds the tokens the process keeps; past it the cache
 // starts over.
 const pluginTokenCacheLimit = 10_000
 
-// pluginTokens caches the exchangeKey tokens of static key lines on this
-// node, by channel, key line, plugin version, plugin config and base URL.
+// pluginTokens caches the exchangeKey tokens of static key lines by channel, key line, plugin version, plugin config and base URL.
 var pluginTokens = &pluginTokenCache{tokens: map[string]jsplugin.ExchangedToken{}}
 
 type pluginTokenCache struct {
@@ -461,14 +460,11 @@ var (
 	pluginCredentialScanRunning atomic.Bool
 )
 
-// StartPluginCredentialRefreshTask makes the master node refresh, every
+// StartPluginCredentialRefreshTask refreshes, every
 // minute, the plugin credentials that expire within max(10 minutes, three
-// channel cache sync intervals), so every node's cache holds a fresh one.
+// channel cache sync intervals), to keep the cache fresh.
 func StartPluginCredentialRefreshTask() {
 	pluginCredentialScanOnce.Do(func() {
-		if !common.IsMasterNode {
-			return
-		}
 		gopool.Go(func() {
 			ticker := time.NewTicker(pluginCredentialScanInterval)
 			defer ticker.Stop()
@@ -491,9 +487,7 @@ func RefreshExpiringPluginCredentials(now time.Time) {
 		common.SysError(common.LogText("plugin credential refresh: query channels failed: %v", err))
 		return
 	}
-	if common.IsMasterNode {
-		scheduledPlugins.scan(channels, now)
-	}
+	scheduledPlugins.scan(channels, now)
 	for _, channel := range channels {
 		plugin, ok := PluginOfChannel(channel)
 		if !ok || !plugin.HasProviderHook("refresh") {

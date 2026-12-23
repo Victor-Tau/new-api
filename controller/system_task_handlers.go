@@ -15,7 +15,7 @@ import (
 // RegisterScheduledSystemTasks wires the periodic channel test, balance update,
 // upstream model update, async task polling (Midjourney / Suno / video) and
 // task history cleanup jobs into the system task framework so a DB lease
-// dedups execution across multiple master instances and each run is recorded
+// guards concurrent execution and each run is recorded
 // as one task row. Call this before service.StartSystemTaskRunner.
 func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(channelTestHandler{})
@@ -115,7 +115,7 @@ func (channelTestHandler) Run(ctx context.Context, task *model.SystemTask, runne
 
 // channelBalanceHandler runs an update of all balances, queued by an
 // administrator or every CHANNEL_UPDATE_FREQUENCY minutes when that is set.
-// Its progress is the task's state, so every node can show it.
+// Its progress is stored in the task state.
 type channelBalanceHandler struct{}
 
 func (channelBalanceHandler) Type() string { return model.SystemTaskTypeChannelBalance }

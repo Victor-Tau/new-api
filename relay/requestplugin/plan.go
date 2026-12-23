@@ -86,7 +86,7 @@ type Plan struct {
 	socket bool
 	// replies is set when an instance's plugin exports the reply hook.
 	replies bool
-	// unavailable maps the key of a plugin this node should run but has not
+	// unavailable maps the key of a plugin this gateway should run but has not
 	// loaded to its load error; its instances fail the request at ingress.
 	unavailable map[string]string
 	// submission is set on a task submission.
@@ -118,7 +118,7 @@ func SetUnloadedPlugins(plugins map[string]string) {
 	unloadedPlugins.Store(&plugins)
 }
 
-// unavailablePlugin returns the load error of a plugin the node should run
+// unavailablePlugin returns the load error of a plugin the gateway should run
 // but has not loaded; ok is false for a plugin that is loaded, disabled or
 // deleted. The plugin master switch does not cover request processing.
 func unavailablePlugin(key string) (string, bool) {
@@ -360,7 +360,7 @@ func (p *Plan) Run(ctx context.Context, call Call) Outcome {
 		}
 		plugin := p.plugins[instance.Plugin]
 		if plugin == nil {
-			// The node should run the plugin but did not load it: nothing can
+			// The gateway should run the plugin but did not load it: nothing can
 			// tell whether skipping it is safe.
 			loadErr := p.unavailable[instance.Plugin]
 			logUnavailable(instance, loadErr)

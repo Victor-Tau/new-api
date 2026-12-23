@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Prepare one release commit and atomically publish main and its annotated tag."""
+import argparse
+import datetime
+import json
+import pathlib
+import re
+import subprocess
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True).strip()
+
+def semver(tag):
+    match = re.fullmatch(r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(alpha|beta|rc)\.(0|[1-9]\d*))?", tag, re.ASCII)
+    if not match:
+        raise SystemExit(f"Invalid version {tag}")
+    major, minor, patch, stage, number = match.groups()
+    return (int(major), int(minor), int(patch), ["alpha","beta","rc",None].index(stage), int(number or 0))
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("tag")
+parser.add_argument("--check", action="store_true")
+parser.add_argument("--minimum-version")
+parser.add_argument("--rollback-safe", action="store_true", help="Allow in-app upgrades after verifying database rollback compatibility")
+args = parser.parse_args()
+info = pathlib.Path("release/version.json")
+previous = json.loads(info.read_text())["version"]
+tag = args.tag if args.tag.startswith("v") else "v" + args.tag
+minimum = args.minimum_version or previous
+if semver(tag) <= semver(previous) or semver(minimum) > semver(tag):
+    raise SystemExit("Expected a newer version and a valid upgrade floor")
+log = pathlib.Path("CHANGELOG.md")
+base = "https://github.com/Victor-Tau/new-api/compare/"
+heading = f"## [未发布]({base}{previous}...main)"
+prefix, sep, rest = log.read_text().partition(heading)
+if not sep or not rest.split("\n## [",1)[0].strip():
+    raise SystemExit("Missing pending changelog entries")
+if git("branch","--show-current") != "main" or git("tag","--list",tag):
+    raise SystemExit("Use an unused tag on main")
+git("merge-base","--is-ancestor",previous,"HEAD")
+print(f"{previous} -> {tag}, minimum {minimum}, rollback safe = {args.rollback_safe}")
+if args.check:
+    raise SystemExit(0)
+if git("status","--porcelain","--untracked-files=no"):
+    raise SystemExit("Commit tracked changes first")
+if git("ls-remote","origin","refs/heads/main").split()[0] != git("rev-parse","HEAD"):
+    raise SystemExit("Sync main first")
+if git("ls-remote","origin",f"refs/tags/{tag}"):
+    raise SystemExit("Tag already exists on origin")
+date = datetime.datetime.now(datetime.timezone.utc).date()
+log.write_text(prefix + f"## [未发布]({base}{tag}...main)\n\n## [{tag}]({base}{previous}...{tag}) - {date}" + rest)
+info.write_text(json.dumps(dict(version=tag,minimum_version=minimum,rollback_safe=args.rollback_safe),indent=2)+"\n")
+git("commit","-m",f"Release {tag}","--",str(info),str(log))
+git("tag","-a",tag,"-m",tag)
+git("push","--atomic","origin","main",f"refs/tags/{tag}")

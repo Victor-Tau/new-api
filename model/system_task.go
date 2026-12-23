@@ -33,9 +33,8 @@ const (
 
 var ErrSystemTaskLockLost = errors.New("system task lock lost")
 
-// SystemTask is one run of a background job, or one sync task (see
-// SyncTaskType). The (type, id) index answers "newest row of a type" without
-// reading older rows; every node asks it every few seconds.
+// SystemTask is one run of a background job. The (type, id) index answers "newest row of a type" without
+// reading older rows.
 type SystemTask struct {
 	ID        int64            `json:"id" gorm:"primary_key;index:,composite:type_id,priority:2"`
 	TaskID    string           `json:"task_id" gorm:"type:varchar(64);uniqueIndex"`
@@ -204,7 +203,8 @@ func (filter SystemTaskFilter) query() *gorm.DB {
 	query := DB.Model(&SystemTask{})
 	switch filter.Scope {
 	case "active":
-		query = query.Where("status IN ?", activeSystemTaskStatuses())
+		// Only runnable jobs hold an active key. Ignore pending records left by retired jobs.
+		query = query.Where("active_key IS NOT NULL AND status IN ?", activeSystemTaskStatuses())
 	case "history":
 		query = query.Where("status IN ?", []SystemTaskStatus{SystemTaskStatusSucceeded, SystemTaskStatusFailed})
 	}
@@ -328,7 +328,7 @@ func GetLatestSystemTasks(taskTypes []string) (map[string]*SystemTask, error) {
 
 // DeleteFinishedSystemTasks deletes, in batches, the succeeded and failed rows
 // last updated before cutoff. The newest row of every type stays: the
-// scheduler and the node sync read it. A row that becomes the newest later is
+// scheduler reads it. A row that becomes the newest later is
 // newer than cutoff.
 func DeleteFinishedSystemTasks(ctx context.Context, cutoff int64) (int64, error) {
 	var newestIDs []int64

@@ -161,19 +161,18 @@ func setupRelayRouterTestDB(t *testing.T) {
 	t.Helper()
 
 	gin.SetMode(gin.TestMode)
-	originalIsMasterNode := common.IsMasterNode
+
 	originalRedisEnabled := common.RedisEnabled
 	originalSQLitePath := common.SQLitePath
 	originalMainDatabaseType := common.MainDatabaseType()
 	originalLogDatabaseType := common.LogDatabaseType()
 	originalSQLDSN, hadSQLDSN := os.LookupEnv("SQL_DSN")
 
-	common.IsMasterNode = false
 	common.RedisEnabled = false
 	common.SQLitePath = fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"))
 	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
 	require.NoError(t, os.Setenv("SQL_DSN", "local"))
-	require.NoError(t, model.InitDB())
+	require.NoError(t, model.OpenPrimaryDatabase())
 	model.LOG_DB = model.DB
 	require.NoError(t, model.DB.AutoMigrate(&model.User{}, &model.Token{}, &model.Ability{}))
 
@@ -181,7 +180,7 @@ func setupRelayRouterTestDB(t *testing.T) {
 		if sqlDB, err := model.DB.DB(); err == nil {
 			_ = sqlDB.Close()
 		}
-		common.IsMasterNode = originalIsMasterNode
+
 		common.RedisEnabled = originalRedisEnabled
 		common.SQLitePath = originalSQLitePath
 		common.SetDatabaseTypes(originalMainDatabaseType, originalLogDatabaseType)

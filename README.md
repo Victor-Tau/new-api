@@ -103,7 +103,7 @@ Available features depend on the channel, upstream model, and conversion path. S
 
 ## Quick start
 
-The published `calciumion/new-api` image contains the upstream project without the fork features. To run this fork, build the image from source:
+The published `calciumion/new-api` image contains the upstream project without the fork features. For online updates, use the signed release in the [Docker installation guide](./docs/deployment/deployment.md). To build a development image:
 
 ```bash
 git clone https://github.com/Victor-Tau/new-api.git
@@ -134,7 +134,7 @@ curl --fail-with-body http://localhost:3000/v1/responses \
   -d '{"model":"your-enabled-model","input":"Hello!"}'
 ```
 
-For production, use the [Compose configuration](./docker-compose.yml) with PostgreSQL and Redis. Replace the example passwords and set `SESSION_SECRET` first; the [deployment guide](./docs/deployment/deployment.md) (中文) covers this, HTTPS, reverse proxies, multiple nodes, and upgrades. Server releases target Linux amd64 only.
+For production, use the [Compose configuration](./docker-compose.yml) with PostgreSQL and Redis. Set `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, and `SESSION_SECRET` in `.env` first. See the [deployment guide](./docs/deployment/deployment.md) (中文) for HTTPS, reverse proxies, and updates. Server releases target Linux amd64 only.
 
 | Component | Options |
 | --- | --- |
@@ -162,7 +162,7 @@ For production, use the [Compose configuration](./docker-compose.yml) with Postg
 ├── web/                     React web console
 ├── electron/                Desktop wrapper
 ├── e2e/                     Cross-layer tests
-├── deploy/                  Environment and systemd samples
+├── deploy/                  Docker installation and environment samples
 ├── scripts/                 Operations scripts
 ├── docs/                    Documentation
 ├── Dockerfile, docker-compose.yml

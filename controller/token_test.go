@@ -724,13 +724,13 @@ func TestAPITokenAuditDatabaseMatrix(t *testing.T) {
 				}
 				previousDB, previousLogDB := model.DB, model.LOG_DB
 				previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
-				previousRedis, previousMaster, previousSecret := common.RedisEnabled, common.IsMasterNode, common.SessionSecret
+				previousRedis, previousSecret := common.RedisEnabled, common.SessionSecret
 				t.Cleanup(func() {
 					model.DB, model.LOG_DB = previousDB, previousLogDB
 					common.SetDatabaseTypes(previousMain, previousLog)
-					common.RedisEnabled, common.IsMasterNode, common.SessionSecret = previousRedis, previousMaster, previousSecret
+					common.RedisEnabled, common.SessionSecret = previousRedis, previousSecret
 				})
-				common.RedisEnabled, common.IsMasterNode = false, true
+				common.RedisEnabled = false
 				common.SessionSecret = "api-token-audit-test-secret"
 				t.Setenv("LOG_SQL_DSN", "")
 				db, _ := newAuditTestDatabase(t, database.name, dsn)

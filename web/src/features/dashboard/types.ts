@@ -38,7 +38,6 @@ export interface QuotaDataItem {
 export interface FlowQuotaDataItem {
   user_id?: number
   username?: string
-  node_name?: string
   use_group?: string
   token_id?: number
   token_name?: string
@@ -56,13 +55,7 @@ export type FlowOverflowMode = 'aggregate' | 'hide'
 
 export type FlowRole = 'user' | 'admin' | 'root'
 
-export type FlowNodeKind =
-  | 'user'
-  | 'node'
-  | 'token'
-  | 'group'
-  | 'model'
-  | 'channel'
+export type FlowNodeKind = 'user' | 'token' | 'group' | 'model' | 'channel'
 
 export interface FlowNodeFilter {
   kind: FlowNodeKind
@@ -84,7 +77,7 @@ export interface FlowBuildOptions {
   visibleStages?: FlowNodeKind[]
   topNodeLimit?: number
   overflowMode?: FlowOverflowMode
-  // When true, sensitive node labels (users, tokens, nodes, groups, channels)
+  // When true, sensitive node labels (users, tokens, groups, channels)
   // are partially masked in the rendered graph while keeping node identity so
   // the Sankey shape stays intact.
   maskSensitive?: boolean

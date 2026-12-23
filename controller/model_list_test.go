@@ -69,13 +69,12 @@ func setupModelListControllerTestDB(t *testing.T) *gorm.DB {
 func initModelListColumnNames(t *testing.T) {
 	t.Helper()
 
-	originalIsMasterNode := common.IsMasterNode
 	originalSQLitePath := common.SQLitePath
 	originalMainDatabaseType := common.MainDatabaseType()
 	originalLogDatabaseType := common.LogDatabaseType()
 	originalSQLDSN, hadSQLDSN := os.LookupEnv("SQL_DSN")
 	defer func() {
-		common.IsMasterNode = originalIsMasterNode
+
 		common.SQLitePath = originalSQLitePath
 		common.SetDatabaseTypes(originalMainDatabaseType, originalLogDatabaseType)
 		if hadSQLDSN {
@@ -85,12 +84,11 @@ func initModelListColumnNames(t *testing.T) {
 		}
 	}()
 
-	common.IsMasterNode = false
 	common.SQLitePath = fmt.Sprintf("file:%s_init?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"))
 	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
 	require.NoError(t, os.Setenv("SQL_DSN", "local"))
 
-	require.NoError(t, model.InitDB())
+	require.NoError(t, model.OpenPrimaryDatabase())
 	if model.DB != nil {
 		sqlDB, err := model.DB.DB()
 		if err == nil {

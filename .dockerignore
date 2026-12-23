@@ -10,3 +10,10 @@ docs
 /web/node_modules
 /web/dist
 !THIRD-PARTY-LICENSES.md
+/codex-proxy-rs
+/build
+/data
+/logs
+/updates
+.env
+.env.*

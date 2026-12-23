@@ -435,7 +435,7 @@ func TestPasskeyDomainPreviewConfirmationAndAudit(t *testing.T) {
 	assert.Contains(t, string(encoded), "option.passkey_domains_confirmed")
 	assert.Contains(t, string(encoded), "option.passkey_domains_blocked")
 	assert.NotContains(t, string(encoded), preview.RemovalConfirmation)
-	// Simulate an old node's cache after removal: persistence must use DB trust.
+	// Simulate a stale cache after removal: persistence must use DB trust.
 	settings.LegacyRPIDs = lower + "," + upper
 	assert.ErrorIs(t, model.UpdatePasskeyAssertionState(user.Id, &webauthn.Credential{ID: []byte("0")}, time.Now(), lower), system_setting.ErrPasskeyRPIDUnavailable)
 	assert.ErrorIs(t, model.RegisterPasskeyForSession(identity, &model.PasskeyCredential{UserID: user.Id, RPID: &lower, CredentialID: "replacement", PublicKey: "key"}), system_setting.ErrPasskeyRPIDUnavailable)
@@ -584,7 +584,7 @@ func TestPasskeyRPIDRotationRetainsDefaultsAndRollsBackOnFailure(t *testing.T) {
 	require.NoError(t, model.DB.Create(&model.Option{Key: "passkey.rp_id", Value: ""}).Error)
 	require.NoError(t, model.UpdateOption("passkey.rp_id", "example.com"))
 	assert.Equal(t, []string{"example.com", "www.example.com"}, system_setting.PasskeySettingsSnapshot().RelyingPartyIDs())
-	// Simulate a second node with an older local cache. Persisted domains win.
+	// Simulate a stale local cache. Persisted domains win.
 	system_setting.GetPasskeySettings().RPID = "www.example.com"
 	require.NoError(t, model.UpdateOption("passkey.rp_id", "login.example.com"))
 	assert.Equal(t, []string{"login.example.com", "www.example.com", "example.com"}, system_setting.PasskeySettingsSnapshot().RelyingPartyIDs())

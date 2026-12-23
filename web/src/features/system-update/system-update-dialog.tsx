@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { lazy, Suspense, type ReactElement } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { useState, lazy, Suspense, type ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
@@ -24,9 +25,16 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { formatTimestampToDate } from '@/lib/format'
 
-import { getSystemReleaseUrl, parseSystemVersion } from './releases'
+import { fetchLatestSystemRelease } from './api'
+import {
+  compareSystemVersions,
+  getSystemReleaseUrl,
+  parseSystemVersion,
+} from './releases'
+import { UpdateControls } from './update-controls'
 import {
   getUpdateErrorMessage,
   type useSystemUpdate,
@@ -48,23 +56,42 @@ type SystemUpdateDialogProps = {
 export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
   const { t } = useTranslation()
   const update = props.update
-  const release = update.release
+  const [selection, setSelection] = useState<string>()
+  const defaultChannel =
+    update.currentVersion?.match(/-(alpha|beta|rc)\./)?.[1] ?? 'stable'
+  const channel = selection ?? defaultChannel
+  const alternate = channel !== defaultChannel
+  const selected = useQuery({
+    queryKey: ['system-update-channel', channel],
+    queryFn: ({ signal }) => fetchLatestSystemRelease(signal, channel),
+    enabled: props.open && alternate,
+    retry: false,
+    meta: { errorToast: false },
+  })
+  const release = alternate ? selected.data : update.release
+  const checking = alternate ? selected.isFetching : update.checking
+  const error = alternate ? selected.isError : Boolean(update.snapshot?.error)
+  const comparison = compareSystemVersions(
+    update.currentVersion,
+    release?.tag_name
+  )
   const snapshot = update.snapshot
   const releaseUrl = release ? getSystemReleaseUrl(release) : null
   const isPrerelease =
     release &&
     (release.prerelease ||
       (parseSystemVersion(release.tag_name)?.stage ?? 3) < 3)
-  const canIgnore = release && (update.hasUpdate || update.comparison === null)
+  const canIgnore =
+    !alternate && release && (update.hasUpdate || update.comparison === null)
   let statusText = t('Updates have not been checked yet.')
-  if (update.checking) {
+  if (checking) {
     statusText = t('Checking updates...')
   } else if (release) {
-    if (update.isIgnored) {
+    if (!alternate && update.isIgnored) {
       statusText = t('This version is ignored')
-    } else if (update.comparison === null) {
+    } else if (comparison === null) {
       statusText = ''
-    } else if (update.hasUpdate) {
+    } else if (comparison === -1) {
       statusText = t('New version available: {{version}}', {
         version: release.tag_name,
       })
@@ -78,14 +105,20 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
   return (
     <Dialog
       open={props.open}
-      onOpenChange={props.onOpenChange}
+      onOpenChange={(open) => {
+        if (!open) setSelection(undefined)
+        props.onOpenChange(open)
+      }}
       trigger={props.trigger}
       title={t('System updates')}
+      description={t(
+        'Check versions, review release notes and install updates.'
+      )}
       bodyClassName='space-y-4'
       footerClassName='sm:flex-wrap'
       footer={
         <>
-          {(canIgnore || update.isIgnored) && (
+          {(canIgnore || (!alternate && update.isIgnored)) && (
             <Button
               type='button'
               variant='ghost'
@@ -100,13 +133,16 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
           <Button
             type='button'
             variant='outline'
-            disabled={update.checking || !update.online}
-            onClick={() => void update.checkNow()}
+            disabled={checking || !update.online}
+            onClick={() =>
+              void (alternate ? selected.refetch() : update.checkNow())
+            }
           >
-            {update.checking ? t('Checking updates...') : t('Check again')}
+            {checking ? t('Checking updates...') : t('Check again')}
           </Button>
           {releaseUrl && (
             <Button
+              variant='outline'
               nativeButton={false}
               role='link'
               render={
@@ -123,6 +159,25 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
         </>
       }
     >
+      <div className='flex flex-wrap items-center justify-between gap-2'>
+        <span className='text-muted-foreground text-sm'>
+          {t('Update channel')}
+        </span>
+        <ToggleGroup
+          aria-label={t('Update channel')}
+          value={[channel]}
+          onValueChange={(values) => {
+            if (values[0]) setSelection(values[0])
+          }}
+          variant='outline'
+          size='sm'
+        >
+          <ToggleGroupItem value='stable'>{t('Stable')}</ToggleGroupItem>
+          <ToggleGroupItem value='rc'>RC</ToggleGroupItem>
+          <ToggleGroupItem value='beta'>Beta</ToggleGroupItem>
+          <ToggleGroupItem value='alpha'>Alpha</ToggleGroupItem>
+        </ToggleGroup>
+      </div>
       <dl className='grid min-w-0 gap-3 text-sm sm:grid-cols-2'>
         <div className='min-w-0'>
           <dt className='text-muted-foreground'>{t('Current version')}</dt>
@@ -151,7 +206,18 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
           </div>
         )}
       </dl>
-      {statusText && (
+      {props.open && (
+        <UpdateControls
+          channel={channel}
+          dockerOnly={comparison === -1 && release?.docker_only}
+          target={
+            comparison === -1 && !checking && !error
+              ? release?.tag_name
+              : undefined
+          }
+        />
+      )}
+      {statusText && !error && (
         <p role='status' aria-live='polite' className='text-sm'>
           {statusText}
         </p>
@@ -163,10 +229,13 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
           </AlertDescription>
         </Alert>
       )}
-      {snapshot?.error && (
+      {error && (
         <Alert variant='destructive'>
           <AlertDescription>
-            {getUpdateErrorMessage(snapshot.error, t)}
+            {getUpdateErrorMessage(
+              (!alternate && snapshot?.error) || 'network',
+              t
+            )}
             {release && (
               <p>{t('Showing the last successfully checked release.')}</p>
             )}
@@ -174,17 +243,20 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
         </Alert>
       )}
       {props.open && release && (
-        <Suspense fallback={<Skeleton className='h-24 w-full' />}>
-          {release.body ? (
-            <ReleaseMarkdown baseUrl={releaseUrl ?? undefined}>
-              {release.body}
-            </ReleaseMarkdown>
-          ) : (
-            <p className='text-muted-foreground text-sm'>
-              {t('No release notes provided.')}
-            </p>
-          )}
-        </Suspense>
+        <>
+          <h3 className='text-sm font-medium'>{t('Release notes')}</h3>
+          <Suspense fallback={<Skeleton className='h-24 w-full' />}>
+            {release.body ? (
+              <ReleaseMarkdown baseUrl={releaseUrl ?? undefined}>
+                {release.body}
+              </ReleaseMarkdown>
+            ) : (
+              <p className='text-muted-foreground text-sm'>
+                {t('No release notes provided.')}
+              </p>
+            )}
+          </Suspense>
+        </>
       )}
     </Dialog>
   )

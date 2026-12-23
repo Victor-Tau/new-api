@@ -633,7 +633,6 @@ func checkAndPersistChannelUpstreamModelUpdates(
 	}
 	if modelsChanged {
 		err = channel.UpdateAbilities(nil)
-		model.BumpSyncTopic(model.SyncTopicChannels)
 		if err != nil {
 			return true, autoAdded, err
 		}
@@ -1097,7 +1096,6 @@ func applyChannelUpstreamModelUpdates(
 
 	if modelsChanged {
 		err := channel.UpdateAbilities(nil)
-		model.BumpSyncTopic(model.SyncTopicChannels)
 		if err != nil {
 			return addModels, removeModels, remainingModels, remainingRemoveModels, true, err
 		}
@@ -1208,7 +1206,7 @@ func ApplyAllChannelUpstreamModelUpdates(c *gin.Context) {
 
 // DetectAllChannelUpstreamModelUpdates enqueues a model_update system task
 // (manual variant) instead of scanning inline. Routing the manual trigger
-// through the framework gives it the same cross-instance lease dedup and run
+// through the framework gives it the same lease protection and run
 // history as the scheduled scan. If any model_update task is already active, the
 // manual run is rejected so the caller does not mistake a scheduled run for this
 // manual one.

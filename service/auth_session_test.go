@@ -62,26 +62,23 @@ func setupAuthSessionTestDB(t *testing.T) *model.User {
 	return user
 }
 
-func useIndependentAuthSessionRedis(t *testing.T) (*miniredis.Miniredis, *redis.Client, *miniredis.Miniredis, *redis.Client) {
+func useSessionRedis(t *testing.T) *miniredis.Miniredis {
 	t.Helper()
 	previousRedisEnabled := common.RedisEnabled
 	previousRDB := common.RDB
 	previousSyncFrequency := common.SyncFrequency
-	serverA := miniredis.RunT(t)
-	serverB := miniredis.RunT(t)
-	clientA := redis.NewClient(&redis.Options{Addr: serverA.Addr()})
-	clientB := redis.NewClient(&redis.Options{Addr: serverB.Addr()})
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
 	common.RedisEnabled = true
 	common.SyncFrequency = 2
-	common.RDB = clientA
+	common.RDB = client
 	t.Cleanup(func() {
-		_ = clientA.Close()
-		_ = clientB.Close()
+		_ = client.Close()
 		common.RedisEnabled = previousRedisEnabled
 		common.RDB = previousRDB
 		common.SyncFrequency = previousSyncFrequency
 	})
-	return serverA, clientA, serverB, clientB
+	return server
 }
 
 func cachedLoginSessionKey(t *testing.T, server *miniredis.Miniredis) string {
@@ -368,50 +365,46 @@ func TestLoginSessionCreateRefreshAndRevoke(t *testing.T) {
 	assert.True(t, errors.Is(err, ErrLoginSessionRevoked))
 }
 
-func TestIndependentRedisSessionRevokeConvergesAfterCacheTTL(t *testing.T) {
+func TestStaleRedisSessionRevokeConvergesAfterCacheTTL(t *testing.T) {
 	useTestSessionSecret(t)
 	user := setupAuthSessionTestDB(t)
-	_, clientA, serverB, clientB := useIndependentAuthSessionRedis(t)
-
-	common.RDB = clientA
-	bundle, err := CreateLoginSession(user.Id, "password", "127.0.0.1", "node-a")
+	server := useSessionRedis(t)
+	bundle, err := CreateLoginSession(user.Id, "password", "127.0.0.1", "test-agent")
 	require.NoError(t, err)
 	identity, err := ParseAccessToken(bundle.AccessToken)
 	require.NoError(t, err)
 
-	common.RDB = clientB
 	_, _, err = ValidateLoginSession(identity)
 	require.NoError(t, err)
-	assert.NotEmpty(t, cachedLoginSessionKey(t, serverB), "node B must hold its own session cache entry")
+	assert.NotEmpty(t, cachedLoginSessionKey(t, server), "session must be cached")
 
-	common.RDB = clientA
+	// Simulate a cache outage while the database commits the change.
+	common.RedisEnabled = false
 	require.NoError(t, RevokeByRefreshToken(bundle.RefreshToken, bundle.Session.SID, "logout"))
 
-	serverB.FastForward(3 * time.Second)
-	common.RDB = clientB
+	server.FastForward(3 * time.Second)
+	common.RedisEnabled = true
 	_, _, err = ValidateLoginSession(identity)
 	assert.ErrorIs(t, err, ErrLoginSessionRevoked)
 }
 
-func TestIndependentRedisAuthVersionAdvanceConvergesAfterCacheTTL(t *testing.T) {
+func TestStaleRedisAuthVersionAdvanceConvergesAfterCacheTTL(t *testing.T) {
 	useTestSessionSecret(t)
 	user := setupAuthSessionTestDB(t)
-	_, clientA, serverB, clientB := useIndependentAuthSessionRedis(t)
-
-	common.RDB = clientA
-	bundle, err := CreateLoginSession(user.Id, "password", "127.0.0.1", "node-a")
+	server := useSessionRedis(t)
+	bundle, err := CreateLoginSession(user.Id, "password", "127.0.0.1", "test-agent")
 	require.NoError(t, err)
 	oldIdentity, err := ParseAccessToken(bundle.AccessToken)
 	require.NoError(t, err)
 
-	common.RDB = clientB
 	_, _, err = ValidateLoginSession(oldIdentity)
 	require.NoError(t, err)
-	cacheKey := cachedLoginSessionKey(t, serverB)
-	version := serverB.HGet(cacheKey, "Version")
-	assert.Equal(t, "1", version, "node B must hold the pre-rotation session version")
+	cacheKey := cachedLoginSessionKey(t, server)
+	version := server.HGet(cacheKey, "Version")
+	assert.Equal(t, "1", version, "cache must hold the pre-rotation session version")
 
-	common.RDB = clientA
+	// Simulate a cache outage while the database commits the change.
+	common.RedisEnabled = false
 	rotated, err := AdvanceCurrentSessionSecurity(oldIdentity, "security_update")
 	require.NoError(t, err)
 	newIdentity, err := ParseAccessToken(rotated.AccessToken)
@@ -419,8 +412,8 @@ func TestIndependentRedisAuthVersionAdvanceConvergesAfterCacheTTL(t *testing.T) 
 	assert.Greater(t, newIdentity.SessionVersion, oldIdentity.SessionVersion)
 	assert.Greater(t, newIdentity.UserAuthVersion, oldIdentity.UserAuthVersion)
 
-	serverB.FastForward(3 * time.Second)
-	common.RDB = clientB
+	server.FastForward(3 * time.Second)
+	common.RedisEnabled = true
 	_, _, err = ValidateLoginSession(newIdentity)
 	require.NoError(t, err)
 	_, _, err = ValidateLoginSession(oldIdentity)

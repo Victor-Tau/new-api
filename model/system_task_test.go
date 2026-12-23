@@ -66,14 +66,15 @@ func TestSystemTaskHistoryDatabaseMatrix(t *testing.T) {
 		t.Run(dialect, func(t *testing.T) {
 			db := useSystemTaskMatrixDB(t, dialect)
 
+			pendingType, runningType := SystemTaskTypeChannelBalance, SystemTaskTypeChannelTest
 			tasks := []SystemTask{
 				{TaskID: "model-failed-old", Type: SystemTaskTypeModelUpdate, Status: SystemTaskStatusFailed},
 				{TaskID: "model-success", Type: SystemTaskTypeModelUpdate, Status: SystemTaskStatusSucceeded},
 				{TaskID: "channel-failed", Type: SystemTaskTypeChannelTest, Status: SystemTaskStatusFailed},
 				{TaskID: "model-failed-recent", Type: SystemTaskTypeModelUpdate, Status: SystemTaskStatusFailed},
 				{TaskID: "model-latest", Type: SystemTaskTypeModelUpdate, Status: SystemTaskStatusSucceeded},
-				{TaskID: "channel-pending", Type: SystemTaskTypeChannelTest, Status: SystemTaskStatusPending},
-				{TaskID: "channel-running", Type: SystemTaskTypeChannelTest, Status: SystemTaskStatusRunning},
+				{TaskID: "channel-pending", Type: pendingType, ActiveKey: &pendingType, Status: SystemTaskStatusPending},
+				{TaskID: "channel-running", Type: runningType, ActiveKey: &runningType, Status: SystemTaskStatusRunning},
 				{TaskID: "log-only-history", Type: SystemTaskTypeLogCleanup, Status: SystemTaskStatusSucceeded},
 			}
 			require.NoError(t, db.Create(&tasks).Error)
@@ -124,6 +125,10 @@ func TestSystemTaskHistoryDatabaseMatrix(t *testing.T) {
 			deleted, err = DeleteSystemTaskHistory(SystemTaskFilter{})
 			require.NoError(t, err)
 			assert.Zero(t, deleted, "repeated cleanup preserves the scheduler's latest runs")
+			require.NoError(t, db.Create(&SystemTask{TaskID: "retired", Type: "retired_job", Status: SystemTaskStatusPending}).Error)
+			_, total, err = ListSystemTasks(SystemTaskFilter{Scope: "active"}, 0, 20)
+			require.NoError(t, err)
+			assert.EqualValues(t, 2, total, "retired jobs cannot stay active forever")
 		})
 	}
 }
@@ -137,14 +142,14 @@ func TestDeleteFinishedSystemTasksDatabaseMatrix(t *testing.T) {
 			const cutoff int64 = 1_000_000
 			old := make([]SystemTask, systemTaskCleanupBatchSize+1)
 			for i := range old {
-				old[i] = SystemTask{TaskID: fmt.Sprintf("sync-old-%d", i), Type: SyncTaskType(SyncTopicChannels), Status: SystemTaskStatusSucceeded, CreatedAt: 10, UpdatedAt: cutoff - 1}
+				old[i] = SystemTask{TaskID: fmt.Sprintf("sync-old-%d", i), Type: "retired_job", Status: SystemTaskStatusSucceeded, CreatedAt: 10, UpdatedAt: cutoff - 1}
 			}
 			require.NoError(t, db.CreateInBatches(&old, 200).Error)
 			kept := []SystemTask{
 				{TaskID: "test-old-pending", Type: SystemTaskTypeChannelTest, Status: SystemTaskStatusPending, CreatedAt: 10, UpdatedAt: 10},
 				{TaskID: "test-old-running", Type: SystemTaskTypeChannelTest, Status: SystemTaskStatusRunning, CreatedAt: 10, UpdatedAt: 10},
-				{TaskID: "sync-at-cutoff", Type: SyncTaskType(SyncTopicChannels), Status: SystemTaskStatusSucceeded, CreatedAt: 10, UpdatedAt: cutoff},
-				{TaskID: "sync-newest", Type: SyncTaskType(SyncTopicChannels), Status: SystemTaskStatusFailed, CreatedAt: 10, UpdatedAt: 10},
+				{TaskID: "sync-at-cutoff", Type: "retired_job", Status: SystemTaskStatusSucceeded, CreatedAt: 10, UpdatedAt: cutoff},
+				{TaskID: "sync-newest", Type: "retired_job", Status: SystemTaskStatusFailed, CreatedAt: 10, UpdatedAt: 10},
 				{TaskID: "log-newest", Type: SystemTaskTypeLogCleanup, Status: SystemTaskStatusFailed, CreatedAt: 10, UpdatedAt: 10},
 			}
 			deletedRows := []SystemTask{
@@ -447,7 +452,7 @@ func TestFinishSystemTaskRetainsExecutor(t *testing.T) {
 	task, err := CreateSystemTask(SystemTaskTypeLogCleanup, nil, nil)
 	require.NoError(t, err)
 
-	runnerID := "node-1-abc123"
+	runnerID := "runner-abc123"
 	_, claimed, err := ClaimSystemTask(task.ID, SystemTaskTypeLogCleanup, runnerID, common.GetTimestamp()+60)
 	require.NoError(t, err)
 	require.True(t, claimed)

@@ -4,7 +4,14 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.1.29...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.2.0...main)
+
+## [v0.2.0](https://github.com/Victor-Tau/new-api/compare/v0.1.29...v0.2.0) - 2026-12-23
+
+- **升级前** 网关仅支持 Docker 单实例部署。先备份数据库、配置和密钥，停止旧服务，保留数据卷并为新镜像挂载 `/updates`。Compose 需设置 `SESSION_SECRET`、`POSTGRES_PASSWORD` 和 `REDIS_PASSWORD`。旧版本需先按[部署指南](./docs/deployment/deployment.md)迁移一次。
+- **移除** 不再读取 `NODE_TYPE`、`NODE_NAME`、`FRONTEND_BASE_URL` 和运行时 `VERSION`。移除实例管理与节点同步接口，日志和用量统计不再区分部署节点，历史数据保留。
+- **安装** Release 提供可直接导入的 Linux amd64 Docker 镜像包、SHA-256 校验文件和安装脚本。无法拉取 GHCR 镜像时，脚本会下载同一版本的镜像包并校验。
+- **新增** 点击顶栏版本号可检查本仓库的稳定版和预发布版，查看构建信息及发布说明。超级管理员可验证身份后下载签名更新、重启生效或回退到上一版本。回退不会还原数据库。
 
 ## [v0.1.29](https://github.com/Victor-Tau/new-api/compare/v0.1.28...v0.1.29) - 2026-12-22
 

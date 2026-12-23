@@ -64,7 +64,7 @@ type ModelPricingSnapshot struct {
 
 var ErrModelPricingConflict = errors.New("model pricing changed; reload before saving")
 
-// Lock order is stable across instances. Creating missing option rows inside
+// Lock order is stable across concurrent requests. Creating missing option rows inside
 // the transaction also serializes the first write to an unconfigured database.
 var modelPricingOptionKeys = []string{
 	"AudioCompletionRatio", "AudioRatio", "CacheRatio", "CompletionRatio",
@@ -745,7 +745,6 @@ func mutateModelPricingOptions(mutate func(*gorm.DB, map[string]map[string]any) 
 	if err != nil {
 		return err
 	}
-	BumpSyncTopic(SyncTopicOptions)
 	for _, key := range modelPricingOptionKeys {
 		encoded, _ := common.Marshal(committed[key])
 		if err := updateOptionMap(key, string(encoded)); err != nil {

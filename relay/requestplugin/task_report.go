@@ -121,7 +121,7 @@ func TaskCreated(c *gin.Context) {
 
 // ReportTask hands a task that reached its final state to the report hooks
 // of the instances that matched its submission and are still enabled. It
-// reads only the task, so it runs on whichever node finished the task;
+// reads only the task.
 // call it once per task, after settlement and refund.
 func ReportTask(task *model.Task) {
 	stored := task.PrivateData.RequestPlugins

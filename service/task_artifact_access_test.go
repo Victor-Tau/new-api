@@ -24,7 +24,7 @@ func TestTaskArtifactAccessBindsTaskAndKey(t *testing.T) {
 	assert.False(t, VerifyTaskArtifactAccess(access, "task-1", "video-other"))
 	assert.False(t, VerifyTaskArtifactAccess(access+"x", "task-1", "video-main"))
 
-	common.CryptoSecret = "another-node-secret"
+	common.CryptoSecret = "rotated-secret"
 	assert.False(t, VerifyTaskArtifactAccess(access, "task-1", "video-main"))
 }
 

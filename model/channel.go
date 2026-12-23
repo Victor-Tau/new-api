@@ -2,7 +2,6 @@ package model
 
 import (
 	"context"
-	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
@@ -11,12 +10,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
-	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 
@@ -370,14 +367,12 @@ const channelOtherInfoAttempts = 5
 
 // UpdateChannelOtherInfo runs update on the stored channel and writes the
 // other_info it leaves, with the columns update returns, only while the
-// stored other_info is still the one read. When another writer, on any node,
+// stored other_info is still the one read. When another writer
 // changed it in between, the channel is read again and update runs on that,
 // so neither change is lost: update may run more than once and must not wait
 // on the network. It returns nil to write nothing, and written reports a
 // write. Only the returned columns and other_info are written, so a stale
-// read never puts back the key, counters or settings. On SQLite, which serves
-// one node, the channel's key lock also keeps the locked updates of this
-// process out.
+// read never puts back the key, counters or settings. On SQLite, the channel key lock also excludes concurrent updates.
 func UpdateChannelOtherInfo(channelID int, update func(channel *Channel) (map[string]any, error)) (written bool, err error) {
 	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
 		lock := sqliteChannelKeyLock(channelID)
@@ -533,7 +528,6 @@ func BatchInsertChannels(channels []Channel) error {
 	if err := tx.Commit().Error; err != nil {
 		return err
 	}
-	BumpSyncTopic(SyncTopicChannels)
 	return nil
 }
 
@@ -562,7 +556,6 @@ func BatchDeleteChannels(ids []int) (int64, error) {
 	if err := tx.Commit().Error; err != nil {
 		return 0, err
 	}
-	BumpSyncTopic(SyncTopicChannels)
 	return deletedCount, nil
 }
 
@@ -611,7 +604,6 @@ func (channel *Channel) Insert() error {
 	if err != nil {
 		return err
 	}
-	defer BumpSyncTopic(SyncTopicChannels)
 	err = channel.AddAbilities(nil)
 	return err
 }
@@ -658,7 +650,6 @@ func (channel *Channel) Update() error {
 	if err != nil {
 		return err
 	}
-	defer BumpSyncTopic(SyncTopicChannels)
 	DB.Model(channel).First(channel, "id = ?", channel.Id)
 	err = channel.UpdateAbilities(nil)
 	return err
@@ -690,7 +681,6 @@ func (channel *Channel) Delete() error {
 	if err != nil {
 		return err
 	}
-	defer BumpSyncTopic(SyncTopicChannels)
 	err = channel.DeleteAbilities()
 	return err
 }
@@ -731,70 +721,20 @@ func CleanupChannelPollingLocks() {
 	})
 }
 
-// sqlitePluginRefreshLocks serialize the credential refreshes of a channel on
-// SQLite, which serves one node: channel id -> chan struct{} of capacity one.
-var sqlitePluginRefreshLocks sync.Map
+var pluginRefreshLocks sync.Map
 
-// pluginRefreshLockSpace is the first key of the PostgreSQL advisory locks of
-// credential refreshes; the channel id is the second.
-const pluginRefreshLockSpace = 0x6e617069
-
-// WithPluginCredentialRefreshLock runs refresh while no other node or
-// goroutine refreshes a credential of the channel, so a refresh token goes out
-// once even when several nodes need a fresh credential at the same time. MySQL
-// holds a named lock and PostgreSQL a transaction advisory lock, each on a
-// connection of its own, and SQLite, which serves one node, a process lock.
-// None of them locks the channel row: no writer of the channel waits for the
-// network call refresh makes. ctx bounds the wait for the lock only.
+// WithPluginCredentialRefreshLock serializes refreshes without keeping a
+// database connection or a channel row locked during the network call.
 func WithPluginCredentialRefreshLock(ctx context.Context, channelID int, refresh func() error) error {
-	switch {
-	case common.UsingMainDatabase(common.DatabaseTypeMySQL):
-		name := fmt.Sprintf("new-api:plugin-refresh:%d", channelID)
-		wait := 0
-		if deadline, ok := ctx.Deadline(); ok {
-			wait = max(int(time.Until(deadline)/time.Second), 0)
-		}
-		db := DB.WithContext(ctx)
-		var refreshErr error
-		err := db.Connection(func(conn *gorm.DB) error {
-			var acquired sql.NullInt64
-			if err := conn.Raw("SELECT GET_LOCK(?, ?)", name, wait).Row().Scan(&acquired); err != nil {
-				return err
-			}
-			if acquired.Int64 != 1 {
-				refreshErr = ErrPluginRefreshLockTimeout
-				return nil
-			}
-			// The lock belongs to this connection until released, whatever
-			// happened to ctx meanwhile.
-			defer conn.WithContext(context.Background()).Exec("DO RELEASE_LOCK(?)", name)
-			refreshErr = refresh()
-			return nil
-		})
-		if err != nil {
-			return reportDirectDatabaseError(db, err)
-		}
-		return refreshErr
-	case common.UsingMainDatabase(common.DatabaseTypePostgreSQL):
-		// The commit releases the lock; it must not fail because ctx ended
-		// while refresh ran.
-		return DB.Transaction(func(tx *gorm.DB) error {
-			if err := tx.WithContext(ctx).Exec("SELECT pg_advisory_xact_lock(?, ?)", pluginRefreshLockSpace, channelID).Error; err != nil {
-				return err
-			}
-			return refresh()
-		})
-	default:
-		value, _ := sqlitePluginRefreshLocks.LoadOrStore(channelID, make(chan struct{}, 1))
-		lock := value.(chan struct{})
-		select {
-		case lock <- struct{}{}:
-		case <-ctx.Done():
-			return ErrPluginRefreshLockTimeout
-		}
-		defer func() { <-lock }()
-		return refresh()
+	value, _ := pluginRefreshLocks.LoadOrStore(channelID, make(chan struct{}, 1))
+	lock := value.(chan struct{})
+	select {
+	case lock <- struct{}{}:
+	case <-ctx.Done():
+		return ErrPluginRefreshLockTimeout
 	}
+	defer func() { <-lock }()
+	return refresh()
 }
 
 // ErrPluginRefreshLockTimeout reports a credential refresh that waited for
@@ -867,18 +807,6 @@ func hasEnabledMultiKey(keys []string, statusList map[int]int) bool {
 }
 
 func UpdateChannelStatus(channelId int, usingKey string, status int, reason string) (changed bool) {
-	// A status set by hand names no key and is never an automatic disable; it
-	// reaches every node within seconds. An automatic change, a disable after a
-	// failure or the re-enable after a test of the key it used, is left to the
-	// periodic channel sync: the keys of busy channels change status often, and
-	// each bump reloads the whole channel cache on every node.
-	bump := usingKey == "" && status != common.ChannelStatusAutoDisabled
-	// Runs after the ability update deferred below.
-	defer func() {
-		if changed && bump {
-			BumpSyncTopic(SyncTopicChannels)
-		}
-	}()
 	if common.MemoryCacheEnabled {
 		channelStatusLock.Lock()
 		defer channelStatusLock.Unlock()
@@ -932,14 +860,9 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 	// stored row, keeping what another writer stores in other_info meanwhile.
 	written, err := UpdateChannelOtherInfo(channelId, func(channel *Channel) (map[string]any, error) {
 		shouldUpdateAbilities = false
-		// Check the stored row too, since this node's cache may be stale.
+		// Check the stored row too, since the cache may be stale.
 		if status == common.ChannelStatusAutoDisabled && channel.Status == common.ChannelStatusManuallyDisabled {
 			return nil, nil
-		}
-		// The master runs a plugin's scheduled hook when a key is disabled
-		// automatically, so another node's disable reaches it within seconds.
-		if status == common.ChannelStatusAutoDisabled && !common.IsMasterNode && channelPluginHasHook(channel, "scheduled") {
-			bump = true
 		}
 		// A manual channel operation must replace the exhaustion reason even
 		// when the status value is already manually disabled.
@@ -975,24 +898,11 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 	return written
 }
 
-// channelPluginHasHook reports a task plugin channel whose plugin exports
-// hook. It reads the setting without GetSetting, which clears an invalid
-// stored setting.
-func channelPluginHasHook(ch *Channel, hook string) bool {
-	var setting dto.ChannelSettings
-	if ch.Type != constant.ChannelTypeTaskPlugin || ch.Setting == nil || common.UnmarshalJsonStr(*ch.Setting, &setting) != nil {
-		return false
-	}
-	plugin, ok := jsplugin.DefaultRegistry.Get(setting.TaskPluginKey)
-	return ok && plugin.HasProviderHook(hook)
-}
-
 func EnableChannelByTag(tag string) error {
 	err := DB.Model(&Channel{}).Where("tag = ?", tag).Update("status", common.ChannelStatusEnabled).Error
 	if err != nil {
 		return err
 	}
-	defer BumpSyncTopic(SyncTopicChannels)
 	err = UpdateAbilityStatusByTag(tag, true)
 	return err
 }
@@ -1015,7 +925,6 @@ func DisableChannelByTag(tag string) error {
 	if err != nil {
 		return err
 	}
-	defer BumpSyncTopic(SyncTopicChannels)
 	err = UpdateAbilityStatusByTag(tag, false)
 	return err
 }
@@ -1057,7 +966,6 @@ func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *
 	if err != nil {
 		return err
 	}
-	defer BumpSyncTopic(SyncTopicChannels)
 	if shouldReCreateAbilities {
 		channels, err := GetChannelsByTag(updatedTag, false, false)
 		if err == nil {
@@ -1109,9 +1017,6 @@ func DeleteChannelByStatus(status int64) (int64, error) {
 
 func DeleteDisabledChannel() (int64, error) {
 	result := DB.Where("status = ? or status = ?", common.ChannelStatusAutoDisabled, common.ChannelStatusManuallyDisabled).Delete(&Channel{})
-	if result.Error == nil {
-		BumpSyncTopic(SyncTopicChannels)
-	}
 	return result.RowsAffected, result.Error
 }
 
@@ -1338,7 +1243,6 @@ func BatchSetChannelTag(ids []int, tag *string) error {
 	if err = tx.Commit().Error; err != nil {
 		return err
 	}
-	BumpSyncTopic(SyncTopicChannels)
 	return nil
 }
 

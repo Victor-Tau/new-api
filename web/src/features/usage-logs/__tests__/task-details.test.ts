@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
+
 import { describe, test } from 'vitest'
 
 import { resolveTaskDetailAccess } from '../lib/task-details'
@@ -52,7 +53,6 @@ const task: TaskLog = {
       generation: 42,
     },
     upstream_task_id: 'upstream-private',
-    node_name: 'node-a',
   },
 }
 
@@ -72,7 +72,6 @@ describe('task detail access', () => {
       plugin: task.admin_info?.task_plugin,
       runtime: task.root_info?.task_plugin,
       upstreamTaskId: 'upstream-private',
-      nodeName: 'node-a',
     })
   })
 })

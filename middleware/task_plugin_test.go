@@ -2440,12 +2440,12 @@ func setupChannelRoutingTestDB(t *testing.T, dialect string) *gorm.DB {
 		}
 	}
 	previousDB, previousMain, previousLog := model.DB, common.MainDatabaseType(), common.LogDatabaseType()
-	previousPath, previousMaster := common.SQLitePath, common.IsMasterNode
+	previousPath := common.SQLitePath
 	previousCache, previousRedis := common.MemoryCacheEnabled, common.RedisEnabled
-	common.SQLitePath, common.IsMasterNode = t.TempDir()+"/routing.db", false
+	common.SQLitePath = t.TempDir() + "/routing.db"
 	common.RedisEnabled = false
 	t.Setenv("SQL_DSN", dsn)
-	require.NoError(t, model.InitDB())
+	require.NoError(t, model.OpenPrimaryDatabase())
 	database := model.DB
 	// Every table belongs to this run, including when a developer points
 	// a test DSN at a database shared with another test suite.
@@ -2460,7 +2460,7 @@ func setupChannelRoutingTestDB(t *testing.T, dialect string) *gorm.DB {
 		require.NoError(t, database.Migrator().DropTable(&model.Ability{}, &model.Channel{}, &model.Task{}))
 		model.DB = previousDB
 		common.SetDatabaseTypes(previousMain, previousLog)
-		common.SQLitePath, common.IsMasterNode = previousPath, previousMaster
+		common.SQLitePath = previousPath
 		common.MemoryCacheEnabled, common.RedisEnabled = previousCache, previousRedis
 		if previousDB != nil {
 			model.InitChannelCache()

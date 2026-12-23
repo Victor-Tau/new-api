@@ -31,7 +31,7 @@ var ErrChannelKeyChanged = errors.New("channel key changed during the credential
 
 // PluginReadSnapshot loads the selected channel's keys and their statuses
 // together. The cache shares a mutable multi-key status map and can lag a
-// credential refresh on another node. Only the authorized binding may be used.
+// credential refresh by a concurrent request. Only the authorized binding may be used.
 func (candidate *Channel) PluginReadSnapshot(ctx context.Context) (*Channel, error) {
 	var channel Channel
 	if err := DB.WithContext(ctx).First(&channel, "id = ?", candidate.Id).Error; err != nil {
@@ -46,7 +46,7 @@ func (candidate *Channel) PluginReadSnapshot(ctx context.Context) (*Channel, err
 	return &channel, nil
 }
 
-// SQLite serves one node, so process locks stand in for its row locks.
+// SQLite uses process locks in place of row locks.
 var (
 	sqliteChannelKeyLocks sync.Map // channel id -> *sync.Mutex
 	sqlitePluginLoginLock sync.Mutex
@@ -57,8 +57,8 @@ func sqliteChannelKeyLock(channelID int) *sync.Mutex {
 	return lock.(*sync.Mutex)
 }
 
-// UpdateChannelLocked lets update change a channel's key while no other node
-// or goroutine can: MySQL and PostgreSQL hold the channel row lock across
+// UpdateChannelLocked lets update change a channel's key while excluding other writers.
+// MySQL and PostgreSQL hold the channel row lock across
 // update, and SQLite holds a process lock. update must not wait on the
 // network, because every request of a multi-key channel waits on this lock.
 // Every write of a channel's key goes through here or through
@@ -67,11 +67,11 @@ func sqliteChannelKeyLock(channelID int) *sync.Mutex {
 // refresh has replaced since.
 // update receives the stored channel and may change its Key, Status,
 // OtherInfo and ChannelInfo; the changed ones are written together. The
-// stored channel afterwards is returned, a new key is published to this
-// node's channel cache, and a new status to the channel's abilities.
+// stored channel afterwards is returned, a new key is published to the
+// channel cache, and a new status to the channel's abilities.
 func UpdateChannelLocked(channelID int, update func(channel *Channel) error) (*Channel, error) {
 	var channel Channel
-	var keyChanged, statusChanged, written bool
+	var keyChanged, statusChanged bool
 	// changes runs update on channel and returns the columns it changed.
 	changes := func() (map[string]any, error) {
 		key, status, otherInfo := channel.Key, channel.Status, channel.OtherInfo
@@ -120,7 +120,6 @@ func UpdateChannelLocked(channelID int, update func(channel *Channel) error) (*C
 			if result.RowsAffected != 1 {
 				return nil, ErrChannelKeyChanged
 			}
-			written = true
 		}
 	} else {
 		err := DB.Transaction(func(tx *gorm.DB) error {
@@ -131,15 +130,11 @@ func UpdateChannelLocked(channelID int, update func(channel *Channel) error) (*C
 			if err != nil || len(updates) == 0 {
 				return err
 			}
-			written = true
 			return tx.Model(&Channel{}).Where("id = ?", channelID).Updates(updates).Error
 		})
 		if err != nil {
 			return nil, err
 		}
-	}
-	if written {
-		defer BumpSyncTopic(SyncTopicChannels)
 	}
 	if keyChanged {
 		CacheUpdateChannelKey(channelID, channel.Key)
@@ -205,7 +200,6 @@ func UpdateTaskPluginChannelLocked(channelID int, update func(channel *Channel, 
 	if err != nil {
 		return err
 	}
-	defer BumpSyncTopic(SyncTopicChannels)
 	if statusChanged {
 		return UpdateAbilityStatus(channelID, enabled)
 	}
@@ -312,7 +306,6 @@ func UpdateScheduledChannelLocked(ctx context.Context, channelID int, update fun
 	if !written {
 		return &channel, nil
 	}
-	defer BumpSyncTopic(SyncTopicChannels)
 	if keyChanged {
 		CacheUpdateChannelKey(channelID, channel.Key)
 	}

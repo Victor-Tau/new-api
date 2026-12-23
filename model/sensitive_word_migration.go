@@ -29,7 +29,6 @@ func MigrateSensitiveWords() error {
 	if DB == nil {
 		return errors.New("database is not initialized")
 	}
-	changed := false
 	name := ""
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		values := make(map[string]string, len(retiredSensitiveOptionKeys))
@@ -61,14 +60,10 @@ func MigrateSensitiveWords() error {
 				return fmt.Errorf("delete option %s: %w", key, err)
 			}
 		}
-		changed = true
 		return nil
 	})
 	if err != nil {
 		return err
-	}
-	if changed {
-		BumpSyncTopic(SyncTopicOptions)
 	}
 	if name != "" {
 		common.SysLog(common.LogText("moved the sensitive words to the global request filter instance %s", name))

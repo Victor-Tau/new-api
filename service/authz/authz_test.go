@@ -13,11 +13,6 @@ import (
 
 func newAuthzTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	wasMaster := common.IsMasterNode
-	common.IsMasterNode = true
-	t.Cleanup(func() {
-		common.IsMasterNode = wasMaster
-	})
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
@@ -53,76 +48,43 @@ func TestInitSeedsBuiltInRolesAndPoliciesOnce(t *testing.T) {
 	assert.False(t, Can(3, common.RoleCommonUser, ChannelRead))
 }
 
-func TestInitOnSlaveOnlyLoadsPolicies(t *testing.T) {
-	wasMaster := common.IsMasterNode
-	common.IsMasterNode = false
-	t.Cleanup(func() {
-		common.IsMasterNode = wasMaster
-	})
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
-	sqlDB, err := db.DB()
-	require.NoError(t, err)
-	sqlDB.SetMaxOpenConns(1)
-	require.NoError(t, db.AutoMigrate(&model.CasbinRule{}, &model.AuthzRole{}))
-
-	require.NoError(t, Init(db))
-
-	var roleCount int64
-	require.NoError(t, db.Model(&model.AuthzRole{}).Count(&roleCount).Error)
-	assert.Equal(t, int64(0), roleCount)
-	var policyCount int64
-	require.NoError(t, db.Model(&model.CasbinRule{}).Count(&policyCount).Error)
-	assert.Equal(t, int64(0), policyCount)
-	assert.False(t, Can(2, common.RoleAdminUser, ChannelRead))
-}
-
 func TestLegacyScopedPoliciesDoNotExpandPermissions(t *testing.T) {
-	for _, master := range []bool{true, false} {
-		name := "master"
-		if !master {
-			name = "slave"
+	db := newAuthzTestDB(t)
+	rules := []model.CasbinRule{
+		{Ptype: "p", V0: "role:vendor", V1: "channel", V2: "read", V3: "allow", V4: "own"},
+		{Ptype: "p", V0: UserSubject(42), V1: "channel", V2: "read", V3: "allow", V4: "own"},
+		{Ptype: "p", V0: UserSubject(43), V1: "channel", V2: "sensitive_write", V3: "allow", V4: "all"},
+		{Ptype: "p", V0: UserSubject(44), V1: "channel", V2: "secret_view", V3: "deny", V4: "all"},
+		{Ptype: "p", V0: UserSubject(45), V1: "channel", V2: "read"},
+		{Ptype: "p", V0: UserSubject(46), V1: "channel", V2: "read", V3: "allow", V4: "unknown-scope"},
+		{Ptype: "p", V0: UserSubject(47), V1: "channel", V2: "read", V3: "allow", V5: "own"},
+		{Ptype: "p", V0: UserSubject(48), V1: "channel", V2: "read", V3: "allow", V4: "own"},
+		{Ptype: "p", V0: UserSubject(48), V1: "channel", V2: "read", V3: "allow", V4: "all"},
+		{Ptype: "p", V0: RoleSubject(BuiltInRoleAdmin), V1: "channel", V2: "operate", V3: "allow", V4: "own"},
+		{Ptype: "p", V0: UserSubject(50), V1: "channel", V2: "sensitive_write", V3: "allow"},
+		{Ptype: "g", V0: UserSubject(99), V1: RoleSubject(BuiltInRoleAdmin)},
+	}
+	require.NoError(t, db.Create(&rules).Error)
+	ids := make([]uint, len(rules))
+	for i := range rules {
+		ids[i] = rules[i].Id
+	}
+	for range 2 {
+		require.NoError(t, Init(db))
+		require.NoError(t, ReloadPolicy())
+		assert.False(t, Can(42, common.RoleAdminUser, ChannelRead), "own must not fall back to the admin allow baseline")
+		assert.True(t, Can(43, common.RoleAdminUser, ChannelSensitiveWrite))
+		assert.False(t, Can(44, common.RoleAdminUser, ChannelSecretView))
+		assert.True(t, Can(45, common.RoleAdminUser, ChannelRead))
+		for _, userID := range []int{46, 47, 48} {
+			assert.False(t, Can(userID, common.RoleAdminUser, ChannelRead))
 		}
-		t.Run(name, func(t *testing.T) {
-			db := newAuthzTestDB(t)
-			common.IsMasterNode = master
-			rules := []model.CasbinRule{
-				{Ptype: "p", V0: "role:vendor", V1: "channel", V2: "read", V3: "allow", V4: "own"},
-				{Ptype: "p", V0: UserSubject(42), V1: "channel", V2: "read", V3: "allow", V4: "own"},
-				{Ptype: "p", V0: UserSubject(43), V1: "channel", V2: "sensitive_write", V3: "allow", V4: "all"},
-				{Ptype: "p", V0: UserSubject(44), V1: "channel", V2: "secret_view", V3: "deny", V4: "all"},
-				{Ptype: "p", V0: UserSubject(45), V1: "channel", V2: "read"},
-				{Ptype: "p", V0: UserSubject(46), V1: "channel", V2: "read", V3: "allow", V4: "unknown-scope"},
-				{Ptype: "p", V0: UserSubject(47), V1: "channel", V2: "read", V3: "allow", V5: "own"},
-				{Ptype: "p", V0: UserSubject(48), V1: "channel", V2: "read", V3: "allow", V4: "own"},
-				{Ptype: "p", V0: UserSubject(48), V1: "channel", V2: "read", V3: "allow", V4: "all"},
-				{Ptype: "p", V0: RoleSubject(BuiltInRoleAdmin), V1: "channel", V2: "operate", V3: "allow", V4: "own"},
-				{Ptype: "p", V0: UserSubject(50), V1: "channel", V2: "sensitive_write", V3: "allow"},
-				{Ptype: "g", V0: UserSubject(99), V1: RoleSubject(BuiltInRoleAdmin)},
-			}
-			require.NoError(t, db.Create(&rules).Error)
-			ids := make([]uint, len(rules))
-			for i := range rules {
-				ids[i] = rules[i].Id
-			}
-			for range 2 {
-				require.NoError(t, Init(db))
-				require.NoError(t, ReloadPolicy())
-				assert.False(t, Can(42, common.RoleAdminUser, ChannelRead), "own must not fall back to the admin allow baseline")
-				assert.True(t, Can(43, common.RoleAdminUser, ChannelSensitiveWrite))
-				assert.False(t, Can(44, common.RoleAdminUser, ChannelSecretView))
-				assert.True(t, Can(45, common.RoleAdminUser, ChannelRead))
-				for _, userID := range []int{46, 47, 48} {
-					assert.False(t, Can(userID, common.RoleAdminUser, ChannelRead))
-				}
-				assert.False(t, Can(51, common.RoleAdminUser, ChannelOperate), "reseed must not erase a scoped role restriction")
-				assert.True(t, Can(50, common.RoleAdminUser, ChannelSensitiveWrite))
-				assert.False(t, Can(99, common.RoleCommonUser, ChannelRead))
-				var stored []model.CasbinRule
-				require.NoError(t, db.Where("id IN ?", ids).Order("id").Find(&stored).Error)
-				assert.Equal(t, rules, stored, "legacy rows must remain available for administrator review")
-			}
-		})
+		assert.False(t, Can(51, common.RoleAdminUser, ChannelOperate), "reseed must not erase a scoped role restriction")
+		assert.True(t, Can(50, common.RoleAdminUser, ChannelSensitiveWrite))
+		assert.False(t, Can(99, common.RoleCommonUser, ChannelRead))
+		var stored []model.CasbinRule
+		require.NoError(t, db.Where("id IN ?", ids).Order("id").Find(&stored).Error)
+		assert.Equal(t, rules, stored, "legacy rows must remain available for administrator review")
 	}
 }
 

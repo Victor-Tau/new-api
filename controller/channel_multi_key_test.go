@@ -19,17 +19,17 @@ import (
 func TestMultiKeyEnableRestoresOnlyExhaustedChannels(t *testing.T) {
 	previousDB, previousLogDB := model.DB, model.LOG_DB
 	previousType, previousLogType := common.MainDatabaseType(), common.LogDatabaseType()
-	previousMaster, previousCache, previousRedis, previousSQLite := common.IsMasterNode, common.MemoryCacheEnabled, common.RedisEnabled, common.SQLitePath
+	previousCache, previousRedis, previousSQLite := common.MemoryCacheEnabled, common.RedisEnabled, common.SQLitePath
 	t.Cleanup(func() {
 		model.DB, model.LOG_DB = previousDB, previousLogDB
 		common.SetDatabaseTypes(previousType, previousLogType)
-		common.IsMasterNode, common.MemoryCacheEnabled, common.RedisEnabled, common.SQLitePath = previousMaster, previousCache, previousRedis, previousSQLite
+		common.MemoryCacheEnabled, common.RedisEnabled, common.SQLitePath = previousCache, previousRedis, previousSQLite
 	})
 	t.Setenv("SQL_DSN", os.Getenv("TEST_CHANNEL_SQL_DSN"))
 	t.Setenv("LOG_SQL_DSN", "")
-	common.IsMasterNode, common.MemoryCacheEnabled, common.RedisEnabled = false, false, false
+	common.MemoryCacheEnabled, common.RedisEnabled = false, false
 	common.SQLitePath = filepath.Join(t.TempDir(), "channel.db")
-	require.NoError(t, model.InitDB())
+	require.NoError(t, model.OpenPrimaryDatabase())
 	database := model.DB
 	sqlDB, err := database.DB()
 	require.NoError(t, err)

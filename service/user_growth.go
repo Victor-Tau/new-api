@@ -8,9 +8,6 @@ import (
 )
 
 func StartUserGrowthMaintenance() {
-	if !common.IsMasterNode {
-		return
-	}
 	go func() {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()

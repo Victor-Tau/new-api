@@ -133,8 +133,7 @@ func subscriptionPlanCacheKey(id int) string {
 	return strconv.Itoa(id)
 }
 
-// InvalidateSubscriptionPlanCache drops a plan written on this node from the
-// cache and tells the other nodes to drop their copies.
+// InvalidateSubscriptionPlanCache drops the cached plan after an update.
 func InvalidateSubscriptionPlanCache(planId int) {
 	if planId <= 0 {
 		return
@@ -143,7 +142,6 @@ func InvalidateSubscriptionPlanCache(planId int) {
 	_, _ = cache.DeleteMany([]string{subscriptionPlanCacheKey(planId)})
 	infoCache := getSubscriptionPlanInfoCache()
 	_ = infoCache.Purge()
-	BumpSyncTopic(SyncTopicSubscriptionPlans)
 }
 
 // PurgeSubscriptionPlanCache drops every cached plan, so the next reads load
@@ -613,7 +611,7 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 		if !plan.Enabled {
 			// still allow completion for already purchased orders
 		}
-		// 锁定用户行：并发完成同一用户的不同订单（包括多实例部署下）时，
+		// 锁定用户行：并发完成同一用户的不同订单时，
 		// 使 CreateUserSubscriptionFromPlanTx 的 MaxPurchasePerUser 检查按用户串行。
 		var userRow User
 		if err := lockForUpdate(tx).Select("id").Where("id = ?", order.UserId).First(&userRow).Error; err != nil {

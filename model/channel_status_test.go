@@ -11,7 +11,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
-	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -115,14 +114,6 @@ func TestBatchSetChannelTagDatabaseMatrix(t *testing.T) {
 	}
 }
 
-// channelsRevision is the id of the newest channels sync task, 0 without one.
-func channelsRevision(t *testing.T) int64 {
-	t.Helper()
-	revisions, err := GetLatestSyncRevisions()
-	require.NoError(t, err)
-	return revisions[SyncTopicChannels]
-}
-
 func setupChannelStatusTest(t *testing.T) {
 	t.Helper()
 	truncateTables(t)
@@ -164,13 +155,13 @@ func TestUpdateChannelStatusPersistsMultiKeyState(t *testing.T) {
 	assert.Equal(t, 1, stored.ChannelInfo.MultiKeyPollingIndex)
 }
 
-// writeAfterNextChannelRead stands for another node: right after the next
+// writeAfterNextChannelRead stands for another request: right after the next
 // read of the channel, before the writer under test writes, it stores the
 // columns write returns for the channel it reads.
 func writeAfterNextChannelRead(t *testing.T, channelID int, write func(stored *Channel) map[string]any) {
 	t.Helper()
 	var done atomic.Bool
-	require.NoError(t, DB.Callback().Query().After("gorm:query").Register("test:other_node_write", func(tx *gorm.DB) {
+	require.NoError(t, DB.Callback().Query().After("gorm:query").Register("test:concurrent_write", func(tx *gorm.DB) {
 		if !strings.HasSuffix(tx.Statement.Table, "channels") || !done.CompareAndSwap(false, true) {
 			return
 		}
@@ -178,10 +169,10 @@ func writeAfterNextChannelRead(t *testing.T, channelID int, write func(stored *C
 		require.NoError(t, DB.First(&stored, "id = ?", channelID).Error)
 		require.NoError(t, DB.Model(&Channel{}).Where("id = ?", channelID).Updates(write(&stored)).Error)
 	}))
-	t.Cleanup(func() { _ = DB.Callback().Query().Remove("test:other_node_write") })
+	t.Cleanup(func() { _ = DB.Callback().Query().Remove("test:concurrent_write") })
 }
 
-// A writer of other_info writes back only while no other writer, on any node,
+// A writer of other_info writes back only while no other writer
 // changed it since the read; otherwise it reads again, so both changes are
 // kept. It writes its own columns only, so a stale read never puts back the
 // key, counters, models or channel_info another writer stored.
@@ -189,7 +180,7 @@ func TestChannelOtherInfoWritesKeepConcurrentChanges(t *testing.T) {
 	useScheduledChannelDatabase(t)
 	common.MemoryCacheEnabled = false
 
-	t.Run("a status change and a balance query of another node", func(t *testing.T) {
+	t.Run("a status change and a balance query of another request", func(t *testing.T) {
 		channel := Channel{Name: "status-race", Key: "original-key", Status: common.ChannelStatusEnabled, Models: "original-model", Group: "default", UsedQuota: 100}
 		require.NoError(t, channel.Insert())
 		concurrentInfo := ChannelInfo{MultiKeyMode: constant.MultiKeyModePolling, MultiKeyPollingIndex: 1}
@@ -222,14 +213,14 @@ func TestChannelOtherInfoWritesKeepConcurrentChanges(t *testing.T) {
 		assert.Equal(t, concurrentInfo, stored.ChannelInfo)
 	})
 
-	t.Run("a balance query and a status change of another node", func(t *testing.T) {
+	t.Run("a balance query and a status change of another request", func(t *testing.T) {
 		channel := Channel{Name: "balance-race", Key: "key", Status: common.ChannelStatusEnabled, Models: "balance-model", Group: "default"}
 		require.NoError(t, channel.Insert())
 		// A channel stored before other_info was written has it NULL.
 		require.NoError(t, DB.Model(&Channel{}).Where("id = ?", channel.Id).Update("other_info", gorm.Expr("NULL")).Error)
 		writeAfterNextChannelRead(t, channel.Id, func(stored *Channel) map[string]any {
 			info := stored.GetOtherInfo()
-			info["status_reason"] = "other node"
+			info["status_reason"] = "concurrent update"
 			stored.SetOtherInfo(info)
 			return map[string]any{"other_info": stored.OtherInfo, "status": common.ChannelStatusManuallyDisabled}
 		})
@@ -243,7 +234,7 @@ func TestChannelOtherInfoWritesKeepConcurrentChanges(t *testing.T) {
 		var stored Channel
 		require.NoError(t, DB.First(&stored, channel.Id).Error)
 		assert.Equal(t, common.ChannelStatusManuallyDisabled, stored.Status)
-		assert.Equal(t, "other node", stored.GetOtherInfo()["status_reason"])
+		assert.Equal(t, "concurrent update", stored.GetOtherInfo()["status_reason"])
 		assert.Equal(t, 3.5, stored.Balance)
 		assert.NotZero(t, stored.BalanceUpdatedTime)
 		require.NotNil(t, stored.GetBalanceDetail())
@@ -260,7 +251,7 @@ func TestChannelOtherInfoWritesKeepConcurrentChanges(t *testing.T) {
 		}
 		require.NoError(t, DB.First(&stored, channel.Id).Error)
 		assert.Equal(t, "upstream failed", stored.GetBalanceDetail().Error)
-		assert.Equal(t, "other node", stored.GetOtherInfo()["status_reason"])
+		assert.Equal(t, "concurrent update", stored.GetOtherInfo()["status_reason"])
 	})
 }
 
@@ -318,85 +309,5 @@ func TestAutoDisableKeepsManualDisable(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// A status set by hand reaches every node at once through the channels topic.
-// An automatic change, made for the key a request or a channel test used, is
-// left to the periodic channel sync and bumps nothing.
-func TestUpdateChannelStatusBumpsChannelsOnlyForChangesByHand(t *testing.T) {
-	for _, cacheEnabled := range []bool{false, true} {
-		t.Run(fmt.Sprintf("cache=%t", cacheEnabled), func(t *testing.T) {
-			setupChannelStatusTest(t)
-			common.MemoryCacheEnabled = cacheEnabled
-			revision := func() int64 { return channelsRevision(t) }
-			single := Channel{Name: "status-single", Key: "key-a", Status: common.ChannelStatusEnabled, Models: "status-model", Group: "default"}
-			multi := Channel{Name: "status-multi", Key: "key-a\nkey-b", Status: common.ChannelStatusEnabled, Models: "status-model", Group: "default",
-				ChannelInfo: ChannelInfo{IsMultiKey: true, MultiKeySize: 2, MultiKeyMode: constant.MultiKeyModePolling}}
-			require.NoError(t, single.Insert())
-			require.NoError(t, multi.Insert())
-			InitChannelCache()
-
-			for _, step := range []struct {
-				name     string
-				id       int
-				usingKey string
-				status   int
-				bump     bool
-			}{
-				{name: "a request disables a key", id: multi.Id, usingKey: "key-a", status: common.ChannelStatusAutoDisabled},
-				{name: "a request disables a single-key channel", id: single.Id, usingKey: "key-a", status: common.ChannelStatusAutoDisabled},
-				{name: "a test re-enables the channel", id: single.Id, usingKey: "key-a", status: common.ChannelStatusEnabled},
-				{name: "an admin disables a channel", id: single.Id, status: common.ChannelStatusManuallyDisabled, bump: true},
-				{name: "an admin disables it again", id: single.Id, status: common.ChannelStatusManuallyDisabled},
-				{name: "an admin enables a channel", id: single.Id, status: common.ChannelStatusEnabled, bump: true},
-				{name: "an admin disables a multi-key channel", id: multi.Id, status: common.ChannelStatusManuallyDisabled, bump: true},
-			} {
-				before := revision()
-				changed := UpdateChannelStatus(step.id, step.usingKey, step.status, step.name)
-				assert.Equal(t, step.bump || step.usingKey != "", changed, step.name)
-				assert.Equal(t, step.bump, before != revision(), step.name)
-			}
-		})
-	}
-}
-
-// The master runs a plugin's scheduled hook when a key is disabled
-// automatically, so a follower's automatic disable of such a key bumps the
-// channels topic; the master's own, or one for a plugin without the hook,
-// does not.
-func TestAutoDisableOfAScheduledPluginKeyBumpsChannelsOnFollowers(t *testing.T) {
-	setupChannelStatusTest(t)
-	master := common.IsMasterNode
-	t.Cleanup(func() { common.IsMasterNode = master })
-	for key, hooks := range map[string]string{
-		"status-scheduled": `export function scheduled() { return {next: 3600}; }`,
-		"status-plain":     "",
-	} {
-		_, err := jsplugin.DefaultRegistry.Register(`export const meta = {apiVersion: 1, key: "`+key+`", name: "Status", version: "1.0.0", author: {name: "Test"}, relay: [{incoming_path: "/v1/chat/completions", upstream_path: "/chat"}]};`+hooks, jsplugin.Options{})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(key)) })
-	}
-	revision := func() int64 { return channelsRevision(t) }
-
-	for _, tc := range []struct {
-		plugin string
-		master bool
-		bump   bool
-	}{
-		{plugin: "status-scheduled", bump: true},
-		{plugin: "status-scheduled", master: true},
-		{plugin: "status-plain"},
-	} {
-		t.Run(fmt.Sprintf("%s/master=%t", tc.plugin, tc.master), func(t *testing.T) {
-			common.IsMasterNode = tc.master
-			channel := Channel{Type: constant.ChannelTypeTaskPlugin, Name: t.Name(), Key: "key-a", Status: common.ChannelStatusEnabled, Models: "status-model", Group: "default"}
-			channel.SetSetting(dto.ChannelSettings{TaskPluginKey: tc.plugin})
-			require.NoError(t, channel.Insert())
-
-			before := revision()
-			require.True(t, UpdateChannelStatus(channel.Id, "key-a", common.ChannelStatusAutoDisabled, "quota"))
-			assert.Equal(t, tc.bump, before != revision())
-		})
 	}
 }

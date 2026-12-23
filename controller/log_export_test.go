@@ -17,9 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
-	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
-	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -98,9 +96,7 @@ func useLogExportDatabases(t *testing.T, mainDB *gorm.DB, logDB *gorm.DB, mainTy
 
 func TestLogExportDatabaseMatrix(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	previousMaster := common.IsMasterNode
-	common.IsMasterNode = true
-	t.Cleanup(func() { common.IsMasterNode = previousMaster })
+
 	for _, tc := range []struct {
 		kind, env string
 		typ       common.DatabaseType
@@ -322,8 +318,7 @@ func TestLogExportRules(t *testing.T) {
 	})
 
 	t.Run("one export per user", func(t *testing.T) {
-		release, ok, err := service.AcquireLogExportLock(1)
-		require.NoError(t, err)
+		release, ok := service.AcquireLogExportLock(1)
 		require.True(t, ok)
 		busy := callLogHandler(t, ExportUserLogs, 1, common.RoleCommonUser, recent)
 		require.Len(t, busy, 1)
@@ -333,37 +328,6 @@ func TestLogExportRules(t *testing.T) {
 		release()
 		assert.Len(t, callLogHandler(t, ExportUserLogs, 1, common.RoleCommonUser, recent), 3)
 	})
-}
-
-func TestAcquireLogExportLock(t *testing.T) {
-	for _, useRedis := range []bool{false, true} {
-		t.Run(fmt.Sprintf("redis=%v", useRedis), func(t *testing.T) {
-			previousRedis, previousClient := common.RedisEnabled, common.RDB
-			common.RedisEnabled = useRedis
-			if useRedis {
-				server := miniredis.RunT(t)
-				common.RDB = redis.NewClient(&redis.Options{Addr: server.Addr()})
-				require.NoError(t, common.RDB.Ping(context.Background()).Err())
-			}
-			t.Cleanup(func() { common.RedisEnabled, common.RDB = previousRedis, previousClient })
-
-			release, ok, err := service.AcquireLogExportLock(1)
-			require.NoError(t, err)
-			require.True(t, ok)
-			_, ok, err = service.AcquireLogExportLock(1)
-			require.NoError(t, err)
-			assert.False(t, ok, "a second export of the same user must wait")
-			releaseOther, ok, err := service.AcquireLogExportLock(2)
-			require.NoError(t, err)
-			assert.True(t, ok)
-			releaseOther()
-			release()
-			releaseAgain, ok, err := service.AcquireLogExportLock(1)
-			require.NoError(t, err)
-			assert.True(t, ok, "a finished export frees the user")
-			releaseAgain()
-		})
-	}
 }
 
 func TestLogErrorDetailsAfterRoleFiltering(t *testing.T) {

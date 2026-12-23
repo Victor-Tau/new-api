@@ -195,6 +195,5 @@ func SaveVIPOptions(request VIPOptionUpdate) error {
 			return err
 		}
 	}
-	BumpSyncTopic(SyncTopicOptions)
 	return nil
 }

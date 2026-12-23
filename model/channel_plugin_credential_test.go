@@ -373,8 +373,6 @@ func TestScheduledChannelLockedStatus(t *testing.T) {
 			var ability Ability
 			require.NoError(t, DB.Where("channel_id = ?", channel.Id).First(&ability).Error)
 			assert.True(t, ability.Enabled)
-			before := channelsRevision(t)
-			require.NotZero(t, before)
 
 			failure := errors.New("scheduled result rejected")
 			_, err = UpdateScheduledChannelLocked(context.Background(), channel.Id, func(stored *Channel) error {
@@ -387,7 +385,6 @@ func TestScheduledChannelLockedStatus(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "new", stored.Key)
 			assert.Equal(t, common.ChannelStatusEnabled, stored.Status)
-			assert.Equal(t, before, channelsRevision(t), "a failed callback writes neither state nor a sync task")
 
 			_, err = UpdateScheduledChannelLocked(context.Background(), channel.Id, func(stored *Channel) error {
 				require.True(t, SetScheduledChannelKeyStatus(stored, 0, common.ChannelStatusAutoDisabled, "Disabled by plugin"))
@@ -511,7 +508,7 @@ func TestScheduledChannelDatabaseRowLock(t *testing.T) {
 	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
 		t.Skip("SQLite uses its process key lock instead of database row locks")
 	}
-	channel := Channel{Type: constant.ChannelTypeTaskPlugin, Name: "other node", Key: "old", Status: common.ChannelStatusAutoDisabled}
+	channel := Channel{Type: constant.ChannelTypeTaskPlugin, Name: "concurrent update", Key: "old", Status: common.ChannelStatusAutoDisabled}
 	require.NoError(t, channel.Insert())
 	entered, release := make(chan struct{}), make(chan struct{})
 	first := make(chan error, 1)

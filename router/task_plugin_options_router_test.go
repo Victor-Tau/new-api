@@ -18,8 +18,7 @@ import (
 )
 
 func TestGetTaskPluginOptionsAdminForbiddenRootAllowed(t *testing.T) {
-	wasMaster := common.IsMasterNode
-	common.IsMasterNode = true
+
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
@@ -27,7 +26,6 @@ func TestGetTaskPluginOptionsAdminForbiddenRootAllowed(t *testing.T) {
 	sqlDB.SetMaxOpenConns(1)
 	require.NoError(t, db.AutoMigrate(&model.CasbinRule{}, &model.AuthzRole{}))
 	require.NoError(t, authz.Init(db))
-	t.Cleanup(func() { common.IsMasterNode = wasMaster })
 
 	gin.SetMode(gin.TestMode)
 	for _, testCase := range []struct {

@@ -173,6 +173,7 @@ require (
 	github.com/QuantumNous/new-api/pluginkit v0.0.0
 	github.com/QuantumNous/new-api/relaykit v0.3.8
 	github.com/QuantumNous/new-api/tokenkit v0.0.0
+	golang.org/x/mod v0.43.0
 )
 
 replace github.com/QuantumNous/new-api/pluginkit => ./pluginkit

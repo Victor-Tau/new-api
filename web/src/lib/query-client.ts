@@ -48,10 +48,6 @@ export function createAppQueryClient(
       },
     },
     mutationCache: new MutationCache({
-      // A saved change goes out to every node; show its progress at once.
-      onSuccess: () => {
-        void client.invalidateQueries({ queryKey: ['node-sync'] })
-      },
       onError: (error, _variables, _context, mutation) => {
         // A mutation-specific callback owns its fallback or inline error state.
         if (mutation.meta?.errorToast !== false && !mutation.options.onError) {

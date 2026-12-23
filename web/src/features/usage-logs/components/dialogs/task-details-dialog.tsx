@@ -259,9 +259,6 @@ export function TaskDetailsDialog(props: TaskDetailsDialogProps) {
                 mono
               />
             ) : null}
-            {access.nodeName ? (
-              <DetailRow label={t('Node Name')} value={access.nodeName} mono />
-            ) : null}
           </DetailSection>
         ) : null}
       </div>

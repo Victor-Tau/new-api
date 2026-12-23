@@ -173,12 +173,7 @@ func exportLogs(c *gin.Context, all bool) {
 	filter.StartTimestamp = startTimestamp
 
 	userId := c.GetInt("id")
-	release, ok, err := service.AcquireLogExportLock(userId)
-	if err != nil {
-		common.SysError(common.LogText("failed to lock log export: %s", err.Error()))
-		common.ApiErrorT(c, "Failed to export logs")
-		return
-	}
+	release, ok := service.AcquireLogExportLock(userId)
 	if !ok {
 		common.ApiErrorT(c, "Another log export is running. Try again after it finishes.")
 		return

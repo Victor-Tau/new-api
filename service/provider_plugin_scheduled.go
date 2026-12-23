@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
@@ -46,31 +45,9 @@ type pluginScheduler struct {
 
 var scheduledPlugins = &pluginScheduler{}
 
-// ScanScheduledPlugins scans plugin channels after a channels topic change.
-func ScanScheduledPlugins(ctx context.Context) error {
-	if !common.IsMasterNode {
-		return nil
-	}
-	for _, plugin := range jsplugin.DefaultRegistry.Generation().Plugins() {
-		if !plugin.HasProviderHook("scheduled") {
-			continue
-		}
-		var channels []*model.Channel
-		if err := model.DB.WithContext(ctx).Where("type = ?", constant.ChannelTypeTaskPlugin).Order("id").Find(&channels).Error; err != nil {
-			return err
-		}
-		scheduledPlugins.scan(channels, time.Now())
-		return nil
-	}
-	return nil
-}
-
 // scan examines a plugin-channel snapshot. Workers exist
 // only while a hook is running; a busy key waits for the next scan.
 func (s *pluginScheduler) scan(channels []*model.Channel, now time.Time) {
-	if !common.IsMasterNode {
-		return
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, entry := range s.entries {
@@ -144,9 +121,6 @@ func (s *pluginScheduler) scan(channels []*model.Channel, now time.Time) {
 // disabled receives the channel reread after UpdateChannelStatus succeeds.
 // Checking the export table precedes all scheduler allocation and JS work.
 func (s *pluginScheduler) disabled(channel *model.Channel, usingKey string, now time.Time) {
-	if !common.IsMasterNode {
-		return
-	}
 	plugin, ok := PluginOfChannel(channel)
 	if !ok || !plugin.HasProviderHook("scheduled") || !scheduledChannelEligible(channel) {
 		return
@@ -258,9 +232,6 @@ func scheduledKeyEligible(channel *model.Channel, plugin *jsplugin.LoadedPlugin,
 // runScheduledPlugin calls the hook without channel locks. Its result is
 // applied only while the prepared key still matches the stored key.
 func runScheduledPlugin(ctx context.Context, channel *model.Channel, plugin *jsplugin.LoadedPlugin, keyIndex int, line, reason string) (time.Duration, int, bool, error) {
-	if !common.IsMasterNode {
-		return 0, 0, false, nil
-	}
 	prepared, err := FreshPluginCredentialLine(ctx, plugin, channel.Id, keyIndex, line)
 	if errors.Is(err, ErrPluginCredentialNeedsLogin) || errors.Is(err, ErrPluginCredentialRemoved) {
 		return 0, 0, false, nil

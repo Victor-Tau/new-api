@@ -438,9 +438,7 @@ func middlewareBearerRequest(router *gin.Engine, path, token string) *httptest.R
 func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 	setupDashboardAuthMiddlewareTest(t)
 	gin.SetMode(gin.TestMode)
-	wasMaster := common.IsMasterNode
-	common.IsMasterNode = true
-	t.Cleanup(func() { common.IsMasterNode = wasMaster })
+
 	require.NoError(t, model.DB.AutoMigrate(&model.CasbinRule{}, &model.AuthzRole{}))
 	require.NoError(t, authz.Init(model.DB))
 	// The channel router declares this rule when it registers the route.

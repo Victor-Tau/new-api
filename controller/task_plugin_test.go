@@ -19,7 +19,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/plugins"
-	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -1218,8 +1217,6 @@ func TestTaskPluginRuntimeReportsPluginLevelCompileErrors(t *testing.T) {
 	assert.NotEmpty(t, response.Data.PluginErrors[key])
 	_, registered := jsplugin.DefaultRegistry.Get(key)
 	assert.False(t, registered)
-	// The node registry lists the plugin this node failed to load.
-	assert.Equal(t, response.Data.PluginErrors[key], service.NodeSyncStates()[model.SyncTopicPlugins].Errors[key])
 }
 
 func TestTaskPluginRuntimeSurvivesDatabaseSyncFailure(t *testing.T) {
@@ -1304,8 +1301,6 @@ func TestSyncTaskPluginsCachesRejectedDesiredSourceWithoutLosingIncumbent(t *tes
 		assert.Equal(t, "2.0.0", jsplugin.DefaultRegistry.OverridePlugins()[pluginKey].Meta.Version)
 		assert.Same(t, incumbent, jsplugin.DefaultRegistry.ActiveOverridePlugins()[pluginKey])
 		assert.Contains(t, jsplugin.DefaultRegistry.RoutingErrors()[pluginKey], `model "OWNED-MODEL" conflicts`)
-		nodeError := service.NodeSyncStates()[model.SyncTopicPlugins].Errors[pluginKey]
-		assert.Contains(t, nodeError, `model "OWNED-MODEL" conflicts`)
 		taskPluginSyncState.Lock()
 		assert.Equal(t, "retained-v2", taskPluginSyncState.hashes[pluginKey])
 		taskPluginSyncState.Unlock()
@@ -1322,7 +1317,6 @@ func TestSyncTaskPluginsCachesRejectedDesiredSourceWithoutLosingIncumbent(t *tes
 	require.True(t, ok)
 	assert.Equal(t, "2.0.0", active.Meta.Version)
 	assert.NotContains(t, jsplugin.DefaultRegistry.RoutingErrors(), pluginKey)
-	assert.NotContains(t, service.NodeSyncStates()[model.SyncTopicPlugins].Errors, pluginKey)
 }
 
 const dryRunPluginSource = `

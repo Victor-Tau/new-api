@@ -19,7 +19,6 @@ type QuotaData struct {
 	UseGroup            string `json:"use_group" gorm:"index;size:64;default:''"`
 	TokenID             int    `json:"token_id" gorm:"index;default:0"`
 	ChannelID           int    `json:"channel_id" gorm:"index;default:0"`
-	NodeName            string `json:"node_name" gorm:"index;size:64;default:''"`
 	TokenUsed           int    `json:"token_used" gorm:"default:0"`
 	Count               int    `json:"count" gorm:"default:0"`
 	Quota               int    `json:"quota" gorm:"default:0"`
@@ -39,7 +38,6 @@ type QuotaDataLogParams struct {
 	UseGroup            string
 	TokenID             int
 	ChannelID           int
-	NodeName            string
 }
 
 func UpdateQuotaData() {
@@ -57,7 +55,7 @@ var CacheQuotaDataLock = sync.Mutex{}
 var quotaDataFlushLock sync.Mutex
 
 func logQuotaDataCache(quotaData *QuotaData) {
-	key := fmt.Sprintf("%d\x00%s\x00%s\x00%d\x00%s\x00%d\x00%d\x00%s",
+	key := fmt.Sprintf("%d\x00%s\x00%s\x00%d\x00%s\x00%d\x00%d",
 		quotaData.UserID,
 		quotaData.Username,
 		quotaData.ModelName,
@@ -65,7 +63,6 @@ func logQuotaDataCache(quotaData *QuotaData) {
 		quotaData.UseGroup,
 		quotaData.TokenID,
 		quotaData.ChannelID,
-		quotaData.NodeName,
 	)
 	CacheQuotaDataLock.Lock()
 	defer CacheQuotaDataLock.Unlock()
@@ -92,7 +89,6 @@ func LogQuotaData(params QuotaDataLogParams) {
 		UseGroup:            params.UseGroup,
 		TokenID:             params.TokenID,
 		ChannelID:           params.ChannelID,
-		NodeName:            params.NodeName,
 		Count:               1,
 		Quota:               params.Quota,
 		TokenUsed:           params.TokenUsed,
@@ -129,8 +125,8 @@ func SaveQuotaDataCache() {
 			logQuotaDataCache(delta)
 			retained++
 		} else {
-			common.SysError(common.LogText("dashboard commit uncertain: user_id=%d, token_id=%d, channel_id=%d, model=%q, group=%q, node=%q, hour=%d, requests=%d, delta_quota=%d, error=%v",
-				delta.UserID, delta.TokenID, delta.ChannelID, delta.ModelName, delta.UseGroup, delta.NodeName, delta.CreatedAt, delta.Count, delta.Quota, err))
+			common.SysError(common.LogText("dashboard commit uncertain: user_id=%d, token_id=%d, channel_id=%d, model=%q, group=%q, hour=%d, requests=%d, delta_quota=%d, error=%v",
+				delta.UserID, delta.TokenID, delta.ChannelID, delta.ModelName, delta.UseGroup, delta.CreatedAt, delta.Count, delta.Quota, err))
 		}
 	}
 	dashboardSaved.Add(int64(saved))
@@ -143,12 +139,12 @@ func SaveQuotaDataCache() {
 }
 
 func persistQuotaData(quotaData *QuotaData) (retry bool, err error) {
-	// Multiple nodes can have inserted the same dimensions. Increment exactly
+	// Historical rows can share the same dimensions. Increment exactly
 	// one row so that SUM over the bucket only counts the new usage once.
 	var existing QuotaData
 	err = DB.Select("id").
-		Where("user_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ? and node_name = ?",
-			quotaData.UserID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID, quotaData.NodeName).
+		Where("user_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ?",
+			quotaData.UserID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID).
 		Order("id").Limit(1).Find(&existing).Error
 	if err != nil {
 		return true, err

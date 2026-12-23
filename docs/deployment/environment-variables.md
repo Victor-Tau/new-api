@@ -6,7 +6,7 @@
 cp deploy/.env.example .env
 ```
 
-容器部署时，请在 Compose 的 `environment` 或 `env_file` 中设置；只复制 `.env` 文件不会把变量传入容器。
+仓库的 Compose 样例使用 `env_file: .env`，显式的 `environment` 优先。另需设置 `POSTGRES_PASSWORD` 和 `REDIS_PASSWORD`，用于初始化数据库和缓存，建议各用 `openssl rand -hex 24` 生成。发布流水线的 `RELEASE_SIGNING_KEY` 仅用于构建签名，绝不能放入运行配置。
 
 布尔值使用 `true` 或 `false`。标注“仅 `true`”的变量只认小写的 `true`。
 
@@ -20,12 +20,8 @@ cp deploy/.env.example .env
 | --- | --- | --- |
 | `HOST` | 空 | 监听地址，空表示所有网卡 |
 | `PORT` | `3000` | 监听端口，优先于 `--port` |
-| `NODE_TYPE` | 空 | 设为 `slave` 时是从节点，其他值都是主节点 |
-| `NODE_NAME` | 主机名 | 节点名称，用于审计日志和系统信息 |
-| `FRONTEND_BASE_URL` | 空 | 从节点把页面请求重定向到该地址；主节点忽略 |
 | `SHUTDOWN_TIMEOUT_SECONDS` | `120` | 收到停止信号后等待请求结束的秒数 |
 | `DEFAULT_LANGUAGE` | `en` | 日志语言，以及对方未指定语言时的消息和邮件语言：`en` 或 `zh-CN` |
-| `VERSION` | 编译时写入 | 覆盖显示的版本号 |
 | `GIN_MODE` | release | 设为 `debug` 时启用 Gin 调试模式 |
 | `DEBUG` | `false` | 调试日志，仅 `true` |
 | `ERROR_LOG_ENABLED` | `false` | 记录并展示错误日志 |
@@ -36,14 +32,14 @@ cp deploy/.env.example .env
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `SESSION_SECRET` | 每次启动随机生成 | 鉴权密钥，多节点必须一致。设为 `random_string` 时拒绝启动 |
-| `CRYPTO_SECRET` | 同 `SESSION_SECRET` | 缓存键摘要等用途的密钥；未设置任何密钥时每次启动随机生成。共用 Redis 的节点必须一致 |
+| `SESSION_SECRET` | 每次启动随机生成 | 鉴权密钥，重建容器时保持不变。设为 `random_string` 时拒绝启动 |
+| `CRYPTO_SECRET` | 同 `SESSION_SECRET` | 缓存键摘要等用途的密钥；未设置任何密钥时每次启动随机生成 |
 | `SESSION_COOKIE_SECURE` | `false` | 启用 Secure Refresh Cookie 和来源校验，用于 HTTPS 控制台 |
 | `SESSION_COOKIE_TRUSTED_URL` | 空 | Secure 模式下必填的 HTTPS Origin，逗号分隔；非 Secure 模式不得设置 |
 | `TRUSTED_PROXIES` | 回环与私网地址 | 可信反向代理的 IP/CIDR，或 `none` |
 | `TRUSTED_REDIRECT_DOMAINS` | 空 | 支付回跳地址允许的域名，包含子域名，逗号分隔 |
 | `PASSWORD_LOGIN_ENCRYPTION_ENABLED` | `false` | 加密登录请求中的密码，不能替代 HTTPS |
-| `ACCOUNT_PASSWORD_HASH_ALGORITHM` | `argon2id` | 新密码的哈希算法：`argon2id` 或 `bcrypt`。滚动升级时先用 `bcrypt` |
+| `ACCOUNT_PASSWORD_HASH_ALGORITHM` | `argon2id` | 新密码的哈希算法：`argon2id` 或 `bcrypt` |
 | `USER_SESSION_ACTIVE_LIMIT` | `50` | 每用户活跃会话上限 |
 | `USER_SESSION_ISSUANCE_LIMIT` | `100` | 每用户在签发窗口内可创建的会话数 |
 | `USER_SESSION_ISSUANCE_WINDOW_SECONDS` | `86400` | 签发窗口秒数，不超过撤销记录保留期 |
@@ -68,7 +64,7 @@ cp deploy/.env.example .env
 | `LOG_SQL_MAX_LIFETIME` | 继承 `SQL_MAX_LIFETIME` | 独立日志库连接最大生命周期（秒），共用池时忽略 |
 | `CONSUME_LOG_LANES` | `4` | 消费明细并发写入队列数，限制为 1 至 4，SQLite 固定为 1，ClickHouse 不使用 |
 | `CONSUME_LOG_WAIT_US` | `0` | 空闲队列首笔消费明细的合批等待目标，限制为 0 至 1000 微秒，满 32 笔提前写入。ClickHouse 不使用 |
-| `WALLET_WRITE_RECEIPTS` | `false` | 在主库为钱包与令牌同事务的预扣和补扣写回执。先在主节点开启并完成迁移，再启用其余节点。回执持续保留，需要单独规划空间。详见[回执说明](../p0.md#wallet-receipts) |
+| `WALLET_WRITE_RECEIPTS` | `false` | 在主库为钱包与令牌同事务的预扣和补扣写回执。回执持续保留，需要单独规划空间。详见[回执说明](../p0.md#wallet-receipts) |
 | `SQL_SLOW_THRESHOLD_MS` | `200` | 慢查询日志阈值，单位毫秒，`0` 表示关闭 |
 | `SKIP_64BIT_QUOTA_SCHEMA_CHECK` | `false` | 跳过额度列的 64 位检查 |
 
@@ -120,7 +116,7 @@ cp deploy/.env.example .env
 
 上述对话并发保护仅用于 `POST /v1/chat/completions`、`POST /v1/completions` 和 `POST /v1/messages`。进程上限在鉴权前检查，只有总上限、等待人数、等待毫秒数均为正数时才排队。队列已满或等待超时返回 503。单用户、单渠道上限可独立开启，选定渠道后、预扣前检查，超限分别立即返回 429、503。重试切换渠道也会检查新渠道容量，未结算的预扣按原失败流程退还。
 
-同一上游地址配置成多个渠道时，各渠道独立计数。多实例部署需按单实例可承受的负载设置。以上限制不影响已在执行的结算、异步任务和 WebSocket。可通过根管理员接口 `GET /api/performance/stats` 的 `chat_admission` 和 `usage_writes` 观察排队、拒绝和写入耗时。详见[测试结果和指标说明](../p0.md)。
+同一上游地址配置成多个渠道时，各渠道独立计数。以上限制不影响已在执行的结算、异步任务和 WebSocket。可通过根管理员接口 `GET /api/performance/stats` 的 `chat_admission` 和 `usage_writes` 观察排队、拒绝和写入耗时。详见[测试结果和指标说明](../p0.md)。
 
 ## 限流
 

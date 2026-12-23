@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -355,41 +354,6 @@ func TestRefreshConcurrentRequestsMakeOnePluginCall(t *testing.T) {
 	assert.Equal(t, results[0], storedChannel(t, channel.Id).Key)
 }
 
-// Two refreshers stand for two nodes: their single-flight groups do not see
-// each other, so only the channel's refresh lock keeps the token from being
-// sent twice.
-func TestRefreshTwoNodesMakeOnePluginCall(t *testing.T) {
-	useProviderPluginDatabase(t)
-	server := newFakeAuthServer(t)
-	server.newRefreshToken("refresh-0")
-	server.refreshDelay.Store(int64(300 * time.Millisecond))
-	registerProviderPlugin(t, "refresh-nodes", "redirect")
-	line := expiringLine(t, "refresh-nodes", "refresh-0", "acct-1", time.Now().Add(time.Second).Unix())
-	channel := createProviderChannel(t, "refresh-nodes", server.URL, line, false)
-
-	nodes := []*PluginCredentialRefresher{{}, {}, {}}
-	results := make([]string, len(nodes))
-	var group sync.WaitGroup
-	for index, node := range nodes {
-		group.Go(func() {
-			refreshed, err := node.Refresh(context.Background(), channel.Id, 0, line)
-			assert.NoError(t, err)
-			results[index] = refreshed
-		})
-	}
-	group.Wait()
-
-	assert.EqualValues(t, 1, server.refreshCalls.Load(), "a refresh token used twice can revoke the whole grant")
-	assert.Zero(t, server.reuses.Load())
-	stored := storedChannel(t, channel.Id).Key
-	for _, result := range results {
-		assert.Equal(t, stored, result)
-	}
-}
-
-// The plugin call holds no channel lock: an edit of the channel made while it
-// runs goes through at once, and a result for a line the edit replaced is
-// discarded for the stored line.
 func TestRefreshPluginCallHoldsNoChannelLock(t *testing.T) {
 	useProviderPluginDatabase(t)
 	server := newFakeAuthServer(t)
@@ -443,7 +407,7 @@ func TestRefreshRotatedTokenIsNeverSentAgain(t *testing.T) {
 	assert.Contains(t, first, "refresh-1")
 
 	// A request still holding the old line gets the stored one, with no call,
-	// and a node whose cache still holds the old line learns the stored one.
+	// and a stale cache entry is refreshed.
 	previousMemoryCache := common.MemoryCacheEnabled
 	common.MemoryCacheEnabled = true
 	t.Cleanup(func() { common.MemoryCacheEnabled = previousMemoryCache; model.InitChannelCache() })
@@ -793,17 +757,15 @@ func TestDropPluginCredentials(t *testing.T) {
 
 func registerScheduledPlugin(t *testing.T, hooks string) *jsplugin.LoadedPlugin {
 	t.Helper()
-	master := common.IsMasterNode
-	common.IsMasterNode = true
-	t.Cleanup(func() { common.IsMasterNode = master })
+
 	plugin, err := jsplugin.DefaultRegistry.Register(`export const meta = {apiVersion: 1, key: "scheduled-test", name: "Scheduled test", version: "1.0.0", author: {name: "Test"}, relay: [{incoming_path: "/v1/chat/completions", upstream_path: "/chat"}]};`+hooks, jsplugin.Options{})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
 	return plugin
 }
 
-func TestScheduledCredentialBalanceAndNodeSync(t *testing.T) {
-	useNodeSync(t)
+func TestScheduledCredentialBalance(t *testing.T) {
+	useProviderPluginDatabase(t)
 	plugin := registerScheduledPlugin(t, `export function scheduled(ctx) {
  if (ctx.keyStatus !== "auto_disabled" || ctx.disabledReason !== "quota" || ctx.reason !== "disabled") throw new Error("wrong context");
  return {next: 120, credential: {remaining: 0}, keyStatus: "enabled", balance: {amount: 12, currency: "USD"}};
@@ -811,13 +773,6 @@ func TestScheduledCredentialBalanceAndNodeSync(t *testing.T) {
 	line := credentialLine(t, jsplugin.Credential{Plugin: plugin.Meta.Key, Data: json.RawMessage(`{"remaining":1}`), AccountID: "own-account", Headers: map[string]string{"Authorization": "Bearer fixture"}})
 	channel := createProviderChannel(t, plugin.Meta.Key, "https://vendor.example", line, false)
 	require.True(t, model.UpdateChannelStatus(channel.Id, line, common.ChannelStatusAutoDisabled, "quota"))
-	var replicated string
-	RegisterSyncTopic(model.SyncTopicChannels, func(context.Context) error {
-		replicated = storedChannel(t, channel.Id).Key
-		return nil
-	})
-	syncNodeTopics(context.Background())
-	assert.Equal(t, line, replicated)
 	delay, _, _, err := runScheduledPlugin(context.Background(), channel, plugin, 0, line, "disabled")
 	require.NoError(t, err)
 	assert.Equal(t, 2*time.Minute, delay)
@@ -831,12 +786,10 @@ func TestScheduledCredentialBalanceAndNodeSync(t *testing.T) {
 	assert.Equal(t, 12.0, *stored.GetBalanceDetail().Amount)
 	assert.Equal(t, 12.0, stored.Balance)
 	assert.NotZero(t, stored.BalanceUpdatedTime)
-	syncNodeTopics(context.Background())
-	assert.Equal(t, stored.Key, replicated, "the other node reloads the changed channel topic")
 }
 
 func TestScheduledRunsOncePerKey(t *testing.T) {
-	useNodeSync(t)
+	useProviderPluginDatabase(t)
 	var calls atomic.Int32
 	entered, release := make(chan struct{}), make(chan struct{})
 	releaseHook := sync.OnceFunc(func() { close(release) })
@@ -869,7 +822,7 @@ func TestScheduledRunsOncePerKey(t *testing.T) {
 }
 
 func TestScheduledStaleRemovedAndManualKeys(t *testing.T) {
-	useNodeSync(t)
+	useProviderPluginDatabase(t)
 	plugin := registerScheduledPlugin(t, `export function scheduled(ctx) { throw new Error("must not run"); }`)
 	line := expiringLine(t, plugin.Meta.Key, "before", "account", 0)
 	for _, mode := range []string{"refreshed", "removed", "manual channel", "manual key", "needs login"} {
@@ -917,7 +870,7 @@ func TestScheduledInvalidResultsWriteNothing(t *testing.T) {
 		`return {credential: {}, keyStatus: "manual_disabled"}`,
 	} {
 		t.Run(result[:min(len(result), 40)], func(t *testing.T) {
-			useNodeSync(t)
+			useProviderPluginDatabase(t)
 			plugin := registerScheduledPlugin(t, `export function scheduled(ctx) {`+result+`}`)
 			line := credentialLine(t, jsplugin.Credential{Plugin: plugin.Meta.Key, AccountID: "account", Data: json.RawMessage(`{"unchanged":true}`)})
 			channel := createProviderChannel(t, plugin.Meta.Key, "https://vendor.example", line, false)
@@ -934,7 +887,7 @@ func TestScheduledInvalidResultsWriteNothing(t *testing.T) {
 }
 
 func TestScheduledDisabledTriggerAndThrottle(t *testing.T) {
-	useNodeSync(t)
+	useProviderPluginDatabase(t)
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -964,7 +917,7 @@ func TestScheduledDisabledTriggerAndThrottle(t *testing.T) {
 }
 
 func TestScheduledNextFailureAndIdleCost(t *testing.T) {
-	useNodeSync(t)
+	useProviderPluginDatabase(t)
 	var calls atomic.Int32
 	var fail atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1026,7 +979,7 @@ func TestScheduledNextFailureAndIdleCost(t *testing.T) {
 }
 
 func TestScheduledPoolBoundsAndRunningKey(t *testing.T) {
-	useNodeSync(t)
+	useProviderPluginDatabase(t)
 	entered, release := make(chan struct{}, 4), make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		entered <- struct{}{}
@@ -1060,7 +1013,7 @@ func TestScheduledPoolBoundsAndRunningKey(t *testing.T) {
 }
 
 func TestScheduledDisableHonorsChannelSwitchAndDoesNotRecurse(t *testing.T) {
-	useNodeSync(t)
+	useProviderPluginDatabase(t)
 	plugin := registerScheduledPlugin(t, `export function scheduled(ctx) { return {keyStatus: "auto_disabled", notify: "Check subscription"}; }`)
 	previous := scheduledPlugins
 	scheduledPlugins = &pluginScheduler{}
@@ -1087,7 +1040,7 @@ func TestScheduledDisableHonorsChannelSwitchAndDoesNotRecurse(t *testing.T) {
 }
 
 func TestScheduledCancellationAndTLSKeepStoredState(t *testing.T) {
-	useNodeSync(t)
+	useProviderPluginDatabase(t)
 	entered, release := make(chan struct{}), make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		close(entered)
@@ -1124,7 +1077,7 @@ func TestScheduledCancellationAndTLSKeepStoredState(t *testing.T) {
 }
 
 func TestScheduledReplacementKeysGetAnInitialRun(t *testing.T) {
-	useNodeSync(t)
+	useProviderPluginDatabase(t)
 	plugin := registerScheduledPlugin(t, `export function scheduled() { return {next: 86400}; }`)
 	channel := createProviderChannel(t, plugin.Meta.Key, "https://vendor.example", "old-key", false)
 	s := &pluginScheduler{}
@@ -1145,17 +1098,14 @@ func TestScheduledReplacementKeysGetAnInitialRun(t *testing.T) {
 	assert.Equal(t, now.Add(24*time.Hour), s.entries[key].next, "a refresh preserves the account's schedule")
 }
 
-func TestScheduledScanRunsOnlyOnMaster(t *testing.T) {
-	useNodeSync(t)
+func TestScheduledScanRegistersEligibleChannels(t *testing.T) {
+	useProviderPluginDatabase(t)
 	plugin := registerScheduledPlugin(t, `export function scheduled() { throw new Error("initial jitter must defer JS"); }`)
 	channel := createProviderChannel(t, plugin.Meta.Key, "https://vendor.example", "own-key", false)
-	previous, master := scheduledPlugins, common.IsMasterNode
+	previous := scheduledPlugins
 	scheduledPlugins = &pluginScheduler{}
-	t.Cleanup(func() { scheduledPlugins.workers.Wait(); scheduledPlugins, common.IsMasterNode = previous, master })
-	common.IsMasterNode = false
-	RefreshExpiringPluginCredentials(time.Now())
-	assert.Nil(t, scheduledPlugins.entries)
-	common.IsMasterNode = true
+	t.Cleanup(func() { scheduledPlugins.workers.Wait(); scheduledPlugins = previous })
+
 	RefreshExpiringPluginCredentials(time.Now())
 	assert.Contains(t, scheduledPlugins.entries, pluginScheduledKey{channel.Id, 0})
 }
@@ -1163,7 +1113,7 @@ func TestScheduledScanRunsOnlyOnMaster(t *testing.T) {
 func TestScheduledHookDoesNotBlockKeySelection(t *testing.T) {
 	for _, cacheEnabled := range []bool{false, true} {
 		t.Run(fmt.Sprintf("cache=%t", cacheEnabled), func(t *testing.T) {
-			useNodeSync(t)
+			useProviderPluginDatabase(t)
 			entered, release := make(chan struct{}), make(chan struct{})
 			releaseHook := sync.OnceFunc(func() { close(release) })
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1236,238 +1186,49 @@ func TestScheduledHookDoesNotBlockKeySelection(t *testing.T) {
 }
 
 func TestScheduledScanDetectsDisabledTransitionOnce(t *testing.T) {
-	for _, source := range []string{"follower", "master"} {
-		t.Run(source, func(t *testing.T) {
-			useNodeSync(t)
-			var disabled, timer atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Query().Get("reason") == "disabled" {
-					disabled.Add(1)
-				} else {
-					timer.Add(1)
-				}
-				writeJSON(w, http.StatusOK, map[string]any{})
-			}))
-			defer server.Close()
-			plugin := registerScheduledPlugin(t, `export function scheduled(ctx) {
+	useProviderPluginDatabase(t)
+	var disabled, timer atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("reason") == "disabled" {
+			disabled.Add(1)
+		} else {
+			timer.Add(1)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{})
+	}))
+	defer server.Close()
+	plugin := registerScheduledPlugin(t, `export function scheduled(ctx) {
  utils.fetch({url: ctx.baseUrl + "?reason=" + ctx.reason}); return {next: 3600};
 }`)
-			channel := createProviderChannel(t, plugin.Meta.Key, server.URL, "own-key", false)
-			previous := scheduledPlugins
-			scheduledPlugins = &pluginScheduler{}
-			t.Cleanup(func() { scheduledPlugins.workers.Wait(); scheduledPlugins = previous })
-			s := scheduledPlugins
-			RegisterSyncTopic(model.SyncTopicChannels, ScanScheduledPlugins)
-			now := time.Now()
-			require.True(t, syncNodeTopics(context.Background()))
-			if source == "follower" {
-				// Another node's automatic disable bumps the channels topic.
-				common.IsMasterNode = false
-				disabledByFollower := model.UpdateChannelStatus(channel.Id, channel.Key, common.ChannelStatusAutoDisabled, "other node")
-				common.IsMasterNode = true
-				require.True(t, disabledByFollower)
-			} else {
-				DisableChannel(*types.NewChannelError(channel.Id, channel.Type, channel.Name, false, channel.Key, true), "quota")
-				// The master queued the call itself; another write's bump
-				// scans the same transition.
-				model.BumpSyncTopic(model.SyncTopicChannels)
-			}
-			require.True(t, syncNodeTopics(context.Background()))
-			channel = storedChannel(t, channel.Id)
-			s.workers.Wait()
-			assert.EqualValues(t, 1, disabled.Load())
-			model.BumpSyncTopic(model.SyncTopicChannels)
-			var scans sync.WaitGroup
-			scans.Go(func() { syncNodeTopics(context.Background()) })
-			scans.Go(func() { RefreshExpiringPluginCredentials(now.Add(time.Minute)) })
-			scans.Wait()
-			s.workers.Wait()
-			assert.EqualValues(t, 1, disabled.Load())
-			assert.Zero(t, timer.Load())
-
-			freshMaster := &pluginScheduler{}
-			freshMaster.scan([]*model.Channel{channel}, now)
-			first := freshMaster.entries[pluginScheduledKey{channel.Id, 0}].next
-			assert.False(t, first.Before(now))
-			assert.True(t, first.Before(now.Add(10*time.Minute)))
-			freshMaster.scan([]*model.Channel{channel}, first)
-			freshMaster.workers.Wait()
-			assert.EqualValues(t, 1, timer.Load(), "an already-disabled key first runs with timer reason")
-			assert.EqualValues(t, 1, disabled.Load())
-		})
-	}
-}
-
-func TestScheduledSyncSkipsIdleAndFollowerNodes(t *testing.T) {
-	for _, master := range []bool{false, true} {
-		t.Run(fmt.Sprintf("master=%t", master), func(t *testing.T) {
-			database := useNodeSync(t)
-			registry := jsplugin.DefaultRegistry
-			jsplugin.DefaultRegistry = jsplugin.NewRegistry()
-			t.Cleanup(func() { jsplugin.DefaultRegistry = registry })
-			hooks := `export function prepareRequest() { throw new Error("idle check ran JS"); }`
-			if !master {
-				hooks = `export function scheduled() { throw new Error("follower ran JS"); }`
-			}
-			plugin := registerScheduledPlugin(t, hooks)
-			createProviderChannel(t, plugin.Meta.Key, "https://vendor.example", "own-key", false)
-			previous := scheduledPlugins
-			scheduledPlugins = &pluginScheduler{}
-			t.Cleanup(func() { scheduledPlugins.workers.Wait(); scheduledPlugins = previous })
-			common.IsMasterNode = master
-			var channelQueries atomic.Int32
-			require.NoError(t, database.Callback().Query().Before("gorm:query").Register("scheduled_count_queries", func(tx *gorm.DB) {
-				if tx.Statement.Schema != nil && tx.Statement.Schema.Name == "Channel" {
-					channelQueries.Add(1)
-				}
-			}))
-			t.Cleanup(func() { require.NoError(t, database.Callback().Query().Remove("scheduled_count_queries")) })
-			RegisterSyncTopic(model.SyncTopicChannels, ScanScheduledPlugins)
-			require.True(t, syncNodeTopics(context.Background()))
-			assert.Zero(t, channelQueries.Load())
-			assert.Nil(t, scheduledPlugins.entries)
-			assert.Nil(t, scheduledPlugins.slots)
-		})
-	}
-}
-
-func TestScheduledSyncRetriesFailedQuery(t *testing.T) {
-	database := useNodeSync(t)
-	plugin := registerScheduledPlugin(t, `export function scheduled() { throw new Error("initial jitter must defer JS"); }`)
-	createProviderChannel(t, plugin.Meta.Key, "https://vendor.example", "own-key", false)
-	previous := scheduledPlugins
-	scheduledPlugins = &pluginScheduler{}
-	t.Cleanup(func() { scheduledPlugins.workers.Wait(); scheduledPlugins = previous })
-	fail := true
-	require.NoError(t, database.Callback().Query().Before("gorm:query").Register("scheduled_query_error", func(tx *gorm.DB) {
-		if fail && tx.Statement.Schema != nil && tx.Statement.Schema.Name == "Channel" {
-			tx.AddError(errors.New("scheduled channel query failed"))
-		}
-	}))
-	t.Cleanup(func() { require.NoError(t, database.Callback().Query().Remove("scheduled_query_error")) })
-	RegisterSyncTopic(model.SyncTopicChannels, ScanScheduledPlugins)
-	require.True(t, syncNodeTopics(context.Background()))
-	assert.Contains(t, NodeSyncStates()[model.SyncTopicChannels].Error, "scheduled channel query failed")
-	assert.Zero(t, NodeSyncStates()[model.SyncTopicChannels].AppliedAt)
-	assert.Nil(t, scheduledPlugins.entries)
-	fail = false
-	require.True(t, syncNodeTopics(context.Background()), "the same topic revision is retried on the next tick")
-	assert.Empty(t, NodeSyncStates()[model.SyncTopicChannels].Error)
-	assert.Len(t, scheduledPlugins.entries, 1)
-	assert.False(t, syncNodeTopics(context.Background()))
-}
-
-func TestScheduledOwnDisableSyncDuringCommitDoesNotRecurse(t *testing.T) {
-	database := useNodeSync(t)
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		writeJSON(w, http.StatusOK, map[string]any{})
-	}))
-	defer server.Close()
-	plugin := registerScheduledPlugin(t, `export function scheduled(ctx) {
- utils.fetch({url: ctx.baseUrl}); return {keyStatus: "auto_disabled", next: 3600};
-}`)
-	channel := createProviderChannel(t, plugin.Meta.Key, server.URL, "own-key", false)
-	flag := 1
-	require.NoError(t, database.Model(channel).Update("auto_ban", flag).Error)
-	previous := scheduledPlugins
-	scheduledPlugins = &pluginScheduler{}
-	t.Cleanup(func() { scheduledPlugins.workers.Wait(); scheduledPlugins = previous })
-	RegisterSyncTopic(model.SyncTopicChannels, ScanScheduledPlugins)
-	require.True(t, syncNodeTopics(context.Background()))
-	committed, release := make(chan struct{}), make(chan struct{})
-	releaseCommit := sync.OnceFunc(func() { close(release) })
-	defer releaseCommit()
-	var held atomic.Bool
-	// Hold the hook after its topic bump commits, before run's bookkeeping.
-	require.NoError(t, database.Callback().Create().After("gorm:commit_or_rollback_transaction").Register("scheduled_hold_commit", func(tx *gorm.DB) {
-		row, ok := tx.Statement.Dest.(*model.SystemTask)
-		if ok && row.Type == model.SyncTaskType(model.SyncTopicChannels) && tx.Error == nil && held.CompareAndSwap(false, true) {
-			close(committed)
-			<-release
-		}
-	}))
-	t.Cleanup(func() { require.NoError(t, database.Callback().Create().Remove("scheduled_hold_commit")) })
-	key := pluginScheduledKey{channel.Id, 0}
-	scheduledPlugins.scan([]*model.Channel{channel}, scheduledPlugins.entries[key].next)
-	select {
-	case <-committed:
-	case <-time.After(5 * time.Second):
-		t.Fatal("scheduled hook did not commit its disable")
-	}
-	assert.Equal(t, common.ChannelStatusAutoDisabled, storedChannel(t, channel.Id).Status)
-	require.True(t, syncNodeTopics(context.Background()))
-	scheduledPlugins.mu.Lock()
-	pending := scheduledPlugins.entries[key].disabledPending
-	scheduledPlugins.mu.Unlock()
-	assert.True(t, pending, "the sync scan observes the committed transition while the hook is still running")
-	releaseCommit()
-	scheduledPlugins.workers.Wait()
-	RefreshExpiringPluginCredentials(time.Now().Add(2 * time.Minute))
-	scheduledPlugins.workers.Wait()
-	assert.EqualValues(t, 1, calls.Load(), "the hook's own disable must not become another disabled run")
-	assert.False(t, scheduledPlugins.entries[key].disabledPending)
-}
-
-func TestScheduledSyncBeforeMasterDisableDoesNotDuplicate(t *testing.T) {
-	useNodeSync(t)
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		writeJSON(w, http.StatusOK, map[string]any{})
-	}))
-	defer server.Close()
-	plugin := registerScheduledPlugin(t, `export function scheduled(ctx) {
- if (ctx.reason !== "disabled") throw new Error("unexpected timer run");
- utils.fetch({url: ctx.baseUrl}); return {next: 3600};
-}`)
 	channel := createProviderChannel(t, plugin.Meta.Key, server.URL, "own-key", false)
 	previous := scheduledPlugins
 	scheduledPlugins = &pluginScheduler{}
 	t.Cleanup(func() { scheduledPlugins.workers.Wait(); scheduledPlugins = previous })
-	RegisterSyncTopic(model.SyncTopicChannels, ScanScheduledPlugins)
-	require.True(t, syncNodeTopics(context.Background()))
-	// DisableChannel has committed its write but has not called disabled yet,
-	// and another write's bump runs a scan meanwhile.
-	require.True(t, model.UpdateChannelStatus(channel.Id, channel.Key, common.ChannelStatusAutoDisabled, "quota"))
-	model.BumpSyncTopic(model.SyncTopicChannels)
-	require.True(t, syncNodeTopics(context.Background()))
-	scheduledPlugins.workers.Wait()
-	require.EqualValues(t, 1, calls.Load())
-	// Resume the same DisableChannel call after the node-sync run completed.
-	scheduledPlugins.disabled(storedChannel(t, channel.Id), channel.Key, time.Now())
-	scheduledPlugins.workers.Wait()
-	require.EqualValues(t, 1, calls.Load())
-	RefreshExpiringPluginCredentials(time.Now().Add(2 * time.Minute))
-	scheduledPlugins.workers.Wait()
-	assert.EqualValues(t, 1, calls.Load(), "the master direct trigger and its own node-sync bump describe one disable")
-}
-
-func TestScheduledFollowerSkipsEveryTrigger(t *testing.T) {
-	useNodeSync(t)
-	plugin := registerScheduledPlugin(t, `export function scheduled() { throw new Error("follower executed JS"); }`)
-	channel := createProviderChannel(t, plugin.Meta.Key, "https://vendor.example", "own-key", false)
-	previous := scheduledPlugins
-	scheduledPlugins = &pluginScheduler{}
-	t.Cleanup(func() { scheduledPlugins.workers.Wait(); scheduledPlugins = previous })
-	common.IsMasterNode = false
+	s := scheduledPlugins
+	now := time.Now()
+	RefreshExpiringPluginCredentials(now)
 	DisableChannel(*types.NewChannelError(channel.Id, channel.Type, channel.Name, false, channel.Key, true), "quota")
 	channel = storedChannel(t, channel.Id)
-	assert.Equal(t, common.ChannelStatusAutoDisabled, channel.Status)
-	scheduledPlugins.scan([]*model.Channel{channel}, time.Now().Add(time.Hour))
-	scheduledPlugins.disabled(channel, channel.Key, time.Now())
-	delay, status, _, err := runScheduledPlugin(context.Background(), channel, plugin, 0, channel.Key, "disabled")
-	require.NoError(t, err)
-	assert.Zero(t, delay)
-	assert.Zero(t, status)
-	assert.Nil(t, scheduledPlugins.entries)
-	assert.Nil(t, scheduledPlugins.slots)
-	scheduledPlugins.workers.Wait()
+	s.workers.Wait()
+	assert.EqualValues(t, 1, disabled.Load())
+	RefreshExpiringPluginCredentials(now.Add(time.Minute))
+	s.workers.Wait()
+	assert.EqualValues(t, 1, disabled.Load())
+	assert.Zero(t, timer.Load())
+
+	freshScheduler := &pluginScheduler{}
+	freshScheduler.scan([]*model.Channel{channel}, now)
+	first := freshScheduler.entries[pluginScheduledKey{channel.Id, 0}].next
+	assert.False(t, first.Before(now))
+	assert.True(t, first.Before(now.Add(10*time.Minute)))
+	freshScheduler.scan([]*model.Channel{channel}, first)
+	freshScheduler.workers.Wait()
+	assert.EqualValues(t, 1, timer.Load(), "an already-disabled key first runs with timer reason")
+	assert.EqualValues(t, 1, disabled.Load())
 }
 
 func TestScheduledChangedKeyDiscardsAllResults(t *testing.T) {
-	useNodeSync(t)
+	useProviderPluginDatabase(t)
 	entered, release := make(chan struct{}), make(chan struct{})
 	releaseHook := sync.OnceFunc(func() { close(release) })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1517,7 +1278,7 @@ func TestScheduledChangedKeyDiscardsAllResults(t *testing.T) {
 }
 
 func TestScheduledDisableDuringTimerRunsOnNextScan(t *testing.T) {
-	useNodeSync(t)
+	useProviderPluginDatabase(t)
 	entered, release := make(chan struct{}), make(chan struct{})
 	releaseHook := sync.OnceFunc(func() { close(release) })
 	var timer, disabled atomic.Int32
@@ -1557,7 +1318,7 @@ func TestScheduledDisableDuringTimerRunsOnNextScan(t *testing.T) {
 }
 
 func TestScheduledOwnDisableDoesNotBecomeScanTrigger(t *testing.T) {
-	useNodeSync(t)
+	useProviderPluginDatabase(t)
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)

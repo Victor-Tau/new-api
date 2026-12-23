@@ -586,10 +586,6 @@ export function DetailsDialog(props: DetailsDialogProps) {
             label: t('Server IP'),
             value: adminInfo.server_ip,
           },
-          adminInfo.node_name && {
-            label: t('Node Name'),
-            value: adminInfo.node_name,
-          },
           adminInfo.version && {
             label: t('System Version'),
             value: adminInfo.version,
@@ -1119,13 +1115,6 @@ export function DetailsDialog(props: DetailsDialogProps) {
               <DetailRow
                 label={t('Upstream Task ID')}
                 value={other.root_info.upstream_task_id}
-                mono
-              />
-            ) : null}
-            {other.root_info.node_name ? (
-              <DetailRow
-                label={t('Node Name')}
-                value={other.root_info.node_name}
                 mono
               />
             ) : null}

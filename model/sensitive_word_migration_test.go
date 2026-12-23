@@ -11,13 +11,6 @@ import (
 	"github.com/tidwall/sjson"
 )
 
-func optionsRevision(t *testing.T) int64 {
-	t.Helper()
-	revisions, err := GetLatestSyncRevisions()
-	require.NoError(t, err)
-	return revisions[SyncTopicOptions]
-}
-
 // The old words become one global request-filter instance after the saved
 // ones, enabled when both old switches were on; the old options go, and a
 // second start changes nothing.
@@ -75,12 +68,9 @@ func TestMigrateSensitiveWords(t *testing.T) {
 			assert.JSONEq(t, `{"name":"`+tc.name+`","plugin":"request-filter","enabled":`+map[bool]string{true: "true", false: "false"}[tc.enabled]+`,
 				"global":true,"groups":[],"models":[],
 				"config":{"rules":[],"keywords":"Bad\nworse","keywordsCaseSensitive":false,"message":"","replies":false}}`, withoutID)
-			revision := optionsRevision(t)
-			assert.NotZero(t, revision, "the other nodes reload the options")
 
 			require.NoError(t, MigrateSensitiveWords())
 			assert.Equal(t, saved, requireOptionValue(t, db, request_plugin_setting.InstancesOption))
-			assert.Equal(t, revision, optionsRevision(t))
 		})
 	}
 }
@@ -91,7 +81,6 @@ func TestMigrateSensitiveWordsWithoutWords(t *testing.T) {
 
 	// Nothing to move: no write, no reload.
 	require.NoError(t, MigrateSensitiveWords())
-	assert.Zero(t, optionsRevision(t))
 
 	// Switches without words leave no instance behind.
 	require.NoError(t, db.Create(&[]Option{{Key: "CheckSensitiveEnabled", Value: "true"}, {Key: "SensitiveWords", Value: " \n "}}).Error)

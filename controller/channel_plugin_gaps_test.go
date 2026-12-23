@@ -342,7 +342,7 @@ func TestGapsUpdateAllBalancesRunsAsASystemTask(t *testing.T) {
 		require.NoError(t, common.Unmarshal(response.Data, &run))
 		return run, response.Message
 	}
-	// run claims a queued task as a master node's runner does and runs it.
+	// run claims a queued task as the task runner does and runs it.
 	run := func(t *testing.T, ctx context.Context, taskID string) {
 		t.Helper()
 		task, err := model.GetSystemTaskByTaskID(taskID)

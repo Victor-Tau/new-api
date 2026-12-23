@@ -29,7 +29,6 @@ const rows: FlowQuotaDataItem[] = [
   {
     user_id: 1,
     username: 'alice',
-    node_name: 'node-a',
     token_id: 11,
     token_name: 'primary',
     use_group: 'vip',
@@ -43,7 +42,6 @@ const rows: FlowQuotaDataItem[] = [
   {
     user_id: 1,
     username: 'alice',
-    node_name: 'node-a',
     token_id: 11,
     token_name: 'primary',
     use_group: 'vip',
@@ -57,7 +55,6 @@ const rows: FlowQuotaDataItem[] = [
   {
     user_id: 2,
     username: 'bob',
-    node_name: 'node-b',
     token_id: 22,
     token_name: 'backup',
     use_group: 'default',
@@ -144,7 +141,7 @@ describe('dashboard flow data', () => {
     ])
   })
 
-  test('builds root user-node-token-group-model-channel flow', () => {
+  test('builds root user-token-group-model-channel flow', () => {
     const result = buildDashboardFlowData(rows, 'requests', {
       role: 'root',
     })
@@ -157,12 +154,10 @@ describe('dashboard flow data', () => {
       ['model:claude-4-sonnet', 'channel:101', 3],
       ['model:gpt-4.1', 'channel:101', 2],
       ['model:gpt-4.1', 'channel:102', 1],
-      ['node:node-a', 'token:11', 3],
-      ['node:node-b', 'token:22', 3],
       ['token:11', 'group:vip', 3],
       ['token:22', 'group:default', 3],
-      ['user:1', 'node:node-a', 3],
-      ['user:2', 'node:node-b', 3],
+      ['user:1', 'token:11', 3],
+      ['user:2', 'token:22', 3],
     ])
   })
 
@@ -317,17 +312,17 @@ describe('dashboard flow data', () => {
   test('facets node filter options by selected nodes from other columns', () => {
     const result = buildDashboardFlowData(rows, 'quota', {
       role: 'root',
-      selectedNodes: [{ kind: 'node', id: 'node:node-a' }],
+      selectedNodes: [{ kind: 'user', id: 'user:1' }],
     })
     const nodeOptions = result.filterOptions.nodes
 
     expect(
       nodeOptions
-        .filter((option) => option.kind === 'node')
+        .filter((option) => option.kind === 'user')
         .map((option) => [option.value, option.valueLabel])
     ).toEqual([
-      ['node:node-a', '150'],
-      ['node:node-b', '70'],
+      ['user:1', '150'],
+      ['user:2', '70'],
     ])
     expect(
       nodeOptions
@@ -546,7 +541,7 @@ describe('dashboard flow data', () => {
       highlighted: true,
       dimmed: false,
     })
-    expect(nodeState.get('node:node-a')).toEqual({
+    expect(nodeState.get('token:11')).toEqual({
       highlighted: true,
       dimmed: false,
     })
@@ -562,7 +557,7 @@ describe('dashboard flow data', () => {
       highlighted: false,
       dimmed: true,
     })
-    expect(linkState.get('user:1->node:node-a')).toEqual({
+    expect(linkState.get('user:1->token:11')).toEqual({
       highlighted: true,
       dimmed: false,
     })
@@ -606,7 +601,7 @@ describe('dashboard flow data', () => {
       highlighted: true,
       dimmed: false,
     })
-    expect(nodeState.get('node:node-a')).toEqual({
+    expect(nodeState.get('token:11')).toEqual({
       highlighted: true,
       dimmed: false,
     })
@@ -665,7 +660,7 @@ describe('dashboard flow data', () => {
     })
     const hiddenActive = buildDashboardFlowData(rows, 'quota', {
       role: 'root',
-      visibleStages: ['node', 'token'],
+      visibleStages: ['group', 'token'],
       activeNode: { kind: 'user', id: 'user:1' },
     })
 
@@ -702,7 +697,7 @@ describe('dashboard flow data', () => {
     )
     const userNodeLink = values.links.find(
       (link: Record<string, unknown>) =>
-        link.source === 'user:1' && link.target === 'node:node-a'
+        link.source === 'user:1' && link.target === 'token:11'
     )
 
     expect(flowSpec.type).toBe('sankey')
@@ -711,8 +706,8 @@ describe('dashboard flow data', () => {
     expect(flowSpec.tooltip.mark.visible({ datum: aliceNode })).toBe(true)
     expect(flowSpec.tooltip.mark.visible({ datum: userNodeLink })).toBe(true)
     expect(flowSpec.animation).toBe(false)
-    expect(values.nodes.length).toBe(6)
-    expect(values.links.length).toBe(5)
+    expect(values.nodes.length).toBe(5)
+    expect(values.links.length).toBe(4)
     expect(aliceNode.name).toBe('alice')
     expect(userNodeLink.linkColor).toMatch(/^rgba\(/)
 

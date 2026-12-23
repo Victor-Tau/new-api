@@ -106,7 +106,6 @@ const DEFAULT_FLOW_ACTIVE_STROKE = 'rgba(15, 23, 42, 0.7)'
 
 const FLOW_NODE_KINDS: readonly FlowNodeKind[] = [
   'user',
-  'node',
   'token',
   'group',
   'model',
@@ -116,7 +115,6 @@ const FLOW_NODE_KIND_SET = new Set<FlowNodeKind>(FLOW_NODE_KINDS)
 
 const OTHER_FLOW_NODE_IDS: Record<FlowNodeKind, string> = {
   user: 'user:__other__',
-  node: 'node:__other__',
   token: 'token:__other__',
   group: 'group:__other__',
   model: 'model:__other__',
@@ -125,7 +123,6 @@ const OTHER_FLOW_NODE_IDS: Record<FlowNodeKind, string> = {
 
 const DEFAULT_OTHER_FLOW_NODE_LABELS: Record<FlowNodeKind, string> = {
   user: 'Other users',
-  node: 'Other nodes',
   token: 'Other tokens',
   group: 'Other groups',
   model: 'Other models',
@@ -136,7 +133,6 @@ const DEFAULT_OTHER_FLOW_NODE_LABELS: Record<FlowNodeKind, string> = {
 // Model names are public, so they stay visible even when masking is on.
 const SENSITIVE_FLOW_KINDS = new Set<FlowNodeKind>([
   'user',
-  'node',
   'token',
   'group',
   'channel',
@@ -177,15 +173,6 @@ function userNode(row: FlowQuotaDataItem): FlowPathNode {
     id: userID > 0 ? `user:${userID}` : `user:${row.username || 'unknown'}`,
     label: row.username || (userID > 0 ? `user-${userID}` : 'Unknown User'),
     kind: 'user',
-  }
-}
-
-function nodeNameNode(row: FlowQuotaDataItem): FlowPathNode {
-  const nodeName = row.node_name || 'default-node'
-  return {
-    id: `node:${nodeName}`,
-    label: nodeName,
-    kind: 'node',
   }
 }
 
@@ -240,7 +227,6 @@ const NODE_BUILDERS: Record<
   (row: FlowQuotaDataItem, ctx: FlowPathContext) => FlowPathNode
 > = {
   user: userNode,
-  node: nodeNameNode,
   token: tokenNode,
   group: groupNode,
   model: modelNode,
@@ -248,7 +234,7 @@ const NODE_BUILDERS: Record<
 }
 
 const ROLE_FLOW_STAGES: Record<FlowRole, FlowNodeKind[]> = {
-  root: ['user', 'node', 'token', 'group', 'model', 'channel'],
+  root: ['user', 'token', 'group', 'model', 'channel'],
   admin: ['user', 'group', 'model', 'channel'],
   user: ['token', 'group', 'model'],
 }

@@ -22,7 +22,6 @@ export interface TaskDetailAccess {
   plugin?: TaskPluginInfo
   runtime?: TaskPluginRuntimeInfo
   upstreamTaskId?: string
-  nodeName?: string
 }
 
 export function resolveTaskDetailAccess(
@@ -39,6 +38,5 @@ export function resolveTaskDetailAccess(
 
   access.runtime = log.root_info?.task_plugin
   access.upstreamTaskId = log.root_info?.upstream_task_id
-  access.nodeName = log.root_info?.node_name
   return access
 }

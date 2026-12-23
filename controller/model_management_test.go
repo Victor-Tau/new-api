@@ -35,7 +35,7 @@ func modelManagementDB(t *testing.T, kind, dsn string) *gorm.DB {
 	database, isolatedDSN := newAuditTestDatabase(t, kind, dsn)
 	previousDB, previousLogDB := model.DB, model.LOG_DB
 	previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
-	previousMaster, previousSQLite := common.IsMasterNode, common.SQLitePath
+	previousSQLite := common.SQLitePath
 	previousRedis, previousMemory := common.RedisEnabled, common.MemoryCacheEnabled
 	previousOptions := common.OptionMap
 	previousConfig := config.GlobalConfig.ExportAllConfigs()
@@ -52,7 +52,7 @@ func modelManagementDB(t *testing.T, kind, dsn string) *gorm.DB {
 		{ratio_setting.AudioRatio2JSONString(), ratio_setting.UpdateAudioRatioByJSONString},
 		{ratio_setting.AudioCompletionRatio2JSONString(), ratio_setting.UpdateAudioCompletionRatioByJSONString},
 	}
-	common.IsMasterNode = false
+
 	common.RedisEnabled, common.MemoryCacheEnabled = false, false
 	common.OptionMap = map[string]string{}
 	if kind == "sqlite" {
@@ -61,7 +61,7 @@ func modelManagementDB(t *testing.T, kind, dsn string) *gorm.DB {
 	}
 	t.Setenv("SQL_DSN", isolatedDSN)
 	t.Setenv("LOG_SQL_DSN", "")
-	require.NoError(t, model.InitDB())
+	require.NoError(t, model.OpenPrimaryDatabase())
 	database = model.DB
 	model.LOG_DB = database
 	require.NoError(t, database.AutoMigrate(&model.Model{}, &model.Vendor{}, &model.Channel{}, &model.Ability{}, &model.Option{}, &model.User{}, &model.AuditLog{}))
@@ -82,7 +82,7 @@ func modelManagementDB(t *testing.T, kind, dsn string) *gorm.DB {
 		}
 		config.UpdateConfigFromMap(config.GlobalConfig.Get("billing_setting"), map[string]string{"billing_mode": previousConfig["billing_setting.billing_mode"], "billing_expr": previousConfig["billing_setting.billing_expr"], "plugin_billing_expr": previousConfig[billing_setting.PluginBillingExprOption]})
 		common.OptionMap = previousOptions
-		common.IsMasterNode, common.SQLitePath = previousMaster, previousSQLite
+		common.SQLitePath = previousSQLite
 		common.RedisEnabled, common.MemoryCacheEnabled = previousRedis, previousMemory
 		common.SetDatabaseTypes(previousMain, previousLog)
 		connection, err := database.DB()

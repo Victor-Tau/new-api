@@ -2,76 +2,60 @@
 
 服务端只发布 Linux amd64 版本。全部配置见[环境变量](./environment-variables.md)。
 
-## 选择镜像或二进制
-
-| 来源 | 内容 |
-| --- | --- |
-| `calciumion/new-api` 镜像 | 上游 [QuantumNous/new-api](https://github.com/QuantumNous/new-api) 发布的镜像，**不包含**本仓库的[定制特性](../architecture/fork-features.md) |
-| 本仓库源码构建的镜像 | 包含定制特性，见下文 |
-| 本仓库 [Releases](https://github.com/Victor-Tau/new-api/releases) 的二进制 | 包含定制特性，附 SHA-256 校验文件 |
-
-已经运行定制版本的数据库不要直接换成上游镜像，上游代码不识别 VIP、返利等数据。
-
 ## Docker
 
-在仓库根目录构建镜像：
+每套数据只运行一个网关容器。上游 `calciumion/new-api` 来自 [QuantumNous/new-api](https://github.com/QuantumNous/new-api)，不含本仓库的[定制特性](../architecture/fork-features.md)。已有定制数据的部署请使用本仓库的镜像。
 
-```bash
-docker build -t new-api:local .
-```
+首次安装需要 Docker Compose v2、OpenSSL、curl 和 sha256sum。在空目录运行以下命令。安装脚本从[本仓库 Releases](https://github.com/Victor-Tau/new-api/releases)下载固定镜像摘要的 Compose 文件，生成独立的随机密码，启动网关、PostgreSQL 和 Redis。已有安装不会被覆盖。
 
-使用 SQLite 启动单个实例，只监听本机：
-
-```bash
-mkdir -p data
-docker run --name new-api -d --restart unless-stopped \
-  -p 127.0.0.1:3000:3000 \
-  -e TZ=Asia/Shanghai \
-  -e SESSION_SECRET="$(openssl rand -hex 32)" \
-  -v "$(pwd)/data:/data" \
-  new-api:local
-```
-
-打开 <http://localhost:3000>，按向导创建管理员账号。SQLite 数据库保存在 `data/one-api.db`。重建容器时请沿用同一个 `SESSION_SECRET`，否则用户需要重新登录。
-
-## Docker Compose
-
-根目录的 [`docker-compose.yml`](../../docker-compose.yml) 默认启动 New API、PostgreSQL 和 Redis，并附有 MySQL 和 ClickHouse 日志库的注释示例。启动前请修改：
-
-1. `image`：使用定制版本时改为 `new-api:local`。
-2. PostgreSQL 和 Redis 的示例密码。服务定义和连接字符串中的密码必须一致。
-3. `SESSION_SECRET`：取消注释并设为随机值，可用 `openssl rand -hex 32` 生成。
-4. 使用 HTTPS 控制台时，设置 `SESSION_COOKIE_SECURE=true`，并在 `SESSION_COOKIE_TRUSTED_URL` 中填写公开的 HTTPS Origin。
-
-```bash
-docker compose up -d
+```sh
+curl -fLO https://github.com/Victor-Tau/new-api/releases/latest/download/install.sh
+sh install.sh
 docker compose logs -f new-api
 ```
 
-## 二进制与 systemd
+如果无法拉取 GHCR 镜像，脚本会从同一版本的 GitHub Release 下载网关镜像包，验证 SHA-256 后用 `docker load` 导入。PostgreSQL 和 Redis 镜像仍需从 Docker Hub 拉取或提前导入。
 
-从 Releases 下载 `new-api-<tag>` 和 `checksums-linux.txt`，校验后运行：
+也可以下载 Release 中的 `new-api-docker-<tag>-linux-amd64.tar.gz` 和同名 `.sha256` 文件，自行导入网关镜像。以下以 v0.2.0 为例。
 
-```bash
-sha256sum -c checksums-linux.txt
-chmod +x new-api-v0.1.28
-./new-api-v0.1.28 --port 3000 --log-dir ./logs
+```sh
+sha256sum -c new-api-docker-v0.2.0-linux-amd64.tar.gz.sha256
+docker load -i new-api-docker-v0.2.0-linux-amd64.tar.gz
 ```
 
-也可以在本地构建，产物写入 `build/`：
+将 Compose 文件中网关的 `image` 设为 `ghcr.io/victor-tau/new-api:v0.2.0`，已有部署请按下方迁移说明操作。
 
-```bash
-make build-web RELEASE_VERSION=v0.1.28
-make build-linux-amd64 RELEASE_VERSION=v0.1.28
-```
+打开 `http://localhost:3000` 完成初始化。首次访问前请限制端口来源。生产环境使用 HTTPS，配置 `SESSION_COOKIE_SECURE=true` 和 `SESSION_COOKIE_TRUSTED_URL`。保留 `.env`、`data/`、`logs/`、`updates/` 和数据库卷。不要执行 `docker compose down -v`。
 
-作为系统服务运行时，复制 [`deploy/new-api.service`](../../deploy/new-api.service)，修改用户名、目录和启动参数。环境变量写入工作目录下的 `.env`，样例见 [`deploy/.env.example`](../../deploy/.env.example)。
+也可以使用仓库的 [docker-compose.yml](../../docker-compose.yml)。在同目录的 `.env` 中设置 `SESSION_SECRET`、`POSTGRES_PASSWORD` 和 `REDIS_PASSWORD`，各使用一个独立的随机十六进制字符串，再运行 `docker compose up -d`。该样例跟随稳定版镜像。使用外部数据库时调整 Compose 中的连接字符串和依赖，保留原有数据库类型、库名、账号与密码。
 
-```bash
-sudo cp deploy/new-api.service /etc/systemd/system/new-api.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now new-api
-```
+### 从旧版迁移
+
+1. 备份数据库、日志库、数据目录、配置以及密钥，停掉旧服务。保留原来的 `SESSION_SECRET`、`CRYPTO_SECRET` 和数据库连接配置。既有 PostgreSQL 卷使用初始化时的密码，修改环境变量不会重置它。
+2. 使用带签名的发布镜像，保留原来的数据挂载和 Compose 项目名，新增可写、允许执行文件的 `./updates:/updates`。SQLite 用户继续使用原有数据库文件，不要直接切到样例中的 PostgreSQL。
+3. 移除旧的节点与版本覆盖设置，保留镜像入口，执行 `docker compose up -d`。启动会自动迁移数据库。核对版本、登录、余额和日志后再开放流量。历史实例记录和旧列保留在数据库中。
+
+### 在线升级
+
+管理员点击顶栏版本号可查看版本、构建、发布日期和发布说明。默认使用当前版本的通道。Stable 只含正式版，RC、Beta 和 Alpha 依次增加对应的预发布版。通道只影响本次检查。服务端从本仓库最新 100 条公开发布记录中选择同一主版本内最高的完整发布，缓存一分钟。
+
+弹窗先验证目标版本的签名清单。如果当前版本低于最低要求，或发布者未确认数据库支持回退，弹窗会提示使用 Docker 镜像升级。
+
+超级管理员点击“下载更新”并完成二次验证。服务端重新核对目标，验证 Ed25519 签名、平台、最低版本和 SHA-256，下载期间原服务继续运行。备份数据库后点击“重启服务”，确认目标并再次验证。服务等待请求结束，重启期间短暂不可用。新版本完成迁移、数据库连通检查和端口绑定后，页面确认操作编号与运行版本并自动刷新。
+
+启动进程在镜像中，应用及内嵌前端以 `new-api-<tag>` 发布，附 `checksums-linux.txt`。更新写入 `/updates`，容器重建后重新校验并加载。无需挂载 Docker 套接字。镜像版本高于卷内运行版本时优先使用镜像。源码构建仅用于开发，未内置发布公钥时在线安装关闭。
+
+### 恢复
+
+新进程在确认就绪前退出或三分钟内未就绪，启动进程会尝试恢复旧应用。可从弹窗手动切回上一个版本。两种方式都不会还原数据库。若新版本要求更高的最低版本、数据库不支持回退或需要更新基础镜像，请按发布说明手动更新 Compose 镜像摘要。遇到启动失败，先查看 `docker compose logs new-api`，停服后保留更新目录副本，再使用对应镜像和匹配的数据库备份恢复。
+
+### 维护者发布
+
+版本记录在 [release/version.json](../../release/version.json)。首次发版在受控环境生成一次 Ed25519 私钥（`openssl genpkey -algorithm ED25519`），将 PEM 保存为 GitHub Actions 的 `RELEASE_SIGNING_KEY`，安全备份并长期复用。私钥不进入仓库或容器。确保 GHCR 软件包与 GitHub Releases 均公开可读。
+
+在最新的 main 上先执行 `scripts/publish --check v0.2.0`，确认后执行 `scripts/publish v0.2.0`。脚本归档更新日志，创建提交和标签并原子推送。只有确认对应数据库版本区间内旧应用可以读取迁移后的数据，才添加 `--rollback-safe` 开放在线安装。默认最低版本为上一次发版，可通过 `--minimum-version v0.2.0` 指定。未声明兼容的版本只能通过 Docker 镜像升级。
+
+发布工作流从同一份应用产物构建 Linux amd64 镜像，签署发布清单与镜像，并上传校验文件和固定镜像摘要的 Compose 配置。只有正式版推进 latest。更换签名密钥后需要先手动更换镜像。
 
 ## 反向代理
 
@@ -79,18 +63,3 @@ sudo systemctl enable --now new-api
 - 转发 WebSocket 升级请求，Realtime 和 Responses WebSocket 依赖它。
 - 读取超时应大于 `STREAMING_TIMEOUT`（默认 300 秒）。
 - 设置 `TRUSTED_PROXIES` 为代理自身的地址，规则见[可信代理与 IP 限流](../architecture/authentication.md#可信代理与-ip-限流)。
-
-## 多节点
-
-- 所有节点共用同一个主数据库，不能使用 SQLite。
-- 所有节点使用相同的 `SESSION_SECRET`；共用 Redis 时 `CRYPTO_SECRET` 也必须相同。
-- 建议只保留一个主节点，其余节点设置 `NODE_TYPE=slave`。
-- 每个节点设置不同的 `NODE_NAME`。
-- 需要跨节点共享限流额度时，使用同一个 Redis。各种拓扑的差异见[多节点 Redis 拓扑](../architecture/authentication.md#多节点-redis-拓扑)。
-
-## 升级
-
-1. 阅读 [CHANGELOG.md](../../CHANGELOG.md) 中从当前版本到目标版本的条目，特别是标有“升级前”和“升级注意”的内容。
-2. 备份数据库和挂载的数据目录。
-3. 替换镜像或二进制后，先启动主节点。主节点启动时会自动迁移表结构。
-4. 确认主节点正常后，再升级从节点。

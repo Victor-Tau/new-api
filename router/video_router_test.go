@@ -22,13 +22,13 @@ func TestGetOpenAIVideoRouteRendersJimengTask(t *testing.T) {
 	previousDatabaseType := common.MainDatabaseType()
 	previousLogDatabaseType := common.LogDatabaseType()
 	previousSQLitePath := common.SQLitePath
-	previousMasterNode := common.IsMasterNode
+
 	previousRedisEnabled := common.RedisEnabled
 	common.SQLitePath = t.TempDir() + "/router-video.db"
-	common.IsMasterNode = false
+
 	common.RedisEnabled = false
 	t.Setenv("SQL_DSN", "")
-	require.NoError(t, model.InitDB())
+	require.NoError(t, model.OpenPrimaryDatabase())
 	database := model.DB
 	require.NoError(t, database.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.Task{}))
 	t.Cleanup(func() {
@@ -38,7 +38,7 @@ func TestGetOpenAIVideoRouteRendersJimengTask(t *testing.T) {
 		model.DB = previousDB
 		common.SetDatabaseTypes(previousDatabaseType, previousLogDatabaseType)
 		common.SQLitePath = previousSQLitePath
-		common.IsMasterNode = previousMasterNode
+
 		common.RedisEnabled = previousRedisEnabled
 	})
 

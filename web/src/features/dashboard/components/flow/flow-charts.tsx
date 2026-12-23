@@ -31,14 +31,7 @@ import {
   Route,
   WalletCards,
 } from 'lucide-react'
-import {
-  Fragment,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react'
+import { Fragment, useCallback, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { MultiSelect } from '@/components/multi-select'
@@ -134,10 +127,6 @@ const FLOW_STAGE_META: Record<
     labelKey: 'User',
     descKey: 'The user who made the requests',
   },
-  node: {
-    labelKey: 'Node',
-    descKey: 'The deployment node that handled the requests',
-  },
   token: {
     labelKey: 'Token',
     descKey: 'The API key used for the requests',
@@ -158,7 +147,6 @@ const FLOW_STAGE_META: Record<
 
 const FLOW_STAGE_LABEL_KEYS: Record<FlowNodeKind, string> = {
   user: FLOW_STAGE_META.user.labelKey,
-  node: FLOW_STAGE_META.node.labelKey,
   token: FLOW_STAGE_META.token.labelKey,
   group: FLOW_STAGE_META.group.labelKey,
   model: FLOW_STAGE_META.model.labelKey,
@@ -167,7 +155,6 @@ const FLOW_STAGE_LABEL_KEYS: Record<FlowNodeKind, string> = {
 
 const FLOW_OTHER_NODE_LABEL_KEYS: Record<FlowNodeKind, string> = {
   user: 'Other users',
-  node: 'Other nodes',
   token: 'Other tokens',
   group: 'Other groups',
   model: 'Other models',
@@ -287,31 +274,16 @@ export function FlowCharts(props: FlowChartsProps) {
     () => stages.filter((stage) => !hiddenStages.includes(stage)),
     [stages, hiddenStages]
   )
-  useEffect(() => {
-    const visible = new Set(visibleStages)
-    setSelectedNodes((prev) => {
-      const next = prev.filter((filter) => visible.has(filter.kind))
-      return next.length === prev.length ? prev : next
-    })
-    setActiveFlowNode((prev) =>
-      prev && visible.has(prev.kind) ? prev : undefined
-    )
-    // The graph reshapes when columns are toggled, so any highlighted edge may
-    // no longer exist. Drop the link selection rather than leave it dangling.
-    setActiveFlowLink(undefined)
-  }, [visibleStages])
   const toggleStage = (stage: FlowNodeKind) => {
-    setHiddenStages((prev) => {
-      const hidden = new Set(prev)
-      if (hidden.has(stage)) {
-        hidden.delete(stage)
-      } else {
-        const remaining = stages.filter((item) => !hidden.has(item)).length
-        if (remaining <= MIN_VISIBLE_STAGES) return prev
-        hidden.add(stage)
-      }
-      return stages.filter((item) => hidden.has(item))
-    })
+    if (hiddenStages.includes(stage)) {
+      setHiddenStages(hiddenStages.filter((item) => item !== stage))
+    } else {
+      if (visibleStages.length <= MIN_VISIBLE_STAGES) return
+      setHiddenStages([...hiddenStages, stage])
+      setSelectedNodes((prev) => prev.filter((filter) => filter.kind !== stage))
+      if (activeFlowNode?.kind === stage) setActiveFlowNode(undefined)
+    }
+    setActiveFlowLink(undefined)
   }
 
   const timeRange = useMemo(

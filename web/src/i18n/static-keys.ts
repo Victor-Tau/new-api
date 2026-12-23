@@ -228,10 +228,6 @@ export const STATIC_I18N_KEYS = [
   'Maintenance',
 
   // System info
-  'online',
-  'stale',
-  'Master instances run scheduled background tasks.',
-  'Worker instances do not run master-only background tasks.',
   'Drawing task polling',
 
   // Pricing constants
@@ -731,13 +727,11 @@ export const STATIC_I18N_KEYS = [
 
   // Dashboard flow stages (labels/descriptions passed to t at runtime)
   'User',
-  'Node',
   'Token',
   'Group',
   'Model',
   'Channel',
   'The user who made the requests',
-  'The deployment node that handled the requests',
   'The API key used for the requests',
   'The user group applied to the requests',
   'The model that was requested',

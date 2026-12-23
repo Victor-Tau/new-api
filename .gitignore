@@ -54,3 +54,6 @@ go.work.sum
 *.swp
 *~
 Thumbs.db
+
+# Persistent Docker update state and signed binaries.
+/updates/

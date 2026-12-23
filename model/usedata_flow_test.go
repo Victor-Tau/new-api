@@ -28,7 +28,6 @@ func TestGetFlowQuotaDataUsesQuotaDataRoleSpecificDimensions(t *testing.T) {
 	seedFlowQuotaData(t, QuotaData{
 		UserID:    1,
 		Username:  "alice",
-		NodeName:  "node-a",
 		TokenID:   11,
 		UseGroup:  "vip",
 		ModelName: "gpt-a",
@@ -41,7 +40,6 @@ func TestGetFlowQuotaDataUsesQuotaDataRoleSpecificDimensions(t *testing.T) {
 	seedFlowQuotaData(t, QuotaData{
 		UserID:    1,
 		Username:  "alice",
-		NodeName:  "node-a",
 		TokenID:   11,
 		UseGroup:  "vip",
 		ModelName: "gpt-a",
@@ -54,7 +52,6 @@ func TestGetFlowQuotaDataUsesQuotaDataRoleSpecificDimensions(t *testing.T) {
 	seedFlowQuotaData(t, QuotaData{
 		UserID:    1,
 		Username:  "alice",
-		NodeName:  "node-a",
 		TokenID:   11,
 		UseGroup:  "vip",
 		ModelName: "gpt-a",
@@ -67,7 +64,6 @@ func TestGetFlowQuotaDataUsesQuotaDataRoleSpecificDimensions(t *testing.T) {
 	seedFlowQuotaData(t, QuotaData{
 		UserID:    2,
 		Username:  "bob",
-		NodeName:  "node-b",
 		TokenID:   22,
 		UseGroup:  "default",
 		ModelName: "gpt-b",
@@ -95,7 +91,6 @@ func TestGetFlowQuotaDataUsesQuotaDataRoleSpecificDimensions(t *testing.T) {
 	require.Equal(t, FlowQuotaData{
 		UserID:      1,
 		Username:    "alice",
-		NodeName:    "node-a",
 		TokenID:     11,
 		TokenName:   "",
 		UseGroup:    "vip",
@@ -115,7 +110,6 @@ func TestGetFlowQuotaDataUsesQuotaDataRoleSpecificDimensions(t *testing.T) {
 	require.Len(t, adminRows, 2)
 	require.Equal(t, 0, adminRows[0].TokenID)
 	require.Empty(t, adminRows[0].TokenName)
-	require.Empty(t, adminRows[0].NodeName)
 	require.Equal(t, "alice", adminRows[0].Username)
 	require.Equal(t, "vip", adminRows[0].UseGroup)
 	require.Equal(t, "east", adminRows[0].ChannelName)
@@ -146,7 +140,6 @@ func TestLogQuotaDataSplitsRowsByUseGroupTokenChannelAndNode(t *testing.T) {
 		UseGroup:  "vip",
 		TokenID:   11,
 		ChannelID: 1,
-		NodeName:  "node-a",
 		Quota:     100,
 		TokenUsed: 40,
 	})
@@ -158,7 +151,6 @@ func TestLogQuotaDataSplitsRowsByUseGroupTokenChannelAndNode(t *testing.T) {
 		UseGroup:  "vip",
 		TokenID:   11,
 		ChannelID: 1,
-		NodeName:  "node-a",
 		Quota:     50,
 		TokenUsed: 20,
 	})
@@ -170,7 +162,6 @@ func TestLogQuotaDataSplitsRowsByUseGroupTokenChannelAndNode(t *testing.T) {
 		UseGroup:  "default",
 		TokenID:   11,
 		ChannelID: 1,
-		NodeName:  "node-a",
 		Quota:     25,
 		TokenUsed: 10,
 	})
@@ -184,7 +175,6 @@ func TestLogQuotaDataSplitsRowsByUseGroupTokenChannelAndNode(t *testing.T) {
 	require.Equal(t, "vip", rows[0].UseGroup)
 	require.Equal(t, 11, rows[0].TokenID)
 	require.Equal(t, 1, rows[0].ChannelID)
-	require.Equal(t, "node-a", rows[0].NodeName)
 	require.Equal(t, 2, rows[0].Count)
 	require.Equal(t, 150, rows[0].Quota)
 	require.Equal(t, 60, rows[0].TokenUsed)

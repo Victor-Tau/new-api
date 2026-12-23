@@ -34,7 +34,6 @@ import {
 } from '@/components/ui/popover'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { NodeSyncIndicator } from '@/features/system-info/components/node-sync-indicator'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import {
@@ -89,15 +88,6 @@ export function TaskPlugins() {
       <SectionPageLayout fixedContent>
         <SectionPageLayout.Title>{t('Plugins')}</SectionPageLayout.Title>
         <SectionPageLayout.Actions>
-          <NodeSyncIndicator
-            topics={['plugins', 'options']}
-            pluginNames={Object.fromEntries(
-              (pluginsQuery.data ?? []).map((plugin) => [
-                plugin.meta.key,
-                localizedPluginName(plugin.meta, i18n.language),
-              ])
-            )}
-          />
           <div className='flex items-center gap-2'>
             <Switch
               id='task-plugin-enabled-switch'

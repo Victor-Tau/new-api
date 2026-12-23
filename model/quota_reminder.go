@@ -49,8 +49,7 @@ func GetSettledUserQuota(userId int) (int, error) {
 
 // ClaimWalletQuotaReminder updates the low-balance reminder latch for userId.
 // While below is true, only the first call of a drop returns true; calls with
-// below false clear the latch so the next drop reminds again. With Redis, all
-// nodes share the latch.
+// below false clear the latch so the next drop reminds again.
 func ClaimWalletQuotaReminder(userId int, below bool) (bool, error) {
 	if !below {
 		return false, ClearWalletQuotaReminder(userId)

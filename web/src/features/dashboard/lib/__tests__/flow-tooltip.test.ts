@@ -57,7 +57,6 @@ const markupName = '<b>token</b>'
 const row: FlowQuotaDataItem = {
   user_id: 1,
   username: 'alice',
-  node_name: 'node-a',
   token_id: 11,
   token_name: markupName,
   use_group: 'vip',

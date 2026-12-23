@@ -2,6 +2,7 @@
 
 | 脚本 | 用途 | 用法 |
 | --- | --- | --- |
+| [`publish`](./publish) | 检查版本、归档更新日志并推送发布标签，详见[部署指南](../docs/deployment/deployment.md#维护者发布) | `scripts/publish --check v0.2.0` |
 | [`time_test.sh`](./time_test.sh) | 连续请求 `/v1/chat/completions`，输出每次的状态码和耗时，以及平均值和标准差 | `./scripts/time_test.sh <domain> <key> <count> [<model>]` |
 | [`relay_load.sh`](./relay_load.sh) | 在临时 PostgreSQL 和 Redis 上用模拟上游验证短对话、SSE 和逐笔对账，标准输出为 JSON Lines | `./scripts/relay_load.sh > /tmp/relay-results.jsonl` |
 

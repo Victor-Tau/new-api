@@ -20,7 +20,7 @@ type publicContentResponse struct {
 // serveRevalidatedJSON writes public content as JSON with a weak
 // content-derived ETag and answers conditional requests with 304 Not
 // Modified. The ETag is a weak validator derived from the content, so it is
-// stable across replicas and JSON encodings, and a new one is issued when
+// stable across JSON encodings, and a new one is issued when
 // the content changes. Cache-Control: no-cache forces revalidation before
 // reuse, so an admin edit takes effect on the next request; Vary:
 // Accept-Encoding keeps the gzip and identity encodings apart in shared

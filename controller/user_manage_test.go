@@ -156,9 +156,7 @@ func TestManageUserDisableAdvancesAuthVersionOnceAndRevokesSession(t *testing.T)
 
 func TestManageUserDemoteAdvancesAuthVersionAndRevokesSessionsOnce(t *testing.T) {
 	db := setupManageUserTestDB(t)
-	previousMaster := common.IsMasterNode
-	common.IsMasterNode = false
-	t.Cleanup(func() { common.IsMasterNode = previousMaster })
+
 	require.NoError(t, authz.Init(db))
 
 	now := time.Now().Unix()

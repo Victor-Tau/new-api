@@ -24,6 +24,7 @@ export const systemReleaseSchema = z.object({
   body: z.string().nullable().optional(),
   published_at: z.iso.datetime().nullable().optional(),
   prerelease: z.boolean(),
+  docker_only: z.boolean().optional(),
 })
 
 export type SystemRelease = z.infer<typeof systemReleaseSchema>
@@ -111,5 +112,6 @@ export function selectLatestRelease(payload: unknown): SystemRelease | null {
 }
 
 export function getSystemReleaseUrl(release: SystemRelease): string {
-  return `https://github.com/QuantumNous/new-api/releases/tag/${encodeURIComponent(release.tag_name)}`
+  // Upstream tags live at https://github.com/QuantumNous/new-api/releases/tag/
+  return `https://github.com/Victor-Tau/new-api/releases/tag/${encodeURIComponent(release.tag_name)}`
 }

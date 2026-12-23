@@ -49,7 +49,7 @@ func setupResponsesWSRequestTest(t *testing.T) (*model.User, *model.Token) {
 	previousLogType := common.LogDatabaseType()
 	previousRedis := common.RedisEnabled
 	previousRDB := common.RDB
-	previousMaster, previousMemory, previousSQLite := common.IsMasterNode, common.MemoryCacheEnabled, common.SQLitePath
+	previousMemory, previousSQLite := common.MemoryCacheEnabled, common.SQLitePath
 	previousEnabled := setting.ModelRequestRateLimitEnabled
 	previousDuration := setting.ModelRequestRateLimitDurationMinutes
 	previousTotal := setting.ModelRequestRateLimitCount
@@ -60,9 +60,9 @@ func setupResponsesWSRequestTest(t *testing.T) (*model.User, *model.Token) {
 	setting.ModelRequestRateLimitMutex.Unlock()
 	t.Setenv("SQL_DSN", os.Getenv("TEST_RESPONSES_SQL_DSN"))
 	t.Setenv("LOG_SQL_DSN", os.Getenv("TEST_RESPONSES_LOG_SQL_DSN"))
-	common.IsMasterNode, common.MemoryCacheEnabled, common.RedisEnabled = false, false, false
+	common.MemoryCacheEnabled, common.RedisEnabled = false, false
 	common.SQLitePath = filepath.Join(t.TempDir(), "responses.db")
-	require.NoError(t, model.InitDB())
+	require.NoError(t, model.OpenPrimaryDatabase())
 	db := model.DB
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
@@ -81,7 +81,7 @@ func setupResponsesWSRequestTest(t *testing.T) (*model.User, *model.Token) {
 		common.SetDatabaseTypes(previousType, previousLogType)
 		common.RedisEnabled = previousRedis
 		common.RDB = previousRDB
-		common.IsMasterNode, common.MemoryCacheEnabled, common.SQLitePath = previousMaster, previousMemory, previousSQLite
+		common.MemoryCacheEnabled, common.SQLitePath = previousMemory, previousSQLite
 		setting.ModelRequestRateLimitEnabled = previousEnabled
 		setting.ModelRequestRateLimitDurationMinutes = previousDuration
 		setting.ModelRequestRateLimitCount = previousTotal

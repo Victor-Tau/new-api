@@ -232,14 +232,11 @@ func appendTaskLogInfo(task *model.Task, other *model.LogOther) {
 	if task.PrivateData.Execution != nil {
 		AppendTaskPluginAuditInfo(other, task.PrivateData.Execution.TaskPlugin)
 	}
-	if task.PrivateData.UpstreamTaskID == "" && task.PrivateData.NodeName == "" {
+	if task.PrivateData.UpstreamTaskID == "" {
 		return
 	}
 	if task.PrivateData.UpstreamTaskID != "" {
 		other.SetRoot("upstream_task_id", task.PrivateData.UpstreamTaskID)
-	}
-	if task.PrivateData.NodeName != "" {
-		other.SetRoot("node_name", task.PrivateData.NodeName)
 	}
 }
 
@@ -377,7 +374,6 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 		TokenId:   task.PrivateData.TokenId,
 		Group:     task.Group,
 		Other:     other,
-		NodeName:  task.PrivateData.NodeName,
 	})
 }
 

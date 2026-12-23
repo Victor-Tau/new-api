@@ -45,12 +45,11 @@ func setupAccessTokenAudit(t *testing.T) (*model.User, string) {
 	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
 	require.NoError(t, model.EnsureLegacyAccessTokenRetireAt(time.Now().Unix()))
 	common.RedisEnabled = false
-	previousMaster := common.IsMasterNode
-	common.IsMasterNode = true
+
 	require.NoError(t, authz.Init(db))
 	t.Cleanup(func() {
 		model.DB, model.LOG_DB = previousDB, previousLogDB
-		common.IsMasterNode = previousMaster
+
 		common.SetDatabaseTypes(previousMain, previousLog)
 		common.RedisEnabled = previousRedis
 	})
@@ -1028,11 +1027,11 @@ func TestAuditDatabaseMatrix(t *testing.T) {
 	previousDB, previousLogDB := model.DB, model.LOG_DB
 	previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
 	previousRedis := common.RedisEnabled
-	previousMaster, previousSQLite := common.IsMasterNode, common.SQLitePath
-	common.IsMasterNode = true
+	previousSQLite := common.SQLitePath
+
 	common.RedisEnabled = false
 	t.Cleanup(func() {
-		common.IsMasterNode, common.SQLitePath = previousMaster, previousSQLite
+		common.SQLitePath = previousSQLite
 		model.DB, model.LOG_DB = previousDB, previousLogDB
 		common.SetDatabaseTypes(previousMain, previousLog)
 		common.RedisEnabled = previousRedis
@@ -1167,9 +1166,7 @@ func TestAuditDatabaseMatrix(t *testing.T) {
 
 func TestIndependentAuditLogStores(t *testing.T) {
 	_, _ = setupAccessTokenAudit(t)
-	previousMaster := common.IsMasterNode
-	common.IsMasterNode = true
-	t.Cleanup(func() { common.IsMasterNode = previousMaster })
+
 	for _, tc := range []struct{ kind, env string }{{"mysql", "AUDIT_MYSQL_DSN"}, {"postgres", "AUDIT_POSTGRES_DSN"}, {"clickhouse", "AUDIT_CLICKHOUSE_DSN"}} {
 		for _, upgrade := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/upgrade=%v", tc.kind, upgrade), func(t *testing.T) {

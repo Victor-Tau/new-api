@@ -311,7 +311,6 @@ func RecordTopupLog(userId int, content *common.Message, callerIp string, paymen
 	other := NewLogOther()
 	other.MergeAdmin(map[string]any{
 		"server_ip":               common.GetIp(),
-		"node_name":               common.NodeName,
 		"caller_ip":               callerIp,
 		"payment_method":          paymentMethod,
 		"callback_payment_method": callbackPaymentMethod,
@@ -443,7 +442,6 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 			UseGroup:            params.Group,
 			TokenID:             params.TokenId,
 			ChannelID:           params.ChannelId,
-			NodeName:            common.NodeName,
 		})
 	}
 }
@@ -458,7 +456,6 @@ type RecordTaskBillingLogParams struct {
 	TokenId   int
 	Group     string
 	Other     *LogOther
-	NodeName  string // 任务发起节点；为空时回退当前节点
 }
 
 func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
@@ -493,10 +490,6 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 		common.SysLog(common.LogText("failed to record task billing log: %s", err.Error()))
 	}
 	if params.LogType == LogTypeConsume && common.DataExportEnabled {
-		nodeName := params.NodeName
-		if nodeName == "" {
-			nodeName = common.NodeName
-		}
 		LogQuotaData(QuotaDataLogParams{
 			UserID:    params.UserId,
 			Username:  username,
@@ -506,7 +499,6 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 			UseGroup:  params.Group,
 			TokenID:   params.TokenId,
 			ChannelID: params.ChannelId,
-			NodeName:  nodeName,
 		})
 	}
 }

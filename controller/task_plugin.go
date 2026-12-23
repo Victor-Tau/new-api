@@ -24,7 +24,6 @@ import (
 	"github.com/QuantumNous/new-api/plugins"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -1050,8 +1049,7 @@ func syncTaskPluginsOnce() error {
 }
 
 // SyncTaskPluginsOnceContext loads the enabled plugin rows into the registry
-// and records the ones this node runs differently from the database as the
-// plugins sync topic's errors. A database error keeps the current plugins.
+// and keeps the current plugins if the database cannot be read.
 func SyncTaskPluginsOnceContext(ctx context.Context) error {
 	started := time.Now()
 	taskPluginSyncState.Lock()
@@ -1171,23 +1169,16 @@ func SyncTaskPluginsOnceContext(ctx context.Context) error {
 	}
 	pluginErrors := jsplugin.DefaultRegistry.RoutingErrors()
 	maps.Copy(pluginErrors, taskPluginSyncState.errors)
-	// Request plugins fail closed on an enabled plugin this node could not
-	// load. The node registry also lists the plugins that still serve an
-	// earlier version because the new one failed; the plugin page shows which.
+	// Request plugins fail closed on an enabled plugin the registry could not load.
 	unloaded := map[string]string{}
-	nodeErrors := map[string]string{}
 	for _, plugin := range databasePlugins {
 		message := pluginErrors[plugin.Key]
 		loaded, _ := jsplugin.DefaultRegistry.GetIgnoringMasterSwitch(plugin.Key)
 		if loaded == nil {
 			unloaded[plugin.Key] = message
 		}
-		if loaded == nil || message != "" {
-			nodeErrors[plugin.Key] = message
-		}
 	}
 	requestplugin.SetUnloadedPlugins(unloaded)
-	service.SetSyncTopicErrors(model.SyncTopicPlugins, nodeErrors)
 	pluginErrorCount := len(pluginErrors)
 	status := "success"
 	if pluginErrorCount > 0 {
@@ -1220,8 +1211,7 @@ func SyncTaskPluginsOnce() {
 	}
 }
 
-// SyncTaskPlugins reloads the plugins every 30 seconds after the startup sync,
-// for changes that did not bump the plugins sync topic.
+// SyncTaskPlugins reloads the plugins every 30 seconds after the startup sync.
 func SyncTaskPlugins() {
 	for range time.NewTicker(30 * time.Second).C {
 		SyncTaskPluginsOnce()

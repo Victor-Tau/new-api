@@ -842,7 +842,7 @@ func UpdateAllChannelsBalance(c *gin.Context) {
 }
 
 // GetChannelBalanceTask answers the progress of an update of all balances,
-// read from the system task any node can see: its status, how many enabled
+// read from the system task: its status, how many enabled
 // channels it has queried of how many, and its failure. It reads no other
 // kind of system task.
 func GetChannelBalanceTask(c *gin.Context) {

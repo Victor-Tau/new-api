@@ -392,7 +392,7 @@ func TestTaskReport(t *testing.T) {
 	task.PrivateData.ResultURL = "https://gateway.example/v1/videos/task_1/content"
 	task.PrivateData.Execution = &model.TaskExecutionSnapshot{RequestID: "req-1", RequestPath: "/v1/video/generations"}
 	task.PrivateData.RequestPlugins = stored
-	// The row as a poller on another node reads it.
+	// The row as a poller reads it.
 	encoded, err := common.Marshal(task.PrivateData)
 	require.NoError(t, err)
 	var private model.TaskPrivateData

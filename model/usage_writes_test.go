@@ -237,14 +237,14 @@ func TestUsageWritesDatabaseMatrix(t *testing.T) {
 			assert.EqualValues(t, 8, row.CacheReadTokens)
 			assert.EqualValues(t, 4, row.CacheCreationTokens)
 
-			// Two nodes can have created a row for the same hourly bucket.
+			// Historical records can have duplicate rows for the same hourly bucket.
 			row = QuotaData{UserID: user.Id, CreatedAt: 3600, ModelName: "chat", Count: 4, Quota: 150}
 			require.NoError(t, DB.Create(&row).Error)
 			row.Id = 0
 			require.NoError(t, DB.Create(&row).Error)
 			LogQuotaData(QuotaDataLogParams{
 				UserID: row.UserID, Username: row.Username, ModelName: row.ModelName, CreatedAt: row.CreatedAt,
-				ChannelID: row.ChannelID, UseGroup: row.UseGroup, NodeName: row.NodeName, Quota: 17,
+				ChannelID: row.ChannelID, UseGroup: row.UseGroup, Quota: 17,
 			})
 			SaveQuotaDataCache()
 			require.NoError(t, DB.Where("created_at = ?", row.CreatedAt).Find(&rows).Error)

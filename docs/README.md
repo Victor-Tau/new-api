@@ -17,7 +17,7 @@
 
 | 文档 | 内容 |
 | --- | --- |
-| [部署指南](./deployment/deployment.md) | Docker、Docker Compose、二进制与 systemd、多节点、升级 |
+| [部署指南](./deployment/deployment.md) | Docker 单实例部署、版本发布、在线升级与回退 |
 | [本地开发](./deployment/local-development.md) | 环境要求、启动方式、测试与构建命令 |
 | [环境变量](./deployment/environment-variables.md) | 服务端读取的全部环境变量及默认值 |
 | [宝塔面板部署](./deployment/bt-panel.md) | 使用宝塔 Docker 功能部署 |

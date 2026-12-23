@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 	"time"
 
@@ -16,7 +15,7 @@ import (
 
 const (
 	// systemTaskRunnerIdleInterval is the fallback poll interval used to pick up
-	// tasks created on other nodes and mark expired leases failed.
+	// queued tasks and mark expired leases failed.
 	systemTaskRunnerIdleInterval = 15 * time.Second
 	systemTaskLockTTL            = 60 * time.Second
 	logCleanupBatchSize          = 100
@@ -122,11 +121,7 @@ func notifySystemTaskRunner() {
 
 func StartSystemTaskRunner() {
 	systemTaskRunnerOnce.Do(func() {
-		if !common.IsMasterNode {
-			return
-		}
-
-		runnerID := fmt.Sprintf("%s-%s", common.NodeName, common.GetRandomString(8))
+		runnerID := common.GetRandomString(16)
 		gopool.Go(func() {
 			logger.LogInfo(context.Background(), common.LogText("system task runner started: runner=%s idle_interval=%s", runnerID, systemTaskRunnerIdleInterval))
 
@@ -151,7 +146,6 @@ func StartSystemTaskRunner() {
 					runSystemTaskScheduler()
 				}
 				runSystemTaskClaimPass(runnerID)
-				finishAppliedSyncTasks()
 			}
 
 			runPass()

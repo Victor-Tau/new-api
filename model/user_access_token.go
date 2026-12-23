@@ -300,8 +300,7 @@ func checkAccessTokenIdentity(tx *gorm.DB, tokenID int, identity AuthSessionIden
 }
 
 // EnsureLegacyAccessTokenRetireAt records the legacy token deadline on first
-// start (now + 30 days) and loads the stored value. The first node to start
-// wins; later starts and other nodes only read it.
+// start (now + 30 days) and loads the stored value. Later starts only read it.
 func EnsureLegacyAccessTokenRetireAt(now int64) error {
 	deadline := strconv.FormatInt(now+legacyAccessTokenTransitionDays*24*60*60, 10)
 	if err := DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&Option{Key: legacyAccessTokenRetireAtKey, Value: deadline}).Error; err != nil {

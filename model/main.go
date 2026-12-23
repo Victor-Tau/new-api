@@ -185,53 +185,49 @@ func chooseDB(envName string, isLog bool) (*gorm.DB, common.DatabaseType, error)
 	return db, common.DatabaseTypeSQLite, err
 }
 
-func InitDB() (err error) {
-	db, dbType, err := chooseDB("SQL_DSN", false)
-	if err == nil {
-		common.SetMainDatabaseType(dbType)
-		if os.Getenv("LOG_SQL_DSN") == "" {
-			common.SetLogDatabaseType(dbType)
-		}
-		initCol()
-		if common.DebugEnabled {
-			db = db.Debug()
-		}
-		DB = db
-		// MySQL charset/collation startup check: ensure Chinese-capable charset
-		if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
-			if err := checkMySQLChineseSupport(DB); err != nil {
-				panic(err)
-			}
-		}
-		if err := ensureUserQuotaColumns(DB, common.MainDatabaseType()); err != nil {
-			return err
-		}
-		sqlDB, err := DB.DB()
-		if err != nil {
-			return err
-		}
-		sqlDB.SetMaxIdleConns(common.GetEnvOrDefault("SQL_MAX_IDLE_CONNS", 100))
-		sqlDB.SetMaxOpenConns(common.GetEnvOrDefault("SQL_MAX_OPEN_CONNS", 1000))
-		sqlDB.SetConnMaxLifetime(time.Second * time.Duration(common.GetEnvOrDefault("SQL_MAX_LIFETIME", 60)))
-
-		if !common.IsMasterNode {
-			// Only the master node migrates. A node that cannot read the deadline
-			// keeps rejecting legacy access tokens instead of refusing to start.
-			if err := EnsureLegacyAccessTokenRetireAt(common.GetTimestamp()); err != nil {
-				common.SysError(common.LogText("initialize legacy access token deadline: %s", err.Error()))
-			}
-			return nil
-		}
-		if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
-			//_, _ = sqlDB.Exec("ALTER TABLE channels MODIFY model_mapping TEXT;") // TODO: delete this line when most users have upgraded
-		}
-		common.SysLog(common.LogText("database migration started"))
-		err = migrateDB()
+func InitDB() error {
+	if err := OpenPrimaryDatabase(); err != nil {
 		return err
-	} else {
-		common.FatalLog(err)
 	}
-	return err
+	common.SysLog(common.LogText("database migration started"))
+	return migrateDB()
+}
+
+// OpenPrimaryDatabase initializes the connection pool. Test fixtures with
+// isolated table prefixes supply their own schema after opening the pool.
+func OpenPrimaryDatabase() error {
+	db, dbType, err := chooseDB("SQL_DSN", false)
+	if err != nil {
+		return err
+	}
+
+	common.SetMainDatabaseType(dbType)
+	if os.Getenv("LOG_SQL_DSN") == "" {
+		common.SetLogDatabaseType(dbType)
+	}
+	initCol()
+	if common.DebugEnabled {
+		db = db.Debug()
+	}
+	DB = db
+	// MySQL charset/collation startup check: ensure Chinese-capable charset
+	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+		if err := checkMySQLChineseSupport(DB); err != nil {
+			panic(err)
+		}
+	}
+	if err := ensureUserQuotaColumns(DB, common.MainDatabaseType()); err != nil {
+		return err
+	}
+	sqlDB, err := DB.DB()
+	if err != nil {
+		return err
+	}
+	sqlDB.SetMaxIdleConns(common.GetEnvOrDefault("SQL_MAX_IDLE_CONNS", 100))
+	sqlDB.SetMaxOpenConns(common.GetEnvOrDefault("SQL_MAX_OPEN_CONNS", 1000))
+	sqlDB.SetConnMaxLifetime(time.Second * time.Duration(common.GetEnvOrDefault("SQL_MAX_LIFETIME", 60)))
+
+	return nil
 }
 
 // Only a separate log DSN owns a pool. Unspecified limits inherit each
@@ -250,10 +246,7 @@ func InitLogDB() (err error) {
 		LOG_DB = DB
 		common.SetLogDatabaseType(common.MainDatabaseType())
 		initCol()
-		if common.IsMasterNode {
-			return MigrateAuditLogs()
-		}
-		return
+		return MigrateAuditLogs()
 	}
 	db, dbType, err := chooseDB("LOG_SQL_DSN", true)
 	if err == nil {
@@ -275,9 +268,6 @@ func InitLogDB() (err error) {
 		}
 		configureLogPool(sqlDB)
 
-		if !common.IsMasterNode {
-			return nil
-		}
 		common.SysLog(common.LogText("database migration started"))
 		err = migrateLOGDB()
 		return err
@@ -385,7 +375,6 @@ func migrateDB() error {
 		&CustomOAuthProvider{},
 		&UserOAuthBinding{},
 		&PerfMetric{},
-		&SystemInstance{},
 		&SystemTask{},
 		&SystemTaskLock{},
 		&CasbinRule{},

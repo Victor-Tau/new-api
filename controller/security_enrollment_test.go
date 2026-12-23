@@ -1881,3 +1881,36 @@ func TestSecurityEnrollmentRejectsChangedFirstFactorPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestSystemUpdateProofIsRestrictedToRootAndConfirmedRelease(t *testing.T) {
+	user, identity := setupSecurityEnrollmentTest(t)
+	const scope = service.VerificationScopeSystemUpdate
+	const body = `{"channel":"stable","action":"download","target":"v0.2.1"}`
+	operation := service.VerificationOperation{Scope: scope, Context: []byte(body)}
+	_, err := service.GetVerificationRequirements(identity, scope)
+	require.ErrorIs(t, err, service.ErrVerificationForbidden)
+	require.NoError(t, model.DB.Model(user).Update("role", common.RoleRootUser).Error)
+	require.NoError(t, model.PublishUserAuthCache(user.Id))
+	request := func(body, proof string) *httptest.ResponseRecorder {
+		return securityEnrollmentRequest("POST", "/api/system-update/", body, proof, identity, StartSystemUpdate)
+	}
+	assert.Contains(t, request(body, "").Body.String(), "SECURITY_PROOF_REQUIRED")
+	assert.Contains(t, request(strings.Replace(body, "v0.2.1", "../x", 1), "").Body.String(), "Invalid update request")
+	proof := issueSecurityEnrollmentProof(t, identity, operation, service.VerificationMethodPassword)
+	crossSite := securityEnrollmentRequest("POST", "/api/system-update/", body, proof, identity, func(c *gin.Context) {
+		c.Request.Header.Set("Sec-Fetch-Site", "cross-site")
+		StartSystemUpdate(c)
+	})
+	assert.Equal(t, http.StatusForbidden, crossSite.Code)
+	assert.Equal(t, http.StatusForbidden, securityEnrollmentRequest("POST", "/api/system-update/", body, proof, service.AuthIdentity{}, StartSystemUpdate).Code)
+	for _, change := range []struct{ from, to string }{{"stable", "alpha"}, {"download", "restart"}, {"v0.2.1", "v0.2.2"}} {
+		assert.Contains(t, request(strings.Replace(body, change.from, change.to, 1), proof).Body.String(), "SECURITY_PROOF_CONTEXT_MISMATCH")
+	}
+	// The test executable is unmanaged, so even a valid proof cannot install.
+	assert.Contains(t, request(body, proof).Body.String(), "Update unavailable")
+	assert.Contains(t, request(body, proof).Body.String(), "SECURITY_PROOF_CONSUMED")
+
+	expired := issueSecurityEnrollmentProof(t, identity, operation, service.VerificationMethodPassword)
+	require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("purpose = ?", model.AuthFlowPurposeSecurityProof).Update("expires_at", time.Now().Add(-time.Minute)).Error)
+	assert.Contains(t, request(body, expired).Body.String(), "SECURITY_PROOF_EXPIRED")
+}

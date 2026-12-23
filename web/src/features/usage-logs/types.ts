@@ -215,7 +215,6 @@ export interface LogOtherData extends Omit<LogErrorDetail, 'message'> {
     caller_ip?: string
     server_ip?: string
     version?: string
-    node_name?: string
     // Operator identity for audit logs (type=3, admin only)
     admin_username?: string
     admin_id?: number | string
@@ -237,7 +236,6 @@ export interface LogOtherData extends Omit<LogErrorDetail, 'message'> {
   root_info?: {
     task_plugin?: TaskPluginRuntimeInfo
     upstream_task_id?: string
-    node_name?: string
   }
   // Structured log content: English source keys plus params, rendered in the
   // viewer's language. `content` keeps the English text for older clients.
@@ -441,7 +439,6 @@ export interface TaskLog {
   root_info?: {
     task_plugin?: TaskPluginRuntimeInfo
     upstream_task_id?: string
-    node_name?: string
   }
   created_at?: number
   updated_at?: number

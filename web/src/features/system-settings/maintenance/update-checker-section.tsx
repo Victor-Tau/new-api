@@ -45,7 +45,7 @@ export function UpdateCheckerSection(props: UpdateCheckerSectionProps) {
             <div className='text-muted-foreground text-sm'>
               {t('Current version')}
             </div>
-            <div className='text-lg font-semibold break-all'>{version}</div>
+            <SystemUpdateAction compact={false} versionLabel={version} />
           </div>
           <div className='rounded-lg border p-4'>
             <div className='text-muted-foreground text-sm'>
@@ -54,7 +54,6 @@ export function UpdateCheckerSection(props: UpdateCheckerSectionProps) {
             <div className='text-lg font-semibold'>{uptime}</div>
           </div>
         </div>
-        <SystemUpdateAction compact={false} />
       </div>
     </SettingsSection>
   )

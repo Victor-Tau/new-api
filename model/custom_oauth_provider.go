@@ -106,47 +106,27 @@ func GetCustomOAuthProviderBySlug(slug string) (*CustomOAuthProvider, error) {
 	return &provider, nil
 }
 
-// CreateCustomOAuthProvider creates a new custom OAuth provider. No periodic
-// reload covers the providers, so the sync topic bumps in the same
-// transaction: a change other nodes never learn of is not stored either.
 func CreateCustomOAuthProvider(provider *CustomOAuthProvider) error {
 	if err := validateCustomOAuthProvider(provider); err != nil {
 		return err
 	}
-	return DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(provider).Error; err != nil {
-			return err
-		}
-		return bumpSyncTopic(tx, SyncTopicOAuthProviders)
-	})
+	return DB.Create(provider).Error
 }
 
-// UpdateCustomOAuthProvider updates an existing custom OAuth provider, with
-// its sync topic bump in the same transaction.
 func UpdateCustomOAuthProvider(provider *CustomOAuthProvider) error {
 	if err := validateCustomOAuthProvider(provider); err != nil {
 		return err
 	}
-	return DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Save(provider).Error; err != nil {
-			return err
-		}
-		return bumpSyncTopic(tx, SyncTopicOAuthProviders)
-	})
+	return DB.Save(provider).Error
 }
 
-// DeleteCustomOAuthProvider deletes a custom OAuth provider by ID, with its
-// sync topic bump in the same transaction.
 func DeleteCustomOAuthProvider(id int) error {
 	return DB.Transaction(func(tx *gorm.DB) error {
 		// First, delete all user bindings for this provider
 		if err := tx.Where("provider_id = ?", id).Delete(&UserOAuthBinding{}).Error; err != nil {
 			return err
 		}
-		if err := tx.Delete(&CustomOAuthProvider{}, id).Error; err != nil {
-			return err
-		}
-		return bumpSyncTopic(tx, SyncTopicOAuthProviders)
+		return tx.Delete(&CustomOAuthProvider{}, id).Error
 	})
 }
 

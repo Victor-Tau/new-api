@@ -19,13 +19,13 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/update"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
-	"github.com/QuantumNous/new-api/pkg/wsmanager"
 	"github.com/QuantumNous/new-api/relay"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
@@ -49,6 +49,18 @@ var buildFS embed.FS
 var indexPage []byte
 
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "--docker-supervisor":
+			if err := update.Supervise(os.Args[2:]); err != nil {
+				log.Fatal(err)
+			}
+			return
+		case "--docker-worker":
+			update.Managed = true
+			os.Args = append(os.Args[:1], os.Args[2:]...)
+		}
+	}
 	if len(os.Args) > 1 && os.Args[1] == "plugin" {
 		os.Exit(jsplugin.RunCLI(os.Args[2:], os.Stdout, os.Stderr))
 	}
@@ -106,7 +118,6 @@ func main() {
 
 		go model.SyncChannelCache(common.SyncFrequency)
 	}
-	wsmanager.StartSubscriber(context.Background())
 
 	// Warm pricing after channel cache initialization so Advanced Custom
 	// endpoint inference can read cached route settings on first request.
@@ -116,36 +127,9 @@ func main() {
 	// request runs without the uploaded plugins.
 	controller.SyncTaskPluginsOnce()
 
-	// Every node reloads a topic within seconds of a write to it on any node.
-	// The periodic reloads below stay for writes that do not bump a topic.
-	service.RegisterSyncTopic(model.SyncTopicOptions, func(context.Context) error { return model.LoadOptionsFromDatabase() })
-	if common.MemoryCacheEnabled || common.IsMasterNode {
-		service.RegisterSyncTopic(model.SyncTopicChannels, func(ctx context.Context) error {
-			if common.MemoryCacheEnabled {
-				model.InitChannelCache()
-			}
-			return service.ScanScheduledPlugins(ctx)
-		})
-	}
-	service.RegisterSyncTopic(model.SyncTopicAuthz, func(context.Context) error { return authz.ReloadPolicy() })
-	service.RegisterSyncTopic(model.SyncTopicPlugins, controller.SyncTaskPluginsOnceContext)
-	service.RegisterSyncTopic(model.SyncTopicOAuthProviders, func(context.Context) error { return oauth.LoadCustomProviders() })
-	service.RegisterSyncTopic(model.SyncTopicModels, func(context.Context) error {
-		model.RefreshPricing()
-		return nil
-	})
-	if !common.RedisEnabled {
-		// With Redis every node shares the plan cache.
-		service.RegisterSyncTopic(model.SyncTopicSubscriptionPlans, func(context.Context) error { return model.PurgeSubscriptionPlanCache() })
-	}
-	service.StartNodeSync()
-
 	// 热更新配置
 	go model.SyncOptions(common.SyncFrequency)
 	go controller.SyncTaskPlugins()
-
-	// 周期性重载授权策略，保证多节点/多 master 部署下权限变更能传播到每个实例
-	go authz.StartPolicySync(common.SyncFrequency)
 
 	// 数据看板
 	go model.UpdateQuotaData()
@@ -161,15 +145,11 @@ func main() {
 	// Codex credential auto-refresh check every 10 minutes, refresh when expires within 1 day
 	service.StartCodexCredentialAutoRefreshTask()
 
-	// Plugin credential refresh before expiry, on the master node every minute
+	// Plugin credential refresh before expiry, every minute
 	service.StartPluginCredentialRefreshTask()
 
 	// Subscription quota reset task (daily/weekly/monthly/custom)
 	service.StartSubscriptionQuotaResetTask()
-
-	// Report this process as a system instance so the System Info page can show
-	// all currently alive nodes in multi-instance deployments.
-	service.StartSystemInstanceReporter()
 
 	// Wire task polling adaptor factory (breaks service -> relay import cycle).
 	// Must run before the system task runner starts: the async_task_poll handler
@@ -185,9 +165,7 @@ func main() {
 
 	// Register the periodic channel test, balance update, upstream model update,
 	// and async task polling (Midjourney / Suno / video) jobs as scheduled system tasks
-	// (DB-lease dedup across masters + run history), then start the runner that
-	// schedules and executes them. Master-only execution and the UpdateTask
-	// switch are enforced inside the runner and each handler's Enabled().
+	// then start the runner.
 	controller.RegisterScheduledSystemTasks()
 	service.StartSystemTaskRunner()
 
@@ -242,8 +220,22 @@ func main() {
 		Handler: server,
 	}
 
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	listener, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if update.Managed {
+		if err = model.PingDB(); err != nil {
+			log.Fatal(err)
+		}
+		if err = update.Ready(); err != nil {
+			log.Fatal(err)
+		}
+	}
 	go func() {
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			common.FatalLog(common.LogText("failed to start HTTP server: %s", err.Error()))
 		}
 	}()
@@ -252,9 +244,12 @@ func main() {
 
 	common.LogStartupSuccess(startTime, host, port)
 
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	sig := <-quit
+	var sig os.Signal
+	select {
+	case sig = <-quit:
+	case <-update.Restart:
+		sig = syscall.SIGTERM
+	}
 	common.SysLog(common.LogText("received signal: %v, shutting down...", sig))
 
 	// SSE streams may run for minutes; give them time to finish before forced exit
@@ -347,15 +342,9 @@ func InitResources() error {
 		common.FatalLog(common.LogText("failed to initialize database: %s", err.Error()))
 		return err
 	}
-	// Before the loads below: a write made while they run is reloaded later.
-	service.ReadStartupSyncRevisions()
 	if err = authz.Init(model.DB); err != nil {
 		common.FatalLog(common.LogText("failed to initialize authorization: %s", err.Error()))
 		return err
-	}
-	if common.IsMasterNode {
-		// The master rewrote the built-in role policies.
-		model.BumpSyncTopic(model.SyncTopicAuthz)
 	}
 	if common.PasswordLoginEncryptionEnabled {
 		if err = model.InitPasswordEncryption(); err != nil {
@@ -367,13 +356,11 @@ func InitResources() error {
 	model.CheckSetup()
 
 	// Initialize options, should after model.InitDB()
-	if common.IsMasterNode {
-		if err := model.MigrateRetiredFrontendOptions(); err != nil {
-			common.SysError(common.LogText("failed to migrate retired frontend options: %s", err.Error()))
-		}
-		if err := model.MigrateSensitiveWords(); err != nil {
-			common.SysError(common.LogText("failed to migrate sensitive words: %s", err.Error()))
-		}
+	if err := model.MigrateRetiredFrontendOptions(); err != nil {
+		common.SysError(common.LogText("failed to migrate retired frontend options: %s", err.Error()))
+	}
+	if err := model.MigrateSensitiveWords(); err != nil {
+		common.SysError(common.LogText("failed to migrate sensitive words: %s", err.Error()))
 	}
 	model.InitOptionMap()
 
@@ -391,10 +378,8 @@ func InitResources() error {
 	if err != nil {
 		return err
 	}
-	if common.IsMasterNode {
-		if err := model.MigratePendingInvitationRewards(); err != nil {
-			return err
-		}
+	if err := model.MigratePendingInvitationRewards(); err != nil {
+		return err
 	}
 
 	perfmetrics.Init()
@@ -418,14 +403,10 @@ func InitResources() error {
 	if err != nil {
 		common.SysError(common.LogText("failed to load custom OAuth providers: %s", err.Error()))
 		// Don't return error, custom OAuth is not critical
-		// The node sync loads them again on its first tick.
-		service.SyncTopicLoadFailed(model.SyncTopicOAuthProviders, err)
 	}
 
-	if common.IsMasterNode {
-		if err := model.InitializeUserGrowth(); err != nil {
-			return err
-		}
+	if err := model.InitializeUserGrowth(); err != nil {
+		return err
 	}
 	service.StartUserGrowthMaintenance()
 	service.StartAuthArtifactCleanup()

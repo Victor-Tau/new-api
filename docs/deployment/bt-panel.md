@@ -3,7 +3,7 @@
 本文档说明如何使用宝塔面板的 Docker 功能部署 New API。
 
 > [!NOTE]
-> 宝塔应用商店和 `calciumion/new-api` 镜像提供的是上游版本，不包含本仓库的[定制特性](../architecture/fork-features.md)。部署定制版本时，请先按[部署指南](./deployment.md#docker)构建镜像，再使用方法二并替换 `image`。
+> 宝塔应用商店和 `calciumion/new-api` 镜像提供的是上游版本，不包含本仓库的[定制特性](../architecture/fork-features.md)。部署定制版本时，请先按[部署指南](./deployment.md#docker)选择发布镜像，再使用方法二。
 
 > 📖 官方文档：[宝塔面板部署](https://docs.newapi.ai/zh/docs/installation/deployment-methods/bt-docker-installation)
 
@@ -46,7 +46,7 @@
    - **容器名称**：可自定义，默认为 `new-api`
    - **端口映射**：默认为 `3000:3000`
    - **环境变量**：
-     - `SESSION_SECRET`：会话密钥。应设为随机值，多机部署时必须一致；不设置时每次启动随机生成
+     - `SESSION_SECRET`：会话密钥。应设为随机值；不设置时每次启动随机生成
      - `CRYPTO_SECRET`：加密密钥，默认与 `SESSION_SECRET` 相同
 5. 点击 **确认** 开始安装
 6. 等待安装完成后，访问 `http://您的服务器IP:3000` 即可使用
@@ -59,13 +59,16 @@
 ```yaml
 services:
   new-api:
-    image: calciumion/new-api:latest
+    # Upstream: calciumion/new-api:latest
+    image: ghcr.io/victor-tau/new-api:latest
+    stop_grace_period: 150s
     container_name: new-api
     restart: always
     ports:
       - "3000:3000"
     volumes:
       - ./data:/data
+      - ./updates:/updates
     environment:
       - SESSION_SECRET=your_session_secret_here  # 请修改为随机字符串
       - TZ=Asia/Shanghai
@@ -88,8 +91,8 @@ docker compose up -d
 
 | 变量名                 | 说明                 | 是否必填   |
 | ------------------- | ------------------ | ------ |
-| `SESSION_SECRET`    | 会话密钥，多机部署必须一致      | 生产环境必填 |
-| `CRYPTO_SECRET`     | 加密密钥，默认与 `SESSION_SECRET` 相同；共用 Redis 的节点必须一致 | 可选 |
+| `SESSION_SECRET`    | 会话密钥      | 生产环境必填 |
+| `CRYPTO_SECRET`     | 加密密钥，默认与 `SESSION_SECRET` 相同 | 可选 |
 | `SQL_DSN`           | 数据库连接字符串（使用外部数据库时） | 可选     |
 | `REDIS_CONN_STRING` | Redis 连接字符串        | 可选     |
 

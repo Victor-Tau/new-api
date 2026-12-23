@@ -43,8 +43,7 @@ provider URL from `Task.Data`. Nonterminal and failed tasks receive no artifact
 map. Capability construction or rendering failure fails only that Responses
 observation; it cannot change the task, billing settlement, or refunds.
 The absolute URL uses `TaskPublicAddress`, falling back only to
-`ServerAddress`; multi-node deployments must share the effective
-`CRYPTO_SECRET`.
+`ServerAddress`; preserve `CRYPTO_SECRET` across restarts.
 Dashboard artifact reads return each `content_url` (or the legacy
 `legacy_content_url`) directly, without a temporary URL exchange. Capability
 generation and verification are stateless and have no expiry; after
@@ -73,13 +72,12 @@ every redirect.
 Registry publication is generation-atomic. A request pins one plugin generation
 for its full lifetime, while background polling may use a later active plugin
 version. New versions must continue parsing responses for in-flight tasks.
-Root administrators can inspect the local node with
-`GET /api/plugin/task/runtime/status`. The response includes the node-local generation,
+Root administrators can inspect the runtime with
+`GET /api/plugin/task/runtime/status`. The response includes the process-local generation,
 a deterministic revision of the active database overrides, the latest rebuild
 outcome, and plugin-level compile or routing errors. Generation numbers are
-local to a node; compare database revisions when diagnosing rollout lag between
-nodes. If the database snapshot is temporarily unavailable, the endpoint keeps
-serving node-local state and the last known revision with `database_error` set.
+local to the process. If the database snapshot is temporarily unavailable, the endpoint keeps
+serving process-local state and the last known revision with `database_error` set.
 
 For live diagnosis, start the process with `DEBUG=true` and filter logs on
 `task_plugin`. Plugin registry, routing, endpoint ownership, channel selection,

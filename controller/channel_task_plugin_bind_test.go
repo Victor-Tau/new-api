@@ -21,8 +21,7 @@ import (
 
 func setupTaskPluginBindChannelTest(t *testing.T) {
 	t.Helper()
-	wasMaster := common.IsMasterNode
-	common.IsMasterNode = true
+
 	previousRedisEnabled := common.RedisEnabled
 	common.RedisEnabled = false
 	originalDB, originalLogDB := model.DB, model.LOG_DB
@@ -36,7 +35,7 @@ func setupTaskPluginBindChannelTest(t *testing.T) {
 	model.LOG_DB = database
 	require.NoError(t, authz.Init(database))
 	t.Cleanup(func() {
-		common.IsMasterNode = wasMaster
+
 		common.RedisEnabled = previousRedisEnabled
 		model.DB = originalDB
 		model.LOG_DB = originalLogDB

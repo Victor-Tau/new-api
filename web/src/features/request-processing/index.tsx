@@ -38,7 +38,6 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { getEnabledModels, getGroups } from '@/features/channels/api'
-import { NodeSyncIndicator } from '@/features/system-info/components/node-sync-indicator'
 import {
   listRequestPluginInstances,
   listRequestPluginOptions,
@@ -314,7 +313,6 @@ export function RequestProcessing() {
           {t('Request processing')}
         </SectionPageLayout.Title>
         <SectionPageLayout.Actions>
-          <NodeSyncIndicator topics={['options']} />
           <Button
             variant='outline'
             disabled={!instancesQuery.isSuccess}
