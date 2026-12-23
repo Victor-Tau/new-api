@@ -54,10 +54,10 @@ func TestTopUpQuotaValidation(t *testing.T) {
 			wantQuota:   2_147_500_000,
 		},
 		{
-			name:        "token amount preserves settlement truncation",
+			name:        "token amount preserves fractional price units",
 			displayType: operation_setting.QuotaDisplayTypeTokens,
-			amount:      2_147_500_000,
-			wantQuota:   2_147_500_000,
+			amount:      2_147_500_001,
+			wantQuota:   2_147_500_001,
 		},
 		{
 			name:        "token amount above legacy int32 range",
@@ -65,18 +65,20 @@ func TestTopUpQuotaValidation(t *testing.T) {
 			amount:      4_294_500_000,
 			wantQuota:   4_294_500_000,
 		},
+		{name: "wallet limit in tokens", displayType: operation_setting.QuotaDisplayTypeTokens, amount: common.MaxWalletQuota, wantQuota: common.MaxWalletQuota},
+		{name: "one token over the wallet limit", displayType: operation_setting.QuotaDisplayTypeTokens, amount: common.MaxWalletQuota + 1, wantErr: true},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			operation_setting.GetGeneralSetting().QuotaDisplayType = tc.displayType
-			quota, err := getTopUpQuota(tc.amount)
+			quantity, err := parseTopUpQuantity(tc.amount)
 			if tc.wantErr {
 				require.Error(t, err)
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, tc.wantQuota, quota)
+			assert.Equal(t, tc.wantQuota, quantity.quota)
 		})
 	}
 }
@@ -95,9 +97,9 @@ func TestValidateTopUpQuotaReturnsMaximumAmount(t *testing.T) {
 		Div(decimal.NewFromFloat(common.QuotaPerUnit)).
 		Floor().IntPart()
 
-	_, err := validateTopUpQuota(maxAmount)
+	_, err := parseTopUpQuantity(maxAmount)
 	require.NoError(t, err)
-	_, err = validateTopUpQuota(maxAmount + 1)
+	_, err = parseTopUpQuantity(maxAmount + 1)
 	require.EqualError(t, err, fmt.Sprintf("Top-up amount cannot exceed %d", maxAmount))
 }
 
@@ -128,6 +130,96 @@ func TestRequestAmountRejectsTopUpThatCannotBeSettled(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, recorder.Code)
 	assert.JSONEq(t, fmt.Sprintf(`{"message":"error","data":"Top-up amount cannot exceed %d","message_key":"Top-up amount cannot exceed {{max}}","message_params":{"max":%d}}`, maxAmount, maxAmount), recorder.Body.String())
+}
+
+func TestStripeMinimumInTokenMode(t *testing.T) {
+	confirmPaymentComplianceForTest(t)
+	oldQuota, oldDisplay := common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType
+	oldMethods, oldMin := operation_setting.PayMethods, setting.StripeMinTopUp
+	oldKey, oldSecret, oldPrice := setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId
+	t.Cleanup(func() {
+		common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType = oldQuota, oldDisplay
+		operation_setting.PayMethods, setting.StripeMinTopUp = oldMethods, oldMin
+		setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = oldKey, oldSecret, oldPrice
+	})
+	common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType = 500000, operation_setting.QuotaDisplayTypeTokens
+	setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = "sk_test_fixture", "whsec_fixture", "price_local"
+	setting.StripeMinTopUp = 2
+	backend := stripe.GetBackend(stripe.APIBackend)
+	t.Cleanup(func() { stripe.SetBackend(stripe.APIBackend, backend) })
+	stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{HTTPClient: &http.Client{Transport: stripeTopUpTestTransport(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id":"price_local","currency":"usd","unit_amount":100,"billing_scheme":"per_unit"}`))}, nil
+	})}}))
+	for _, tc := range []struct{ configured, want string }{
+		{"", "1000000"}, {"1", "1000000"}, {"2000000", "2000000"},
+	} {
+		operation_setting.PayMethods = nil
+		if tc.configured != "" {
+			operation_setting.PayMethods = []map[string]string{{"type": "stripe", "min_topup": tc.configured}}
+		}
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/user/topup/info", nil)
+		GetTopUpInfo(c)
+		var response struct {
+			Data struct {
+				StripeMin int64               `json:"stripe_min_topup"`
+				Methods   []map[string]string `json:"pay_methods"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
+		assert.Equal(t, int64(1000000), response.Data.StripeMin)
+		require.NotEmpty(t, response.Data.Methods)
+		assert.Equal(t, tc.want, response.Data.Methods[0]["min_topup"])
+		if tc.configured != "" {
+			assert.Equal(t, tc.configured, operation_setting.PayMethods[0]["min_topup"])
+		}
+	}
+}
+
+func TestWaffoTopUpQuotes(t *testing.T) {
+	oldDB, oldLog, oldRedis := model.DB, model.LOG_DB, common.RedisEnabled
+	oldType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	oldQuota, oldDisplay := common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType
+	oldPancakePrice, oldPancakeMin := setting.WaffoPancakeUnitPrice, setting.WaffoPancakeMinTopUp
+	oldUnit, oldMin, oldCurrency := setting.WaffoUnitPrice, setting.WaffoMinTopUp, setting.WaffoCurrency
+	oldDiscounts, oldRatio := operation_setting.GetPaymentSetting().AmountDiscount, common.TopupGroupRatio2JSONString()
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB, common.RedisEnabled = oldDB, oldLog, oldRedis
+		common.SetDatabaseTypes(oldType, oldLogType)
+		common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType = oldQuota, oldDisplay
+		setting.WaffoUnitPrice, setting.WaffoMinTopUp, setting.WaffoCurrency = oldUnit, oldMin, oldCurrency
+		setting.WaffoPancakeUnitPrice, setting.WaffoPancakeMinTopUp = oldPancakePrice, oldPancakeMin
+		operation_setting.GetPaymentSetting().AmountDiscount = oldDiscounts
+		require.NoError(t, common.UpdateTopupGroupRatioByJSONString(oldRatio))
+	})
+	common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType = 500000, operation_setting.QuotaDisplayTypeTokens
+	setting.WaffoUnitPrice, setting.WaffoMinTopUp = 1, 200000
+	setting.WaffoPancakeUnitPrice, setting.WaffoPancakeMinTopUp = 1, 500000
+	operation_setting.GetPaymentSetting().AmountDiscount = nil
+	require.NoError(t, common.UpdateTopupGroupRatioByJSONString(`{"default":1}`))
+	db := setupModelListControllerTestDB(t)
+	user := model.User{Username: "waffo-currency", Group: "default"}
+	require.NoError(t, db.Create(&user).Error)
+	request := func(handler gin.HandlerFunc, amount int) string {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Set("id", user.Id)
+		c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(fmt.Sprintf(`{"amount":%d}`, amount)))
+		handler(c)
+		return rec.Body.String()
+	}
+	info := request(GetTopUpInfo, 0)
+	assert.Contains(t, info, `"waffo_min_topup":200000`)
+	assert.Contains(t, info, `"waffo_pancake_min_topup":500000`)
+	assert.Contains(t, request(RequestWaffoPancakeAmount, 499999), "cannot be less than 500000")
+	assert.Contains(t, request(RequestWaffoPancakeAmount, 500000), `"data":"1.00"`)
+	setting.WaffoCurrency = "USD"
+	assert.Contains(t, request(RequestWaffoAmount, 199999), "cannot be less than 200000")
+	assert.Contains(t, request(RequestWaffoAmount, 750000), `"data":"1.50"`)
+	setting.WaffoCurrency = "JPY"
+	assert.Contains(t, request(RequestWaffoAmount, 750000), `"data":"2"`)
+	assert.Contains(t, request(RequestWaffoAmount, 200000), "Payment amount is too low")
 }
 
 func TestRequestAmountRejectsTopUpThatWouldOverflowWallet(t *testing.T) {
@@ -188,23 +280,85 @@ func TestValidateCreditedQuotaRejectsOverflow(t *testing.T) {
 	)
 }
 
-func TestStripeVIPDiscountChangesCheckoutPriceAndPreservesCredit(t *testing.T) {
-	oldQuotaPerUnit := common.QuotaPerUnit
+func TestTokenTopUpSettlement(t *testing.T) {
+	oldDB, oldLog, oldRedis := model.DB, model.LOG_DB, common.RedisEnabled
+	oldType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	oldQuota, oldDisplay := common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType
+	oldPrice, oldMin := operation_setting.Price, operation_setting.MinTopUp
+	oldDiscounts := operation_setting.GetPaymentSetting().AmountDiscount
+	oldRatio := common.TopupGroupRatio2JSONString()
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB, common.RedisEnabled = oldDB, oldLog, oldRedis
+		common.SetDatabaseTypes(oldType, oldLogType)
+		common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType = oldQuota, oldDisplay
+		operation_setting.Price, operation_setting.MinTopUp = oldPrice, oldMin
+		operation_setting.GetPaymentSetting().AmountDiscount = oldDiscounts
+		require.NoError(t, common.UpdateTopupGroupRatioByJSONString(oldRatio))
+	})
+	setupEpayCallbackTest(t)
+	operation_setting.GetPaymentSetting().AmountDiscount = nil
+	require.NoError(t, common.UpdateTopupGroupRatioByJSONString(`{"default":1}`))
+	operation_setting.EpayKey = "test-key"
+	operation_setting.GetPaymentSetting().EpaySignType = operation_setting.EpaySignTypeMD5
+	operation_setting.Price, operation_setting.MinTopUp = 1, 1
 	common.QuotaPerUnit = 500000
-	t.Cleanup(func() { common.QuotaPerUnit = oldQuotaPerUnit })
-
-	base := &stripe.Price{Product: &stripe.Product{ID: "prod_wallet"}, Currency: "usd", UnitAmount: 500}
-	item, err := stripeMembershipLineItem(base, 4, 0.97)
-	require.NoError(t, err)
-	assert.EqualValues(t, 1940, *item.PriceData.UnitAmount)
-	assert.EqualValues(t, 1, *item.Quantity)
-	assert.Equal(t, "prod_wallet", *item.PriceData.Product)
-	level := 2
-	assert.True(t, decimal.NewFromInt(2000000).Equal(getStripeCreditedQuota(stripeWalletAmount(4, 0.97, &level))))
-	assert.True(t, decimal.NewFromInt(1940000).Equal(getStripeCreditedQuota(stripeWalletAmount(4, 0.97, nil))))
-
-	_, err = validateCreditedQuota(getStripeCreditedQuota(decimal.NewFromInt(common.MaxWalletQuota)))
-	require.Error(t, err)
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeTokens
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.GrowthEvent{}, &model.UserGrowth{}, &model.TopUp{}, &model.Log{}))
+	user := model.User{Username: "token-topup", Group: "default", Quota: 7}
+	require.NoError(t, db.Create(&user).Error)
+	submit := func(amount int64) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Set("id", user.Id)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/user/pay", strings.NewReader(fmt.Sprintf(`{"amount":%d,"payment_method":"alipay"}`, amount)))
+		c.Request.Header.Set("Content-Type", "application/json")
+		RequestEpay(c)
+		return rec
+	}
+	for _, manual := range []bool{false, true} {
+		before := user.Quota
+		rec := submit(750000)
+		require.Contains(t, rec.Body.String(), `"money":"1.50"`)
+		var order model.TopUp
+		require.NoError(t, db.Last(&order).Error)
+		assert.Equal(t, 1.5, order.Money)
+		if manual {
+			// The credit must not depend on a later change of the display type or rate.
+			common.QuotaPerUnit = 1000000
+			operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeUSD
+			require.NoError(t, model.ManualCompleteTopUp(order.TradeNo, "127.0.0.1"))
+		} else {
+			done, err := model.RechargeEpay(order.TradeNo, "alipay", "127.0.0.1")
+			require.NoError(t, err)
+			assert.False(t, done)
+		}
+		done, err := model.RechargeEpay(order.TradeNo, "alipay", "127.0.0.1")
+		require.NoError(t, err)
+		assert.True(t, done)
+		require.NoError(t, db.First(&user, user.Id).Error)
+		assert.Equal(t, before+750000, user.Quota)
+		require.NoError(t, db.First(&order, order.Id).Error)
+		history, err := common.Marshal(topUpHistory([]*model.TopUp{&order}))
+		require.NoError(t, err)
+		var items []struct {
+			Amount      float64 `json:"amount"`
+			CreditQuota int     `json:"credit_quota"`
+			TradeNo     string  `json:"trade_no"`
+		}
+		require.NoError(t, common.Unmarshal(history, &items))
+		require.Len(t, items, 1)
+		assert.Equal(t, 1.5, items[0].Amount)
+		assert.Equal(t, 750000, items[0].CreditQuota)
+		assert.Equal(t, order.TradeNo, items[0].TradeNo)
+	}
+	common.QuotaPerUnit = 500000
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeTokens
+	require.NoError(t, db.Model(&user).Update("quota", common.MaxWalletQuota-600000).Error)
+	assert.Contains(t, submit(750000).Body.String(), "Top-up quota limit exceeded")
+	var count int64
+	require.NoError(t, db.Model(&model.TopUp{}).Count(&count).Error)
+	assert.Equal(t, int64(2), count)
 }
 
 type stripeTopUpTestTransport func(*http.Request) (*http.Response, error)
@@ -225,6 +379,13 @@ func TestStripeSmallTopUpFeePreviewAndCheckout(t *testing.T) {
 	previousOptions := common.OptionMap
 	previousRate := operation_setting.USDExchangeRate
 	previousDisplay := operation_setting.GetQuotaDisplayType()
+	oldQuota, oldDiscounts := common.QuotaPerUnit, operation_setting.GetPaymentSetting().AmountDiscount
+	t.Cleanup(func() {
+		common.QuotaPerUnit = oldQuota
+		operation_setting.GetPaymentSetting().AmountDiscount = oldDiscounts
+	})
+	common.QuotaPerUnit = 500000
+	operation_setting.GetPaymentSetting().AmountDiscount = map[int]float64{750000: 0.9}
 	previousRatios := common.TopupGroupRatio2JSONString()
 	previousPrice, previousKey, previousWebhook, previousUnitPrice := setting.StripePriceId, setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripeUnitPrice
 	previousBackend := stripe.GetBackend(stripe.APIBackend)
@@ -285,7 +446,7 @@ func TestStripeSmallTopUpFeePreviewAndCheckout(t *testing.T) {
 			}
 			checkoutCount++
 			assert.Empty(t, req.Form.Get("client_reference_id"))
-			body = fmt.Sprintf(`{"id":"cs_test_fixture_%d","currency":"hkd","url":"https://checkout.stripe.com/test"}`, checkoutCount)
+			body = fmt.Sprintf(`{"id":"cs_test_fixture_%d","currency":"hkd","amount_subtotal":%d,"url":"https://checkout.stripe.com/test"}`, checkoutCount, checkoutMinor)
 		default:
 			return nil, fmt.Errorf("unexpected Stripe request: %s", req.URL.Path)
 		}
@@ -306,6 +467,7 @@ func TestStripeSmallTopUpFeePreviewAndCheckout(t *testing.T) {
 		fee      string
 		total    string
 		wallet   float64
+		tokens   bool
 	}{
 		{name: "existing installation does not charge a fee", user: vip, quantity: 10, subtotal: "11.45", fee: "0.00", total: "11.45", wallet: 10},
 		{name: "below the default threshold is charged", user: vip, quantity: 9, settings: `{"amount":2.35,"waiver_cny":50}`, subtotal: "10.30", fee: "2.35", total: "12.65", wallet: 9},
@@ -314,8 +476,13 @@ func TestStripeSmallTopUpFeePreviewAndCheckout(t *testing.T) {
 		{name: "custom group below the threshold is charged", user: partner, quantity: 3, subtotal: "3.54", fee: "2.35", total: "5.89", wallet: 4.5},
 		{name: "custom threshold charges below the line", user: vip, quantity: 12, settings: `{"amount":2.35,"waiver_cny":60.50}`, subtotal: "13.74", fee: "2.35", total: "16.09", wallet: 12},
 		{name: "custom threshold rounds up to a whole quantity", user: vip, quantity: 13, subtotal: "14.88", fee: "0.00", total: "14.88", wallet: 13},
+		{name: "fractional units with preset and custom wallet multiplier", user: partner, quantity: 750000, settings: `{"amount":0,"waiver_cny":50}`, subtotal: "1.59", fee: "0.00", total: "1.59", wallet: 2.25, tokens: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.tokens {
+				operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeTokens
+				t.Cleanup(func() { operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeCNY })
+			}
 			if tc.settings != "" {
 				require.NoError(t, model.UpdateOption(setting.StripeSmallTopUpFeeOption, tc.settings))
 				var option model.Option
@@ -353,6 +520,9 @@ func TestStripeSmallTopUpFeePreviewAndCheckout(t *testing.T) {
 			var stored model.TopUp
 			require.NoError(t, db.Last(&stored).Error)
 			assert.Equal(t, tc.wallet, stored.Money)
+			require.NotNil(t, stored.CreditQuota)
+			assert.EqualValues(t, tc.wallet*common.QuotaPerUnit, *stored.CreditQuota)
+			assert.Equal(t, tc.total, fmt.Sprintf("%.2f", stored.PaymentAmount()))
 			assert.Equal(t, common.TopUpStatusPending, stored.Status)
 		})
 	}

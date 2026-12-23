@@ -21,6 +21,7 @@ import { useState, useCallback, useRef } from 'react'
 import { toast } from 'sonner'
 
 import { handleServerError } from '@/lib/handle-server-error'
+import { createServerError } from '@/lib/server-error-message'
 
 import {
   calculateAmount,
@@ -79,12 +80,11 @@ export async function requestPaymentAmount(
   }
 
   const response = await calculator({ amount: topupAmount })
-  if (!isApiSuccess(response) || !response.data) {
-    return null
+  const total = Number(response.data)
+  if (!isApiSuccess(response) || !Number.isFinite(total) || total <= 0) {
+    throw createServerError(response, i18next.t('Payment request failed'))
   }
 
-  const total = Number.parseFloat(response.data)
-  if (!Number.isFinite(total)) return null
   if (response.service_fee && response.currency) {
     return {
       total,
@@ -99,28 +99,33 @@ export async function requestPaymentAmount(
 
 export function usePayment() {
   const [quote, setQuote] = useState<PaymentAmount | null>(null)
-  const amountRequest = useRef(0)
   const [calculating, setCalculating] = useState(false)
   const [processing, setProcessing] = useState(false)
 
-  // Calculate payment amount
+  // Typing a new quantity or choosing another method supersedes an in-flight quote.
+  const latestQuote = useRef(0)
   const calculatePaymentAmount = useCallback(
-    async (topupAmount: number, paymentType: string) => {
-      const requestId = ++amountRequest.current
+    async (topupAmount: number, paymentType: string, confirm = false) => {
+      const id = ++latestQuote.current
+      setCalculating(true)
       try {
-        setCalculating(true)
         const calculatedAmount = await requestPaymentAmount(
           topupAmount,
           paymentType
         )
-        if (requestId !== amountRequest.current) return null
+        if (id !== latestQuote.current) return null
         setQuote(calculatedAmount)
         return calculatedAmount
-      } catch {
-        if (requestId === amountRequest.current) setQuote(null)
+      } catch (error) {
+        if (id === latestQuote.current) {
+          setQuote(null)
+          if (confirm) {
+            handleServerError(error, i18next.t('Payment request failed'))
+          }
+        }
         return null
       } finally {
-        if (requestId === amountRequest.current) setCalculating(false)
+        if (id === latestQuote.current) setCalculating(false)
       }
     },
     []

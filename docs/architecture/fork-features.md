@@ -1,6 +1,6 @@
 # 定制特性
 
-本仓库基于 [QuantumNous/new-api](https://github.com/QuantumNous/new-api) 二次开发，并定期合并上游。本页列出相对上游提交 `712452ffe`（v0.1.28 合并基线）的定制内容。合并上游或清理代码时，请先核对这里，避免误删。
+本仓库基于 [QuantumNous/new-api](https://github.com/QuantumNous/new-api) 二次开发，并定期合并上游。本页列出相对上游提交 `b373c5fee`（v0.2.1 选择性合并基线）的定制内容。合并上游或清理代码时，请先核对这里，避免误删。
 
 各版本的变更记录见 [CHANGELOG.md](../../CHANGELOG.md)。
 

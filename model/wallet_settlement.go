@@ -1,7 +1,9 @@
 package model
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -33,6 +35,8 @@ var walletConfirmedAfterError, walletUncertain atomic.Int64
 type walletCharge struct {
 	requestID, tokenKey string
 	syncBatchCache      func()
+	walletGeneration    *string
+	tokenGeneration     string
 	user, token         int
 	debit, usage        int
 	err                 error
@@ -56,6 +60,7 @@ func TryReserveWalletUsage(requestID string, userID, tokenID int, key string, am
 	if common.BatchUpdateEnabled || userID <= 0 || tokenID <= 0 || amount <= 0 || amount > common.MaxQuota {
 		return false, nil
 	}
+	var generation string
 	if common.RedisEnabled {
 		tokenResult, err := cacheTryReserveTokenQuota(tokenID, key, int64(amount))
 		if err != nil || tokenResult != cacheQuotaOK {
@@ -64,7 +69,8 @@ func TryReserveWalletUsage(requestID string, userID, tokenID int, key string, am
 			}
 			return false, nil
 		}
-		userResult, err := cacheTryReserveUserQuota(userID, int64(amount))
+		userResult, current, err := cacheTryReserveUserQuota(userID, int64(amount))
+		generation = current
 		if err != nil || userResult != cacheQuotaOK {
 			if err != nil {
 				discardQuotaCache(userID)
@@ -87,9 +93,10 @@ func TryReserveWalletUsage(requestID string, userID, tokenID int, key string, am
 		return false, item.err
 	}
 	if common.RedisEnabled {
-		userResult, userErr := cacheApplyUserQuotaDelta(userID, int64(amount))
+		// A reload after the rejected hold already reflects the uncharged balance.
+		userErr := common.RDB.Eval(context.Background(), matchQuotaGeneration+userQuotaDeltaScript, []string{getUserCacheKey(userID)}, amount, userID, userCacheSchemaVersion, generation).Err()
 		tokenResult, tokenErr := cacheApplyTokenQuotaDelta(tokenID, key, int64(amount))
-		if userErr != nil || userResult != cacheQuotaOK || tokenErr != nil || tokenResult != cacheQuotaOK {
+		if userErr != nil || tokenErr != nil || tokenResult != cacheQuotaOK {
 			discardQuotaCache(userID)
 			discardQuotaCache(tokenID, key)
 			return false, errors.New("wallet quota compensation failed")
@@ -127,6 +134,15 @@ func SettleWalletTokenUsage(requestID string, userID, tokenID int, key string, d
 // once, outside the SQL lane, before any caller checks its reminder. Keep
 // per-request deltas for mixed identities or partially failed batches.
 func writeWalletSettlements(lane int, items []*walletCharge) error {
+	if common.RedisEnabled {
+		for i, item := range items {
+			if i > 0 && item.user == items[0].user && item.token == items[0].token && item.tokenKey == items[0].tokenKey {
+				item.walletGeneration, item.tokenGeneration = items[0].walletGeneration, items[0].tokenGeneration
+				continue
+			}
+			item.walletGeneration, item.tokenGeneration = settlementCacheGenerations(item.user, &SettlementToken{ID: item.token, Key: item.tokenKey})
+		}
+	}
 	err := writeWalletCharges(lane, items)
 	if err != nil || !common.RedisEnabled || len(items) < 2 {
 		return err
@@ -155,17 +171,18 @@ func (item *walletCharge) syncCache() {
 }
 
 func (item *walletCharge) applyCacheDebit(debit int) {
-	if err := cacheDecrUserQuota(item.user, int64(debit)); err != nil {
-		discardQuotaCache(item.user)
-		common.SysLog(common.LogText("failed to decrease user quota: %s", err.Error()))
+	if !common.RedisEnabled {
+		return
 	}
-	queueTokenQuotaCacheDelta(item.token, item.tokenKey, -debit)
+	publishSettlementCache(item.user, &SettlementToken{ID: item.token, Key: item.tokenKey}, int64(debit), item.walletGeneration, item.tokenGeneration)
 }
+
+var errWalletTokenWrite = errors.New("wallet token write failed")
 
 func writeWalletCharges(_ int, items []*walletCharge) error {
 	var receipts []WalletWriteReceipt
 	committing, insertFailed := false, false
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	apply := func(tx *gorm.DB) error {
 		if common.WalletWriteReceipts {
 			receipts = make([]WalletWriteReceipt, len(items))
 			for i, item := range items {
@@ -188,7 +205,13 @@ func writeWalletCharges(_ int, items []*walletCharge) error {
 		}
 		committing = true
 		return nil
-	})
+	}
+	err := DB.Transaction(apply)
+	// Retry only when the token UPDATE failed before COMMIT, rolling
+	// back the whole batch including its receipts and user counters.
+	if !committing && errors.Is(err, errWalletTokenWrite) {
+		err = DB.Transaction(apply)
+	}
 	// A uniqueness error is returned to the duplicate caller. It can never
 	// confirm a new mutation. Only a COMMIT error after a successful insert
 	// may be resolved by reading matching receipts on a fresh transaction.
@@ -197,6 +220,7 @@ func writeWalletCharges(_ int, items []*walletCharge) error {
 			walletConfirmedAfterError.Add(int64(len(items)))
 			err = nil
 		} else {
+			err = fmt.Errorf("%w: %w", ErrSettlementCommitUnknown, err)
 			walletUncertain.Add(int64(len(items)))
 			for _, item := range items {
 				common.SysError(common.LogText("wallet commit uncertain: request_id=%q user_id=%d token_id=%d debit=%d usage=%d", item.requestID, item.user, item.token, item.debit, item.usage))
@@ -282,6 +306,8 @@ func applyWalletCharges(tx *gorm.DB, items []*walletCharge) error {
 	tokenTx := tx.Model(&Token{}).Where("id IN ? AND user_id = ?", tokenIDs, owner)
 	if reserve {
 		tokenTx = tokenTx.Where("remain_quota >= ?", accountChange("", tokenIDs, tokens, debit))
+	} else {
+		tokenTx = tokenTx.Unscoped()
 	}
 	result = tokenTx.Updates(map[string]any{
 		"remain_quota":  accountChange("remain_quota - ", tokenIDs, tokens, debit),
@@ -289,6 +315,9 @@ func applyWalletCharges(tx *gorm.DB, items []*walletCharge) error {
 		"accessed_time": common.GetTimestamp(),
 	})
 	if result.Error != nil {
+		if !reserve {
+			return fmt.Errorf("%w: %w", errWalletTokenWrite, result.Error)
+		}
 		return result.Error
 	}
 	if result.RowsAffected != int64(len(tokens)) {

@@ -994,15 +994,15 @@ func UpdateChannelUsedQuota(id int, quota int) {
 		return
 	}
 	recordUsage(&channelUsageWrites, id, quota, func(id, total, _ int) error {
-		return updateChannelUsedQuota(id, total)
+		return updateChannelUsedQuota(singleQuotaUpdate(&Channel{}), id, total)
 	})
 }
 
-func updateChannelUsedQuota(id int, quota int) error {
+func updateChannelUsedQuota(db *gorm.DB, id int, quota int) error {
 	if quota == 0 {
 		return nil
 	}
-	err := singleQuotaUpdate(&Channel{}).Where("id = ?", id).
+	err := db.Model(&Channel{}).Where("id = ?", id).
 		Update("used_quota", gorm.Expr("used_quota + ?", quota)).Error
 	if err != nil {
 		common.SysLog(common.LogText("failed to update channel used quota: channel_id=%d, delta_quota=%d, error=%v", id, quota, err))

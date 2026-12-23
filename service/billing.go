@@ -61,26 +61,64 @@ func PreConsumeBilling(c *gin.Context, preConsumedQuota int, relayInfo *relaycom
 // SettleBilling — 后结算辅助函数
 // ---------------------------------------------------------------------------
 
+func settlementToken(info *relaycommon.RelayInfo) *model.SettlementToken {
+	// Legacy wallet-only calls can have neither a session nor a token.
+	if info.IsPlayground || (info.Billing == nil && info.TokenId == 0 && info.TokenKey == "") {
+		return nil
+	}
+	return &model.SettlementToken{ID: info.TokenId, Key: info.TokenKey}
+}
+
+// settleUsageQuota keeps consumption logs and usage counters on the same
+// amount. After a rollback only the reservation was charged. A lost commit
+// acknowledgement needs reconciliation, so retain both amounts for admins.
+func settleUsageQuota(ctx *gin.Context, info *relaycommon.RelayInfo, quota int, billable bool) (int, map[string]any) {
+	var admin map[string]any
+	var combined *BillingSession
+	if session, ok := info.Billing.(*BillingSession); ok && billable && !common.BatchUpdateEnabled && quota > session.GetPreConsumedQuota() {
+		if wallet, ok := session.funding.(*WalletFunding); ok && wallet.userId == info.UserId {
+			combined = session
+		}
+	}
+	if err := settleBilling(ctx, info, quota, combined); err != nil {
+		logger.LogError(ctx, common.LogText("error settling billing: %s", err.Error()))
+		reserved := info.FinalPreConsumedQuota
+		if info.Billing != nil {
+			reserved = info.Billing.GetPreConsumedQuota()
+		}
+		unknown := errors.Is(err, model.ErrSettlementCommitUnknown)
+		admin = map[string]any{
+			"settlement_failure": map[string]any{
+				"expected_quota": quota, "pre_consumed_quota": reserved, "commit_unknown": unknown,
+			},
+		}
+		if !unknown {
+			quota = reserved
+			combined = nil
+		}
+	}
+	if billable || quota > 0 {
+		if combined == nil {
+			model.UpdateUserUsedQuotaAndRequestCount(info.UserId, quota)
+		}
+		model.UpdateChannelUsedQuota(info.ChannelId, quota)
+	}
+	return quota, admin
+}
+
 // SettleBilling 执行计费结算。如果 RelayInfo 上有 BillingSession 则通过 session 结算，
 // 否则回退到旧的 PostConsumeQuota 路径（兼容按次计费等场景）。
 func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuota int) error {
-	return settleBilling(ctx, relayInfo, actualQuota, false)
+	return settleBilling(ctx, relayInfo, actualQuota, nil)
 }
 
-func settleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuota int, recordUsage bool) error {
-	var combined *BillingSession
-	if recordUsage {
-		if session, ok := relayInfo.Billing.(*BillingSession); ok && !common.BatchUpdateEnabled && actualQuota > session.preConsumedQuota {
-			if wallet, ok := session.funding.(*WalletFunding); ok && wallet.userId == relayInfo.UserId {
-				combined = session
-			}
-		}
-		if combined == nil {
-			model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, actualQuota)
-		}
-		model.UpdateChannelUsedQuota(relayInfo.ChannelId, actualQuota)
+func settleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuota int, combined *BillingSession) error {
+	if relayInfo.RealtimeCommitUnknown {
+		return model.ErrSettlementCommitUnknown
 	}
-
+	if actualQuota < 0 {
+		return errors.New("actual quota cannot be negative")
+	}
 	if relayInfo.Billing != nil {
 		preConsumed := relayInfo.Billing.GetPreConsumedQuota()
 		delta := actualQuota - preConsumed

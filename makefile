@@ -28,7 +28,7 @@ build-linux-amd64:
 	@mkdir -p build
 	@GOWORK=off go mod download github.com/MoeForge/moejs
 	@profile=$$(GOWORK=off go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo && \
-		GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOWORK=off go build -trimpath -pgo="$$profile" \
+		GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0 GOWORK=off go build -trimpath -pgo="$$profile" \
 			-ldflags "-s -w -X github.com/QuantumNous/new-api/common.Version=$$RELEASE_VERSION -X github.com/QuantumNous/new-api/internal/update.Commit=$$RELEASE_COMMIT -X github.com/QuantumNous/new-api/internal/update.BuildTime=$$RELEASE_TIME -X github.com/QuantumNous/new-api/internal/update.PublicKey=$$RELEASE_PUBLIC_KEY" \
 			-o "build/new-api-$$RELEASE_VERSION" .
 	@cd build && sha256sum "new-api-$$RELEASE_VERSION" > checksums-linux.txt

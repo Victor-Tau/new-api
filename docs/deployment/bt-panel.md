@@ -61,7 +61,7 @@ services:
   new-api:
     # Upstream: calciumion/new-api:latest
     image: ghcr.io/victor-tau/new-api:latest
-    stop_grace_period: 150s
+    stop_grace_period: 180s
     container_name: new-api
     restart: always
     ports:

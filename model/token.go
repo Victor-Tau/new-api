@@ -403,7 +403,7 @@ func adjustTokenQuota(id int, key string, delta int) error {
 	case delta < 0:
 		err = debitQuota(&tokenDebits, id, -delta, decreaseTokenQuota)
 	default:
-		err = increaseTokenQuota(id, delta)
+		err = applyTokenQuotaDelta(singleQuotaUpdate(&Token{}), id, delta)
 	}
 	if err != nil {
 		discardQuotaCache(id, key)
@@ -425,8 +425,8 @@ func queueTokenQuotaCacheDelta(id int, key string, delta int) {
 	}
 }
 
-func increaseTokenQuota(id int, quota int) error {
-	result := singleQuotaUpdate(&Token{}).Where("id = ?", id).Updates(map[string]any{
+func applyTokenQuotaDelta(db *gorm.DB, id int, quota int) error {
+	result := db.Model(&Token{}).Where("id = ?", id).Updates(map[string]any{
 		"remain_quota":  gorm.Expr("remain_quota + ?", quota),
 		"used_quota":    gorm.Expr("used_quota - ?", quota),
 		"accessed_time": common.GetTimestamp(),

@@ -383,10 +383,11 @@ func TestBillingSessionFailedSettlement(t *testing.T) {
 	require.Error(t, session.Settle(-1))
 	require.Error(t, session.Settle(35))
 	assert.False(t, session.NeedsRefund())
+	assert.Equal(t, 80, getUserQuota(t, 929), "token failure rolls back the wallet debit")
 	seedToken(t, 930, 929, "failed-settlement", 80)
-	require.Error(t, session.Settle(35))
+	require.NoError(t, session.Settle(35))
 	session.Refund(newBillingTestContext(t))
 	require.NoError(t, common.WaitForBillingWorkers(t.Context()))
 	assert.Equal(t, 65, getUserQuota(t, 929))
-	assert.Equal(t, 80, getTokenRemainQuota(t, 930))
+	assert.Equal(t, 65, getTokenRemainQuota(t, 930))
 }

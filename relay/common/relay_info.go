@@ -148,6 +148,11 @@ type RelayInfo struct {
 	// Billing 是计费会话，封装了预扣费/结算/退款的统一生命周期。
 	// 初始免费组可为 nil；若 auto 重试切换到付费组，会在发送前创建。
 	Billing BillingSettler
+	// A realtime response may already have been charged despite a lost
+	// commit acknowledgement. Neither cleanup nor the final bill may replay it.
+	RealtimeCommitUnknown bool
+	// Confirmed response charges count towards the final cumulative bill.
+	RealtimeChargedQuota int
 	// BillingSource indicates whether this request is billed from wallet quota or subscription.
 	// "" or "wallet" => wallet; "subscription" => subscription
 	BillingSource string
@@ -226,6 +231,11 @@ type RelayInfo struct {
 	// CountBillableToolCall. Set by a channel adaptor whose upstream bills
 	// search under its own price list; empty keeps the protocol defaults.
 	WebSearchBillingKey string
+	// WebSearchBillsSearchActionsOnly limits per-item web_search_call billing
+	// to completed search actions, for upstreams that bill page opens and
+	// in-page finds as free (OpenAI Responses). Set by the channel adaptor's
+	// Init; other upstreams keep counting every web_search_call item.
+	WebSearchBillsSearchActionsOnly bool
 	// WebFetchBillingKey overrides the tool-price key of
 	// usage.server_tool_use.web_fetch_requests in the Claude handler, for an
 	// upstream that bills page fetches under its own price list; empty keeps
@@ -424,6 +434,7 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	// The adaptor Init of this attempt sets the vendor billing hooks again.
 	info.VendorToolUsage = nil
 	info.WebSearchBillingKey = ""
+	info.WebSearchBillsSearchActionsOnly = false
 	info.WebFetchBillingKey = ""
 	if info.requestInferredToolKey != "" && info.ResponsesUsageInfo != nil {
 		delete(info.ResponsesUsageInfo.BuiltInTools, info.requestInferredToolKey)

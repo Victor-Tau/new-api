@@ -6,6 +6,14 @@
 
 ## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.2.0...main)
 
+- **升级前** 请使用 Docker 镜像升级。暂停新请求，等在途请求和批量记账完成后，备份数据库、配置及数据卷。已有 Compose 部署请为网关设置 `stop_grace_period: 180s`。旧版无法按新订单保存的精确额度处理所有待支付订单。
+- **安全** 两步验证绑定和登录共用一次性验证码记录，同一时间段的验证码只能成功使用一次。渠道列表、搜索和详情按权限隐藏敏感配置，短密钥不再显示原文。
+- **计费** 修复钱包缓存过期后可能重复预扣、结算时资金与令牌用量不一致、订阅重复退款等问题。停机时等待在途结算和退款，批量记账失败后可重试，避免重复入账。
+- **充值** 订单保存精确到账额度，支付回调和人工补单使用同一份记录。修复 Token 模式充值、Creem 套餐额度和 Stripe 折扣、服务费及结账金额的偏差。Stripe 和 Waffo Pancake 回调遇到临时故障时支持重试。
+- **用量** 按生成结果统计 Gemini、Imagen 和即梦图片，修复客户端断开时图片费用丢失的问题。音频按次计费使用配置价格，OpenAI Responses 联网搜索采用上游返回的调用次数。
+- **渠道** 支持 Claude Opus 5.6 和 Sonnet 5.6 的思考参数，规范 Gemini 非透传请求中的内联 Base64 数据，修复 Google Veo 视频数量参数和渠道缓存重建时的分组缺失。
+- **部署** Linux amd64 发布包采用基础指令集，兼容未提供 AVX 的处理器。
+
 ## [v0.2.0](https://github.com/Victor-Tau/new-api/compare/v0.1.29...v0.2.0) - 2026-12-23
 
 - **升级前** 网关仅支持 Docker 单实例部署。先备份数据库、配置和密钥，停止旧服务，保留数据卷并为新镜像挂载 `/updates`。Compose 需设置 `SESSION_SECRET`、`POSTGRES_PASSWORD` 和 `REDIS_PASSWORD`。旧版本需先按[部署指南](./docs/deployment/deployment.md)迁移一次。

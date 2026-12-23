@@ -20,7 +20,7 @@ cp deploy/.env.example .env
 | --- | --- | --- |
 | `HOST` | 空 | 监听地址，空表示所有网卡 |
 | `PORT` | `3000` | 监听端口，优先于 `--port` |
-| `SHUTDOWN_TIMEOUT_SECONDS` | `120` | 收到停止信号后等待请求结束的秒数 |
+| `SHUTDOWN_TIMEOUT_SECONDS` | `120` | 收到停止信号后等待 HTTP 请求结束的秒数。容器停止宽限期还需为后台任务、退款和记账额外预留至少 50 秒 |
 | `DEFAULT_LANGUAGE` | `en` | 日志语言，以及对方未指定语言时的消息和邮件语言：`en` 或 `zh-CN` |
 | `GIN_MODE` | release | 设为 `debug` 时启用 Gin 调试模式 |
 | `DEBUG` | `false` | 调试日志，仅 `true` |
@@ -76,8 +76,8 @@ cp deploy/.env.example .env
 | `REDIS_POOL_SIZE` | `10` | Redis 连接池大小 |
 | `MEMORY_CACHE_ENABLED` | `false` | 内存缓存，仅 `true`；启用 Redis 后自动开启 |
 | `SYNC_FREQUENCY` | `60` | 定期同步配置和渠道缓存的间隔，单位秒 |
-| `BATCH_UPDATE_ENABLED` | `false` | 合并额度等数据库更新，仅 `true` |
-| `BATCH_UPDATE_INTERVAL` | `5` | 批量更新间隔，单位秒 |
+| `BATCH_UPDATE_ENABLED` | `false` | 合并额度等数据库更新，仅 `true` 启用，Compose 样例已启用 |
+| `BATCH_UPDATE_INTERVAL` | `5` | 批量更新间隔，单位秒，低于 1 时按 1 处理 |
 | `SUBSCRIPTION_PLAN_CACHE_TTL` | `300` | 订阅套餐缓存时间，单位秒 |
 | `SUBSCRIPTION_PLAN_CACHE_CAP` | `5000` | 订阅套餐缓存容量 |
 | `SUBSCRIPTION_PLAN_INFO_CACHE_TTL` | `120` | 订阅套餐信息缓存时间，单位秒 |

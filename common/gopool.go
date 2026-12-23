@@ -3,6 +3,7 @@ package common
 import (
 	"context"
 	"math"
+	"sync"
 	"sync/atomic"
 
 	"github.com/bytedance/gopkg/util/gopool"
@@ -32,6 +33,9 @@ type billingWorkers struct {
 	slots   *semaphore.Weighted
 	active  atomic.Int64
 	delayed atomic.Int64
+	mu      sync.Mutex
+	pending int
+	idle    chan struct{}
 }
 
 const billingWorkerLimit = 32
@@ -43,6 +47,11 @@ var (
 )
 
 func (w *billingWorkers) Go(task func()) {
+	// Include callers waiting for capacity. Shutdown must leave slots free
+	// for late submissions from handlers that are still unwinding.
+	w.mu.Lock()
+	w.pending++
+	w.mu.Unlock()
 	if !w.slots.TryAcquire(1) {
 		w.delayed.Add(1)
 		_ = w.slots.Acquire(context.Background(), 1)
@@ -52,6 +61,13 @@ func (w *billingWorkers) Go(task func()) {
 		defer func() {
 			w.active.Add(-1)
 			w.slots.Release(1)
+			w.mu.Lock()
+			w.pending--
+			if w.pending == 0 && w.idle != nil {
+				close(w.idle)
+				w.idle = nil
+			}
+			w.mu.Unlock()
 		}()
 		task()
 	})
@@ -71,10 +87,19 @@ func (w *billingWorkers) Stats() BillingWorkerStats {
 // before the token cache tasks they may have submitted.
 func WaitForBillingWorkers(ctx context.Context) error {
 	for _, w := range []*billingWorkers{&RefundWorkers, &ReminderWorkers, &TokenDeltaWorkers} {
-		if err := w.slots.Acquire(ctx, billingWorkerLimit); err != nil {
+		w.mu.Lock()
+		if w.pending == 0 {
+			w.mu.Unlock()
+			continue
+		}
+		if w.idle == nil {
+			w.idle = make(chan struct{})
+		}
+		idle := w.idle
+		w.mu.Unlock()
+		if err := WaitForShutdown(ctx, idle); err != nil {
 			return err
 		}
-		w.slots.Release(billingWorkerLimit)
 	}
 	return nil
 }

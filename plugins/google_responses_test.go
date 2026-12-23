@@ -66,13 +66,16 @@ func TestGoogleThroughNewAPIGateway(t *testing.T) {
 		name        string
 		requestBody map[string]any
 	}{
-		{"text with parameters", map[string]any{"model": veo, "prompt": "p", "duration": 6, "metadata": map[string]any{"resolution": "1080p", "aspectRatio": "9:16", "negativePrompt": "rain"}}},
+		{"text with parameters", map[string]any{"model": veo, "prompt": "p", "duration": 6, "metadata": map[string]any{"resolution": "1080p", "aspectRatio": "9:16", "negativePrompt": "rain", "sampleCount": 4, "numberOfVideos": 4}}},
 		{"first frame", map[string]any{"model": veo, "prompt": "p", "images": []any{"data:image/png;base64,aGVsbG8="}, "size": "1280x720"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			downstream := map[string]any{"requestBody": tc.requestBody, "model": veo, "upstreamModel": veo,
 				"baseUrl": "https://gateway.example", "apiKey": "sk-gateway", "upstream": gateway}
 			sent := call("buildSubmitRequest", nil, downstream)
+			params := sent["body"].(map[string]any)["parameters"].(map[string]any)
+			assert.EqualValues(t, 1, params["sampleCount"])
+			assert.NotContains(t, params, "numberOfVideos")
 			assert.Equal(t, "https://gateway.example/google/v1beta/models/"+veo+":predictLongRunning", sent["url"])
 			assert.Equal(t, map[string]any{"Accept": "application/json", "Content-Type": "application/json", "Authorization": "Bearer sk-gateway"}, sent["headers"])
 

@@ -19,7 +19,7 @@ services:
     # Upstream image: calciumion/new-api:latest
     image: ghcr.io/victor-tau/new-api:latest
     platform: linux/amd64
-    stop_grace_period: 150s
+    stop_grace_period: 180s
     env_file: .env
     container_name: new-api
     restart: unless-stopped

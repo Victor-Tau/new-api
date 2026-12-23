@@ -18,27 +18,47 @@ const (
 	cacheQuotaMiss
 )
 
-var userQuotaReserveScript = redis.NewScript(`
+// A single Redis can serve both direct and batch writers. Only the batch
+// writer knows when its queue has drained, so keep this marker for the
+// lifetime of the counter. Neither marker creates a missing user hash.
+const claimWalletCounter = `
+redis.call('HSETNX', KEYS[1], 'QuotaGeneration', ARGV[4])
+if ARGV[5] == '1' then
+  redis.call('HSETNX', KEYS[1], 'BatchQuota', '1')
+end
+`
+
+const userQuotaReserveScript = `
 if tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') ~= tonumber(ARGV[2])
   or tonumber(redis.call('HGET', KEYS[1], 'CacheSchema') or '0') ~= tonumber(ARGV[3])
   or redis.call('HEXISTS', KEYS[1], 'Quota') == 0 then
-  return -1
+  return 'miss'
 end
 local quota = tonumber(redis.call('HGET', KEYS[1], 'Quota'))
 if quota == nil or quota < tonumber(ARGV[1]) then
-  return 0
+  return 'insufficient'
 end
 redis.call('HINCRBY', KEYS[1], 'Quota', -tonumber(ARGV[1]))
-return 1`)
+` + claimWalletCounter + `
+return redis.call('HGET', KEYS[1], 'QuotaGeneration')`
 
-var userQuotaDeltaScript = redis.NewScript(`
+const userQuotaDeltaScript = `
 if tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') ~= tonumber(ARGV[2])
   or tonumber(redis.call('HGET', KEYS[1], 'CacheSchema') or '0') ~= tonumber(ARGV[3])
   or redis.call('HEXISTS', KEYS[1], 'Quota') == 0 then
   return -1
 end
 redis.call('HINCRBY', KEYS[1], 'Quota', ARGV[1])
-return 1`)
+` + claimWalletCounter + `
+return 1`
+
+// Reload a stale direct-only balance from SQL. If this counter also
+// includes queued changes, undo only the rejected reservation.
+const rejectedWalletReservationScript = matchQuotaGeneration + `
+if redis.call('HEXISTS', KEYS[1], 'BatchQuota') == 0 then
+  return redis.call('DEL', KEYS[1])
+end
+` + userQuotaDeltaScript
 
 var tokenQuotaReserveScript = redis.NewScript(`
 if tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') ~= tonumber(ARGV[2])
@@ -55,7 +75,7 @@ redis.call('HINCRBY', KEYS[1], 'UsedQuota', tonumber(ARGV[1]))
 redis.call('HSET', KEYS[1], 'AccessedTime', ARGV[3])
 return 1`)
 
-var tokenQuotaDeltaScript = redis.NewScript(`
+const tokenQuotaDeltaScript = `
 if tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') ~= tonumber(ARGV[2])
   or redis.call('HEXISTS', KEYS[1], 'RemainQuota') == 0
   or redis.call('HEXISTS', KEYS[1], 'UsedQuota') == 0 then
@@ -64,7 +84,13 @@ end
 redis.call('HINCRBY', KEYS[1], 'RemainQuota', tonumber(ARGV[1]))
 redis.call('HINCRBY', KEYS[1], 'UsedQuota', -tonumber(ARGV[1]))
 redis.call('HSET', KEYS[1], 'AccessedTime', ARGV[3])
-return 1`)
+return 1`
+
+var (
+	userReserve = redis.NewScript(userQuotaReserveScript)
+	userDelta   = redis.NewScript(userQuotaDeltaScript)
+	tokenDelta  = redis.NewScript(tokenQuotaDeltaScript)
+)
 
 func quotaResultFromLua(result int, err error) (cacheQuotaResult, error) {
 	if err != nil {
@@ -80,15 +106,21 @@ func quotaResultFromLua(result int, err error) (cacheQuotaResult, error) {
 	}
 }
 
-func cacheTryReserveUserQuota(userID int, amount int64) (cacheQuotaResult, error) {
-	result, err := userQuotaReserveScript.Run(context.Background(), common.RDB,
-		[]string{getUserCacheKey(userID)}, amount, userID, userCacheSchemaVersion).Int()
-	return quotaResultFromLua(result, err)
+func cacheTryReserveUserQuota(userID int, amount int64) (cacheQuotaResult, string, error) {
+	result, err := userReserve.Run(context.Background(), common.RDB,
+		[]string{getUserCacheKey(userID)}, amount, userID, userCacheSchemaVersion, common.GetUUID(), common.BatchUpdateEnabled).Text()
+	if err != nil || result == "miss" {
+		return cacheQuotaMiss, "", err
+	}
+	if result == "insufficient" {
+		return cacheQuotaInsufficient, "", nil
+	}
+	return cacheQuotaOK, result, nil
 }
 
 func cacheApplyUserQuotaDelta(userID int, delta int64) (cacheQuotaResult, error) {
-	result, err := userQuotaDeltaScript.Run(context.Background(), common.RDB,
-		[]string{getUserCacheKey(userID)}, delta, userID, userCacheSchemaVersion).Int()
+	result, err := userDelta.Run(context.Background(), common.RDB,
+		[]string{getUserCacheKey(userID)}, delta, userID, userCacheSchemaVersion, common.GetUUID(), common.BatchUpdateEnabled).Int()
 	return quotaResultFromLua(result, err)
 }
 
@@ -99,9 +131,20 @@ func cacheTryReserveTokenQuota(id int, key string, amount int64) (cacheQuotaResu
 }
 
 func cacheApplyTokenQuotaDelta(id int, key string, delta int64) (cacheQuotaResult, error) {
-	result, err := tokenQuotaDeltaScript.Run(context.Background(), common.RDB,
+	result, err := tokenDelta.Run(context.Background(), common.RDB,
 		[]string{getTokenCacheKey(key)}, delta, id, common.GetTimestamp()).Int()
 	return quotaResultFromLua(result, err)
+}
+
+func applyUserQuotaDelta(tx *gorm.DB, id, delta int) error {
+	result := tx.Model(&User{}).Where("id = ?", id).Update("quota", gorm.Expr("quota + ?", delta))
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 
 // An error can arrive after the debit commits. Discard the cached balance
@@ -253,10 +296,10 @@ func TryReserveUserQuota(id int, quota int) (bool, error) {
 		return reserveUserQuotaDB(id, quota)
 	}
 
-	result, err := cacheTryReserveUserQuota(id, int64(quota))
+	result, generation, err := cacheTryReserveUserQuota(id, int64(quota))
 	if err == nil && result == cacheQuotaMiss {
 		if _, hydrateErr := GetUserCache(id); hydrateErr == nil {
-			result, err = cacheTryReserveUserQuota(id, int64(quota))
+			result, generation, err = cacheTryReserveUserQuota(id, int64(quota))
 		}
 	}
 	if err != nil || result == cacheQuotaMiss {
@@ -274,7 +317,11 @@ func TryReserveUserQuota(id int, quota int) (bool, error) {
 	}
 	ok, err := (&reservation{amount: quota, cached: true}).persist(id, false)
 	if !ok {
-		discardQuotaCache(id)
+		if err != nil {
+			discardQuotaCache(id)
+		} else if cacheErr := common.RDB.Eval(context.Background(), rejectedWalletReservationScript, []string{getUserCacheKey(id)}, quota, id, userCacheSchemaVersion, generation).Err(); cacheErr != nil {
+			common.SysError(common.LogText("failed to sync settlement for user %d: %s", id, cacheErr))
+		}
 	}
 	return ok, err
 }
@@ -375,7 +422,7 @@ func SettleWalletUsage(id, debit, usage int) error {
 			"request_count": gorm.Expr("request_count + ?", len(items)),
 		})
 		if result.Error != nil {
-			return result.Error
+			return errors.Join(ErrSettlementCommitUnknown, result.Error)
 		}
 		if result.RowsAffected != 1 {
 			return gorm.ErrRecordNotFound

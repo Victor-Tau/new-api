@@ -360,6 +360,7 @@ func migrateDB() error {
 		&GrowthEvent{},
 		&UserGrowth{},
 		&QuotaData{},
+		&BatchUpdateReceipt{},
 		&Task{},
 		&TaskPlugin{},
 		&Model{},

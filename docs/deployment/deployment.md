@@ -31,6 +31,8 @@ docker load -i new-api-docker-v0.2.0-linux-amd64.tar.gz
 
 ### 从旧版迁移
 
+升级到 v0.2.1 时，先暂停新请求，等待在途请求结束。已启用批量更新的旧版应确认最后一批记账成功后再停机。在 Compose 的 `new-api` 服务中设置 `stop_grace_period: 180s`，如调大了 `SHUTDOWN_TIMEOUT_SECONDS`，请在该值之外为任务结束、退款和最终写库额外预留至少 50 秒。新订单保存精确到账额度，旧版无法正确处理部分新订单，回退前请核对待支付订单。
+
 1. 备份数据库、日志库、数据目录、配置以及密钥，停掉旧服务。保留原来的 `SESSION_SECRET`、`CRYPTO_SECRET` 和数据库连接配置。既有 PostgreSQL 卷使用初始化时的密码，修改环境变量不会重置它。
 2. 使用带签名的发布镜像，保留原来的数据挂载和 Compose 项目名，新增可写、允许执行文件的 `./updates:/updates`。SQLite 用户继续使用原有数据库文件，不要直接切到样例中的 PostgreSQL。
 3. 移除旧的节点与版本覆盖设置，保留镜像入口，执行 `docker compose up -d`。启动会自动迁移数据库。核对版本、登录、余额和日志后再开放流量。历史实例记录和旧列保留在数据库中。

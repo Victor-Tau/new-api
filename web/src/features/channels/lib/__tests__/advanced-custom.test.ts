@@ -20,6 +20,7 @@ import { describe, expect, test } from 'vitest'
 
 import {
   ADVANCED_CUSTOM_CODEX_MODELS_PATH,
+  CHANNEL_TYPE_ADVANCED_CUSTOM,
   ADVANCED_CUSTOM_CONVERTER_OPTIONS,
   ADVANCED_CUSTOM_INCOMING_PATH_OPTIONS,
   createAdvancedCustomManagementRoute,
@@ -31,6 +32,27 @@ import {
   replaceAdvancedCustomForwardingRoutes,
   validateAdvancedCustomConfig,
 } from '../advanced-custom'
+import {
+  CHANNEL_FORM_DEFAULT_VALUES,
+  channelFormSchema,
+  routingFormSchema,
+} from '../channel-form'
+
+test('routing edits validate visible fields without requiring private routes', () => {
+  const redacted = {
+    ...CHANNEL_FORM_DEFAULT_VALUES,
+    name: 'Gateway',
+    type: CHANNEL_TYPE_ADVANCED_CUSTOM,
+    models: 'model-a',
+    group: ['default'],
+    priority: 8,
+  }
+  expect(channelFormSchema.safeParse(redacted).success).toBe(false)
+  expect(routingFormSchema.parse(redacted).priority).toBe(8)
+  expect(routingFormSchema.safeParse({ ...redacted, models: '' }).success).toBe(
+    false
+  )
+})
 
 test('the Codex catalog is preserved when forwarding routes are replaced', () => {
   const catalog = {

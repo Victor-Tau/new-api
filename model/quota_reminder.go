@@ -38,13 +38,45 @@ func GetSettledUserQuota(userId int) (int, error) {
 				return quota, nil
 			}
 		}
+	}
+	if !common.BatchUpdateEnabled {
 		return GetUserQuota(userId, false)
 	}
-	quota, err := GetUserQuota(userId, true)
-	if err != nil {
-		return 0, err
+	for {
+		batchUpdateMu.Lock()
+		queue, batchID := batchUpdateStores, pendingBatchID
+		pending := pendingBatchStores[BatchUpdateTypeUserQuota][userId]
+		batchUpdateMu.Unlock()
+
+		// A retained batch may have committed despite a lost response. Read
+		// its receipt and the wallet in one SQL snapshot in that case.
+		var balance struct {
+			Quota   int
+			BatchID string
+		}
+		query := DB.Model(&User{}).Where("users.id = ?", userId).Select("users.quota")
+		if pending != 0 {
+			query = query.Select("users.quota, r.batch_id").
+				Joins("LEFT JOIN batch_update_receipts AS r ON r.id = ?", batchUpdateReceiptID)
+		}
+		if err := query.Find(&balance).Error; err != nil {
+			return 0, err
+		}
+
+		delta := pendingBatchUpdateDelta(BatchUpdateTypeUserQuota, userId)
+		// A snapshot handoff or retirement during the read invalidates the
+		// pairing. Never hold the queue lock while waiting for the database.
+		batchUpdateMu.Lock()
+		if queue != batchUpdateStores || batchID != pendingBatchID {
+			batchUpdateMu.Unlock()
+			continue
+		}
+		if pending != 0 && balance.BatchID == batchID {
+			delta = queue[BatchUpdateTypeUserQuota][userId]
+		}
+		batchUpdateMu.Unlock()
+		return sumBatchDelta(BatchUpdateTypeUserQuota, userId, balance.Quota, delta), nil
 	}
-	return quota + pendingBatchUpdateDelta(BatchUpdateTypeUserQuota, userId), nil
 }
 
 // ClaimWalletQuotaReminder updates the low-balance reminder latch for userId.
