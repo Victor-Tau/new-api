@@ -64,6 +64,14 @@ This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI pro
 
 ### Release builds
 
+All server releases MUST follow the [release procedure](docs/deployment/deployment.md#维护者发布). The supported server deployment is a single Docker instance.
+
+1. Release only from `main` synced with `origin/main`. Review the diff since the previous tag, verify the pending entries under `未发布`, and commit all intended changes before preparing the release.
+2. Run `scripts/publish --check <tag>`, then `scripts/publish <tag>` with the same release options. Use `vMAJOR.MINOR.PATCH` or a prerelease suffix such as `-alpha.1`, `-beta.1`, or `-rc.1`. The script updates `release/version.json`, archives the changelog, and atomically pushes `main` and the annotated tag. Never publish a tag separately or move an existing release tag.
+3. Set `--minimum-version` to the oldest verified upgrade source if it differs from the previous release. Enable online installation with `--rollback-safe` only after verifying that the previous application versions in the supported range can read the migrated database. Otherwise require a Docker image upgrade.
+4. The tag triggers [GitHub Actions](.github/workflows/release.yml) to build and publish remotely. Never upload local builds as release assets. Use the same application binary for the Docker image and online updates. Sign the release manifest with the existing Ed25519 Actions secret `RELEASE_SIGNING_KEY` and the image with Cosign. Keep private keys out of Git, images, artifacts, and logs.
+5. Verify that the remote `main` and tag point to the same release commit at publication. Wait for Actions to succeed and verify the GHCR image, downloadable Docker archive, checksums, signed update manifest, Compose file, and installer. Only stable releases may advance GitHub's latest release and the GHCR `latest` tag.
+
 Build and publish server releases only for Linux amd64. Use `make build-web RELEASE_VERSION=<tag>` and `make build-linux-amd64 RELEASE_VERSION=<tag>`. Publish the server binary with its SHA-256 checksum and use only `linux/amd64` for published container images. The manual Electron workflow is for development artifacts.
 
 ### Repository Maintenance
@@ -78,7 +86,7 @@ Build and publish server releases only for Linux amd64. Use `make build-web RELE
 ### Changelog
 
 - For changes that affect users, API clients, or operators, update the root `CHANGELOG.md` under `未发布` in the same change. Write in Simplified Chinese, describe the observable effect, and put breaking changes and required upgrade steps first. Combine related changes and skip internal-only refactors, tests, and documentation edits.
-- When preparing a release, check the diff since the previous tag. Move the pending entries into a dated section above the previous release, link the version to the comparison between the two tags, and reset `未发布` to compare the new tag with `main`. Use the exact Git tag and UTC date (`YYYY-MM-DD`).
+- Leave pending entries under `未发布` for `scripts/publish` to archive. Verify that the generated section uses the exact Git tag and UTC date (`YYYY-MM-DD`), links to the comparison with the previous tag, and resets `未发布` to compare the new tag with `main`.
 
 ### Common Code Quality
 
