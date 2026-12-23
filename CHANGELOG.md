@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.2.0...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.2.1...main)
+
+## [v0.2.1](https://github.com/Victor-Tau/new-api/compare/v0.2.0...v0.2.1) - 2026-12-23
 
 - **升级前** 请使用 Docker 镜像升级。暂停新请求，等在途请求和批量记账完成后，备份数据库、配置及数据卷。已有 Compose 部署请为网关设置 `stop_grace_period: 180s`。旧版无法按新订单保存的精确额度处理所有待支付订单。
 - **安全** 两步验证绑定和登录共用一次性验证码记录，同一时间段的验证码只能成功使用一次。渠道列表、搜索和详情按权限隐藏敏感配置，短密钥不再显示原文。
