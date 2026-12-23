@@ -330,7 +330,7 @@ func validateOptionValue(key string, value string) error {
 }
 
 func UpdateOption(key string, value string) error {
-	if key == vipTierOption || key == emailGroupOption || key == topupRatioOption ||
+	if key == "QuotaPerUnit" || key == vipTierOption || key == emailGroupOption || key == topupRatioOption ||
 		key == ReferralDefaultRateOption || key == ReferralExchangeRatesOption ||
 		key == ReferralRebateDelayOption || key == InvitationRewardDelayOption ||
 		key == setting.StripeSmallTopUpFeeOption {
@@ -372,6 +372,12 @@ func UpdateOption(key string, value string) error {
 func UpdateOptionsBulk(values map[string]string) error {
 	if len(values) == 0 {
 		return nil
+	}
+	if _, changesRate := values["QuotaPerUnit"]; changesRate {
+		if !topUpRollback.TryRLock() {
+			return ErrTopUpRollbackBusy
+		}
+		defer topUpRollback.RUnlock()
 	}
 	for key := range values {
 		if IsPasskeyDomainOption(key) {

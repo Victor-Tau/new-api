@@ -40,8 +40,13 @@ import type {
   ProcessedUserChartData,
   UserChartsFilters,
 } from '@/features/dashboard/types'
+import dayjs from '@/lib/dayjs'
 import { requireServerSuccess } from '@/lib/server-error-message'
-import { getRollingDateRange, type TimeGranularity } from '@/lib/time'
+import {
+  computeTimeRange,
+  getRollingDateRange,
+  type TimeGranularity,
+} from '@/lib/time'
 import { VCHART_OPTION } from '@/lib/vchart'
 
 let themeManagerPromise: Promise<
@@ -88,11 +93,15 @@ export function UserCharts(props: UserChartsProps) {
   const onFiltersChange = props.onFiltersChange
 
   const timeRange = useMemo(() => {
-    const { start, end } = getRollingDateRange(selectedRange)
-    return {
-      start_timestamp: Math.floor(start.getTime() / 1000),
-      end_timestamp: Math.floor(end.getTime() / 1000),
+    if (selectedRange === 'month') {
+      const now = dayjs()
+      return {
+        start_timestamp: now.startOf('month').unix(),
+        end_timestamp: now.unix(),
+      }
     }
+    const { start, end } = getRollingDateRange(selectedRange)
+    return computeTimeRange(selectedRange, start, end)
   }, [selectedRange])
 
   const handleRangeChange = useCallback(
@@ -103,7 +112,15 @@ export function UserCharts(props: UserChartsProps) {
   )
 
   const handleGranularityChange = useCallback(
-    (g: TimeGranularity) => {
+    (g: TimeGranularity | 'month') => {
+      if (g === 'month') {
+        onFiltersChange({
+          ...props.filters,
+          timeGranularity: 'day',
+          selectedRange: 'month',
+        })
+        return
+      }
       saveGranularity(g)
       onFiltersChange({
         ...props.filters,
@@ -178,9 +195,9 @@ export function UserCharts(props: UserChartsProps) {
         </Tabs>
 
         <Tabs
-          value={timeGranularity}
+          value={selectedRange === 'month' ? 'month' : timeGranularity}
           onValueChange={(value) =>
-            handleGranularityChange(value as TimeGranularity)
+            handleGranularityChange(value as TimeGranularity | 'month')
           }
           className='shrink-0'
         >
@@ -194,6 +211,9 @@ export function UserCharts(props: UserChartsProps) {
                 {t(opt.label)}
               </TabsTrigger>
             ))}
+            <TabsTrigger value='month' className='px-2.5 text-xs'>
+              {t('Month')}
+            </TabsTrigger>
           </TabsList>
         </Tabs>
 

@@ -305,18 +305,6 @@ func paymentError(c *gin.Context, err error) {
 	c.JSON(http.StatusOK, body)
 }
 
-func rejectInvalidCreditedQuota(c *gin.Context, userId int, quota decimal.Decimal) bool {
-	creditedQuota, err := validateCreditedQuota(quota)
-	if err == nil {
-		err = model.ValidateTopUpQuotaCapacity(userId, creditedQuota)
-	}
-	if err != nil {
-		paymentError(c, err)
-		return true
-	}
-	return false
-}
-
 func checkedTopUpQuantity(c *gin.Context, userID int, amount int64) (topUpQuantity, bool) {
 	q, err := parseTopUpQuantity(amount)
 	if err == nil {

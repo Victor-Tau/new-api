@@ -467,3 +467,67 @@ func TestRechargeCreemAndManualCompletionCreditSameQuota(t *testing.T) {
 	require.NoError(t, ManualCompleteTopUp("CREEMMANUAL", "127.0.0.1"))
 	assert.Equal(t, 1000000, getUserQuotaForPaymentGuardTest(t, user.Id))
 }
+
+func TestTopUpRollbackDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			oldDB, oldLog, oldRate := DB, LOG_DB, common.QuotaPerUnit
+			mainType, logType := common.MainDatabaseType(), common.LogDatabaseType()
+			t.Cleanup(func() {
+				DB, LOG_DB, common.QuotaPerUnit = oldDB, oldLog, oldRate
+				common.SetDatabaseTypes(mainType, logType)
+				initCol()
+			})
+			DB = usageWriteDB(t, dialect, "rollback_test_", &TopUp{}, &Option{}, &User{}, &UserGrowth{}, &GrowthEvent{}, &Log{})
+			LOG_DB = DB
+			common.SetDatabaseTypes(common.DatabaseType(dialect), common.DatabaseType(dialect))
+			initCol()
+			common.QuotaPerUnit = common.DefaultQuotaPerUnit
+			user := insertUserForPaymentGuardTest(t, 101, 7)
+			stripe := TopUp{UserId: user.Id, TradeNo: "stripe", PaymentProvider: PaymentProviderStripe, Money: 1.5, CheckoutMoney: new(9.99), CreditQuota: new(750000), Status: common.TopUpStatusPending}
+			require.NoError(t, stripe.Insert())
+			epay := TopUp{UserId: user.Id, TradeNo: "epay", PaymentProvider: PaymentProviderEpay, Amount: 2, CreditQuota: new(1000000), Status: common.TopUpStatusPending}
+			require.NoError(t, epay.Insert())
+			legacy := TopUp{UserId: user.Id, TradeNo: "USRold", PaymentProvider: PaymentProviderWaffo, Amount: 3, Status: common.TopUpStatusPending}
+			cancel, err := PrepareLegacyTopUpRollback(t.Context())
+			require.NoError(t, err)
+			assert.ErrorIs(t, legacy.Insert(), ErrTopUpRollbackBusy)
+			assert.ErrorIs(t, UpdateOption("QuotaPerUnit", "1000000"), ErrTopUpRollbackBusy)
+			assert.ErrorIs(t, UpdateOptionsBulk(map[string]string{"QuotaPerUnit": "42"}), ErrTopUpRollbackBusy)
+			cancel()
+			require.NoError(t, legacy.Insert())
+			// A changed persisted rate must be checked even before the option sync.
+			require.NoError(t, DB.Create(&Option{Key: "QuotaPerUnit", Value: "1000000"}).Error)
+			_, err = PrepareLegacyTopUpRollback(t.Context())
+			require.ErrorIs(t, err, ErrIncompatibleTopUp)
+			require.NoError(t, ManualCompleteTopUp(stripe.TradeNo, ""))
+			require.NoError(t, ManualCompleteTopUp(stripe.TradeNo, ""))
+			require.NoError(t, ManualCompleteTopUp(epay.TradeNo, ""))
+			require.NoError(t, ManualCompleteTopUp(legacy.TradeNo, ""))
+			assert.Equal(t, 3250007, getUserQuotaForPaymentGuardTest(t, user.Id))
+			for _, order := range []TopUp{
+				{TradeNo: "fraction", PaymentProvider: PaymentProviderEpay, FractionalUnits: new(1.5), CreditQuota: new(750000)},
+				{TradeNo: "creem", PaymentProvider: PaymentProviderCreem, Amount: 42, CreditQuota: new(42)},
+				{TradeNo: "ref_unknown", Amount: 42},
+				{TradeNo: "waffo", PaymentProvider: PaymentProviderWaffoPancake, Amount: 2, CreditQuota: new(1999999)},
+				{TradeNo: "stripe_rounding", PaymentProvider: PaymentProviderStripe, Money: 1.25, CreditQuota: new(1250001)},
+				{TradeNo: "missing", PaymentProvider: PaymentProviderStripe, Money: 1.25, CheckoutMoney: new(9.99)},
+			} {
+				order.UserId = user.Id
+				order.Status = common.TopUpStatusPending
+				require.NoError(t, order.Insert())
+				_, err = PrepareLegacyTopUpRollback(t.Context())
+				require.ErrorIs(t, err, ErrIncompatibleTopUp, order.TradeNo)
+				assert.Equal(t, common.TopUpStatusPending, getTopUpStatusForPaymentGuardTest(t, order.TradeNo))
+				if order.TradeNo == "missing" {
+					assert.ErrorIs(t, ManualCompleteTopUp(order.TradeNo, ""), ErrInvalidTopUpQuota)
+				}
+				require.NoError(t, UpdatePendingTopUpStatus(order.TradeNo, order.PaymentProvider, common.TopUpStatusExpired))
+			}
+			assert.Equal(t, 3250007, getUserQuotaForPaymentGuardTest(t, user.Id))
+			cancel, err = PrepareLegacyTopUpRollback(t.Context())
+			require.NoError(t, err)
+			cancel()
+		})
+	}
+}

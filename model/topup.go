@@ -1,11 +1,14 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
 	"math"
+	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
@@ -54,6 +57,7 @@ const (
 )
 
 var (
+	ErrIncompatibleTopUp     = errors.New("pending top-up incompatible with legacy fulfillment")
 	ErrPaymentMethodMismatch = errors.New("payment method mismatch")
 	ErrTopUpNotFound         = errors.New("topup not found")
 	ErrTopUpStatusInvalid    = errors.New("topup status invalid")
@@ -81,6 +85,15 @@ func (topUp *TopUp) creditedQuota() (int, error) {
 		}
 		return *topUp.CreditQuota, nil
 	}
+	// These fields have only ever been written together with an exact
+	// snapshot. Falling back to the current rate would silently reprice it.
+	if topUp.FractionalUnits != nil || topUp.CheckoutMoney != nil {
+		return 0, ErrInvalidTopUpQuota
+	}
+	return topUp.legacyQuota(common.QuotaPerUnit)
+}
+
+func (topUp *TopUp) legacyQuota(quotaPerUnit float64) (int, error) {
 	provider := topUp.PaymentProvider
 	if provider == "" && strings.HasPrefix(topUp.TradeNo, "ref_") {
 		if topUp.PaymentMethod != PaymentMethodCreem && topUp.PaymentMethod != PaymentMethodStripe {
@@ -89,7 +102,6 @@ func (topUp *TopUp) creditedQuota() (int, error) {
 		provider = topUp.PaymentMethod
 	}
 
-	quotaPerUnit := common.QuotaPerUnit
 	quotaPerUnitValid := quotaPerUnit > 0 && !math.IsInf(quotaPerUnit, 0)
 	var amount decimal.Decimal
 	switch provider {
@@ -125,10 +137,70 @@ func (topUp *TopUp) PaymentAmount() float64 {
 	return topUp.Money
 }
 
+// A single Docker worker accepts checkouts. Hold the write lock from the
+// compatibility check until exit, or release it if scheduling the restart
+// fails. TryRLock lets the HTTP drain finish without waiting on that exit.
+var topUpRollback sync.RWMutex
+
+var ErrTopUpRollbackBusy = errors.New("top-up or rollback in progress")
+
 func (topUp *TopUp) Insert() error {
-	var err error
-	err = DB.Create(topUp).Error
-	return err
+	if !topUpRollback.TryRLock() {
+		return ErrTopUpRollbackBusy
+	}
+	defer topUpRollback.RUnlock()
+	return DB.Create(topUp).Error
+}
+
+// PrepareLegacyTopUpRollback checks both callback and manual fulfillment
+// against the fields v0.2.0 can read. It must not rewrite or expire orders.
+func PrepareLegacyTopUpRollback(ctx context.Context) (cancel func(), err error) {
+	if !topUpRollback.TryLock() {
+		return nil, ErrTopUpRollbackBusy
+	}
+	defer func() {
+		if cancel == nil {
+			topUpRollback.Unlock()
+		}
+	}()
+
+	// The old process loads its rate from the database at startup.
+	db := DB.WithContext(ctx)
+	var option Option
+	rate := common.DefaultQuotaPerUnit
+	err = db.Where(&Option{Key: "QuotaPerUnit"}).Take(&option).Error
+	if err == nil {
+		rate, err = strconv.ParseFloat(option.Value, 64)
+		if err != nil || !(rate > 0) || math.IsInf(rate, 0) {
+			return nil, ErrInvalidTopUpQuota
+		}
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	var orders []TopUp
+	err = db.Where("status = ?", common.TopUpStatusPending).FindInBatches(&orders, 256, func(_ *gorm.DB, _ int) error {
+		for _, order := range orders {
+			// v0.2.0 manual completion multiplies even raw Creem quotas
+			// by the rate and cannot identify early ref_ orders.
+			if order.PaymentProvider == PaymentProviderCreem ||
+				(order.PaymentProvider == "" && strings.HasPrefix(order.TradeNo, "ref_")) {
+				return ErrIncompatibleTopUp
+			}
+			expected, err := order.creditedQuota()
+			if err != nil {
+				return ErrIncompatibleTopUp
+			}
+			legacy, err := order.legacyQuota(rate)
+			if err != nil || legacy != expected {
+				return ErrIncompatibleTopUp
+			}
+		}
+		return nil
+	}).Error
+	if err != nil {
+		return nil, err
+	}
+	return topUpRollback.Unlock, nil
 }
 
 func topUpQuotaMaxCurrent(creditedQuota int) (int, error) {
@@ -606,7 +678,7 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 		return nil
 	})
 
-	if err != nil {
+	if err != nil || quotaToAdd == 0 {
 		return err
 	}
 
