@@ -22,13 +22,19 @@ var (
 	Restart   = make(chan struct{}, 1)
 )
 
+type Event struct {
+	Phase string `json:"phase"`
+	At    int64  `json:"at"`
+}
+
 type State struct {
-	Progress int64  `json:"progress,omitempty"`
-	Active   string `json:"active"`
-	Previous string `json:"previous,omitempty"`
-	Pending  string `json:"pending,omitempty"`
-	Phase    string `json:"phase"`
-	ID       string `json:"id,omitempty"`
+	Events   []Event `json:"events,omitempty"`
+	Progress int64   `json:"progress,omitempty"`
+	Active   string  `json:"active"`
+	Previous string  `json:"previous,omitempty"`
+	Pending  string  `json:"pending,omitempty"`
+	Phase    string  `json:"phase"`
+	ID       string  `json:"id,omitempty"`
 }
 
 type Action struct {
@@ -38,7 +44,18 @@ type Action struct {
 }
 
 func (a Action) Valid() bool {
-	return ValidTag(a.Target) && channels[a.Channel] != 0 && (a.Action == "download" || a.Action == "restart" || a.Action == "rollback")
+	// Keep the existing proof context for clients upgrading from older releases.
+	if a.Channel != "stable" || !ValidTag(a.Target) {
+		return false
+	}
+	switch a.Action {
+	case "download", "restart":
+		return semver.Prerelease(a.Target) == ""
+	case "rollback":
+		// Recovery is restricted to the recorded previous version in Start.
+		return true
+	}
+	return false
 }
 
 func Enabled() bool {
@@ -57,13 +74,23 @@ func Status() (State, error) {
 	if common.Unmarshal(b, &s) != nil || !ValidTag(s.Active) || (s.Pending != "" && !ValidTag(s.Pending)) || (s.Previous != "" && !ValidTag(s.Previous)) {
 		return State{}, errors.New("invalid update state")
 	}
+	// An older worker may have staged a prerelease before the switch to
+	// official releases. It must not block the next supported download.
+	if s.Phase == "ready" && semver.Prerelease(s.Pending) != "" {
+		s.Phase, s.Pending, s.Events = "idle", "", nil
+	}
 	if s.Phase == "downloading" {
 		s.Progress = downloadPercent.Load()
 	}
 	return s, nil
 }
 
-func (s State) save() error {
+func (s *State) save() error {
+	// Persist transitions alongside the state so reopening the dialog or
+	// switching workers does not lose events between status polls.
+	if s.Phase != "idle" && (len(s.Events) == 0 || s.Events[len(s.Events)-1].Phase != s.Phase) {
+		s.Events = append(s.Events, Event{Phase: s.Phase, At: time.Now().Unix()})
+	}
 	b, err := common.Marshal(s)
 	if err != nil {
 		return err
@@ -101,10 +128,11 @@ func Start(a Action) (State, error) {
 	}
 	s.ID = common.GetRandomString(20)
 	if a.Action == "download" {
-		if s.Phase == "ready" || channels[Channel(a.Target)] > channels[a.Channel] || semver.Major(a.Target) != semver.Major(s.Active) || semver.Compare(a.Target, s.Active) <= 0 {
+		if s.Phase == "ready" || semver.Major(a.Target) != semver.Major(s.Active) || semver.Compare(a.Target, s.Active) <= 0 {
 			return State{}, errors.New("invalid target")
 		}
 		downloadPercent.Store(0)
+		s.Events = nil
 		s.Phase = "downloading"
 		s.Pending = ""
 		if err = s.save(); err != nil {
@@ -117,6 +145,7 @@ func Start(a Action) (State, error) {
 		if s.Previous == "" || a.Target != s.Previous {
 			return State{}, errors.New("invalid rollback")
 		}
+		s.Events = nil
 		s.Pending = s.Previous
 	} else if s.Pending != a.Target || s.Phase != "ready" {
 		return State{}, errors.New("invalid pending version")
@@ -132,7 +161,7 @@ func Start(a Action) (State, error) {
 func stage(s State, a Action) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	r, err := Check(ctx, a.Channel, true)
+	r, err := Check(ctx, true)
 	if err == nil && (r == nil || r.Tag != a.Target) {
 		err = errors.New("release changed")
 	}

@@ -15,8 +15,7 @@ import (
 )
 
 func SystemReleases(c *gin.Context) {
-	channel := c.DefaultQuery("channel", update.Channel(common.Version))
-	r, err := update.Check(c.Request.Context(), channel, false)
+	r, err := update.Check(c.Request.Context(), false)
 	if err != nil {
 		common.ApiErrorMsg(c, "Failed to check for updates")
 		return
@@ -34,7 +33,7 @@ func SystemUpdateStatus(c *gin.Context) {
 		common.ApiErrorMsg(c, "Cannot read update status")
 		return
 	}
-	common.ApiSuccess(c, gin.H{"state": s, "managed": update.Managed, "enabled": update.Enabled(), "commit": update.Commit, "built_at": update.BuildTime, "version": common.Version, "channel": update.Channel(common.Version)})
+	common.ApiSuccess(c, gin.H{"state": s, "managed": update.Managed, "enabled": update.Enabled(), "commit": update.Commit, "built_at": update.BuildTime, "version": common.Version})
 }
 
 func StartSystemUpdate(c *gin.Context) {

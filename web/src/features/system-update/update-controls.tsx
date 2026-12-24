@@ -16,13 +16,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  Download01Icon,
+  PowerIcon,
+  RefreshCwIcon,
+} from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
-import { Progress } from '@/components/ui/progress'
 import { Spinner } from '@/components/ui/spinner'
 import {
   SecureVerificationDialog,
@@ -33,19 +38,19 @@ import { ROLE } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { getUpdateInfo, type UpdateInfo, type UpdateState } from './api'
+import { statusKey, type UpdateInfo, type UpdateState } from './api'
 import { useSystemUpdateStore } from './store'
+import type { useSystemUpdate } from './use-system-update'
 
 type Command = {
   action: 'download' | 'restart' | 'rollback'
   target: string
-  channel: string
 }
-const statusKey = ['system-update-status']
 export function UpdateControls(props: {
-  channel: string
-  target?: string
-  dockerOnly?: boolean
+  update: ReturnType<typeof useSystemUpdate>
+  info?: UpdateInfo
+  statusError: boolean
+  working: boolean
 }) {
   const { t } = useTranslation()
   const isRoot = useAuthStore(
@@ -55,33 +60,16 @@ export function UpdateControls(props: {
   const verification = useSecureVerification()
   const [confirmation, setConfirmation] = useState<Command>()
   const [expected, setExpected] = useState<{ id?: string; target: string }>()
-  const status = useQuery({
-    queryKey: statusKey,
-    queryFn: getUpdateInfo,
-    refetchInterval: (query) => {
-      if (
-        (expected &&
-          query.state.data?.state.phase !== 'rolled_back' &&
-          query.state.data?.state.phase !== 'failed') ||
-        query.state.data?.state.phase === 'downloading'
-      ) {
-        return 1200
-      }
-      return 5000
-    },
-    refetchOnMount: 'always',
-    meta: { errorToast: false },
-    retry: false,
-  })
-  const info = status.data
+  const update = props.update
+  const info = props.info
   const state = info?.state
-  const pending = state?.pending
-  const previous = state?.previous
   const phase = state?.phase
-  const working =
-    phase === 'downloading' || phase === 'restarting' || phase === 'starting'
+  const pending = phase === 'ready' ? state?.pending : undefined
+  const previous = state?.previous
+  const target = update.hasUpdate ? update.release?.tag_name : undefined
   const submit = useMutation({
-    mutationFn: async (command: Command) => {
+    mutationFn: async (operation: Command) => {
+      const command = { ...operation, channel: 'stable' }
       const proof = await verification.requestVerification({
         scope: 'system.update',
         context: command,
@@ -105,7 +93,7 @@ export function UpdateControls(props: {
       if (command.action !== 'download') {
         setExpected({ target: command.target, id: result.id })
       }
-      void status.refetch()
+      void queryClient.invalidateQueries({ queryKey: statusKey })
     },
     retry: false,
   })
@@ -121,116 +109,109 @@ export function UpdateControls(props: {
     useSystemUpdateStore.setState({ snapshot: null })
     window.location.reload()
   }, [expected, info?.version, state?.id, phase])
-  const disabled = working || submit.isPending || status.isError
-  const messages = {
-    idle: '',
-    downloading: t('Downloading and verifying the update…'),
-    ready: t('Ready to restart into {{version}}', { version: state?.pending }),
-    restarting: t('Restarting the service…'),
-    starting: t('Checking service health…'),
-    succeeded: t('Update completed'),
-    failed: t('Update failed. Check the Docker logs before retrying.'),
-    rolled_back: t('Startup failed. The previous version was restored.'),
-  }
-  let message = phase ? messages[phase] : ''
-  if (status.isError) message = t('Cannot read update status')
-  if (expected && (status.isError || working)) {
-    message = t('Waiting for {{version}} to start…', {
-      version: expected.target,
-    })
-  }
+  const disabled =
+    props.working || submit.isPending || props.statusError || !update.online
+  const canInstall = info?.enabled && isRoot
+  const canIgnore =
+    !props.working &&
+    !pending &&
+    update.release &&
+    (update.hasUpdate || update.comparison === null || update.isIgnored)
+  const downloading = phase === 'downloading'
+  const restarting = phase === 'restarting' || phase === 'starting'
+  const showDownload =
+    canInstall &&
+    (downloading ||
+      (target &&
+        !update.checking &&
+        !update.snapshot?.error &&
+        info.version === update.currentVersion))
   return (
     <>
-      <div className='bg-muted/40 space-y-3 rounded-lg border p-3 text-sm'>
-        <div className='flex flex-wrap items-center justify-between gap-2'>
-          <span className='font-medium'>{t('Application update')}</span>
-          {info && (
-            <span className='text-muted-foreground text-xs'>
-              {info.managed ? 'Docker' : t('Development build')} ·{' '}
-              {info.commit?.slice(0, 8) || info.version}
-            </span>
+      {canIgnore && (
+        <Button
+          variant='ghost'
+          size='sm'
+          className='text-muted-foreground me-auto'
+          onClick={() => update.setIgnored(!update.isIgnored)}
+        >
+          {update.isIgnored
+            ? t('Restore notifications')
+            : t('Ignore this version')}
+        </Button>
+      )}
+      {canInstall && previous && (
+        <Button
+          variant='outline'
+          className='max-w-full min-w-0'
+          disabled={disabled}
+          onClick={() =>
+            setConfirmation({ action: 'rollback', target: previous })
+          }
+        >
+          <span className='truncate'>
+            {t('Roll back to {{version}}', { version: previous })}
+          </span>
+        </Button>
+      )}
+      {isRoot && (
+        <Button
+          variant={pending ? 'default' : 'outline'}
+          disabled={disabled || !canInstall || !pending}
+          onClick={() =>
+            pending && setConfirmation({ action: 'restart', target: pending })
+          }
+        >
+          {restarting ? (
+            <Spinner aria-hidden='true' />
+          ) : (
+            <HugeiconsIcon
+              icon={PowerIcon}
+              data-icon='inline-start'
+              aria-hidden='true'
+            />
           )}
-        </div>
-        {info?.built_at && (
-          <p className='text-muted-foreground text-xs'>
-            {t('Build time')} · {info.built_at}
-          </p>
-        )}
-        {message && (
-          <p role='status' className='flex items-center gap-2'>
-            {working && <Spinner />}
-            {message}
-          </p>
-        )}
-        {phase === 'downloading' && (
-          <Progress
-            aria-label={t('Download update')}
-            value={state?.progress ?? 0}
-          />
-        )}
-        {info && !info.enabled && (
-          <p>{t('Online updates require a signed Docker release.')}</p>
-        )}
-        {info?.enabled && !isRoot && (
-          <p>{t('Only the root administrator can install updates.')}</p>
-        )}
-        {info?.enabled && props.dockerOnly && !pending && (
-          <p>
-            {t(
-              'This version requires a Docker image upgrade. See the release notes.'
-            )}
-          </p>
-        )}
-        {info?.enabled && isRoot && (
-          <div className='flex flex-wrap gap-2'>
-            {phase === 'ready' && pending ? (
-              <Button
-                onClick={() =>
-                  setConfirmation({
-                    action: 'restart',
-                    target: pending,
-                    channel: props.channel,
-                  })
-                }
-                disabled={disabled}
-              >
-                {t('Restart service')}
-              </Button>
+          {t('Restart service')}
+        </Button>
+      )}
+      {!pending &&
+        !restarting &&
+        (showDownload ? (
+          <Button
+            disabled={disabled || update.release?.docker_only || !target}
+            onClick={() =>
+              target && submit.mutate({ action: 'download', target })
+            }
+          >
+            {downloading ? (
+              <Spinner aria-hidden='true' />
             ) : (
-              <Button
-                disabled={disabled || props.dockerOnly || !props.target}
-                onClick={() =>
-                  props.target &&
-                  submit.mutate({
-                    action: 'download',
-                    target: props.target,
-                    channel: props.channel,
-                  })
-                }
-              >
-                {t('Download update')}
-              </Button>
+              <HugeiconsIcon
+                icon={Download01Icon}
+                data-icon='inline-start'
+                aria-hidden='true'
+              />
             )}
-            {previous && (
-              <Button
-                variant='outline'
-                disabled={disabled}
-                onClick={() =>
-                  setConfirmation({
-                    action: 'rollback',
-                    target: previous,
-                    channel: props.channel,
-                  })
-                }
-              >
-                {t('Roll back to {{version}}', { version: previous })}
-              </Button>
-            )}
-          </div>
-        )}
-      </div>
+            {downloading ? t('Updating') : t('Download update')}
+          </Button>
+        ) : (
+          <Button
+            variant='outline'
+            disabled={update.checking || !update.online || props.working}
+            onClick={() => void update.checkNow()}
+          >
+            <HugeiconsIcon
+              icon={RefreshCwIcon}
+              data-icon='inline-start'
+              aria-hidden='true'
+              className={update.checking ? 'motion-safe:animate-spin' : ''}
+            />
+            {t('Check for updates')}
+          </Button>
+        ))}
       <ConfirmDialog
         open={!!confirmation}
+        disabled={disabled}
         onOpenChange={(open) => {
           if (!open) setConfirmation(undefined)
         }}

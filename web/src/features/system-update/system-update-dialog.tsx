@@ -16,25 +16,25 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { CircleArrowUp01Icon } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import { useQuery } from '@tanstack/react-query'
-import { useState, lazy, Suspense, type ReactElement } from 'react'
+import { lazy, Suspense, type ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { ScrollArea } from '@/components/ui/scroll-area'
 import { Skeleton } from '@/components/ui/skeleton'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { formatTimestampToDate } from '@/lib/format'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 
-import { fetchLatestSystemRelease } from './api'
-import {
-  compareSystemVersions,
-  getSystemReleaseUrl,
-  parseSystemVersion,
-} from './releases'
+import { getUpdateInfo, statusKey } from './api'
+import { getSystemReleaseUrl } from './releases'
 import { UpdateControls } from './update-controls'
+import { UpdateProgress } from './update-progress'
+import { UpdateSummary } from './update-summary'
 import {
   getUpdateErrorMessage,
   type useSystemUpdate,
@@ -55,208 +55,175 @@ type SystemUpdateDialogProps = {
 
 export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
   const { t } = useTranslation()
-  const update = props.update
-  const [selection, setSelection] = useState<string>()
-  const defaultChannel =
-    update.currentVersion?.match(/-(alpha|beta|rc)\./)?.[1] ?? 'stable'
-  const channel = selection ?? defaultChannel
-  const alternate = channel !== defaultChannel
-  const selected = useQuery({
-    queryKey: ['system-update-channel', channel],
-    queryFn: ({ signal }) => fetchLatestSystemRelease(signal, channel),
-    enabled: props.open && alternate,
-    retry: false,
-    meta: { errorToast: false },
-  })
-  const release = alternate ? selected.data : update.release
-  const checking = alternate ? selected.isFetching : update.checking
-  const error = alternate ? selected.isError : Boolean(update.snapshot?.error)
-  const comparison = compareSystemVersions(
-    update.currentVersion,
-    release?.tag_name
+  const isRoot = useAuthStore(
+    (state) => state.auth.user?.role === ROLE.SUPER_ADMIN
   )
-  const snapshot = update.snapshot
-  const releaseUrl = release ? getSystemReleaseUrl(release) : null
-  const isPrerelease =
-    release &&
-    (release.prerelease ||
-      (parseSystemVersion(release.tag_name)?.stage ?? 3) < 3)
-  const canIgnore =
-    !alternate && release && (update.hasUpdate || update.comparison === null)
-  let statusText = t('Updates have not been checked yet.')
-  if (checking) {
-    statusText = t('Checking updates...')
-  } else if (release) {
-    if (!alternate && update.isIgnored) {
-      statusText = t('This version is ignored')
-    } else if (comparison === null) {
-      statusText = ''
-    } else if (comparison === -1) {
-      statusText = t('New version available: {{version}}', {
-        version: release.tag_name,
-      })
-    } else {
-      statusText = t('No newer version available.')
-    }
-  } else if (snapshot?.lastCheckedAt) {
-    statusText = t('No releases found.')
-  }
-
+  const update = props.update
+  const release = update.release
+  const status = useQuery({
+    queryKey: statusKey,
+    queryFn: getUpdateInfo,
+    enabled: props.open,
+    refetchInterval: (query) => {
+      const phase = query.state.data?.state.phase
+      return phase === 'downloading' ||
+        phase === 'starting' ||
+        phase === 'restarting'
+        ? 1200
+        : 5000
+    },
+    staleTime: 0,
+    meta: { errorToast: false },
+    retry: false,
+  })
+  const info = status.data
+  const state = info?.state
+  const phase = state?.phase
+  const restarting = phase === 'restarting' || phase === 'starting'
+  const working = phase === 'downloading' || restarting
+  const error = update.snapshot?.error
+  const releaseUrl = release ? getSystemReleaseUrl(release) : undefined
   return (
     <Dialog
       open={props.open}
-      onOpenChange={(open) => {
-        if (!open) setSelection(undefined)
-        props.onOpenChange(open)
-      }}
+      onOpenChange={props.onOpenChange}
       trigger={props.trigger}
-      title={t('System updates')}
+      title={
+        <>
+          <span className='bg-success/10 text-success absolute start-0 top-0 grid size-10 place-items-center rounded-xl'>
+            <HugeiconsIcon
+              icon={CircleArrowUp01Icon}
+              className='size-5'
+              aria-hidden='true'
+            />
+          </span>
+          {t('System updates')}
+        </>
+      }
       description={t(
         'Check versions, review release notes and install updates.'
       )}
-      bodyClassName='space-y-4'
-      footerClassName='sm:flex-wrap'
+      contentClassName='w-[calc(100%-2rem)] sm:max-w-3xl'
+      headerClassName='relative gap-1.5 ps-13 pe-6'
+      descriptionClassName='text-balance'
+      titleClassName='text-lg leading-tight font-semibold'
+      bodyClassName='grid grid-cols-1 gap-3.5'
+      footerClassName='flex-row flex-wrap items-center justify-end border-0 bg-transparent pt-0 sm:pt-0'
       footer={
-        <>
-          {(canIgnore || (!alternate && update.isIgnored)) && (
-            <Button
-              type='button'
-              variant='ghost'
-              className='sm:me-auto'
-              onClick={() => update.setIgnored(!update.isIgnored)}
-            >
-              {update.isIgnored
-                ? t('Restore notifications')
-                : t('Ignore this version')}
-            </Button>
-          )}
-          <Button
-            type='button'
-            variant='outline'
-            disabled={checking || !update.online}
-            onClick={() =>
-              void (alternate ? selected.refetch() : update.checkNow())
-            }
-          >
-            {checking ? t('Checking updates...') : t('Check again')}
-          </Button>
-          {releaseUrl && (
-            <Button
-              variant='outline'
-              nativeButton={false}
-              role='link'
-              render={
-                <a
-                  href={releaseUrl}
-                  target='_blank'
-                  rel='noopener noreferrer'
-                />
-              }
-            >
-              {t('Go to GitHub')}
-            </Button>
-          )}
-        </>
+        props.open && (
+          <UpdateControls
+            update={update}
+            info={info}
+            working={working}
+            statusError={status.isError}
+          />
+        )
       }
     >
-      <div className='flex flex-wrap items-center justify-between gap-2'>
-        <span className='text-muted-foreground text-sm'>
-          {t('Update channel')}
-        </span>
-        <ToggleGroup
-          aria-label={t('Update channel')}
-          value={[channel]}
-          onValueChange={(values) => {
-            if (values[0]) setSelection(values[0])
-          }}
-          variant='outline'
-          size='sm'
-        >
-          <ToggleGroupItem value='stable'>{t('Stable')}</ToggleGroupItem>
-          <ToggleGroupItem value='rc'>RC</ToggleGroupItem>
-          <ToggleGroupItem value='beta'>Beta</ToggleGroupItem>
-          <ToggleGroupItem value='alpha'>Alpha</ToggleGroupItem>
-        </ToggleGroup>
-      </div>
-      <dl className='grid min-w-0 gap-3 text-sm sm:grid-cols-2'>
-        <div className='min-w-0'>
-          <dt className='text-muted-foreground'>{t('Current version')}</dt>
-          <dd className='font-medium break-all'>
-            {update.currentVersion || t('Unknown version')}
-          </dd>
-        </div>
-        <div className='min-w-0'>
-          <dt className='text-muted-foreground'>{t('Latest version')}</dt>
-          <dd className='flex flex-wrap items-center gap-2 font-medium break-all'>
-            {release?.tag_name || t('Unknown')}
-            {isPrerelease && (
-              <Badge variant='warning'>{t('Pre-release')}</Badge>
-            )}
-          </dd>
-        </div>
-        {release?.published_at && (
-          <div>
-            <dt className='text-muted-foreground'>{t('Published at')}</dt>
-            <dd>
-              {formatTimestampToDate(
-                Date.parse(release.published_at),
-                'milliseconds'
-              )}
-            </dd>
-          </div>
-        )}
-      </dl>
-      {props.open && (
-        <UpdateControls
-          channel={channel}
-          dockerOnly={comparison === -1 && release?.docker_only}
-          target={
-            comparison === -1 && !checking && !error
-              ? release?.tag_name
-              : undefined
-          }
+      <section className='bg-muted/60 grid min-w-0 grid-cols-1 gap-4 rounded-xl p-4'>
+        <UpdateSummary
+          update={update}
+          info={info}
+          loading={status.isLoading}
+          statusError={status.isError}
+          releaseUrl={releaseUrl}
         />
-      )}
-      {statusText && !error && (
-        <p role='status' aria-live='polite' className='text-sm'>
-          {statusText}
-        </p>
-      )}
-      {!update.online && (
-        <Alert>
-          <AlertDescription>
-            {t('You are offline. Updates will be checked when you reconnect.')}
-          </AlertDescription>
-        </Alert>
-      )}
-      {error && (
-        <Alert variant='destructive'>
-          <AlertDescription>
-            {getUpdateErrorMessage(
-              (!alternate && snapshot?.error) || 'network',
-              t
-            )}
-            {release && (
-              <p>{t('Showing the last successfully checked release.')}</p>
-            )}
-          </AlertDescription>
-        </Alert>
-      )}
-      {props.open && release && (
-        <>
-          <h3 className='text-sm font-medium'>{t('Release notes')}</h3>
-          <Suspense fallback={<Skeleton className='h-24 w-full' />}>
-            {release.body ? (
-              <ReleaseMarkdown baseUrl={releaseUrl ?? undefined}>
-                {release.body}
-              </ReleaseMarkdown>
+        {info && !info.enabled && (
+          <p className='text-muted-foreground'>
+            {t('Online updates require a signed Docker release.')}
+          </p>
+        )}
+        {info?.enabled && !isRoot && (
+          <p className='text-muted-foreground'>
+            {t('Only the root administrator can install updates.')}
+          </p>
+        )}
+        {update.hasUpdate && release?.docker_only && !state?.pending && (
+          <Alert className='bg-warning/10 border-0'>
+            <AlertDescription>
+              {t(
+                'This version requires a Docker image upgrade. See the release notes.'
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
+        {!update.online && (
+          <Alert>
+            <AlertDescription>
+              {t(
+                'You are offline. Updates will be checked when you reconnect.'
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
+        {status.isError && (
+          <Alert variant='destructive'>
+            <AlertDescription>
+              {restarting
+                ? t('Waiting for {{version}} to start…', {
+                    version: state?.pending,
+                  })
+                : t('Cannot read update status')}
+            </AlertDescription>
+          </Alert>
+        )}
+        {error && (
+          <Alert variant='destructive'>
+            <AlertDescription>
+              {getUpdateErrorMessage(error, t)}
+              {release && (
+                <p>{t('Showing the last successfully checked release.')}</p>
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
+      </section>
+      {props.open && (update.checking || release?.body?.trim()) && (
+        <section className='bg-muted/60 grid min-w-0 grid-cols-1 gap-2 rounded-xl px-4 py-3.5'>
+          <header className='flex flex-wrap items-center justify-between gap-2'>
+            <h3 className='font-bold'>{t('Release notes')}</h3>
+            <span className='text-muted-foreground flex flex-wrap items-center gap-2 font-mono text-xs'>
+              {release?.published_at && (
+                <time
+                  aria-label={t('Published at')}
+                  dateTime={release.published_at}
+                >
+                  {formatTimestampToDate(
+                    Date.parse(release.published_at),
+                    'milliseconds'
+                  ).slice(0, 10)}
+                </time>
+              )}
+              {release?.tag_name}
+            </span>
+          </header>
+          <ScrollArea
+            role='region'
+            aria-label={t('Release notes')}
+            aria-busy={update.checking}
+            className='-mx-1 max-h-40 [&_[data-slot=scroll-area-viewport]]:max-h-40'
+          >
+            {update.checking ? (
+              <div className='grid h-36 content-start gap-3'>
+                <Skeleton className='h-3 w-20' />
+                <Skeleton className='h-3 w-4/5' />
+                <Skeleton className='h-3 w-3/5' />
+              </div>
             ) : (
-              <p className='text-muted-foreground text-sm'>
-                {t('No release notes provided.')}
-              </p>
+              <Suspense fallback={<Skeleton className='h-24 w-full' />}>
+                <ReleaseMarkdown baseUrl={releaseUrl}>
+                  {release?.body ?? ''}
+                </ReleaseMarkdown>
+              </Suspense>
             )}
-          </Suspense>
-        </>
+          </ScrollArea>
+        </section>
+      )}
+      {state && phase !== 'idle' && phase !== 'succeeded' && (
+        <UpdateProgress
+          state={state}
+          disconnected={status.isError || !update.online}
+        />
       )}
     </Dialog>
   )

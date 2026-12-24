@@ -34,7 +34,15 @@ import {
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { toast } from 'sonner'
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  test,
+  vi,
+} from 'vitest'
 
 import { UpdateCheckerSection } from '@/features/system-settings/maintenance/update-checker-section'
 import { api } from '@/lib/api'
@@ -48,9 +56,9 @@ import { SystemUpdateAction } from '../system-update-action'
 import { SYSTEM_UPDATE_INTERVAL, useSystemUpdate } from '../use-system-update'
 
 const release = {
-  tag_name: 'v1.0.0-rc.36',
+  tag_name: 'v1.0.36',
   draft: false,
-  prerelease: true,
+  prerelease: false,
   published_at: '2026-09-08T13:01:00Z',
   body: 'Release notes for administrators.',
 }
@@ -72,6 +80,18 @@ function respondWithRelease(tag = release.tag_name): void {
   )
 }
 
+beforeAll(() => {
+  if (!HTMLElement.prototype.getAnimations) {
+    Object.defineProperty(HTMLElement.prototype, 'getAnimations', {
+      configurable: true,
+      value: () => [],
+    })
+    return () => {
+      Reflect.deleteProperty(HTMLElement.prototype, 'getAnimations')
+    }
+  }
+})
+
 beforeEach(() => {
   localStorage.clear()
   useSystemUpdateStore.setState({ snapshot: null })
@@ -85,18 +105,17 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock)
   respondWithRelease()
   client = createAppQueryClient()
-  client.setQueryData(STATUS_QUERY_KEY, { version: 'v1.0.0-rc.35' })
+  client.setQueryData(STATUS_QUERY_KEY, { version: 'v1.0.35' })
   vi.spyOn(api, 'get').mockImplementation(async (url, options) => {
     if (url === '/api/status') {
-      return { data: { success: true, data: { version: 'v1.0.0-rc.35' } } }
+      return { data: { success: true, data: { version: 'v1.0.35' } } }
     }
     if (url === '/api/system-update/status') {
       return {
         data: {
           success: true,
           data: {
-            version: 'v1.0.0-rc.35',
-            channel: 'rc',
+            version: 'v1.0.35',
             managed: true,
             enabled: true,
             state: { phase: 'idle' },
@@ -152,7 +171,7 @@ describe('administrator update entry', () => {
       useAuthStore.getState().auth.setUser({ id: 1, username: 'admin', role })
       render(<SystemUpdateAction />, { wrapper: Wrapper })
       const button = await screen.findByRole('button', {
-        name: 'New version available: v1.0.0-rc.36',
+        name: 'New version available: v1.0.36',
       })
       expect(button).toHaveAttribute('aria-haspopup', 'dialog')
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -170,18 +189,18 @@ describe('administrator update entry', () => {
       <>
         <SystemUpdateAction presentation='version' />
         <UpdateCheckerSection
-          currentVersion='v1.0.0-rc.35'
+          currentVersion='v1.0.35'
           startTime={1_700_000_000}
         />
       </>,
       { wrapper: Wrapper }
     )
     const buttons = await screen.findAllByRole('button', {
-      name: /New version available: v1\.0\.0-rc\.36/,
+      name: /New version available: v1\.0\.36/,
     })
     expect(buttons).toHaveLength(2)
     expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(within(buttons[0]).getByText('v1.0.0-rc.35')).toHaveClass('truncate')
+    expect(within(buttons[0]).getByText('v1.0.35')).toHaveClass('truncate')
     expect(within(buttons[0]).getByText('Update available')).toHaveClass(
       'hidden',
       '@min-[22rem]/system-brand:inline-flex'
@@ -190,13 +209,22 @@ describe('administrator update entry', () => {
       'hidden'
     )
 
-    expect(within(buttons[1]).getByText('v1.0.0-rc.35')).toBeVisible()
+    expect(within(buttons[1]).getByText('v1.0.35')).toBeVisible()
     buttons[0].focus()
     await user.keyboard('{Enter}')
     const dialog = await screen.findByRole('dialog', { name: 'System updates' })
     expect(await within(dialog).findByText(release.body)).toBeInTheDocument()
-    expect(within(dialog).getByText('Pre-release')).toBeInTheDocument()
-    expect(within(dialog).getByText('Published at')).toBeInTheDocument()
+    expect(dialog).toHaveClass('sm:max-w-3xl')
+    expect(
+      within(dialog).getByText('Current version').closest('dl')
+    ).toHaveClass('sm:grid-cols-2', 'min-[45rem]:grid-cols-4')
+    expect(within(dialog).getByText('Docker')).toBeVisible()
+    expect(within(dialog).getByText('Release build')).toBeVisible()
+    expect(
+      within(dialog).getByRole('region', { name: 'Release notes' })
+    ).toHaveClass('max-h-40')
+    expect(within(dialog).getByText('v1.0.35')).toHaveClass('truncate')
+    expect(within(dialog).getByLabelText('Published at')).toBeInTheDocument()
     expect(
       within(dialog).queryByText(
         'Checks hourly while you are online, including pre-releases.'
@@ -206,11 +234,11 @@ describe('administrator update entry', () => {
       within(dialog).queryByText('Last successful check')
     ).not.toBeInTheDocument()
     expect(
-      within(dialog).getByRole('link', { name: 'Go to GitHub' })
+      within(dialog).getByRole('link', { name: 'Release page' })
     ).toHaveAttribute(
       'href',
       // https://github.com/QuantumNous/new-api/releases/tag/v1.0.0-rc.36 belongs to the upstream project.
-      'https://github.com/Victor-Tau/new-api/releases/tag/v1.0.0-rc.36'
+      'https://github.com/Victor-Tau/new-api/releases/tag/v1.0.36'
     )
     await user.keyboard('{Escape}')
     await waitFor(() =>
@@ -221,7 +249,7 @@ describe('administrator update entry', () => {
 
   test('does not suggest a downgrade and updates every entry after a manual recheck', async () => {
     const user = userEvent.setup()
-    client.setQueryData(STATUS_QUERY_KEY, { version: 'v1.0.0-rc.37' })
+    client.setQueryData(STATUS_QUERY_KEY, { version: 'v1.0.37' })
     render(
       <>
         <SystemUpdateAction />
@@ -233,15 +261,15 @@ describe('administrator update entry', () => {
     await user.click(
       screen.getAllByRole('button', { name: 'Check for updates' })[0]
     )
-    expect(
-      await screen.findByText('No newer version available.')
-    ).toBeInTheDocument()
-    respondWithRelease('v1.0.0-rc.38')
-    await user.click(screen.getByRole('button', { name: 'Check again' }))
-    expect(
-      await screen.findByText('New version available: v1.0.0-rc.38', {
-        selector: 'p',
+    expect(await screen.findByText('No updates available')).toBeInTheDocument()
+    respondWithRelease('v1.0.38')
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Check for updates',
       })
+    )
+    expect(
+      await within(screen.getByRole('dialog')).findByText('Updates available')
     ).toBeInTheDocument()
     expect(fetchMock).toHaveBeenCalledTimes(2)
     await user.keyboard('{Escape}')
@@ -250,13 +278,11 @@ describe('administrator update entry', () => {
     )
     expect(
       screen.getAllByRole('button', {
-        name: 'New version available: v1.0.0-rc.38',
+        name: 'New version available: v1.0.38',
       })
     ).toHaveLength(2)
 
-    act(() =>
-      client.setQueryData(STATUS_QUERY_KEY, { version: 'v1.0.0-rc.38' })
-    )
+    act(() => client.setQueryData(STATUS_QUERY_KEY, { version: 'v1.0.38' }))
     expect(
       await screen.findAllByRole('button', { name: 'Check for updates' })
     ).toHaveLength(2)
@@ -277,13 +303,13 @@ describe('administrator update entry', () => {
       const dialog = screen.getByRole('dialog')
       expect(within(dialog).getByText('Unknown version')).toBeInTheDocument()
       expect(
-        await within(dialog).findByRole('link', { name: 'Go to GitHub' })
+        await within(dialog).findByRole('link', { name: 'Release page' })
       ).toBeInTheDocument()
       expect(
         within(dialog).queryByText('Unable to compare versions')
       ).not.toBeInTheDocument()
       expect(
-        within(dialog).queryByText('No newer version available.')
+        within(dialog).queryByText('No updates available')
       ).not.toBeInTheDocument()
       await user.click(
         within(dialog).getByRole('button', { name: 'Ignore this version' })
@@ -308,7 +334,7 @@ describe('administrator update entry', () => {
       { wrapper: Wrapper }
     )
     const triggers = await screen.findAllByRole('button', {
-      name: /New version available: v1\.0\.0-rc\.36/,
+      name: /New version available: v1\.0\.36/,
     })
     await user.click(triggers[0])
     const dialog = screen.getByRole('dialog')
@@ -331,7 +357,7 @@ describe('administrator update entry', () => {
       )
     }
     expect(
-      within(dialog).getByRole('link', { name: 'Go to GitHub' })
+      within(dialog).getByRole('link', { name: 'Release page' })
     ).toBeInTheDocument()
     await user.keyboard('{Escape}')
     await waitFor(() =>
@@ -349,7 +375,7 @@ describe('administrator update entry', () => {
       expect(within(trigger).getByText('Update available')).toBeInTheDocument()
       expect(
         within(trigger).getByRole('status', { hidden: true })
-      ).toHaveTextContent('New version available: v1.0.0-rc.36')
+      ).toHaveTextContent('New version available: v1.0.36')
     }
   })
 
@@ -371,7 +397,7 @@ describe('administrator update entry', () => {
     expect(toastError).not.toHaveBeenCalled()
     await user.click(
       screen.getByRole('button', {
-        name: 'New version available: v1.0.0-rc.36',
+        name: 'New version available: v1.0.36',
       })
     )
     expect(
@@ -380,7 +406,11 @@ describe('administrator update entry', () => {
     expect(useSystemUpdateStore.getState().snapshot?.lastCheckedAt).toBe(
       oldCheck
     )
-    await user.click(screen.getByRole('button', { name: 'Check again' }))
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Check for updates',
+      })
+    )
     await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1))
     expect(
       screen.getByText('GitHub rate limit reached. Try again later.')
@@ -401,7 +431,7 @@ describe('version label presentation', () => {
     client.setQueryData(STATUS_QUERY_KEY, { version: release.tag_name })
     render(<SystemUpdateAction presentation='version' />, { wrapper: Wrapper })
     const trigger = screen.getByRole('button', {
-      name: 'System updates, current version: v1.0.0-rc.36',
+      name: 'System updates, current version: v1.0.36',
     })
     expect(trigger).toHaveAttribute('aria-busy', 'true')
     expect(within(trigger).getByText(release.tag_name)).toBeInTheDocument()
@@ -436,9 +466,9 @@ describe('version label presentation', () => {
     fetchMock.mockResolvedValue(new Response('', { status: 429 }))
     render(<SystemUpdateAction presentation='version' />, { wrapper: Wrapper })
     const trigger = await screen.findByRole('button', {
-      name: /System updates, current version: v1\.0\.0-rc\.35.*Failed to check for updates/s,
+      name: /System updates, current version: v1\.0\.35.*Failed to check for updates/s,
     })
-    expect(within(trigger).getByText('v1.0.0-rc.35')).toBeInTheDocument()
+    expect(within(trigger).getByText('v1.0.35')).toBeInTheDocument()
     expect(trigger).toHaveAttribute(
       'title',
       expect.stringContaining('Failed to check for updates')
@@ -484,7 +514,7 @@ describe('version notification preferences', () => {
     localStorage.setItem('system-update-preferences:v1', String(saved))
     await useSystemUpdatePreferencesStore.persist.rehydrate()
     client = createAppQueryClient()
-    client.setQueryData(STATUS_QUERY_KEY, { version: 'v1.0.0-rc.35' })
+    client.setQueryData(STATUS_QUERY_KEY, { version: 'v1.0.35' })
     const second = renderHook(useSystemUpdate, { wrapper: Wrapper })
     await waitFor(() => expect(second.result.current.hasUpdate).toBe(true))
     expect(second.result.current.isIgnored).toBe(true)
@@ -538,10 +568,10 @@ describe('version notification preferences', () => {
     expect(hook.result.current.release?.tag_name).toBe(release.tag_name)
     expect(hook.result.current.isIgnored).toBe(true)
     expect(hook.result.current.shouldNotify).toBe(false)
-    respondWithRelease('v1.0.0-rc.37')
+    respondWithRelease('v1.0.37')
     await act(async () => hook.result.current.checkNow())
     await waitFor(() =>
-      expect(hook.result.current.release?.tag_name).toBe('v1.0.0-rc.37')
+      expect(hook.result.current.release?.tag_name).toBe('v1.0.37')
     )
     expect(hook.result.current.shouldNotify).toBe(true)
     expect(hook.result.current.isIgnored).toBe(false)
@@ -657,7 +687,7 @@ describe('update cache and scheduling', () => {
     localStorage.setItem('system-update:v2', String(saved))
     await useSystemUpdateStore.persist.rehydrate()
     client = createAppQueryClient()
-    client.setQueryData(STATUS_QUERY_KEY, { version: 'v1.0.0-rc.35' })
+    client.setQueryData(STATUS_QUERY_KEY, { version: 'v1.0.35' })
     const second = renderHook(useSystemUpdate, { wrapper: Wrapper })
     expect(second.result.current.hasUpdate).toBe(true)
     expect(fetchMock).toHaveBeenCalledTimes(1)
@@ -836,7 +866,7 @@ test('root downloads a verified release and must confirm before restarting', asy
   let phase = 'idle'
   const pending = release.tag_name
   vi.mocked(api.get).mockImplementation(async (url) => {
-    let data: unknown = { version: 'v1.0.0-rc.35' }
+    let data: unknown = { version: 'v1.0.35' }
     if (url === '/api/verify/methods') {
       data = {
         scope: 'system.update',
@@ -850,8 +880,7 @@ test('root downloads a verified release and must confirm before restarting', asy
       data = {
         managed: true,
         enabled: true,
-        channel: 'rc',
-        version: 'v1.0.0-rc.35',
+        version: 'v1.0.35',
         state: { phase, pending },
       }
     }
@@ -893,7 +922,7 @@ test('root downloads a verified release and must confirm before restarting', asy
   )
   expect(post).toHaveBeenCalledWith(
     '/api/system-update/',
-    { action: 'download', channel: 'rc', target: pending },
+    { action: 'download', channel: 'stable', target: pending },
     { headers: { 'X-Security-Proof': 'proof' } }
   )
   const confirm = await screen.findByRole('alertdialog')
@@ -920,7 +949,7 @@ test('shows the release notes but prevents an incompatible online install', asyn
   expect(screen.getByRole('button', { name: 'Download update' })).toBeDisabled()
   await screen.findByText(release.body)
 })
-test('an administrator can switch channels but cannot install a release', async () => {
+test('an administrator sees only the official release and cannot select a channel or install', async () => {
   const user = userEvent.setup()
   render(<SystemUpdateAction presentation='version' />, { wrapper: Wrapper })
   await user.click(
@@ -932,11 +961,140 @@ test('an administrator can switch channels but cannot install a release', async 
   expect(
     screen.queryByRole('button', { name: 'Download update' })
   ).not.toBeInTheDocument()
-  respondWithRelease('v1.0.0')
-  await user.click(screen.getByRole('button', { name: 'Stable' }))
-  await screen.findByText('v1.0.0')
-  expect(api.get).toHaveBeenCalledWith(
-    '/api/system-update/releases',
-    expect.objectContaining({ params: { channel: 'stable' } })
+  const dialog = within(screen.getByRole('dialog'))
+  expect(dialog.queryByText('Update channel')).not.toBeInTheDocument()
+  expect(
+    dialog.queryByRole('button', { name: /^(Stable|RC|Beta|Alpha)$/ })
+  ).not.toBeInTheDocument()
+  await user.click(dialog.getByRole('button', { name: 'Check for updates' }))
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+  for (const [url, config] of vi.mocked(api.get).mock.calls) {
+    if (url === '/api/system-update/releases') {
+      expect(config?.params).toBeUndefined()
+    }
+  }
+})
+
+test('discards a cached prerelease and checks for an official release on mount', async () => {
+  const now = Date.now()
+  localStorage.setItem(
+    'system-update:v2',
+    JSON.stringify({
+      state: {
+        snapshot: {
+          release: { ...release, tag_name: 'v1.1.0-rc.1', prerelease: true },
+          lastCheckedAt: now,
+          lastAttemptAt: now,
+          error: null,
+        },
+      },
+      version: 0,
+    })
   )
+  await useSystemUpdateStore.persist.rehydrate()
+  const hook = renderHook(useSystemUpdate, { wrapper: Wrapper })
+  await waitFor(() =>
+    expect(hook.result.current.release?.tag_name).toBe(release.tag_name)
+  )
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+})
+
+test('shows live progress and prevents another download until the pending version is ready', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  render(<SystemUpdateAction presentation='version' />, { wrapper: Wrapper })
+  await userEvent.click(
+    await screen.findByRole('button', { name: /New version available/ })
+  )
+  await screen.findByText('Docker')
+  act(() =>
+    client.setQueryData(['system-update-status'], {
+      managed: true,
+      enabled: true,
+      version: 'v1.0.35',
+      state: {
+        phase: 'downloading',
+        progress: 43,
+        events: [{ phase: 'downloading', at: 1700000000 }],
+      },
+    })
+  )
+  const progress = await screen.findByRole('progressbar')
+  expect(progress).toHaveAttribute('aria-valuenow', '43')
+  expect(screen.getByRole('log')).toHaveTextContent(
+    'Downloading and verifying the update'
+  )
+  expect(screen.getByRole('button', { name: 'Updating' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Restart service' })).toBeDisabled()
+})
+
+test('hides cached release details from a different major after a Docker upgrade', async () => {
+  const now = Date.now()
+  useSystemUpdateStore.getState().setSnapshot({
+    release: { ...release, tag_name: 'v2.0.0' },
+    lastCheckedAt: now,
+    lastAttemptAt: now,
+    error: null,
+  })
+  const hook = renderHook(useSystemUpdate, { wrapper: Wrapper })
+  expect(hook.result.current.release).toBeNull()
+  expect(hook.result.current.shouldNotify).toBe(false)
+  await act(async () => hook.result.current.checkNow())
+  await waitFor(() =>
+    expect(hook.result.current.release?.tag_name).toBe(release.tag_name)
+  )
+})
+
+test('shows no stale release notes or download action for an empty release catalog', async () => {
+  fetchMock.mockImplementation(async () => new Response('[]'))
+  render(<SystemUpdateAction presentation='version' />, { wrapper: Wrapper })
+  await userEvent.click(
+    screen.getByRole('button', { name: /System updates, current version/ })
+  )
+  expect(await screen.findByText('No releases found.')).toBeVisible()
+  const dialog = within(screen.getByRole('dialog'))
+  expect(
+    dialog.queryByRole('region', { name: 'Release notes' })
+  ).not.toBeInTheDocument()
+  expect(
+    dialog.queryByRole('button', { name: 'Download update' })
+  ).not.toBeInTheDocument()
+  expect(
+    dialog.getByRole('button', { name: 'Check for updates' })
+  ).toBeEnabled()
+})
+
+test('shows the restored version after a failed startup without offering another restart', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  render(<SystemUpdateAction presentation='version' />, { wrapper: Wrapper })
+  await userEvent.click(
+    await screen.findByRole('button', { name: /New version available/ })
+  )
+  await screen.findByText('Docker')
+  act(() =>
+    client.setQueryData(['system-update-status'], {
+      managed: true,
+      enabled: true,
+      version: 'v1.0.35',
+      state: {
+        active: 'v1.0.35',
+        phase: 'rolled_back',
+        events: [
+          { phase: 'ready', at: 1700000000 },
+          { phase: 'restarting', at: 1700000001 },
+          { phase: 'rolled_back', at: 1700000002 },
+        ],
+      },
+    })
+  )
+  const log = await screen.findByRole('log')
+  expect(log).toHaveTextContent(
+    'Startup failed. The previous version was restored.'
+  )
+  expect(log).not.toHaveTextContent('Ready to restart')
+  expect(screen.getByRole('button', { name: 'Restart service' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Download update' })).toBeEnabled()
 })

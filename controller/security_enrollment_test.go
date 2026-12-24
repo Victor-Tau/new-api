@@ -1903,7 +1903,11 @@ func TestSystemUpdateProofIsRestrictedToRootAndConfirmedRelease(t *testing.T) {
 	})
 	assert.Equal(t, http.StatusForbidden, crossSite.Code)
 	assert.Equal(t, http.StatusForbidden, securityEnrollmentRequest("POST", "/api/system-update/", body, proof, service.AuthIdentity{}, StartSystemUpdate).Code)
-	for _, change := range []struct{ from, to string }{{"stable", "alpha"}, {"download", "restart"}, {"v0.2.1", "v0.2.2"}} {
+	for _, channel := range []string{"alpha", "beta", "rc"} {
+		assert.Contains(t, request(strings.Replace(body, "stable", channel, 1), proof).Body.String(), "Invalid update request")
+	}
+	assert.Contains(t, request(strings.Replace(body, "v0.2.1", "v0.2.1-rc.1", 1), proof).Body.String(), "Invalid update request")
+	for _, change := range []struct{ from, to string }{{"download", "restart"}, {"v0.2.1", "v0.2.2"}} {
 		assert.Contains(t, request(strings.Replace(body, change.from, change.to, 1), proof).Body.String(), "SECURITY_PROOF_CONTEXT_MISMATCH")
 	}
 	// The test executable is unmanaged, so even a valid proof cannot install.

@@ -21,18 +21,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestReleaseChannels(t *testing.T) {
+func TestLatestOfficialReleaseWithinCurrentMajor(t *testing.T) {
 	releases := []Release{
 		{Tag: "v0.3.1"}, {Tag: "v0.3.3-beta.1", Prerelease: true}, {Tag: "v0.3.2-rc.2", Prerelease: true},
 		{Tag: "v1.0.0"}, {Tag: "v0.3.2-rc.10", Prerelease: true}, {Tag: "v0.3.5", Draft: true}, {Tag: "v0.3.4-alpha.1", Prerelease: true},
 		{Tag: "v0.3.7-rc.3"}, {Tag: "v0.99.0+nightly"}, {Tag: "../v0.3.8"},
 	}
-	for channel, tag := range map[string]string{"stable": "v0.3.1", "rc": "v0.3.2-rc.10", "beta": "v0.3.3-beta.1", "alpha": "v0.3.4-alpha.1"} {
-		got := latest(releases, "v0.2.0", channel)
+	for _, current := range []string{"v0.2.0", "v0.3.1-rc.1", "v0.3.1-beta.1", "v0.3.1-alpha.1"} {
+		got := latest(releases, current)
 		require.NotNil(t, got)
-		assert.Equal(t, tag, got.Tag)
+		assert.Equal(t, "v0.3.1", got.Tag)
 	}
-	assert.Nil(t, latest(releases, "v0.2.0", "invalid"))
+	assert.Nil(t, latest(releases, "v2.0.0"))
+	assert.Nil(t, latest([]Release{{Tag: "v0.4.0", Prerelease: true}, {Tag: "v0.3.0-rc.1"}}, "v0.2.0"))
 }
 
 type releaseTransport map[string][]byte
@@ -70,7 +71,7 @@ func TestSignedUpdateAndRestart(t *testing.T) {
 		base + "release.json":                body, base + "release.sig": signature, base + "new-api-" + target: binary,
 	}
 	client.Transport = assets
-	r, err := Check(context.Background(), "stable", true)
+	r, err := Check(context.Background(), true)
 	require.NoError(t, err)
 	require.NotNil(t, r)
 	assert.Equal(t, target, r.Tag)
@@ -83,9 +84,9 @@ func TestSignedUpdateAndRestart(t *testing.T) {
 		require.NoError(t, err)
 		assets[base+"release.json"], assets[base+"release.sig"] = data, ed25519.Sign(key, data)
 		require.Error(t, download(context.Background(), target))
-		_, err = Check(context.Background(), "stable", true)
+		_, err = Check(context.Background(), true)
 		require.NoError(t, err)
-		candidate, err := Check(context.Background(), "stable", false)
+		candidate, err := Check(context.Background(), false)
 		if bad.Version == target {
 			require.NoError(t, err)
 			require.NotNil(t, candidate)
@@ -101,6 +102,14 @@ func TestSignedUpdateAndRestart(t *testing.T) {
 	require.Error(t, download(context.Background(), target))
 	require.NoDirExists(t, filepath.Join(root, target))
 	assets[base+"new-api-"+target] = binary
+	legacy := State{Active: common.Version, Phase: "ready", Pending: "v0.2.1-beta.1"}
+	require.NoError(t, legacy.save())
+	restored, err := Status()
+	require.NoError(t, err)
+	assert.Equal(t, "idle", restored.Phase)
+	assert.Empty(t, restored.Pending)
+	_, err = Start(Action{Action: "restart", Target: legacy.Pending, Channel: "stable"})
+	require.Error(t, err)
 	s := State{Active: common.Version, Phase: "downloading"}
 	require.NoError(t, s.save())
 	a := Action{Action: "download", Target: target, Channel: "stable"}
@@ -115,6 +124,10 @@ func TestSignedUpdateAndRestart(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "ready", status.Phase)
 	assert.Equal(t, target, status.Pending)
+	require.Len(t, status.Events, 2)
+	assert.Equal(t, "downloading", status.Events[0].Phase)
+	assert.Equal(t, "ready", status.Events[1].Phase)
+	assert.Positive(t, status.Events[1].At)
 	assert.Equal(t, common.Version, status.Active)
 	_, err = Start(Action{Action: "restart", Target: "v0.2.2", Channel: "stable"})
 	require.Error(t, err)
@@ -139,6 +152,8 @@ func TestSignedUpdateAndRestart(t *testing.T) {
 	require.NoError(t, err)
 	<-Restart
 	assert.Equal(t, "v0.2.0", status.Pending)
+	require.Len(t, status.Events, 1)
+	assert.Equal(t, "restarting", status.Events[0].Phase)
 	dir := filepath.Join(root, target)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "new-api"), []byte("modified"), 0700))
 	_, err = verifiedBinary(dir, target)

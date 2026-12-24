@@ -153,7 +153,14 @@ export function useSystemUpdate() {
     version === 'v0.0.0' || version === '0.0.0'
       ? undefined
       : version || undefined
-  const release = query.data?.release ?? null
+  // A Docker replacement can change the major version while a browser
+  // still holds the last successful check.
+  const cachedRelease = query.data?.release
+  const major = currentVersion?.match(/^v?(\d+)\./)?.[1]
+  const release =
+    cachedRelease && (!major || cachedRelease.tag_name.startsWith(`v${major}.`))
+      ? cachedRelease
+      : null
   const comparison = compareSystemVersions(currentVersion, release?.tag_name)
   const hasUpdate = comparison === -1
   const isIgnored = useSyncExternalStore(subscribeSystemUpdatePreferences, () =>

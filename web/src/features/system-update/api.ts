@@ -37,8 +37,7 @@ export class UpdateCheckError extends Error {
 }
 
 export async function fetchLatestSystemRelease(
-  signal: AbortSignal,
-  channel?: string
+  signal: AbortSignal
 ): Promise<SystemRelease | null> {
   const controller = new AbortController()
   const cancel = () => controller.abort()
@@ -50,7 +49,6 @@ export async function fetchLatestSystemRelease(
     // The upstream catalog https://api.github.com/repos/QuantumNous/new-api/releases?per_page=100
     // cannot authorize updates for this distribution.
     const response = await api.get('/api/system-update/releases', {
-      params: channel ? { channel } : undefined,
       signal: controller.signal,
     })
     const releases: unknown = requireServerSuccess(response.data).data
@@ -77,6 +75,7 @@ export async function fetchLatestSystemRelease(
 }
 
 export type UpdateState = {
+  events?: { phase: UpdateState['phase']; at: number }[]
   progress?: number
   active: string
   previous?: string
@@ -95,12 +94,13 @@ export type UpdateState = {
 export type UpdateInfo = {
   managed: boolean
   enabled: boolean
-  channel: string
   commit: string
   built_at: string
   version: string
   state: UpdateState
 }
+export const statusKey = ['system-update-status'] as const
+
 export async function getUpdateInfo(): Promise<UpdateInfo> {
   const response = await api.get('/api/system-update/status', { timeout: 5000 })
   return requireServerSuccess(response.data).data

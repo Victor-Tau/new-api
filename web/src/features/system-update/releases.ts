@@ -85,6 +85,14 @@ export function compareSystemVersions(
   return 0
 }
 
+export function isOfficialRelease(release: SystemRelease): boolean {
+  return (
+    !release.prerelease &&
+    /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(release.tag_name) &&
+    release.tag_name !== 'v0.0.0'
+  )
+}
+
 const publishedReleaseSchema = systemReleaseSchema.extend({
   draft: z.boolean(),
 })
@@ -99,7 +107,7 @@ export function selectLatestRelease(payload: unknown): SystemRelease | null {
     if (!parsed.success) continue
     validPayload = true
     const release = parsed.data
-    if (release.draft || !parseSystemVersion(release.tag_name)) continue
+    if (release.draft || !isOfficialRelease(release)) continue
     if (
       !latest ||
       compareSystemVersions(release.tag_name, latest.tag_name) === 1

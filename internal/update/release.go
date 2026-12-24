@@ -59,24 +59,15 @@ type Release struct {
 	} `json:"assets,omitempty"`
 }
 
-func Channel(tag string) string {
-	pre, _, _ := strings.Cut(semver.Prerelease(tag), ".")
-	if pre == "" {
-		return "stable"
-	}
-	return strings.TrimPrefix(pre, "-")
-}
-
-var channels = map[string]int{"stable": 1, "rc": 2, "beta": 3, "alpha": 4}
-
-func latest(releases []Release, current, channel string) *Release {
+func latest(releases []Release, current string) *Release {
+	major := semver.Major(current)
 	var best *Release
 	for i := range releases {
 		r := &releases[i]
-		if !ValidTag(r.Tag) || r.Draft || r.Prerelease != (semver.Prerelease(r.Tag) != "") || channels[Channel(r.Tag)] > channels[channel] {
+		if !ValidTag(r.Tag) || r.Tag == "v0.0.0" || r.Draft || r.Prerelease || semver.Prerelease(r.Tag) != "" {
 			continue
 		}
-		if ValidTag(current) && current != "v0.0.0" && semver.Major(current) != semver.Major(r.Tag) {
+		if major != semver.Major(r.Tag) {
 			continue
 		}
 		if best == nil || semver.Compare(r.Tag, best.Tag) > 0 {
@@ -135,11 +126,8 @@ var catalog struct {
 	err     error
 }
 
-// Check only advertises complete published releases. Installation bypasses the cache.
-func Check(ctx context.Context, channel string, fresh bool) (*Release, error) {
-	if channels[channel] == 0 {
-		return nil, errors.New("invalid channel")
-	}
+// Check only advertises complete official releases. Installation bypasses the cache.
+func Check(ctx context.Context, fresh bool) (*Release, error) {
 	catalog.Lock()
 	defer catalog.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -171,7 +159,7 @@ func Check(ctx context.Context, channel string, fresh bool) (*Release, error) {
 	if catalog.err != nil {
 		return nil, catalog.err
 	}
-	r := latest(catalog.entries, common.Version, channel)
+	r := latest(catalog.entries, common.Version)
 	if r == nil {
 		return nil, nil
 	}

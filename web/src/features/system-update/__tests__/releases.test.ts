@@ -46,15 +46,18 @@ describe('system release ordering', () => {
     expect(compareSystemVersions(current, latest)).toBe(expected)
   })
 
-  test('selects the highest published version including pre-releases, regardless of order', () => {
+  test('selects the highest published version excluding pre-releases, regardless of order', () => {
     const releases = [
       { tag_name: 'v1.0.0-rc.19-i18nfix.2', draft: false, prerelease: true },
       { tag_name: 'v0.13.2', draft: false, prerelease: false },
       { tag_name: 'v2.0.0', draft: true, prerelease: false },
       { tag_name: 'v1.0.0-rc.36', draft: false, prerelease: true },
+      { tag_name: 'v1.0.1-rc.1', draft: false, prerelease: false },
+      { tag_name: 'v1.0.1', draft: false, prerelease: true },
+      { tag_name: 'v0.13.1', draft: false, prerelease: false },
       { tag_name: 'nightly', draft: false, prerelease: true },
     ]
-    expect(selectLatestRelease(releases)?.tag_name).toBe('v1.0.0-rc.36')
+    expect(selectLatestRelease(releases)?.tag_name).toBe('v0.13.2')
   })
 
   test('returns no release for an empty list or a list containing only drafts', () => {

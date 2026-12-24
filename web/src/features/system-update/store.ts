@@ -24,11 +24,11 @@ import {
   type StateStorage,
 } from 'zustand/middleware'
 
-import { systemReleaseSchema } from './releases'
+import { isOfficialRelease, systemReleaseSchema } from './releases'
 
 const updateSnapshotSchema = z
   .object({
-    release: systemReleaseSchema.nullable(),
+    release: systemReleaseSchema.refine(isOfficialRelease).nullable(),
     lastCheckedAt: z.number().finite().nonnegative(),
     lastAttemptAt: z.number().finite().nonnegative(),
     error: z.enum(['network', 'rate-limit', 'timeout', 'payload']).nullable(),
