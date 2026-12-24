@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.2.2...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.2.3...main)
+
+## [v0.2.3](https://github.com/Victor-Tau/new-api/compare/v0.2.2...v0.2.3) - 2026-12-24
 
 - **升级与回退** 单实例 Docker 部署可从 v0.2.2 在线升级。升级前请备份数据库和数据卷。如需回退至 v0.2.2，请先停用 OpenCode 渠道，旧版无法通过该渠道转发请求。
 - **在线更新** 取消通道选择，仅检查同一主版本的最新正式版。系统更新弹窗集中展示版本、构建、部署方式、发布说明和更新进度。旧版已下载但尚未重启的预发布包不再生效。
