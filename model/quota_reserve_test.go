@@ -65,8 +65,8 @@ func resetBatchUpdateTestState(t *testing.T) {
 		batchUpdateMu.Lock()
 		defer batchUpdateMu.Unlock()
 		common.BatchUpdateEnabled = enabled
-		pendingBatchStores, pendingBatchID = batchStores{}, ""
-		batchUpdateStores = new(batchStores)
+		pendingBatchStores, pendingBatchID = nil, ""
+		batchUpdateStores = make(batchStores)
 	}
 	reset(false)
 	t.Cleanup(func() { reset(oldBatchEnabled) })
@@ -210,10 +210,12 @@ func TestBatchUpdateAccumulatorSaturatesOverflow(t *testing.T) {
 
 	addNewRecord(BatchUpdateTypeUserQuota, 1, math.MaxInt)
 	addNewRecord(BatchUpdateTypeUserQuota, 1, 1)
-	assert.Equal(t, math.MaxInt, pendingBatchUpdateDelta(BatchUpdateTypeUserQuota, 1))
 	addNewRecord(BatchUpdateTypeUserQuota, 2, math.MinInt)
 	addNewRecord(BatchUpdateTypeUserQuota, 2, -1)
-	assert.Equal(t, math.MinInt, pendingBatchUpdateDelta(BatchUpdateTypeUserQuota, 2))
+	batchUpdateMu.Lock()
+	defer batchUpdateMu.Unlock()
+	assert.Equal(t, math.MaxInt, pendingWalletDeltaLocked(1))
+	assert.Equal(t, math.MinInt, pendingWalletDeltaLocked(2))
 }
 
 func TestReserveFallsBackToDatabaseWhenRedisIsUnavailable(t *testing.T) {

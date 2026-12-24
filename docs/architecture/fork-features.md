@@ -1,6 +1,6 @@
 # 定制特性
 
-本仓库基于 [QuantumNous/new-api](https://github.com/QuantumNous/new-api) 二次开发，并定期合并上游。本页列出相对上游提交 `b373c5fee`（v0.2.1 选择性合并基线）的定制内容。合并上游或清理代码时，请先核对这里，避免误删。
+本仓库基于 [QuantumNous/new-api](https://github.com/QuantumNous/new-api) 二次开发，并定期合并上游。本页列出相对上游提交 `3ed5604e3` 的定制内容。合并上游或清理代码时，请先核对这里，避免误删。
 
 各版本的变更记录见 [CHANGELOG.md](../../CHANGELOG.md)。
 
@@ -20,6 +20,7 @@
 | 特性 | 说明 | 主要代码 |
 | --- | --- | --- |
 | Stripe 充值 | 报价与 Checkout 使用同一规则；支持小额服务费和免收门槛、精简格式（thin）事件，订单按 Checkout Session ID 关联 | `controller/topup_stripe.go`、`setting/payment_stripe.go` |
+| 批量记账 | 钱包与关联令牌在同一事务中结算，失败时隔离重试，提交响应丢失时通过数据库回执确认结果 | `model/utils.go`、`model/quota_settlement.go` |
 | 邮件模板 | 注册和找回密码使用统一的 HTML 模板，插图随邮件内嵌发送 | `service/email_template.go`、`common/email_mime.go`、`web/email_assets.go` |
 
 ## 中转与渠道

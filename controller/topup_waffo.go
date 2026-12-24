@@ -77,20 +77,11 @@ var zeroDecimalCurrencies = map[string]bool{
 
 // Use the exact string sent to Waffo for both the quote and the local order.
 func (q topUpQuantity) waffoAmount(ratio float64, currency string) (string, float64) {
-	amount := q.payMoney(setting.WaffoUnitPrice, ratio)
-	if amount < 0.01 {
-		return "", 0
-	}
 	precision := 2
 	if zeroDecimalCurrencies[currency] {
 		precision = 0
 	}
-	formatted := strconv.FormatFloat(amount, 'f', precision, 64)
-	money, err := strconv.ParseFloat(formatted, 64)
-	if err != nil || money <= 0 {
-		return "", 0
-	}
-	return formatted, money
+	return q.gatewayAmount(setting.WaffoUnitPrice, ratio, precision)
 }
 
 type WaffoPayRequest struct {
@@ -107,13 +98,8 @@ func RequestWaffoAmount(c *gin.Context) {
 		return
 	}
 
-	waffoMinTopup := int64(setting.WaffoMinTopUp)
-	if req.Amount < waffoMinTopup {
-		paymentError(c, common.NewMessage("Top-up amount cannot be less than {{min}}", map[string]any{"min": waffoMinTopup}))
-		return
-	}
 	id := c.GetInt("id")
-	quantity, ok := checkedTopUpQuantity(c, id, req.Amount)
+	quantity, ok := checkedTopUpQuantity(c, id, req.Amount, int64(setting.WaffoMinTopUp))
 	if !ok {
 		return
 	}
@@ -145,13 +131,8 @@ func RequestWaffoPay(c *gin.Context) {
 		paymentError(c, common.NewMessage("Invalid parameters"))
 		return
 	}
-	waffoMinTopup := int64(setting.WaffoMinTopUp)
-	if req.Amount < waffoMinTopup {
-		paymentError(c, common.NewMessage("Top-up amount cannot be less than {{min}}", map[string]any{"min": waffoMinTopup}))
-		return
-	}
 	id := c.GetInt("id")
-	quantity, ok := checkedTopUpQuantity(c, id, req.Amount)
+	quantity, ok := checkedTopUpQuantity(c, id, req.Amount, int64(setting.WaffoMinTopUp))
 	if !ok {
 		return
 	}
@@ -206,16 +187,7 @@ func RequestWaffoPay(c *gin.Context) {
 	paymentRequestId := merchantOrderId
 
 	// 创建本地订单
-	topUp := &model.TopUp{
-		UserId:          id,
-		Money:           payMoney,
-		TradeNo:         merchantOrderId,
-		PaymentMethod:   model.PaymentMethodWaffo,
-		PaymentProvider: model.PaymentProviderWaffo,
-		CreateTime:      time.Now().Unix(),
-		Status:          common.TopUpStatusPending,
-	}
-	quantity.setOrderQuantity(topUp)
+	topUp := quantity.pendingOrder(id, merchantOrderId, model.PaymentProviderWaffo, model.PaymentMethodWaffo, payMoney)
 	if err := topUp.Insert(); err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Waffo failed to create top-up order user_id=%d trade_no=%s amount=%d error=%q", id, merchantOrderId, req.Amount, err.Error()))
 		paymentError(c, common.NewMessage("Failed to create order"))

@@ -272,6 +272,7 @@ func main() {
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
 		common.SysError(common.LogText("server forced to shutdown: %v", err))
+		_ = srv.Close()
 	}
 	// Allow container stop grace for HTTP/SSE plus 15s for producers, 5s for
 	// submitted work and the periodic writer, and 30s for final persistence.

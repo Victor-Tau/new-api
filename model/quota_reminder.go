@@ -42,10 +42,11 @@ func GetSettledUserQuota(userId int) (int, error) {
 	if !common.BatchUpdateEnabled {
 		return GetUserQuota(userId, false)
 	}
+	row := batchRow{BatchUpdateTypeUserQuota, userId}
 	for {
 		batchUpdateMu.Lock()
-		queue, batchID := batchUpdateStores, pendingBatchID
-		pending := pendingBatchStores[BatchUpdateTypeUserQuota][userId]
+		generation, batchID := batchGeneration, pendingBatchID
+		pending := pendingBatchStores[row].quota
 		batchUpdateMu.Unlock()
 
 		// A retained batch may have committed despite a lost response. Read
@@ -63,16 +64,16 @@ func GetSettledUserQuota(userId int) (int, error) {
 			return 0, err
 		}
 
-		delta := pendingBatchUpdateDelta(BatchUpdateTypeUserQuota, userId)
 		// A snapshot handoff or retirement during the read invalidates the
 		// pairing. Never hold the queue lock while waiting for the database.
 		batchUpdateMu.Lock()
-		if queue != batchUpdateStores || batchID != pendingBatchID {
+		if generation != batchGeneration || batchID != pendingBatchID {
 			batchUpdateMu.Unlock()
 			continue
 		}
-		if pending != 0 && balance.BatchID == batchID {
-			delta = queue[BatchUpdateTypeUserQuota][userId]
+		delta := batchUpdateStores[row].quota
+		if balance.BatchID != batchID {
+			delta = pendingWalletDeltaLocked(userId)
 		}
 		batchUpdateMu.Unlock()
 		return sumBatchDelta(BatchUpdateTypeUserQuota, userId, balance.Quota, delta), nil

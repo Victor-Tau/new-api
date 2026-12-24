@@ -46,6 +46,9 @@ it('allows lower-minimum channels without bypassing the Epay minimum', async () 
           stripe_min_topup: 750000,
           enable_waffo_pancake_topup: true,
           waffo_pancake_min_topup: 500000,
+          enable_waffo_topup: true,
+          waffo_min_topup: 800000,
+          waffo_pay_methods: [{ name: 'Bank' }],
           pay_methods: [{ type: 'alipay', name: 'Alipay' }, stripe, pancake],
           amount_options: [],
           discount: {},
@@ -61,12 +64,16 @@ it('allows lower-minimum channels without bypassing the Epay minimum', async () 
         onSelectPreset={vi.fn()}
         onTopupAmountChange={vi.fn()}
         onPaymentMethodSelect={select}
+        enableWaffoTopup
+        waffoPayMethods={[{ name: 'Bank' }]}
+        onWaffoMethodSelect={vi.fn()}
         onRedemptionCodeChange={vi.fn()}
         onRedeem={vi.fn()}
       />
     </I18nextProvider>
   )
   expect(screen.getByRole('button', { name: /Alipay/ })).toBeDisabled()
+  expect(screen.getByRole('button', { name: /Bank.*800000/ })).toBeDisabled()
   expect(screen.getByRole('spinbutton')).toHaveAttribute('min', '500000')
   fireEvent.click(screen.getByRole('button', { name: /Stripe/ }))
   expect(select).toHaveBeenCalledWith(stripe)
@@ -87,6 +94,24 @@ it('quotes an eligible method and preserves higher per-method minima', () => {
   }
   expect(getMinTopupAmount(info)).toBe(30)
   expect(getPaymentMinimum(info, method)).toBe(30)
+  expect(getDefaultPaymentType(info, 4)).toBeUndefined()
   expect(getDefaultPaymentType(info, 10)).toBe('stripe')
   expect(getDefaultPaymentType(info, 30)).toBe('alipay')
+})
+
+it('uses the separate Waffo buttons for amounts below the default minimum', () => {
+  const info = {
+    enable_online_topup: true,
+    min_topup: 30,
+    enable_stripe_topup: false,
+    stripe_min_topup: 1,
+    enable_waffo_topup: true,
+    waffo_min_topup: 3,
+    waffo_pay_methods: [{ name: 'Bank' }],
+    pay_methods: [{ type: 'alipay', name: 'Alipay' }],
+    amount_options: [],
+    discount: {},
+  }
+  expect(getDefaultPaymentType(info, 3)).toBe('waffo')
+  expect(getDefaultPaymentType(info, 2)).toBeUndefined()
 })

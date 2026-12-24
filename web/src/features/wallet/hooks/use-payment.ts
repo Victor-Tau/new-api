@@ -105,8 +105,17 @@ export function usePayment() {
   // Typing a new quantity or choosing another method supersedes an in-flight quote.
   const latestQuote = useRef(0)
   const calculatePaymentAmount = useCallback(
-    async (topupAmount: number, paymentType: string, confirm = false) => {
+    async (
+      topupAmount: number,
+      paymentType: string | undefined,
+      confirm = false
+    ) => {
       const id = ++latestQuote.current
+      if (!paymentType || topupAmount <= 0) {
+        setQuote(null)
+        setCalculating(false)
+        return null
+      }
       setCalculating(true)
       try {
         const calculatedAmount = await requestPaymentAmount(

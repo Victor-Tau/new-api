@@ -104,6 +104,45 @@ func TestShutdownAccountingWaitsForSubmittedWork(t *testing.T) {
 	})
 }
 
+func TestShutdownAccountingWaitsForStreamSettlement(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release, refund := make(chan struct{}), make(chan struct{})
+		var settled, refunded, flushed bool
+		handlers := &httpAccountingDrain{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			<-r.Context().Done()
+			<-release
+			settled = true
+		})}
+		ctx, disconnect := context.WithCancel(t.Context())
+		defer disconnect()
+		go handlers.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, "GET", "/", nil))
+		synctest.Wait()
+		disconnect()
+		shutdown := accountingShutdown{
+			drainHandlers: handlers.Drain,
+			stopTasks:     func(context.Context) error { return nil },
+			waitEmails:    func(context.Context) error { return nil },
+			waitRefunds: func(context.Context) error {
+				assert.True(t, settled)
+				<-refund
+				refunded = true
+				return nil
+			},
+			flush: func(context.Context) error { flushed = true; return nil },
+		}
+		done := make(chan error, 1)
+		go func() { done <- shutdownAccounting(shutdown, time.Second, time.Second, time.Second) }()
+		synctest.Wait()
+		close(release)
+		synctest.Wait()
+		assert.False(t, flushed)
+		close(refund)
+		require.NoError(t, <-done)
+		assert.True(t, settled && refunded && flushed)
+	})
+}
+
 func TestHTTPAccountingDrainJoinsHijackedSettlement(t *testing.T) {
 	hijacked, disconnected, release, settled := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once

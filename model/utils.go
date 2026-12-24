@@ -1,8 +1,10 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -36,17 +38,27 @@ type BatchUpdateReceipt struct {
 	UpdatedAt int64  `gorm:"type:bigint;index"`
 }
 
-type batchStores [BatchUpdateTypeCount]map[int]int
+// A wallet and its settlement tokens form one retry unit. Independent token
+// reservations and channel statistics can be persisted separately.
+type batchRow struct{ kind, id int }
+
+type batchDelta struct {
+	quota, used, requests int
+	tokens                map[int]int
+}
+
+type batchStores map[batchRow]batchDelta
 
 var (
 	// Only the writer holds the semaphore during SQL. The mutex protects the
-	// short handoff between the live maps and the immutable pending snapshot.
+	// handoff between live and pending rows, including rolled-back rows.
 	batchUpdateFlushLock = semaphore.NewWeighted(1)
 	batchUpdateReceiptID = common.GetUUID()
 	batchUpdateMu        sync.Mutex
-	batchUpdateStores    = new(batchStores)
+	batchUpdateStores    = make(batchStores)
 	pendingBatchStores   batchStores
 	pendingBatchID       string
+	batchGeneration      uint64
 )
 
 func InitBatchUpdater(ctx context.Context) <-chan struct{} {
@@ -99,18 +111,34 @@ func FlushBatchUpdate(ctx context.Context) error {
 	}
 }
 
-func addNewRecord(type_, id, value int) {
+func addNewRecord(kind, id, value int) {
+	row := batchRow{kind, id}
+	delta := batchDelta{quota: value}
+	switch kind {
+	case BatchUpdateTypeUsedQuota:
+		row.kind = BatchUpdateTypeUserQuota
+		delta = batchDelta{used: value}
+	case BatchUpdateTypeRequestCount:
+		row.kind = BatchUpdateTypeUserQuota
+		delta = batchDelta{requests: value}
+	}
 	batchUpdateMu.Lock()
-	defer batchUpdateMu.Unlock()
-	addBatchDeltaLocked(type_, id, value)
+	mergeBatchDeltaLocked(row, delta)
+	batchUpdateMu.Unlock()
 }
 
-func addBatchDeltaLocked(type_, id, value int) {
-	if batchUpdateStores[type_] == nil {
-		batchUpdateStores[type_] = make(map[int]int)
+func mergeBatchDeltaLocked(row batchRow, delta batchDelta) {
+	current := batchUpdateStores[row]
+	current.quota = sumBatchDelta(row.kind, row.id, current.quota, delta.quota)
+	current.used = sumBatchDelta(BatchUpdateTypeUsedQuota, row.id, current.used, delta.used)
+	current.requests = sumBatchDelta(BatchUpdateTypeRequestCount, row.id, current.requests, delta.requests)
+	for id, value := range delta.tokens {
+		if current.tokens == nil {
+			current.tokens = make(map[int]int)
+		}
+		current.tokens[id] = sumBatchDelta(BatchUpdateTypeTokenQuota, id, current.tokens[id], value)
 	}
-	store := batchUpdateStores[type_]
-	store[id] = sumBatchDelta(type_, id, store[id], value)
+	batchUpdateStores[row] = current
 }
 
 func sumBatchDelta(type_, id, old, value int) int {
@@ -125,13 +153,9 @@ func sumBatchDelta(type_, id, old, value int) int {
 	return sum
 }
 
-func pendingBatchUpdateDelta(type_, id int) int {
-	if !common.BatchUpdateEnabled {
-		return 0
-	}
-	batchUpdateMu.Lock()
-	defer batchUpdateMu.Unlock()
-	return sumBatchDelta(type_, id, batchUpdateStores[type_][id], pendingBatchStores[type_][id])
+func pendingWalletDeltaLocked(id int) int {
+	row := batchRow{BatchUpdateTypeUserQuota, id}
+	return sumBatchDelta(row.kind, id, batchUpdateStores[row].quota, pendingBatchStores[row].quota)
 }
 
 func batchUpdate() error {
@@ -151,14 +175,10 @@ func writeAccountingBatch(ctx context.Context) (bool, error) {
 	defer batchUpdateFlushLock.Release(1)
 
 	batchUpdateMu.Lock()
-	if pendingBatchID == "" {
-		for _, store := range batchUpdateStores {
-			if len(store) > 0 {
-				pendingBatchID = common.GetUUID()
-				pendingBatchStores, batchUpdateStores = *batchUpdateStores, new(batchStores)
-				break
-			}
-		}
+	if pendingBatchID == "" && len(batchUpdateStores) > 0 {
+		batchGeneration++
+		pendingBatchID = common.GetUUID()
+		pendingBatchStores, batchUpdateStores = batchUpdateStores, make(batchStores)
 	}
 	batchID, stores := pendingBatchID, pendingBatchStores
 	batchUpdateMu.Unlock()
@@ -167,49 +187,104 @@ func writeAccountingBatch(ctx context.Context) (bool, error) {
 	}
 
 	common.SysLog(common.LogText("batch update started"))
-	err := applyAccountingBatch(DB.WithContext(ctx), batchUpdateReceiptID, batchID, func(tx *gorm.DB) error {
-		// All writers use the same table and ID order. Other business transactions
-		// may still deadlock; any SQL error retains this immutable batch for retry.
-		// Settle in-flight usage even if the token has since been soft-deleted.
-		// UPDATE leaves deleted_at intact and skips hard-deleted rows.
-		for _, id := range slices.Sorted(maps.Keys(stores[BatchUpdateTypeTokenQuota])) {
-			if err := applyTokenQuotaDelta(tx.Unscoped(), id, stores[BatchUpdateTypeTokenQuota][id]); err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-				return err
-			}
-		}
-		for _, id := range slices.Sorted(maps.Keys(stores[BatchUpdateTypeChannelUsedQuota])) {
-			if err := updateChannelUsedQuota(tx, id, stores[BatchUpdateTypeChannelUsedQuota][id]); err != nil {
-				return err
-			}
-		}
-		userQuotaStore := stores[BatchUpdateTypeUserQuota]
-		usedQuotaStore := stores[BatchUpdateTypeUsedQuota]
-		requestCountStore := stores[BatchUpdateTypeRequestCount]
-		userIDs := make(map[int]struct{}, len(userQuotaStore)+len(usedQuotaStore)+len(requestCountStore))
-		for id := range userQuotaStore {
-			userIDs[id] = struct{}{}
-		}
-		for id := range usedQuotaStore {
-			userIDs[id] = struct{}{}
-		}
-		for id := range requestCountStore {
-			userIDs[id] = struct{}{}
-		}
-		for _, id := range slices.Sorted(maps.Keys(userIDs)) {
-			if err := updateUserQuotaUsedQuotaAndRequestCount(tx, id, userQuotaStore[id], usedQuotaStore[id], requestCountStore[id]); err != nil {
+	rows := slices.SortedFunc(maps.Keys(stores), func(a, b batchRow) int {
+		return cmp.Or(cmp.Compare(a.kind, b.kind), cmp.Compare(a.id, b.id))
+	})
+	db := DB.WithContext(ctx)
+	var failed *batchRow
+	err := applyAccountingBatch(db, batchUpdateReceiptID, batchID, func(tx *gorm.DB) error {
+		for _, row := range rows {
+			if err := row.apply(tx, stores[row]); err != nil {
+				failed = &row
 				return err
 			}
 		}
 		return nil
 	})
+	// Only a failed UPDATE inside the callback proves this transaction never
+	// reached COMMIT. A receipt or commit error must retry the original snapshot.
+	var rowErr error
+	if failed != nil && ctx.Err() == nil {
+		rowErr = fmt.Errorf("type=%d id=%d: %w", failed.kind, failed.id, err)
+		failed.requeue()
+		err = nil
+		if len(stores) > 0 {
+			err = applyAccountingBatch(db, batchUpdateReceiptID, batchID, func(tx *gorm.DB) error {
+				for _, row := range rows {
+					if row == *failed {
+						continue
+					}
+					if err := row.applyIsolated(tx, stores[row]); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+		}
+	}
 	if err != nil {
-		return false, err
+		return false, errors.Join(rowErr, err)
 	}
 	batchUpdateMu.Lock()
-	pendingBatchStores, pendingBatchID = batchStores{}, ""
+	pendingBatchStores, pendingBatchID = nil, ""
 	batchUpdateMu.Unlock()
 	common.SysLog(common.LogText("batch update finished"))
-	return true, nil
+	return true, rowErr
+}
+
+func (row batchRow) apply(tx *gorm.DB, delta batchDelta) error {
+	switch row.kind {
+	case BatchUpdateTypeUserQuota:
+		for _, id := range slices.Sorted(maps.Keys(delta.tokens)) {
+			if err := settleBatchToken(tx, id, delta.tokens[id]); err != nil {
+				return err
+			}
+		}
+		return updateUserQuotaUsedQuotaAndRequestCount(tx, row.id, delta.quota, delta.used, delta.requests)
+	case BatchUpdateTypeTokenQuota:
+		return settleBatchToken(tx, row.id, delta.quota)
+	case BatchUpdateTypeChannelUsedQuota:
+		return updateChannelUsedQuota(tx, row.id, delta.quota)
+	default:
+		return fmt.Errorf("unknown batch update type %d", row.kind)
+	}
+}
+
+func settleBatchToken(tx *gorm.DB, id, quota int) error {
+	// Settle soft-deleted tokens without restoring them. Skip hard-deleted rows.
+	err := applyTokenQuotaDelta(tx.Unscoped(), id, quota)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	return err
+}
+
+func (row batchRow) requeue() {
+	batchUpdateMu.Lock()
+	defer batchUpdateMu.Unlock()
+	mergeBatchDeltaLocked(row, pendingBatchStores[row])
+	delete(pendingBatchStores, row)
+}
+
+// MySQL cannot prepare savepoint statements. Use the underlying transaction
+// and check each result, including rollback failures hidden by some dialects.
+func (row batchRow) applyIsolated(tx *gorm.DB, delta batchDelta) error {
+	conn := tx.Statement.ConnPool
+	if prepared, ok := conn.(*gorm.PreparedStmtTX); ok {
+		conn = prepared.Tx
+	}
+	ctx := tx.Statement.Context
+	if _, err := conn.ExecContext(ctx, "SAVEPOINT accounting_row"); err != nil {
+		return err
+	}
+	if err := row.apply(tx, delta); err != nil {
+		if _, rollbackErr := conn.ExecContext(ctx, "ROLLBACK TO SAVEPOINT accounting_row"); rollbackErr != nil {
+			return errors.Join(err, rollbackErr)
+		}
+		row.requeue()
+	}
+	_, err := conn.ExecContext(ctx, "RELEASE SAVEPOINT accounting_row")
+	return err
 }
 
 // applyAccountingBatch commits SQL increments and their receipt atomically.

@@ -83,9 +83,8 @@ func TestBatchUpdateRetryDatabaseMatrix(t *testing.T) {
 						}
 						if !added {
 							added = true
-							// New work must not be mixed with or erased by the old batch.
-							addNewRecord(BatchUpdateTypeUserQuota, user.Id, 25)
-							addNewRecord(BatchUpdateTypeTokenQuota, token.Id, 25)
+							// A refund can arrive during the failed write.
+							require.NoError(t, SettleWalletQuota(user.Id, -25, &SettlementToken{ID: token.Id, Key: token.Key}))
 							addNewRecord(BatchUpdateTypeUsedQuota, user.Id, -25)
 							addNewRecord(BatchUpdateTypeChannelUsedQuota, channel.Id, -25)
 						}
@@ -93,7 +92,6 @@ func TestBatchUpdateRetryDatabaseMatrix(t *testing.T) {
 					}))
 					require.ErrorIs(t, batchUpdate(), injected)
 					require.ErrorIs(t, batchUpdate(), injected)
-					assert.Equal(t, -75, pendingBatchUpdateDelta(BatchUpdateTypeUserQuota, user.Id))
 					balance, err := GetSettledUserQuota(user.Id)
 					require.NoError(t, err)
 					assert.Equal(t, 925, balance)
@@ -106,16 +104,23 @@ func TestBatchUpdateRetryDatabaseMatrix(t *testing.T) {
 					require.NoError(t, db.First(&got, user.Id).Error)
 					require.NoError(t, db.First(&gotToken, token.Id).Error)
 					require.NoError(t, db.First(&gotChannel, channel.Id).Error)
-					assert.Equal(t, user.Quota, got.Quota)
-					assert.Equal(t, user.UsedQuota, got.UsedQuota)
-					assert.Equal(t, user.RequestCount, got.RequestCount)
-					assert.Equal(t, token.RemainQuota, gotToken.RemainQuota)
-					assert.Equal(t, token.UsedQuota, gotToken.UsedQuota)
-					assert.Equal(t, channel.UsedQuota, gotChannel.UsedQuota)
+					if table == "channels" {
+						assert.Equal(t, user.Quota-75, got.Quota)
+						assert.Equal(t, user.UsedQuota+75, got.UsedQuota)
+						assert.Equal(t, user.RequestCount+1, got.RequestCount)
+						assert.Equal(t, token.RemainQuota-75, gotToken.RemainQuota)
+						assert.Equal(t, token.UsedQuota+75, gotToken.UsedQuota)
+						assert.Equal(t, channel.UsedQuota, gotChannel.UsedQuota)
+					} else {
+						assert.Equal(t, user.Quota, got.Quota)
+						assert.Equal(t, user.UsedQuota, got.UsedQuota)
+						assert.Equal(t, user.RequestCount, got.RequestCount)
+						assert.Equal(t, token.RemainQuota, gotToken.RemainQuota)
+						assert.Equal(t, token.UsedQuota, gotToken.UsedQuota)
+						assert.Equal(t, channel.UsedQuota+75, gotChannel.UsedQuota)
+					}
 					require.NoError(t, db.Callback().Update().Remove(callback))
-					require.NoError(t, batchUpdate()) // old pending only
-					assert.Equal(t, user.Quota-100, getUserQuotaFromDB(t, user.Id))
-					require.NoError(t, batchUpdate()) // new +25 adjustment
+					require.NoError(t, batchUpdate())
 					require.NoError(t, batchUpdate()) // no replay
 					require.NoError(t, db.First(&got, user.Id).Error)
 					require.NoError(t, db.First(&gotToken, token.Id).Error)
@@ -128,6 +133,58 @@ func TestBatchUpdateRetryDatabaseMatrix(t *testing.T) {
 					assert.Equal(t, channel.UsedQuota+75, gotChannel.UsedQuota)
 				})
 			}
+
+			t.Run("isolate_failed_wallets_with_lost_commit_response", func(t *testing.T) {
+				user, token, channel := createAccountingBatchTestFixture(t)
+				other := createReserveTestUser(t, 1000)
+				healthy := createReserveTestUser(t, 1000)
+				queueAccountingCharge(t, user, token, channel)
+				require.NoError(t, SettleWalletQuota(other.Id, 45, nil))
+				require.NoError(t, SettleWalletQuota(healthy.Id, 35, nil))
+
+				// Break two wallet writes with a real constraint error. PostgreSQL
+				// requires a rollback before the next statement can succeed.
+				const callback = "test:failed_wallets"
+				require.NoError(t, db.Callback().Update().After("gorm:update").Register(callback, func(tx *gorm.DB) {
+					if tx.Error != nil || tx.Statement.Table != "users" {
+						return
+					}
+					// Limit the fault to the two selected UPDATE ... WHERE id = ? calls.
+					args := tx.Statement.Vars
+					if len(args) == 0 || (args[len(args)-1] != user.Id && args[len(args)-1] != other.Id) {
+						return
+					}
+					duplicate := BatchUpdateReceipt{ID: "existing-writer", BatchID: "duplicate"}
+					tx.AddError(tx.Session(&gorm.Session{NewDB: true}).Create(&duplicate).Error)
+				}))
+				originalPool, originalStatementPool := db.ConnPool, db.Statement.ConnPool
+				lose := true
+				pool := lostCommitResponsePool{ConnPool: sqlDB, lose: &lose}
+				db.ConnPool, db.Statement.ConnPool = pool, pool
+				defer func() { db.ConnPool, db.Statement.ConnPool = originalPool, originalStatementPool }()
+				require.Error(t, batchUpdate())
+				require.NoError(t, db.Callback().Update().Remove(callback))
+				assert.False(t, lose)
+				assert.Equal(t, 1000, getUserQuotaFromDB(t, user.Id))
+				assert.Equal(t, 1000, getTokenFromDB(t, token.Id).RemainQuota)
+				assert.Equal(t, 1000, getUserQuotaFromDB(t, other.Id))
+				assert.Equal(t, 965, getUserQuotaFromDB(t, healthy.Id))
+				for id, want := range map[int]int{user.Id: 900, other.Id: 955, healthy.Id: 965} {
+					balance, err := GetSettledUserQuota(id)
+					require.NoError(t, err)
+					assert.Equal(t, want, balance)
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				require.NoError(t, FlushBatchUpdate(ctx))
+				assert.Equal(t, 900, getUserQuotaFromDB(t, user.Id))
+				assert.Equal(t, 900, getTokenFromDB(t, token.Id).RemainQuota)
+				assert.Equal(t, 955, getUserQuotaFromDB(t, other.Id))
+				assert.Equal(t, 965, getUserQuotaFromDB(t, healthy.Id))
+				var got Channel
+				require.NoError(t, db.First(&got, channel.Id).Error)
+				assert.EqualValues(t, 100, got.UsedQuota)
+			})
 
 			t.Run("wallet_read_across_handoff", func(t *testing.T) {
 				user, _, _ := createAccountingBatchTestFixture(t)
@@ -204,7 +261,6 @@ func TestBatchUpdateRetryDatabaseMatrix(t *testing.T) {
 					t.Fatal("flush did not enter SQL")
 				}
 				addNewRecord(BatchUpdateTypeUserQuota, user.Id, 5)
-				assert.Equal(t, -5, pendingBatchUpdateDelta(BatchUpdateTypeUserQuota, user.Id))
 				balance, err := GetSettledUserQuota(user.Id)
 				require.NoError(t, err)
 				assert.Equal(t, 995, balance)

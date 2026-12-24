@@ -233,12 +233,23 @@ func (q topUpQuantity) wholeUnits() int64 {
 	return q.units.IntPart()
 }
 
-func (q topUpQuantity) setOrderQuantity(order *model.TopUp) {
-	order.Amount = q.wholeUnits()
-	order.CreditQuota = &q.quota
+// Build the pending order from the same quantity used to quote the payment.
+func (q topUpQuantity) pendingOrder(userID int, tradeNo, provider, method string, money float64) *model.TopUp {
+	order := &model.TopUp{
+		UserId:          userID,
+		TradeNo:         tradeNo,
+		PaymentProvider: provider,
+		PaymentMethod:   method,
+		Money:           money,
+		Amount:          q.wholeUnits(),
+		CreditQuota:     &q.quota,
+		CreateTime:      time.Now().Unix(),
+		Status:          common.TopUpStatusPending,
+	}
 	if order.Amount == 0 {
 		order.FractionalUnits = new(q.units.InexactFloat64())
 	}
+	return order
 }
 
 func (q topUpQuantity) payMoney(unitPrice, ratio float64) float64 {
@@ -261,6 +272,21 @@ func (q topUpQuantity) payMoney(unitPrice, ratio float64) float64 {
 		return 0
 	}
 	return money
+}
+
+// Epay and Waffo store the amount represented by the checkout string.
+// The credited quota is independent of the gateway's currency precision.
+func (q topUpQuantity) gatewayAmount(unitPrice, ratio float64, precision int) (string, float64) {
+	amount := q.payMoney(unitPrice, ratio)
+	if amount < 0.01 {
+		return "", 0
+	}
+	formatted := strconv.FormatFloat(amount, 'f', precision, 64)
+	money, err := strconv.ParseFloat(formatted, 64)
+	if err != nil || money <= 0 {
+		return "", 0
+	}
+	return formatted, money
 }
 
 // Epay and Stripe configure minima in price units. Waffo and Pancake
@@ -305,7 +331,11 @@ func paymentError(c *gin.Context, err error) {
 	c.JSON(http.StatusOK, body)
 }
 
-func checkedTopUpQuantity(c *gin.Context, userID int, amount int64) (topUpQuantity, bool) {
+func checkedTopUpQuantity(c *gin.Context, userID int, amount, minimum int64) (topUpQuantity, bool) {
+	if amount < minimum {
+		paymentError(c, common.NewMessage("Top-up amount cannot be less than {{min}}", map[string]any{"min": minimum}))
+		return topUpQuantity{}, false
+	}
 	q, err := parseTopUpQuantity(amount)
 	if err == nil {
 		err = model.ValidateTopUpQuotaCapacity(userID, q.quota)
@@ -324,12 +354,8 @@ func RequestEpay(c *gin.Context) {
 		paymentError(c, common.NewMessage("Invalid parameters"))
 		return
 	}
-	if minimum := minimumTopUp(operation_setting.MinTopUp); req.Amount < minimum {
-		paymentError(c, common.NewMessage("Top-up amount cannot be less than {{min}}", map[string]any{"min": minimum}))
-		return
-	}
 	id := c.GetInt("id")
-	quantity, ok := checkedTopUpQuantity(c, id, req.Amount)
+	quantity, ok := checkedTopUpQuantity(c, id, req.Amount, minimumTopUp(operation_setting.MinTopUp))
 	if !ok {
 		return
 	}
@@ -339,8 +365,8 @@ func RequestEpay(c *gin.Context) {
 		paymentError(c, common.NewMessage("Failed to get the user group"))
 		return
 	}
-	payMoney := quantity.payMoney(operation_setting.Price, common.GetUserTopupGroupRatio(membership.Group, membership.VIPLevel))
-	if payMoney < 0.01 {
+	amount, payMoney := quantity.gatewayAmount(operation_setting.Price, common.GetUserTopupGroupRatio(membership.Group, membership.VIPLevel), 2)
+	if amount == "" {
 		paymentError(c, common.NewMessage("Payment amount is too low"))
 		return
 	}
@@ -364,7 +390,7 @@ func RequestEpay(c *gin.Context) {
 		Type:           req.PaymentMethod,
 		ServiceTradeNo: tradeNo,
 		Name:           fmt.Sprintf("TUC%d", req.Amount),
-		Money:          strconv.FormatFloat(payMoney, 'f', 2, 64),
+		Money:          amount,
 		Device:         epay.PC,
 		NotifyUrl:      notifyUrl,
 		ReturnUrl:      returnUrl,
@@ -374,16 +400,7 @@ func RequestEpay(c *gin.Context) {
 		paymentError(c, common.NewMessage("Failed to start payment"))
 		return
 	}
-	topUp := &model.TopUp{
-		UserId:          id,
-		Money:           payMoney,
-		TradeNo:         tradeNo,
-		PaymentMethod:   req.PaymentMethod,
-		PaymentProvider: model.PaymentProviderEpay,
-		CreateTime:      time.Now().Unix(),
-		Status:          common.TopUpStatusPending,
-	}
-	quantity.setOrderQuantity(topUp)
+	topUp := quantity.pendingOrder(id, tradeNo, model.PaymentProviderEpay, req.PaymentMethod, payMoney)
 	err = topUp.Insert()
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Epay failed to create top-up order user_id=%d trade_no=%s payment_method=%s amount=%d error=%q", id, tradeNo, req.PaymentMethod, req.Amount, err.Error()))
@@ -544,12 +561,8 @@ func RequestAmount(c *gin.Context) {
 		return
 	}
 
-	if minimum := minimumTopUp(operation_setting.MinTopUp); req.Amount < minimum {
-		paymentError(c, common.NewMessage("Top-up amount cannot be less than {{min}}", map[string]any{"min": minimum}))
-		return
-	}
 	id := c.GetInt("id")
-	quantity, ok := checkedTopUpQuantity(c, id, req.Amount)
+	quantity, ok := checkedTopUpQuantity(c, id, req.Amount, minimumTopUp(operation_setting.MinTopUp))
 	if !ok {
 		return
 	}
@@ -558,12 +571,12 @@ func RequestAmount(c *gin.Context) {
 		paymentError(c, common.NewMessage("Failed to get the user group"))
 		return
 	}
-	payMoney := quantity.payMoney(operation_setting.Price, common.GetUserTopupGroupRatio(membership.Group, membership.VIPLevel))
-	if payMoney < 0.01 {
+	amount, _ := quantity.gatewayAmount(operation_setting.Price, common.GetUserTopupGroupRatio(membership.Group, membership.VIPLevel), 2)
+	if amount == "" {
 		paymentError(c, common.NewMessage("Payment amount is too low"))
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"message": "success", "data": strconv.FormatFloat(payMoney, 'f', 2, 64)})
+	c.JSON(http.StatusOK, gin.H{"message": "success", "data": amount})
 }
 
 // The history API exposes price units, including fractional token purchases.

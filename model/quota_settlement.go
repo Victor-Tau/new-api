@@ -124,11 +124,12 @@ func settleQuota(delta int64, token *SettlementToken, walletID int, subscription
 	// always goes straight to SQL, so its token adjustment must join that
 	// transaction even on servers with batch updates enabled.
 	if common.BatchUpdateEnabled && subscription == nil {
-		batchUpdateMu.Lock()
-		addBatchDeltaLocked(BatchUpdateTypeUserQuota, walletID, -int(delta))
+		charge := batchDelta{quota: -int(delta)}
 		if token != nil {
-			addBatchDeltaLocked(BatchUpdateTypeTokenQuota, token.ID, -int(delta))
+			charge.tokens = map[int]int{token.ID: -int(delta)}
 		}
+		batchUpdateMu.Lock()
+		mergeBatchDeltaLocked(batchRow{BatchUpdateTypeUserQuota, walletID}, charge)
 		batchUpdateMu.Unlock()
 		if err := cacheDecrUserQuota(walletID, delta); err != nil {
 			common.SysError(common.LogText("failed to sync settlement for user %d: %s", walletID, err))

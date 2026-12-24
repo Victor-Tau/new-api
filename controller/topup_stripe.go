@@ -98,17 +98,9 @@ func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
 	}
 
 	referenceId := stripeTradeNo(checkout.ID)
-	topUp := &model.TopUp{
-		UserId:          id,
-		CheckoutMoney:   new(quote.Total.InexactFloat64()),
-		Money:           quote.walletAmount.InexactFloat64(), // Stripe orders store the credited amount in Money.
-		TradeNo:         referenceId,
-		PaymentMethod:   model.PaymentMethodStripe,
-		PaymentProvider: model.PaymentProviderStripe,
-		CreateTime:      time.Now().Unix(),
-		Status:          common.TopUpStatusPending,
-	}
-	quote.quantity.setOrderQuantity(topUp)
+	// Stripe stores the wallet amount separately from the fee-inclusive checkout.
+	topUp := quote.quantity.pendingOrder(id, referenceId, model.PaymentProviderStripe, model.PaymentMethodStripe, quote.walletAmount.InexactFloat64())
+	topUp.CheckoutMoney = new(quote.Total.InexactFloat64())
 	err = topUp.Insert()
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Stripe failed to create top-up order user_id=%d trade_no=%s amount=%d error=%q", id, referenceId, req.Amount, err.Error()))

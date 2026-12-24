@@ -214,6 +214,26 @@ func TestWaffoTopUpQuotes(t *testing.T) {
 	assert.Contains(t, info, `"waffo_pancake_min_topup":500000`)
 	assert.Contains(t, request(RequestWaffoPancakeAmount, 499999), "cannot be less than 500000")
 	assert.Contains(t, request(RequestWaffoPancakeAmount, 500000), `"data":"1.00"`)
+	// 1.005 must use the same cent rounding as the checkout request.
+	assert.Contains(t, request(RequestWaffoPancakeAmount, 502500), `"data":"1.01"`)
+	// Stop before the SDK call and inspect the order retained for reconciliation.
+	confirmPaymentComplianceForTest(t)
+	merchant, key := setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey
+	product, store := setting.WaffoPancakeProductID, setting.WaffoPancakeStoreID
+	t.Cleanup(func() {
+		setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey = merchant, key
+		setting.WaffoPancakeProductID, setting.WaffoPancakeStoreID = product, store
+	})
+	setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey = "local", "unused"
+	setting.WaffoPancakeProductID, setting.WaffoPancakeStoreID = "test", ""
+	require.NoError(t, db.AutoMigrate(&model.TopUp{}))
+	request(RequestWaffoPancakePay, 502500)
+	var order model.TopUp
+	require.NoError(t, db.Where("user_id = ?", user.Id).First(&order).Error)
+	assert.Equal(t, 1.01, order.Money)
+	require.NotNil(t, order.CreditQuota)
+	assert.Equal(t, 502500, *order.CreditQuota)
+
 	setting.WaffoCurrency = "USD"
 	assert.Contains(t, request(RequestWaffoAmount, 199999), "cannot be less than 200000")
 	assert.Contains(t, request(RequestWaffoAmount, 750000), `"data":"1.50"`)
@@ -318,7 +338,8 @@ func TestTokenTopUpSettlement(t *testing.T) {
 	}
 	for _, manual := range []bool{false, true} {
 		before := user.Quota
-		rec := submit(750000)
+		// The gateway charges 1.50 for 1.5018 units. Preserve the exact credit.
+		rec := submit(750900)
 		require.Contains(t, rec.Body.String(), `"money":"1.50"`)
 		var order model.TopUp
 		require.NoError(t, db.Last(&order).Error)
@@ -337,7 +358,7 @@ func TestTokenTopUpSettlement(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, done)
 		require.NoError(t, db.First(&user, user.Id).Error)
-		assert.Equal(t, before+750000, user.Quota)
+		assert.Equal(t, before+750900, user.Quota)
 		require.NoError(t, db.First(&order, order.Id).Error)
 		history, err := common.Marshal(topUpHistory([]*model.TopUp{&order}))
 		require.NoError(t, err)
@@ -348,8 +369,8 @@ func TestTokenTopUpSettlement(t *testing.T) {
 		}
 		require.NoError(t, common.Unmarshal(history, &items))
 		require.Len(t, items, 1)
-		assert.Equal(t, 1.5, items[0].Amount)
-		assert.Equal(t, 750000, items[0].CreditQuota)
+		assert.Equal(t, 1.5018, items[0].Amount)
+		assert.Equal(t, 750900, items[0].CreditQuota)
 		assert.Equal(t, order.TradeNo, items[0].TradeNo)
 	}
 	common.QuotaPerUnit = 500000
