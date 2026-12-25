@@ -1,17 +1,30 @@
 name: Build (Linux amd64)
 
 on:
+  push:
+    branches: ['**']
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: build-linux-amd64-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   linux:
+    if: github.event.deleted != true
     name: Build Linux amd64
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    defaults:
+      run:
+        shell: taskset -c 0,1 bash --noprofile --norc -eo pipefail {0}
     env:
+      GOMAXPROCS: '2'
+      CARGO_BUILD_JOBS: '2'
+      RAYON_NUM_THREADS: '2'
       RELEASE_VERSION: build-${{ github.sha }}
     steps:
       - name: Checkout
@@ -32,6 +45,11 @@ jobs:
           go-version-file: go.mod
       - name: Build Linux amd64 binary
         run: make build-linux-amd64 RELEASE_VERSION="$RELEASE_VERSION"
+      - name: Verify binary and checksum
+        working-directory: build
+        run: |
+          sha256sum --check checksums-linux.txt
+          test "$("./new-api-$RELEASE_VERSION" --version)" = "$RELEASE_VERSION"
       - name: Upload binary and checksum
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

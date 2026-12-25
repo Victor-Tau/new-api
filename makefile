@@ -16,6 +16,12 @@ export RELEASE_VERSION RELEASE_COMMIT RELEASE_TIME
 
 all: build-all-web start-api
 
+# These targets compile source, including development servers and Go tests.
+.PHONY: require-actions
+build-web build-tokenkit-rust build-linux-amd64 start-api dev-api-rebuild dev-web test: | require-actions
+require-actions:
+	@test "$$GITHUB_ACTIONS" = true || { echo "Push your branch and use GitHub Actions. See docs/deployment/local-development.md." >&2; exit 1; }
+
 build-web:
 	@echo "Building web frontend..."
 	@cd $(WEB_DIR) && bun install --frozen-lockfile
@@ -43,11 +49,12 @@ start-api:
 
 dev-api:
 	@echo "Starting api services (docker)..."
-	@docker compose -f $(DEV_COMPOSE_FILE) up -d
+	@docker compose -f $(DEV_COMPOSE_FILE) up -d --no-build
 
 dev-api-rebuild:
 	@echo "Rebuilding and starting api service (docker)..."
-	@docker compose -f $(DEV_COMPOSE_FILE) up -d --build $(DEV_API_SERVICE)
+	@docker build -f Dockerfile.dev -t new-api-dev:local .
+	@docker compose -f $(DEV_COMPOSE_FILE) up -d --no-build $(DEV_API_SERVICE)
 
 dev-web:
 	@echo "Starting web frontend dev server..."
@@ -55,7 +62,7 @@ dev-web:
 	@cd $(WEB_DIR) && bun install
 	@cd $(WEB_DIR) && bun run dev -- --host 0.0.0.0 --port $(DEV_WEB_PORT)
 
-dev: dev-api dev-web
+dev: require-actions dev-api dev-web
 
 # The main package embeds the ignored web/dist output and is covered after build-web.
 test:

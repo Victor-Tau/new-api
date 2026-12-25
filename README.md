@@ -103,12 +103,13 @@ Available features depend on the channel, upstream model, and conversion path. S
 
 ## Quick start
 
-The published `calciumion/new-api` image contains the upstream project without the fork features. For online updates, use the signed release in the [Docker installation guide](./docs/deployment/deployment.md). To build a development image:
+The published `calciumion/new-api` image contains the upstream project without the fork features. For online updates, use the signed release in the [Docker installation guide](./docs/deployment/deployment.md). For a local trial, use the prebuilt Linux amd64 image from GitHub Actions.
 
 ```bash
 git clone https://github.com/Victor-Tau/new-api.git
 cd new-api
-docker build -t new-api:local .
+docker pull ghcr.io/victor-tau/new-api:latest
+docker tag ghcr.io/victor-tau/new-api:latest new-api:local
 
 mkdir -p data
 docker run --name new-api -d --restart unless-stopped \
@@ -169,7 +170,7 @@ For production, use the [Compose configuration](./docker-compose.yml) with Postg
 └── Dockerfile.dev, docker-compose.dev.yml, makefile
 ```
 
-For local development, start the containerized backend with `make dev-api` and the frontend with `make dev-web`. The [development guide](./docs/deployment/local-development.md) (中文) covers running from source, tests, and checks. Read [AGENTS.md](./AGENTS.md) before contributing.
+Push your branch to compile on GitHub Actions. All builds and tests that compile source must run on GitHub-hosted runners. The [development guide](./docs/deployment/local-development.md) (中文) explains how to run CI, verify the commit, and download the prebuilt application. Read [AGENTS.md](./AGENTS.md) before contributing.
 
 To merge upstream changes, add the original project as a remote:
 

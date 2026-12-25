@@ -2,74 +2,13 @@
 
 This directory contains the Electron wrapper for New API, providing a native desktop application with system tray support for Windows, macOS, and Linux.
 
-## Prerequisites
+## Remote builds
 
-### 1. Go Binary (Required)
-The Electron app requires the compiled Go binary to function. You have two options:
+Push the source branch to GitHub. In **Actions → Build Electron App → Run workflow**, select the pushed branch. Confirm the run uses the expected commit, then download the `windows-build` artifact and extract the installer.
 
-**Option A: Use existing binary (without Go installed)**
-```bash
-# If you have a pre-built binary (e.g., new-api-macos)
-cp ../new-api-macos ../new-api
-```
+The [Electron workflow](../.github/workflows/electron-build.yml) builds the frontend and embeds it in the Go binary (`new-api`, or `new-api.exe` on Windows) before packaging the app. The current workflow builds Windows development artifacts only. A binary for another platform, such as `new-api-macos`, requires a corresponding GitHub-hosted build job.
 
-**Option B: Build from source (requires Go and Bun)**
-
-The Go binary embeds `web/dist`, so build the frontend first:
-```bash
-# Repository root
-make build-web
-go build -o new-api   # new-api.exe on Windows
-```
-
-### 2. Electron Dependencies
-```bash
-cd electron
-npm install
-```
-
-## Development
-
-Start the backend, the frontend, and Electron in separate terminals:
-```bash
-# Repository root
-go run main.go
-
-# Repository root
-make dev-web
-
-# electron/
-npm run dev-app
-```
-
-This will:
-- Use the Go backend on port 3000
-- Use the Rsbuild frontend development server on port 5173
-- Open an Electron window with DevTools enabled
-- Create a system tray icon (menu bar on macOS)
-- Use the database of the Go backend you started; Electron does not start a backend in development mode
-
-## Building for Production
-
-### Quick Build
-```bash
-# From electron/, build the frontend, Go binary, and desktop package
-./build.sh
-
-# Or package an existing binary for the current platform
-npm run build
-
-# Platform-specific builds
-npm run build:mac    # Creates .dmg and .zip
-npm run build:win    # Creates .exe installer
-npm run build:linux  # Creates .AppImage and .deb
-```
-
-### Build Output
-- Built applications are in `electron/dist/`
-- macOS: `.dmg` (installer) and `.zip` (portable)
-- Windows: `.exe` (installer) and portable exe
-- Linux: `.AppImage` and `.deb`
+All compilation and packaging must run in GitHub Actions. For the standalone gateway and its embedded web console, use the [remote build guide](../docs/deployment/local-development.md).
 
 ## Configuration
 

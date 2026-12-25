@@ -8,7 +8,7 @@
 
 `time_test.sh` 依赖 `curl`、`awk` 和 `bc`，固定使用 HTTPS，`<domain>` 不带协议前缀。模型默认为 `gpt-3.5-turbo`。每次请求都会真实调用上游并计费。
 
-`relay_load.sh` 需要普通用户、Go、PostgreSQL 服务器与客户端工具、`redis-server` 和 `redis-cli`。WAL 采样使用 PostgreSQL 10 起提供的函数。在 Linux 上还需要 `taskset`。脚本将 CPU 亲和性收窄至已有范围的前两个逻辑 CPU，数据库和缓存子进程继承该范围。可用 `taskset` 在调用脚本前指定核心。应在有足够内存和磁盘空间的隔离测试机运行。
+`relay_load.sh` 会编译测试程序，仅在推送后的 GitHub Actions 工作流中运行。下文涉及编译的命令均用于远程运行器。脚本需要普通用户、Go、PostgreSQL 服务器与客户端工具、`redis-server` 和 `redis-cli`。WAL 采样使用 PostgreSQL 10 起提供的函数。在 Linux 上还需要 `taskset`。脚本将 CPU 亲和性收窄至已有范围的前两个逻辑 CPU，数据库和缓存子进程继承该范围。可用 `taskset` 在调用脚本前指定核心。应选用有足够内存和磁盘空间的 GitHub 托管运行器。
 
 脚本在临时目录下创建私有 PostgreSQL 和 Redis 实例，只使用 Unix 套接字。网关与模拟上游只监听回环随机端口。退出时停止自建实例并清理数据。不会使用配置中的主库、日志库和真实模型。默认输出 46 行，如果发生跳过而未收齐结果，脚本会退出并报告错误。执行 `TEST_RELAY_LONG_STREAM=1 ./scripts/relay_load.sh > /tmp/relay-long.jsonl` 可加测两组各一分钟的 8 路 SSE。
 
@@ -32,7 +32,7 @@ P4 的[新旧版本对照数据](./testdata/relay_p4_compare.csv)及[各场景�
 
 | 脚本 | 用途 |
 | --- | --- |
-| [`electron/build.sh`](../electron/build.sh) | 构建前端、Go 二进制和桌面安装包，须在 `electron/` 下运行 |
+| [`electron/build.sh`](../electron/build.sh) | 仅供 GitHub Actions 在 `electron/` 目录构建前端、Go 二进制和桌面安装包 |
 | [`web/scripts/`](../web/scripts/) | 前端 i18n 同步、版权头和格式化工具，由 `web/package.json` 的 scripts 调用 |
 
-构建、测试和本地开发命令见根目录 [`makefile`](../makefile)。
+编译和测试流程见[开发与远程编译](../docs/deployment/local-development.md)。

@@ -38,5 +38,5 @@ Chinese template: `.github/PULL_REQUEST_TEMPLATE.md`
 - [ ] **Scope:** This PR is not a Coding Plan, reverse-engineered channel, third-party API wrapper, or a change to the Codex channel type.
 - [ ] **Not pass-through:** This PR is not about forwarding behavior after enabling pass-through; pass-through sends content as-is and does not go through new-api processing logic.
 - [ ] **Focused change:** This PR is a single focused change and does not include unrelated code.
-- [ ] **Local verification:** I verified the changed path and recorded the commands and observed results. Stating only that `go build` or tests passed is not valid proof.
+- [ ] **Verification** I verified the changed path and recorded the commands and observed results. For checks requiring compilation, I linked the GitHub Actions run for this commit.
 - [ ] **Security:** This change does not include secrets and follows the project's coding guidelines.

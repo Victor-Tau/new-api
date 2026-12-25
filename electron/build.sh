@@ -2,6 +2,11 @@
 
 set -e
 
+if [[ ${GITHUB_ACTIONS:-} != true ]]; then
+  echo "This script compiles source. Push your branch and run it in GitHub Actions." >&2
+  exit 1
+fi
+
 echo "Building New API Electron App..."
 
 echo "Step 1: Building frontend..."

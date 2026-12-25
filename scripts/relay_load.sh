@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
-# Reproducible local HTTP/PG test. All data lives in a private disposable directory.
+# Reproducible HTTP/PG test on a GitHub-hosted runner. All data lives in a private disposable directory.
 set -euo pipefail
+
+if [[ ${GITHUB_ACTIONS:-} != true ]]; then
+  echo "This script compiles source. Push your branch and run it in GitHub Actions." >&2
+  exit 1
+fi
 umask 077
 cd "$(dirname "$0")/.."
 

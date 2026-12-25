@@ -268,14 +268,14 @@ relayconvert.SetMediaResolver(relayconvert.MediaResolver{
 
 ## 开发
 
-在 `relaykit` 目录运行：
+推送提交后，由 [GitHub Actions CI](../.github/workflows/ci.yml) 在运行器的 `relaykit` 目录独立构建和测试。本节命令仅用于远程工作流。
 
 ```bash
 GOWORK=off go build ./...
 GOWORK=off go test ./...
 ```
 
-`GOWORK=off` 让模块脱离仓库的 workspace 单独构建，这是 new-api 对 RelayKit 改动的检查项。转换矩阵由 golden test 覆盖，协议输出变化确认是预期行为后更新快照：
+`GOWORK=off` 让模块脱离仓库的 workspace 单独构建，这是 new-api 对 RelayKit 改动的检查项。转换矩阵由 golden test 覆盖，确认协议输出的变化符合预期后，在 GitHub Actions 中更新快照，下载并审阅差异后再提交。
 
 ```bash
 GOWORK=off go test ./relayconvert -run TestGolden -update

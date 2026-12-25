@@ -29,19 +29,22 @@ This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI pro
 - `web/` is the React frontend (see `web/AGENTS.md`); `electron/` is the desktop wrapper.
 - `deploy/` holds deployment samples, `scripts/` holds operations scripts, and `docs/` holds documentation.
 
-## Commands
+## Remote builds only (mandatory)
 
-| Task | Command |
+All compilation MUST run in GitHub Actions on GitHub-hosted runners after the source commit is pushed. This applies to development, verification, benchmarks, and releases, including all Go modules, Rust, frontend assets, Docker images, and Electron. Never compile on a workstation, this server, a local container, or a self-hosted runner. This also covers commands that implicitly compile, such as `go run`, `go test`, `go vet`, Cargo, TypeScript checks, dev servers, and Docker Compose builds. All compiler commands elsewhere in these instructions and module guides are for Actions steps only.
+
+- Locally, edit files, inspect diffs, run checks that do not compile code, and use prebuilt artifacts. Do not spoof the Actions environment or fall back to local compilation if a workflow fails.
+- Push the authorized branch to GitHub. Use the workflow for the pushed commit and verify its SHA, outcome, and required artifacts before reporting success. If push permission or Actions access is missing, report the blocker. Do not create a release tag for a development build.
+- Follow the [development guide](docs/deployment/local-development.md) for dispatch, logs, and artifact download.
+
+| Task | GitHub Actions workflow |
 | --- | --- |
-| Backend in Docker (port 3000) | `make dev-api`; after Go changes `make dev-api-rebuild` |
-| Frontend dev server (port 5173) | `make dev-web` |
-| Build the frontend | `make build-web` |
-| Run the backend from source | `go run .` (needs `web/dist`) |
-| Vet and build Go | `GOWORK=off go vet ./...`, `GOWORK=off go build ./...`; repeat in each independent module you changed |
-| Test all Go modules | `make test` |
-| Frontend checks, in `web/` | `bun check -b`, `bun run lint`, `bun run test` |
+| Build the frontend, Rust TokenKit, and Linux amd64 gateway | [Build (Linux amd64)](.github/workflows/build-linux-amd64.yml) on branch push or manual dispatch |
+| Vet, build, and test the Go modules independently, compare Rust and Go, and check the frontend | [CI](.github/workflows/ci.yml) on pull requests or manual dispatch |
+| Package the Windows desktop app | [Build Electron App](.github/workflows/electron-build.yml) by manual dispatch |
+| Publish a signed release | [Release (Linux amd64)](.github/workflows/release.yml) under the release procedure below |
 
-`web/dist` is not in Git, and the root package does not compile without it. For backend-only work, run `mkdir -p web/dist && touch web/dist/index.html`.
+`web/dist` is not in Git. CI creates the embed placeholder on the runner for backend-only checks. Application builds embed the frontend built from the same commit.
 
 ## Internationalization (i18n)
 
@@ -72,7 +75,7 @@ All server releases MUST follow the [release procedure](docs/deployment/deployme
 4. The tag triggers [GitHub Actions](.github/workflows/release.yml) to build and publish remotely. Never upload local builds as release assets. Use the same application binary for the Docker image and online updates. Sign the release manifest with the existing Ed25519 Actions secret `RELEASE_SIGNING_KEY` and the image with Cosign. Keep private keys out of Git, images, artifacts, and logs.
 5. Verify that the remote `main` and tag point to the same release commit at publication. Wait for Actions to succeed and verify the GHCR image, downloadable Docker archive, checksums, signed update manifest, Compose file, and installer. Only stable releases may advance GitHub's latest release and the GHCR `latest` tag.
 
-Build and publish server releases only for Linux amd64. Use `make build-web RELEASE_VERSION=<tag>` and `make build-linux-amd64 RELEASE_VERSION=<tag>`. Publish the server binary with its SHA-256 checksum and use only `linux/amd64` for published container images. The manual Electron workflow is for development artifacts.
+Build and publish server releases only for Linux amd64. On the release runner, use `make build-web RELEASE_VERSION=<tag>` and `make build-linux-amd64 RELEASE_VERSION=<tag>`. Publish the server binary with its SHA-256 checksum and use only `linux/amd64` for published container images. The manual Electron workflow is for development artifacts.
 
 ### Repository Maintenance
 
@@ -125,7 +128,7 @@ Build and publish server releases only for Linux amd64. Use `make build-web RELE
 **relaykit, tokenkit and pluginkit module independence:** The `relaykit/`, `tokenkit/` and `pluginkit/` Go modules MUST remain independently buildable.
 
 - Code under `relaykit/`, `tokenkit/` or `pluginkit/` MUST NOT import or depend on packages from the root `new-api` module, or rely on root-only configuration, generated files, or workspace wiring. `tokenkit/` also MUST NOT depend on `relaykit/`; `pluginkit/` may. Host settings reach `pluginkit/` through `pluginkit.Configure`.
-- Any change affecting `relaykit/`, `tokenkit/`, `pluginkit/`, or their public APIs MUST be verified with `GOWORK=off go build ./...` inside that module; a successful root-module build is not sufficient.
+- Any change affecting `relaykit/`, `tokenkit/`, `pluginkit/`, or their public APIs MUST be verified in GitHub Actions with `GOWORK=off go build ./...` inside that module. Verify the independent job steps even if the root module builds successfully.
 
 **JSON package:** In the root Go module, all JSON marshal/unmarshal operations MUST use the wrapper functions in `common/json.go`:
 
@@ -209,8 +212,8 @@ Tasks that touch none of these (for example unrelated frontend work, authenticat
 - New implementations of common UI behavior require a concrete capability gap: identify the existing candidates and explain why reuse, composition, or a compatible extension is unsuitable in the change summary or PR description. Different text, dimensions, colors, or feature location alone do not justify duplication. Feature components may compose shared components with business data and actions. Follow the reuse workflow and component entry points in `web/AGENTS.md`; generic library or registry guidance does not override this project-specific priority.
 - Use `bun` as the preferred package manager and script runner for the frontend (`web/`):
   - `bun install` for dependency installation
-  - `bun run dev` for development server
-  - `bun run build` for production build
+  - `bun run dev` only on a GitHub-hosted runner for development checks
+  - `bun run build` in GitHub Actions for production builds
   - `bun run i18n:*` for i18n tooling
 - Frontend UI text must support i18n with `i18next`/`react-i18next`. Use flat JSON locale files in `web/src/i18n/locales/{lang}.json`, with English source strings as keys.
 - In React components, use `useTranslation()` and call `t('English key')` for user-facing text.

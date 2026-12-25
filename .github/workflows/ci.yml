@@ -1,11 +1,16 @@
 name: CI
 
 on:
+  workflow_dispatch:
   pull_request:
     types: [opened, synchronize, closed]
 
 permissions:
   contents: read
+
+defaults:
+  run:
+    shell: taskset -c 0,1 bash --noprofile --norc -eo pipefail {0}
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -26,7 +31,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
-          repository: ${{ github.event.pull_request.base.repo.full_name }}
           ref: ${{ github.sha }}
 
       - name: Set up Go
@@ -98,7 +102,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
-          repository: ${{ github.event.pull_request.base.repo.full_name }}
           ref: ${{ github.sha }}
 
       - name: Set up Bun

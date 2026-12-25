@@ -110,7 +110,7 @@ GPT-4o 长请求发往模拟上游前的耗时从 10.692 ms 降至 2.569 ms。�
 
 ## 复测仓库已有的微基准
 
-在仓库根目录运行，示例把编译和测试进程都限定在两个逻辑核上。下列命令仅覆盖仓库已有基准。文本计数基准的复测命令见 [TokenKit 开发说明](../../tokenkit/README.md#开发)。中转分段计时和 SSE 对照使用独立临时测试程序，未随项目提交。
+以下命令仅用于 GitHub Actions 的 Linux 运行器。将步骤推送到测试分支，在运行器的仓库根目录执行。示例将编译和测试进程都限定在两个逻辑核上。下列命令仅覆盖仓库已有基准。文本计数基准的复测命令见 [TokenKit 开发说明](../../tokenkit/README.md#开发)。中转分段计时和 SSE 对照使用独立临时测试程序，未随项目提交。
 
 ```bash
 export GOWORK=off CGO_ENABLED=0 GIN_MODE=release GOMAXPROCS=2 GOMEMLIMIT=512MiB

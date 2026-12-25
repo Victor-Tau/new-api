@@ -73,7 +73,7 @@ New API 是用 Go 编写的 AI API 网关：对外提供统一的模型接口，
 | `common/log_text.zh-CN.json` | `common/log_text.go` |
 | `common/limiter/lua/rate_limit.lua` | `common/limiter/limiter.go` |
 
-`web/dist` 不进入 Git。没有先构建前端时，根包无法编译。
+`web/dist` 不进入 Git。[GitHub Actions](../deployment/local-development.md) 先编译前端，再将产物嵌入网关。仅检查后端时，CI 在运行器上创建占位文件。
 
 ## 版本号
 

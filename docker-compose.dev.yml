@@ -1,12 +1,5 @@
-# Frontend Development - Backend built from local source
-#
-# Usage:
-#   1. docker compose -f docker-compose.dev.yml up -d
-#   2. make dev-web
-#   3. Open http://localhost:5173 (Rsbuild dev server, API auto-proxied to :3000)
-#
-# Rebuild backend after Go code changes:
-#   docker compose -f docker-compose.dev.yml up -d --build new-api
+# Use a prebuilt new-api image from GitHub Actions. See docs/deployment/local-development.md.
+#   docker compose -f docker-compose.dev.yml up -d --no-build
 #
 # Stop:
 #   docker compose -f docker-compose.dev.yml down
@@ -16,10 +9,8 @@
 
 services:
   new-api:
-    build:
-      context: .
-      dockerfile: Dockerfile.dev
     image: new-api-dev:local
+    pull_policy: never
     container_name: new-api-dev
     restart: unless-stopped
     stop_grace_period: 3m
