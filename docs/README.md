@@ -10,7 +10,6 @@
 | --- | --- |
 | [系统架构](./architecture/overview.md) | 模块职责、请求链路、后台任务、内嵌资源 |
 | [中转性能瓶颈与 Rust 重构建议](./architecture/relay-performance.md) | 两核 Go 与 Rust 分词和中转实测、SSE 写入对照、账务排队 |
-| [P0–P4 高并发优化与端到端验证](./p0.md) | 混合请求、SSE 收尾、订阅试扣、钱包与令牌原子写入、可选回执、三库对账与复现脚本 |
 | [定制特性](./architecture/fork-features.md) | 相对上游新增或改变的功能、接口、配置项和代码位置 |
 | [用户鉴权与登录会话](./architecture/authentication.md) | Access Token、Refresh Cookie、PAT、二次验证、可信代理 |
 
