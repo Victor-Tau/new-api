@@ -12,7 +12,7 @@ RELEASE_COMMIT ?= $(shell git rev-parse HEAD)
 RELEASE_TIME ?= $(shell date -u +%FT%TZ)
 export RELEASE_VERSION RELEASE_COMMIT RELEASE_TIME
 
-.PHONY: all build-linux-amd64 build-web build-all-web start-api dev dev-api dev-api-rebuild dev-web reset-setup test
+.PHONY: all build-tokenkit-rust build-linux-amd64 build-web build-all-web start-api dev dev-api dev-api-rebuild dev-web reset-setup test
 
 all: build-all-web start-api
 
@@ -23,13 +23,17 @@ build-web:
 
 build-all-web: build-web
 
+build-tokenkit-rust:
+	@cd tokenkit/rust && cargo build --release --locked --target-dir target
+
 build-linux-amd64:
 	@git check-ref-format "refs/tags/$$RELEASE_VERSION" || { echo "Set RELEASE_VERSION to a valid release tag"; exit 1; }
+	@$(MAKE) build-tokenkit-rust
 	@mkdir -p build
 	@GOWORK=off go mod download github.com/MoeForge/moejs
 	@profile=$$(GOWORK=off go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo && \
-		GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0 GOWORK=off go build -trimpath -pgo="$$profile" \
-			-ldflags "-s -w -X github.com/QuantumNous/new-api/common.Version=$$RELEASE_VERSION -X github.com/QuantumNous/new-api/internal/update.Commit=$$RELEASE_COMMIT -X github.com/QuantumNous/new-api/internal/update.BuildTime=$$RELEASE_TIME -X github.com/QuantumNous/new-api/internal/update.PublicKey=$$RELEASE_PUBLIC_KEY" \
+		GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=1 GOWORK=off go build -tags tokenkit_rust,netgo,osusergo -trimpath -pgo="$$profile" \
+			-ldflags "-s -w -extldflags=-static -X github.com/QuantumNous/new-api/common.Version=$$RELEASE_VERSION -X github.com/QuantumNous/new-api/internal/update.Commit=$$RELEASE_COMMIT -X github.com/QuantumNous/new-api/internal/update.BuildTime=$$RELEASE_TIME -X github.com/QuantumNous/new-api/internal/update.PublicKey=$$RELEASE_PUBLIC_KEY" \
 			-o "build/new-api-$$RELEASE_VERSION" .
 	@cd build && sha256sum "new-api-$$RELEASE_VERSION" > checksums-linux.txt
 

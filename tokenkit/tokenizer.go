@@ -16,7 +16,7 @@ var (
 )
 
 // maxRunBytes bounds a run of letters, whitespace, or symbols passed to the
-// encoder in one piece. BPE cost grows with the square of a pre-tokenized
+// encoder in one piece. Go BPE cost grows with the square of a pre-tokenized
 // piece: 100,000 Chinese characters without punctuation take about 20 s in one
 // piece. Cutting longer runs keeps counting linear; ordinary text has no such
 // runs, and a cut changes the count only inside the run (under 0.5% for CJK).
@@ -32,9 +32,15 @@ func Count(model, text string) int {
 	if ModelFamily(model) != FamilyOpenAI {
 		return Estimate(model, text)
 	}
-	encoder := o200kBase()
-	if usesCl100k(model) {
+	return countOpenAI(text, usesCl100k(model))
+}
+
+func countGo(text string, cl100k bool) int {
+	var encoder tokenizer.Codec
+	if cl100k {
 		encoder = cl100kBase()
+	} else {
+		encoder = o200kBase()
 	}
 
 	total, start := 0, 0

@@ -47,6 +47,15 @@ func TestEstimateUsesFamilyWeights(t *testing.T) {
 	assert.Equal(t, EstimateFamily(FamilyUnknown, text), Estimate("deepseek-v4", text))
 	assert.Equal(t, EstimateFamily(FamilyUnknown, text), EstimateFamily("other", text))
 	assert.Zero(t, Estimate("claude-sonnet-5", ""))
+
+	// These counts predate the Rust backend. The sample exercises all ten
+	// weight categories, including a transition from letters to digits.
+	mixed := strings.Repeat("abc123DE 中文カ한🙂 @/∑\t\n!!", 3)
+	for family, want := range map[Family]int{
+		FamilyOpenAI: 55, FamilyGemini: 54, FamilyClaude: 73, FamilyClaude47: 81, FamilyUnknown: 53,
+	} {
+		assert.Equal(t, want, EstimateFamily(family, mixed), family)
+	}
 }
 
 func TestCountUsesTiktokenForOpenAIModels(t *testing.T) {
@@ -79,5 +88,30 @@ func TestCountCutsOnlyLongRuns(t *testing.T) {
 	for _, text := range []string{cjk.String(), strings.Repeat("token", 2000), "a" + strings.Repeat(" ", 10000) + "b", strings.Repeat("=", 10000)} {
 		exact, _ := encoder.Count(text)
 		assert.InEpsilon(t, exact, Count("gpt-5.6-sol", text), 0.005)
+	}
+}
+
+func BenchmarkCount(b *testing.B) {
+	const code = "func handle(ctx context.Context, req *Request) error {\n    // 读取配置，并返回结果。\n    return client.Call(ctx, req.ID, 123)\n}\n"
+	for _, tc := range []struct {
+		name, model string
+		size, want  int
+	}{
+		{"o200k/1KiB", "gpt-4o", 1024, 239},
+		{"o200k/64KiB", "gpt-4o", 64 << 10, 16015},
+		{"cl100k/64KiB", "gpt-4", 64 << 10, 16486},
+		{"claude/64KiB", "claude-sonnet-4-6", 64 << 10, 23546},
+		{"gemini/64KiB", "gemini-2.5-pro", 64 << 10, 19180},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			text := strings.Repeat(code, tc.size/len(code)) + strings.Repeat(" ", tc.size%len(code))
+			require.Equal(b, tc.want, Count(tc.model, text))
+			b.SetBytes(int64(len(text)))
+			b.ReportAllocs()
+			for b.Loop() {
+				Count(tc.model, text)
+			}
+			b.ReportMetric(float64(tc.want), "tokens/op")
+		})
 	}
 }

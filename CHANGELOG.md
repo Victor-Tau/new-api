@@ -6,6 +6,8 @@
 
 ## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.2.3...main)
 
+- **性能** Linux amd64 服务端和源码 Docker 镜像使用 Rust 加速 GPT 和 o 系列分词以及 Claude、Gemini 等模型的文本估算，减少长上下文请求发往上游前的等待。直接使用 Go 构建仍可使用原分词器。
+
 ## [v0.2.3](https://github.com/Victor-Tau/new-api/compare/v0.2.2...v0.2.3) - 2026-12-24
 
 - **升级与回退** 单实例 Docker 部署可从 v0.2.2 在线升级。升级前请备份数据库和数据卷。如需回退至 v0.2.2，请先停用 OpenCode 渠道，旧版无法通过该渠道转发请求。

@@ -9,6 +9,7 @@ docs
 .gocache
 /web/node_modules
 /web/dist
+/tokenkit/rust/target
 !THIRD-PARTY-LICENSES.md
 /codex-proxy-rs
 /build

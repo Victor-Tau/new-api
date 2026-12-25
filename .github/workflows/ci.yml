@@ -70,6 +70,14 @@ jobs:
         working-directory: tokenkit
         run: go build ./...
 
+      - name: Test Rust token counting against the Go implementation
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          make build-tokenkit-rust
+          cd tokenkit
+          go test -tags tokenkit_rust,netgo,osusergo -ldflags '-extldflags=-static' -count=1 ./...
+
       - name: Build pluginkit independently
         working-directory: pluginkit
         run: go build ./...

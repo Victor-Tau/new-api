@@ -12,7 +12,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
-	"unicode"
+
+	"github.com/QuantumNous/new-api/tokenkit/internal/feature"
 )
 
 // Family is a tokenizer family. Models in one family tokenize text alike.
@@ -99,18 +100,7 @@ func modelVersion(model, prefix string) (major, minor int, ok bool) {
 }
 
 // weights are the estimated tokens per text feature.
-type weights struct {
-	Word       float64 // Latin word (each run of letters)
-	Number     float64 // each run of digits
-	CJK        float64 // each Chinese, Japanese, or Korean character
-	Symbol     float64 // each ordinary punctuation mark
-	MathSymbol float64 // each math symbol (∑, ∫, ∂, √, ...)
-	URLDelim   float64 // each URL delimiter (/ : ? & = ; # %)
-	AtSign     float64 // each @, which splits words
-	Emoji      float64 // each emoji
-	Newline    float64 // each newline or tab
-	Space      float64 // each other whitespace character
-}
+type weights [feature.Count]float64
 
 // Word, Number, CJK, Symbol, URLDelim, Newline, and Space are calibrated
 // against upstream counts on agent traffic. MathSymbol, AtSign, and Emoji make
@@ -118,19 +108,29 @@ type weights struct {
 // keeps the earlier OpenAI weights; no other vendor was calibrated.
 var familyWeights = map[Family]weights{
 	FamilyGemini: {
-		Word: 0.89, Number: 2.42, CJK: 0.93, Symbol: 0.65, MathSymbol: 1.05, URLDelim: 1.3, AtSign: 2.5, Emoji: 1.08, Newline: 1.28, Space: 0,
+		feature.Word: 0.89, feature.Number: 2.42, feature.CJK: 0.93, feature.Symbol: 0.65,
+		feature.MathSymbol: 1.05, feature.URLDelim: 1.3, feature.AtSign: 2.5, feature.Emoji: 1.08,
+		feature.Newline: 1.28, feature.Space: 0,
 	},
 	FamilyClaude: {
-		Word: 1.24, Number: 1.53, CJK: 1.38, Symbol: 0.66, MathSymbol: 4.52, URLDelim: 0.74, AtSign: 2.82, Emoji: 2.6, Newline: 1.19, Space: 0.14,
+		feature.Word: 1.24, feature.Number: 1.53, feature.CJK: 1.38, feature.Symbol: 0.66,
+		feature.MathSymbol: 4.52, feature.URLDelim: 0.74, feature.AtSign: 2.82, feature.Emoji: 2.6,
+		feature.Newline: 1.19, feature.Space: 0.14,
 	},
 	FamilyClaude47: {
-		Word: 1.52, Number: 1.77, CJK: 1.4, Symbol: 0.89, MathSymbol: 4.52, URLDelim: 1.45, AtSign: 2.82, Emoji: 2.6, Newline: 1.38, Space: 0.21,
+		feature.Word: 1.52, feature.Number: 1.77, feature.CJK: 1.4, feature.Symbol: 0.89,
+		feature.MathSymbol: 4.52, feature.URLDelim: 1.45, feature.AtSign: 2.82, feature.Emoji: 2.6,
+		feature.Newline: 1.38, feature.Space: 0.21,
 	},
 	FamilyOpenAI: {
-		Word: 0.75, Number: 1.86, CJK: 0.96, Symbol: 0.6, MathSymbol: 2.68, URLDelim: 0.77, AtSign: 2.0, Emoji: 2.12, Newline: 0.95, Space: 0.17,
+		feature.Word: 0.75, feature.Number: 1.86, feature.CJK: 0.96, feature.Symbol: 0.6,
+		feature.MathSymbol: 2.68, feature.URLDelim: 0.77, feature.AtSign: 2.0, feature.Emoji: 2.12,
+		feature.Newline: 0.95, feature.Space: 0.17,
 	},
 	FamilyUnknown: {
-		Word: 1.02, Number: 1.55, CJK: 0.85, Symbol: 0.4, MathSymbol: 2.68, URLDelim: 1.0, AtSign: 2.0, Emoji: 2.12, Newline: 0.5, Space: 0.42,
+		feature.Word: 1.02, feature.Number: 1.55, feature.CJK: 0.85, feature.Symbol: 0.4,
+		feature.MathSymbol: 2.68, feature.URLDelim: 1.0, feature.AtSign: 2.0, feature.Emoji: 2.12,
+		feature.Newline: 0.5, feature.Space: 0.42,
 	},
 }
 
@@ -151,95 +151,19 @@ func EstimateFamily(family Family, text string) int {
 	if !ok {
 		w = familyWeights[FamilyUnknown]
 	}
-	var count float64
-
-	type wordType int
-	const (
-		none wordType = iota
-		latin
-		number
-	)
-	current := none
-
-	for _, r := range text {
-		if unicode.IsSpace(r) {
-			current = none
-			if r == '\n' || r == '\t' {
-				count += w.Newline
-			} else {
-				count += w.Space
-			}
-			continue
-		}
-
-		if isCJK(r) {
-			current = none
-			count += w.CJK
-			continue
-		}
-
-		if isEmoji(r) {
-			current = none
-			count += w.Emoji
-			continue
-		}
-
-		// A run of letters or digits counts once; switching between letters
-		// and digits starts a new run.
-		if unicode.IsLetter(r) || unicode.IsNumber(r) {
-			next := latin
-			if unicode.IsNumber(r) {
-				next = number
-			}
-			if current != next {
-				if next == number {
-					count += w.Number
-				} else {
-					count += w.Word
-				}
-				current = next
-			}
-			continue
-		}
-
-		current = none
-		switch {
-		case isMathSymbol(r):
-			count += w.MathSymbol
-		case r == '@':
-			count += w.AtSign
-		case isURLDelim(r):
-			count += w.URLDelim
-		default:
-			count += w.Symbol
-		}
-	}
-
+	count := estimateText(text, &w)
 	return int(math.Ceil(count))
 }
 
-func isCJK(r rune) bool {
-	return unicode.Is(unicode.Han, r) ||
-		(r >= 0x3040 && r <= 0x30FF) || // Japanese kana
-		(r >= 0xAC00 && r <= 0xD7A3) // Korean Hangul syllables
-}
-
-func isEmoji(r rune) bool {
-	return (r >= 0x1F300 && r <= 0x1F9FF) || // pictographs, emoticons, supplemental symbols
-		(r >= 0x2600 && r <= 0x26FF) || // miscellaneous symbols
-		(r >= 0x2700 && r <= 0x27BF) || // dingbats
-		(r >= 0x1FA00 && r <= 0x1FAFF) // symbols and pictographs extended-A
-}
-
-func isMathSymbol(r rune) bool {
-	if strings.ContainsRune("∑∫∂√∞≤≥≠≈±×÷∈∉∋∌⊂⊃⊆⊇∪∩∧∨¬∀∃∄∅∆∇∝∟∠∡∢°′″‴⁺⁻⁼⁽⁾ⁿ₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎²³¹⁴⁵⁶⁷⁸⁹⁰", r) {
-		return true
+func estimateGo(text string, w *weights) float64 {
+	var count float64
+	previous := feature.Count
+	for _, r := range text {
+		kind := feature.Of(r)
+		if kind != previous || !kind.Groups() {
+			count += w[kind]
+		}
+		previous = kind
 	}
-	return (r >= 0x2200 && r <= 0x22FF) || // mathematical operators
-		(r >= 0x2A00 && r <= 0x2AFF) || // supplemental mathematical operators
-		(r >= 0x1D400 && r <= 0x1D7FF) // mathematical alphanumeric symbols
-}
-
-func isURLDelim(r rune) bool {
-	return strings.ContainsRune("/:?&=;#%", r)
+	return count
 }

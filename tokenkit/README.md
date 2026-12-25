@@ -38,6 +38,24 @@ TokenKit 要求 Go 1.26 或更高版本。
 go get github.com/QuantumNous/new-api/tokenkit@latest
 ```
 
+## Rust 分词
+
+Linux amd64 服务端的 `make build-linux-amd64`、`Dockerfile` 和 `Dockerfile.dev` 默认启用 Rust。直接执行 `go build`、`go test` 或关闭 cgo 时使用纯 Go 实现。两种构建使用相同的 Go API。模型分组和图片规则始终由 Go 处理。
+
+- GPT 和 o 系列的 `Count` 每次只调用一次 Rust。静态库直接读取 Go 字符串，完成长片段切分、预分词、词表查询和 BPE 合并，只返回数量。
+- `Estimate`、`EstimateFamily` 和其他模型的 `Count` 共用加权估算。Rust 使用 Go 传入的权重按原顺序累加，Go 负责向上取整。小于 32 字节的片段直接在 Go 中估算，省去跨语言调用。
+- 输入包含无效 UTF-8 或原生函数返回失败标记时，当前调用回退到 Go。并发原生调用数上限为模块初始化时的 `GOMAXPROCS`。
+
+在 Linux amd64 上构建 Rust 版本需要 Go 1.26、Rust 1.70 或更高版本、Cargo、C 编译器和 libc 开发文件。在 `tokenkit/` 目录执行以下命令。
+
+```bash
+cargo build --release --locked --manifest-path rust/Cargo.toml --target-dir rust/target
+CGO_ENABLED=1 GOWORK=off go build -tags tokenkit_rust ./...
+CGO_ENABLED=1 GOWORK=off go test -tags tokenkit_rust -count=1 ./...
+```
+
+Cargo 的构建脚本调用 Go，从本模块锁定的 `tiktoken-go` 导出词表，并使用 Go 的 Unicode 分类。运行时无需下载文件或部署共享库。修改 Rust 源码或词表依赖后，先重建静态库，再重新链接 Go 程序。网关源码构建可在仓库根目录执行 `make build-tokenkit-rust`，随后给 Go 构建命令加入 `CGO_ENABLED=1` 和 `-tags tokenkit_rust`。
+
 ## 快速开始
 
 ```go
@@ -112,6 +130,13 @@ TokenKit 必须始终保持独立可构建，不依赖 new-api 主模块或 Rela
 ```bash
 GOWORK=off go test ./...
 GOWORK=off go build ./...
+```
+
+对比两种文本分词实现时，先构建 Rust 静态库，再在本目录运行以下基准。结果中的 `B/op` 和 `allocs/op` 只统计 Go 堆分配。
+
+```bash
+GOWORK=off CGO_ENABLED=0 go test -run '^$' -bench '^BenchmarkCount$' -benchmem -count=3
+GOWORK=off CGO_ENABLED=1 go test -tags tokenkit_rust -run '^$' -bench '^BenchmarkCount$' -benchmem -count=3
 ```
 
 `image_test.go` 里的期望值是上游实测值。改动图片规则时，用同样的方法重新测量：同一个请求带图和不带图各发一次，两次 input token 的差就是这张图的消耗。

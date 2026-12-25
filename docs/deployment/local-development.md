@@ -42,6 +42,8 @@ go run .
 mkdir -p web/dist && touch web/dist/index.html
 ```
 
+直接执行 `go run .` 使用纯 Go 分词。容器化后端默认启用 [TokenKit 的 Rust 实现](../../tokenkit/README.md#rust-分词)。在 Linux amd64 主机上安装 Rust、Cargo、C 编译器及 libc 开发文件后，可执行 `make build-tokenkit-rust`，再用 `CGO_ENABLED=1 go run -tags tokenkit_rust .` 启动。
+
 默认使用工作目录下的 SQLite 数据库 `one-api.db`。本地 HTTP 环境不要设置 `SESSION_COOKIE_SECURE=true`。
 
 ## 检查与测试
