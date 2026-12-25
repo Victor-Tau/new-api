@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/bytedance/gopkg/util/gopool"
 
 	"github.com/gin-gonic/gin"
@@ -245,6 +246,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	// never produces one. Only the scanner goroutine writes it, and it is read
 	// after that goroutine has exited.
 	receivedBefore := info.ReceivedResponseCount
+	firstEvent := common.GetRelayTiming(c)
 	var nonEventText strings.Builder
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -442,6 +444,10 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 				continue
 			}
 			if data != "[DONE]" {
+				if firstEvent != nil && data != "ping" && ojson.Get(data, "type").String() != "ping" {
+					firstEvent.RecordEvent()
+					firstEvent = nil
+				}
 				if info.IsFirstResponsePending() && (cfg.isFirstResponse == nil || cfg.isFirstResponse(data)) {
 					info.SetFirstResponseTime()
 				}

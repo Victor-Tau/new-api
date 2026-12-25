@@ -99,6 +99,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	// hooks receive the request once the client has the whole response and
 	// the request has settled.
 	defer func() {
+		if relayInfo != nil && relayInfo.StreamStatus != nil {
+			c.Set(middleware.RelayStreamOutcomeKey, relayInfo.StreamStatus.OutcomeSnapshot())
+		}
 		requestplugin.Report(c, relayFormat, relayInfo, ingressRecord, newAPIError)
 	}()
 
@@ -371,7 +374,13 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 		service.RequestPolicy(c).BeginAttempt(channel, info.UsingGroup)
 		return channel, nil
 	}
+	selectionStart := time.Now()
 	channel, selectGroup, err := service.CacheGetRandomSatisfiedChannel(retryParam)
+	timing := common.GetRelayTiming(c)
+	timing.RecordSelection(selectionStart)
+	if err != nil || channel == nil {
+		timing.Reject("channel_selection")
+	}
 	if errors.Is(err, model.ErrResponsesWebSocketRequired) {
 		return nil, service.ResponsesWebSocketRequiredError()
 	}

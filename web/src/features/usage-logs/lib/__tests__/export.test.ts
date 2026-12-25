@@ -111,6 +111,7 @@ describe('usage log CSV export', () => {
       '3s',
       '203.0.113.9',
       'req-1',
+      ...Array(8).fill(''),
       '',
     ])
   })
@@ -186,4 +187,32 @@ test('error export includes the recorded cause and the full message', async () =
   expect(row.at(-1)).toBe(
     '502 · bad_response · upstream_unavailable · incomplete · stream failed'
   )
+})
+
+test('exports numeric timing values and restricts upstream measurements to admins', async () => {
+  const t = await chineseTranslator()
+  const record = {
+    ...consumeLog,
+    other: JSON.stringify({
+      timing: { elapsed_ms: 1250, first_tool_call_ms: 0 },
+      admin_info: {
+        timing: {
+          attempt_count: 2,
+          attempts: [{ upstream_ttfb_ms: 54 }, { upstream_ttfb_ms: 7.5 }],
+        },
+      },
+    }),
+  }
+  const header = getLogCsvHeader(false, t)
+  const row = getLogCsvRow(record, false, t)
+  expect(row).toHaveLength(header.length)
+  expect(row[header.indexOf('Duration')]).toBe('1.25s')
+  expect(row[header.indexOf('First tool call (ms)')]).toBe('0')
+  expect(row[header.indexOf('First text (ms)')]).toBe('')
+  expect(header).not.toContain('Upstream attempts')
+  expect(row).not.toContain('7.5')
+  const admin = getLogCsvHeader(true, t)
+  const values = getLogCsvRow(record, true, t)
+  expect(values[admin.indexOf('Last upstream TTFB (ms)')]).toBe('7.5')
+  expect(values[admin.indexOf('Upstream attempts')]).toBe('2')
 })

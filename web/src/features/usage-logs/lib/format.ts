@@ -178,6 +178,58 @@ export function parseLogOther(other: string): LogOtherData | null {
   }
 }
 
+export function logDurationSeconds(
+  log: UsageLog,
+  other: LogOtherData | null
+): number {
+  const elapsed = other?.timing?.elapsed_ms
+  return elapsed != null && Number.isFinite(elapsed) && elapsed >= 0
+    ? elapsed / 1000
+    : log.use_time
+}
+
+// Only compare consume records with the new clock. A failed attempt can
+// share a request ID with the successful attempt and must not count twice.
+export function pageTimingStats(rows: readonly unknown[]) {
+  const elapsed: number[] = []
+  const text: number[] = []
+  for (const row of rows) {
+    const log = row as Partial<UsageLog> | null
+    if (log?.type !== 2 || !log.other) continue
+    const other = parseLogOther(log.other)
+    const timing = other?.timing
+    if (!timing || other.stream_status?.status === 'error') continue
+    if (Number.isFinite(timing.elapsed_ms) && timing.elapsed_ms >= 0) {
+      elapsed.push(timing.elapsed_ms)
+    }
+    const first = timing.first_text_ms
+    if (
+      log.is_stream &&
+      first != null &&
+      Number.isFinite(first) &&
+      first >= 0
+    ) {
+      text.push(first)
+    }
+  }
+  return {
+    elapsed: latencyPercentiles(elapsed),
+    text: latencyPercentiles(text),
+  }
+}
+
+function latencyPercentiles(values: number[]) {
+  const count = values.length
+  if (!count) return null
+  values.sort((a, b) => a - b)
+  return {
+    count,
+    p50:
+      (values[Math.floor((count - 1) / 2)] + values[Math.floor(count / 2)]) / 2,
+    p95: values[Math.ceil(count * 0.95) - 1],
+  }
+}
+
 // Older servers only send the structured fields inside the other string.
 export function getLogErrorDetail(
   log: UsageLog,
@@ -653,7 +705,10 @@ export function renderAuditContent(
 ): string | null {
   const op = other?.op
   if (!op?.action) return null
-  if (op.action === 'user.growth_adjust' && other?.audit_info?.success === false) {
+  if (
+    op.action === 'user.growth_adjust' &&
+    other?.audit_info?.success === false
+  ) {
     return t('Failed to adjust growth points')
   }
   if (

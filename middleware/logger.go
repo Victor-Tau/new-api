@@ -5,11 +5,13 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/gin-gonic/gin"
 )
 
 const RouteTagKey = "route_tag"
+const RelayStreamOutcomeKey = "relay_stream_outcome"
 
 func RouteTag(tag string) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -45,7 +47,7 @@ func SetUpLogger(server *gin.Engine) {
 				// with ?key=.
 				path = param.Request.URL.Path
 			}
-			return fmt.Sprintf("[GIN] %s | %s | %s | %3d | %13v | %15s | %7s %s\n",
+			line := fmt.Sprintf("[GIN] %s | %s | %s | %3d | %13v | %15s | %7s %s\n",
 				param.TimeStamp.Format("2006/01/02 - 15:04:05"),
 				tag,
 				requestID,
@@ -55,6 +57,40 @@ func SetUpLogger(server *gin.Engine) {
 				param.Method,
 				path,
 			)
+			timing, _ := param.Keys[common.RelayTimingKey].(*common.RelayTiming)
+			if timing == nil {
+				return line
+			}
+			// Keep the existing access line parseable. This completion record
+			// also covers admission failures that deliberately skip DB logs.
+			outcome, ok := param.Keys[RelayStreamOutcomeKey].(relaycommon.StreamOutcome)
+			if !ok {
+				status, _ := param.Keys[string(constant.ContextKeyResponseStreamStatus)].(*relaycommon.StreamStatus)
+				outcome = status.OutcomeSnapshot()
+			}
+			summary := struct {
+				RequestID      string                      `json:"request_id"`
+				HTTPStatus     int                         `json:"http_status"`
+				GatewayTotalMS float64                     `json:"gateway_total_ms"`
+				ResponseBytes  int                         `json:"response_bytes"`
+				Attempts       int                         `json:"attempt_count"`
+				UpstreamStatus int                         `json:"upstream_status,omitempty"`
+				Rejection      string                      `json:"rejection,omitempty"`
+				EndReason      relaycommon.StreamEndReason `json:"end_reason,omitempty"`
+				Response       relaycommon.ResponseOutcome `json:"response_status,omitempty"`
+			}{
+				RequestID: requestID, HTTPStatus: param.StatusCode,
+				GatewayTotalMS: timing.GatewayTotalMS(param.TimeStamp),
+				ResponseBytes:  max(0, param.BodySize), Attempts: timing.AttemptCount,
+				Rejection: timing.Rejection, EndReason: outcome.EndReason, Response: outcome.Response,
+			}
+			if len(timing.Attempts) != 0 {
+				summary.UpstreamStatus = timing.Attempts[len(timing.Attempts)-1].Status
+			}
+			if data, err := common.Marshal(summary); err == nil {
+				line += "[RELAY] " + string(data) + "\n"
+			}
+			return line
 		},
 	}))
 }

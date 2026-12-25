@@ -61,6 +61,7 @@ import {
   getTieredBillingSummary,
   hasAnyCacheTokens,
   parseLogOther,
+  logDurationSeconds,
   isViolationFeeLog,
   getLogErrorDetail,
   logErrorSummary,
@@ -721,8 +722,8 @@ export function useCommonLogsColumns(
           const log = row.original
           if (!isTimingLogType(log.type)) return null
 
-          const useTime = row.getValue('use_time') as number
           const other = parseLogOther(log.other)
+          const useTime = logDurationSeconds(log, other)
           const tokensPerSecond =
             useTime > 0 && log.completion_tokens > 0
               ? log.completion_tokens / useTime
@@ -813,14 +814,15 @@ export function useCommonLogsColumns(
           const log = row.original
           if (!isTimingLogType(log.type)) return null
 
-          const useTime = row.getValue('use_time') as number
           const other = parseLogOther(log.other)
+          const useTime = logDurationSeconds(log, other)
 
           return (
             <TimingMetricsCell
               useTimeSec={useTime}
               completionTokens={log.completion_tokens}
               frtMs={other?.frt}
+              timing={other?.timing}
               isStream={log.is_stream}
             />
           )

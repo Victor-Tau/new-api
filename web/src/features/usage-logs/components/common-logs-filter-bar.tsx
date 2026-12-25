@@ -297,7 +297,7 @@ export function CommonLogsFilterBar<TData>(
     'Only used to find historical logs. New records are available in Audit Logs.'
   )
 
-  const statsBar = <CommonLogsStats />
+  const statsBar = <CommonLogsStats rows={props.table.options.data} />
   const sensitiveToggle = (
     <Tooltip>
       <TooltipTrigger

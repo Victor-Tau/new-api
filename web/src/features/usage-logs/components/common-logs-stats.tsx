@@ -18,15 +18,18 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
+import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Skeleton } from '@/components/ui/skeleton'
-import { formatLogQuota } from '@/lib/format'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatLogQuota, formatNumber } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 import { getLogStats, getUserLogStats } from '../api'
 import { DEFAULT_LOG_STATS } from '../constants'
+import { pageTimingStats } from '../lib/format'
 import { buildApiParams } from '../lib/utils'
 import { useLogsViewScope, useUsageLogsContext } from './usage-logs-provider'
 
@@ -38,7 +41,7 @@ function StatBadge(props: {
   accent: string
 }) {
   return (
-    <span className='border-border/60 bg-muted/25 inline-flex h-7 items-center gap-2 rounded-md border px-2.5 text-xs shadow-xs'>
+    <span className='border-border/60 bg-muted/25 inline-flex min-h-7 max-w-full flex-wrap items-center gap-2 rounded-md border px-2.5 text-xs shadow-xs'>
       <span className={cn('h-3.5 w-0.5 rounded-full', props.accent)} />
       <span className='text-muted-foreground'>{props.label}</span>
       <span className='text-foreground/85 font-mono font-semibold tabular-nums'>
@@ -48,8 +51,16 @@ function StatBadge(props: {
   )
 }
 
-export function CommonLogsStats() {
-  const { t } = useTranslation()
+export function CommonLogsStats(props: { rows?: readonly unknown[] }) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const page = useMemo(() => pageTimingStats(props.rows ?? []), [props.rows])
+  const percentiles = (stats: NonNullable<typeof page.text>) =>
+    t('P50 {{median}} · P95 {{tail}} ms (n={{samples}})', {
+      median: formatNumber(stats.p50, locale),
+      tail: formatNumber(stats.p95, locale),
+      samples: formatNumber(stats.count, locale),
+    })
   const { isAdminView: isAdmin } = useLogsViewScope()
   const searchParams = route.useSearch()
   const { sensitiveVisible } = useUsageLogsContext()
@@ -103,6 +114,20 @@ export function CommonLogsStats() {
         value={stats?.tpm || 0}
         accent='bg-slate-400/70'
       />
+      {page.text && (
+        <StatBadge
+          label={t('This page · first text')}
+          value={percentiles(page.text)}
+          accent='bg-sky-500/70'
+        />
+      )}
+      {page.elapsed && (
+        <StatBadge
+          label={t('This page · elapsed')}
+          value={percentiles(page.elapsed)}
+          accent='bg-slate-400/70'
+        />
+      )}
     </div>
   )
 }

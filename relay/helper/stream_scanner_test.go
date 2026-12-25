@@ -16,10 +16,13 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -985,4 +988,134 @@ func TestStringDataWireFormat(t *testing.T) {
 	assert.Equal(t, "text/event-stream", recorder.Header().Get("Content-Type"))
 	assert.Equal(t, "no-store", recorder.Header().Get("Cache-Control"))
 	assert.True(t, recorder.Flushed)
+}
+
+func TestRelayOutputTiming(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _, _ := setupStreamTest(t, nil)
+		common.StartRelayTiming(c)
+		timing := common.GetRelayTiming(c)
+		// Advance the virtual clock only. Metadata, reasoning and heartbeats
+		// must not shorten the gap between two flushed output events.
+		time.Sleep(5 * time.Millisecond)
+		timing.RecordEvent()
+		send := func(event dto.ResponsesStreamResponse) {
+			data, err := common.Marshal(event)
+			require.NoError(t, err)
+			require.NoError(t, ResponseChunkData(c, event, string(data)))
+		}
+		send(dto.ResponsesStreamResponse{Type: "response.created"})
+		send(dto.ResponsesStreamResponse{Type: "response.output_text.delta"})
+		send(dto.ResponsesStreamResponse{Type: "response.reasoning_summary_text.delta", Delta: "thinking"})
+		time.Sleep(10 * time.Millisecond)
+		send(dto.ResponsesStreamResponse{Type: "response.output_item.added", Item: &dto.ResponsesOutput{Type: "function_call", Name: "lookup"}})
+		first, _ := timing.Snapshot()
+		require.NotNil(t, first.FirstToolCallMS)
+		assert.Equal(t, 15.0, *first.FirstToolCallMS)
+		assert.Nil(t, first.FirstTextMS)
+		assert.Nil(t, first.StreamMaxGapMS)
+		time.Sleep(7 * time.Millisecond)
+		require.NoError(t, PingData(c))
+		time.Sleep(12 * time.Millisecond)
+		send(dto.ResponsesStreamResponse{Type: "response.output_text.delta", Delta: "hello"})
+		time.Sleep(2 * time.Millisecond)
+		send(dto.ResponsesStreamResponse{Type: "response.output_text.delta", Delta: " again"})
+		other := model.NewLogOther()
+		service.AppendRelayLogAdminInfo(c, nil, other)
+		data, err := common.Marshal(other.Snapshot()["timing"])
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"elapsed_ms":36,"first_event_ms":5,"first_tool_call_ms":15,"first_text_ms":34,"stream_max_gap_ms":19,"output_events":3}`, string(data))
+	})
+}
+
+func TestRelayStreamTimingIgnoresPingAndFailedFlush(t *testing.T) {
+	c, resp, info := setupStreamTest(t, strings.NewReader(": ping\n\ndata: {\"type\":\"ping\"}\n\ndata: [DONE]\n\n"))
+	common.StartRelayTiming(c)
+	StreamScannerHandler(c, resp, info, func(string, *StreamResult) {})
+	timing := common.GetRelayTiming(c)
+	first, _ := timing.Snapshot()
+	assert.Nil(t, first.FirstEventMS)
+	c.Writer = &failedFlushWriter{c.Writer}
+	require.ErrorIs(t, ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "response.output_text.delta", Delta: "x"}, `{"delta":"x"}`), io.ErrClosedPipe)
+	output, _ := timing.Snapshot()
+	assert.Nil(t, output.FirstTextMS)
+	assert.Zero(t, output.OutputEvents)
+}
+
+type failedFlushWriter struct{ gin.ResponseWriter }
+
+func (*failedFlushWriter) FlushError() error { return io.ErrClosedPipe }
+
+func TestChatAndClaudeOutputTiming(t *testing.T) {
+	c, _, _ := setupStreamTest(t, nil)
+	common.StartRelayTiming(c)
+	chunk := dto.ChatCompletionsStreamResponse{Choices: []dto.ChatCompletionsStreamResponseChoice{{}}}
+	delta := &chunk.Choices[0].Delta
+	delta.Role = "assistant"
+	delta.ToolCalls = []dto.ToolCallResponse{{Index: common.GetPointer(0)}}
+	require.NoError(t, ObjectData(c, chunk))
+	delta.ToolCalls[0].Function.Name = "lookup"
+	require.NoError(t, ObjectData(c, &chunk))
+	first, _ := common.GetRelayTiming(c).Snapshot()
+	assert.Nil(t, first.FirstTextMS)
+	assert.NotNil(t, first.FirstToolCallMS)
+	assert.Equal(t, 1, first.OutputEvents)
+	require.NoError(t, ClaudeData(c, dto.ClaudeResponse{Type: "content_block_delta", Delta: &dto.ClaudeMediaMessage{
+		Type: "text_delta", Text: common.GetPointer("hello"),
+	}}))
+	output, _ := common.GetRelayTiming(c).Snapshot()
+	assert.NotNil(t, output.FirstTextMS)
+	assert.Equal(t, 2, output.OutputEvents)
+}
+
+func TestRelayLogKeepsAttemptSnapshotsAndOmitsRequestData(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/first" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	defer server.Close()
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader("private body"))
+	c.Request.Header.Set("Content-Encoding", "private header")
+	common.StartRelayTiming(c)
+	defer common.CleanupBodyStorage(c)
+	_, err := common.GetBodyStorage(c)
+	require.NoError(t, err)
+	timing := common.GetRelayTiming(c)
+	do := func(path string, id int) {
+		req, err := http.NewRequest(http.MethodPost, server.URL+path+"?key=private", nil)
+		require.NoError(t, err)
+		resp, err := timing.DoUpstream(server.Client(), req, id)
+		require.NoError(t, err)
+		_, err = io.Copy(io.Discard, resp.Body)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+	}
+	do("/first", 8)
+	failed := model.NewLogOther()
+	service.AppendRelayLogAdminInfo(c, nil, failed)
+	do("/second", 9)
+	_, admin := timing.Snapshot()
+	require.Len(t, admin.Attempts, 2)
+	assert.Equal(t, 8, admin.Attempts[0].ChannelID)
+	assert.Equal(t, http.StatusServiceUnavailable, admin.Attempts[0].Status)
+	assert.Equal(t, 9, admin.Attempts[1].ChannelID)
+	assert.Equal(t, http.StatusOK, admin.Attempts[1].Status)
+	for i, attempt := range admin.Attempts {
+		require.NotNil(t, attempt.Reused)
+		assert.Equal(t, i == 1, *attempt.Reused)
+		assert.NotNil(t, attempt.ConnectMS)
+		assert.NotNil(t, attempt.WriteMS)
+		assert.NotNil(t, attempt.TTFBMS)
+	}
+	log := failed.JSONString()
+	assert.Contains(t, log, `"attempt_count":1`)
+	assert.Contains(t, log, `"request_encoding":"other"`)
+	assert.Contains(t, log, `"request_body_bytes":12`)
+	assert.NotContains(t, log, "private")
+	assert.NotContains(t, log, server.URL)
+	assert.NotContains(t, log, `"channel_id":9`)
+	assert.NotContains(t, log, "first_text_ms")
+	assert.NotContains(t, log, "settlement_ms")
 }

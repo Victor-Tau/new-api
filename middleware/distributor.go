@@ -132,6 +132,7 @@ func Distribute() func(c *gin.Context) {
 			}
 		}
 		if pinned || shouldSelectChannel {
+			selectionStart := time.Now()
 			usingGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
 			var selectErr *service.ChannelSelectError
 			if value, exists := c.Get(contextKeyTaskPluginEndpointSelection); exists && !pinned {
@@ -150,7 +151,10 @@ func Distribute() func(c *gin.Context) {
 					Retry:       common.GetPointer(0),
 				})
 			}
+			timing := common.GetRelayTiming(c)
+			timing.RecordSelection(selectionStart)
 			if selectErr != nil {
+				timing.Reject("channel_selection")
 				if selectErr.Code == types.ErrorCodeResponsesWebSocketRequired {
 					abortResponsesWebSocketRequired(c, modelRequest.Model, selectErr.Channel)
 					return

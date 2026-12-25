@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
@@ -73,6 +74,7 @@ func settlementToken(info *relaycommon.RelayInfo) *model.SettlementToken {
 // amount. After a rollback only the reservation was charged. A lost commit
 // acknowledgement needs reconciliation, so retain both amounts for admins.
 func settleUsageQuota(ctx *gin.Context, info *relaycommon.RelayInfo, quota int, billable bool) (int, map[string]any) {
+	defer common.GetRelayTiming(ctx).RecordSettlement(time.Now())
 	var admin map[string]any
 	var combined *BillingSession
 	if session, ok := info.Billing.(*BillingSession); ok && billable && !common.BatchUpdateEnabled && quota > session.GetPreConsumedQuota() {

@@ -50,7 +50,13 @@ func (frame *chatFrame) visibleIfLast(includeUsage bool) bool {
 
 func (frame *chatFrame) send(c *gin.Context, info *relaycommon.RelayInfo, forceFormat, thinkToContent bool) error {
 	if !forceFormat && !thinkToContent {
-		return helper.StringData(c, frame.data)
+		if err := helper.StringData(c, frame.data); err != nil {
+			return err
+		}
+		if frame.err == nil {
+			helper.RecordChatOutput(c, &frame.response)
+		}
+		return nil
 	}
 	if frame.err != nil {
 		return frame.err

@@ -78,6 +78,7 @@ import { AuditDetailFields } from '../../audit/components/audit-detail-fields'
 import type { UsageLog } from '../../data/schema'
 import {
   parseLogOther,
+  logDurationSeconds,
   getParamOverrideActionLabel,
   parseAuditLine,
   decodeBillingExprB64,
@@ -107,6 +108,7 @@ import {
   RequestPluginRecord,
 } from '../request-plugin-record'
 import { DetailRow, DetailSection } from './log-detail-layout'
+import { RelayTimingDetails } from './relay-timing-details'
 
 // Maps a channel-update changed-field token (as recorded by the backend audit)
 // to its i18n label key for display in the audit details.
@@ -564,6 +566,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
   )
   const hasAudioTokens = other?.ws || other?.audio
   const showTiming = isTimingLogType(props.log.type)
+  const useTime = logDurationSeconds(props.log, other)
   const showAdminIp =
     !!props.log.ip && (showTiming || (props.isAdmin && isTopup))
   const adminInfo = other?.admin_info
@@ -780,7 +783,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
             />
           )}
 
-          {showTiming && props.log.use_time > 0 && (
+          {showTiming && useTime > 0 && (
             <DetailRow
               label={t('Response Time')}
               value={
@@ -788,14 +791,11 @@ export function DetailsDialog(props: DetailsDialogProps) {
                   className={cn(
                     'font-medium',
                     timingTextColorClass(
-                      getResponseTimeColor(
-                        props.log.use_time,
-                        props.log.completion_tokens
-                      )
+                      getResponseTimeColor(useTime, props.log.completion_tokens)
                     )
                   )}
                 >
-                  {formatUseTime(props.log.use_time)}
+                  {formatUseTime(useTime)}
                   {props.log.is_stream &&
                     other?.frt != null &&
                     other.frt > 0 && (
@@ -816,6 +816,13 @@ export function DetailsDialog(props: DetailsDialogProps) {
             />
           )}
         </div>
+
+        {showTiming && other?.timing && (
+          <RelayTimingDetails
+            timing={other.timing}
+            stages={props.isAdmin ? adminInfo?.timing : undefined}
+          />
+        )}
 
         {error &&
         (error.status_code ||

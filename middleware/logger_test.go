@@ -132,3 +132,33 @@ func TestSetUpLoggerOmitsQueryCredentialsTakenOutByHandlers(t *testing.T) {
 		})
 	}
 }
+
+func TestRelayCompletionLogIncludesEarlyRejection(t *testing.T) {
+	previous := gin.DefaultWriter
+	t.Cleanup(func() { gin.DefaultWriter = previous })
+	var logs bytes.Buffer
+	gin.DefaultWriter = &logs
+	router := gin.New()
+	router.Use(RequestId())
+	SetUpLogger(router)
+	router.POST("/v1/messages", func(c *gin.Context) {
+		common.GetRelayTiming(c).Reject("queue_full")
+		c.AbortWithStatus(http.StatusServiceUnavailable)
+	})
+	request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader("private body"))
+	request.Header.Set("Authorization", "private credential")
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	access, raw, found := strings.Cut(logs.String(), "\n[RELAY] ")
+	require.True(t, found)
+	assert.Contains(t, access, "[GIN]")
+	var summary map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(raw, &summary))
+	assert.Equal(t, recorder.Header().Get(common.RequestIdKey), summary["request_id"])
+	assert.Equal(t, "queue_full", summary["rejection"])
+	assert.EqualValues(t, 503, summary["http_status"])
+	assert.EqualValues(t, 0, summary["attempt_count"])
+	assert.Contains(t, summary, "gateway_total_ms")
+	assert.NotContains(t, summary, "upstream_status")
+	assert.NotContains(t, raw, "private")
+}

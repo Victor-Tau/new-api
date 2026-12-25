@@ -199,8 +199,43 @@ export type RequestPluginAdminStep = {
   findings?: { rule: string; category?: string; count: number }[]
 }
 
+export interface RelayOutputTiming {
+  elapsed_ms: number
+  first_event_ms?: number
+  first_text_ms?: number
+  first_tool_call_ms?: number
+  stream_max_gap_ms?: number
+  output_events?: number
+}
+
+export interface RelayStages {
+  request_encoding: string
+  content_length?: number
+  request_body_bytes?: number
+  request_body_read_ms?: number
+  queue_ms?: number
+  channel_select_ms?: number
+  token_count_ms?: number
+  settlement_ms?: number
+  rejection?: string
+  attempt_count: number
+  attempts?: {
+    channel_id: number
+    start_ms: number
+    duration_ms: number
+    upstream_connect_ms?: number
+    upstream_conn_reused?: boolean
+    upstream_write_ms?: number
+    upstream_ttfb_ms?: number
+    status?: number
+    protocol?: string
+  }[]
+}
+
 export interface LogOtherData extends Omit<LogErrorDetail, 'message'> {
+  timing?: RelayOutputTiming
   admin_info?: {
+    timing?: RelayStages
     request_policy?: PolicyEvent[]
     request_plugins?: RequestPluginAdminStep[]
     is_multi_key?: boolean

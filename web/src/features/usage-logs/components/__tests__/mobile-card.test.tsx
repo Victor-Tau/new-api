@@ -380,3 +380,23 @@ it('labels a no-output upstream failure apart from other errors', () => {
   expect(screen.getAllByText('Error')).toHaveLength(1)
   expect(screen.getAllByText('No-output failure')).toHaveLength(1)
 })
+
+it('labels a tool-only stream separately from text and ignores the legacy first frame', () => {
+  renderLogs({
+    logs: [
+      {
+        ...log,
+        is_stream: true,
+        use_time: 0,
+        other: JSON.stringify({
+          frt: 50,
+          timing: { elapsed_ms: 850, first_tool_call_ms: 410 },
+        }),
+      },
+    ],
+  })
+  expect(screen.getByText('First tool call')).toBeVisible()
+  expect(screen.getByText('0.4s')).toBeVisible()
+  expect(screen.queryByText('First text')).not.toBeInTheDocument()
+  expect(screen.queryByText('First token')).not.toBeInTheDocument()
+})

@@ -54,6 +54,7 @@ interface TimingMetricsCellProps {
   useTimeSec: number
   completionTokens: number
   frtMs?: number
+  timing?: LogOtherData['timing']
   isStream: boolean
   className?: string
   /**
@@ -70,8 +71,17 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
   const { t } = useTranslation()
   const indicator = props.indicator ?? 'bar'
   const showFirstToken = props.isStream
-  const firstTokenSeconds =
-    props.frtMs != null && props.frtMs > 0 ? props.frtMs / 1000 : null
+  let firstLabel = t('First token')
+  let firstMs = props.frtMs != null && props.frtMs > 0 ? props.frtMs : null
+  if (props.timing) {
+    firstLabel = t('First text')
+    firstMs = props.timing.first_text_ms ?? null
+    if (firstMs == null && props.timing.first_tool_call_ms != null) {
+      firstLabel = t('First tool call')
+      firstMs = props.timing.first_tool_call_ms
+    }
+  }
+  const firstTokenSeconds = firstMs == null ? null : firstMs / 1000
   const firstTokenVariant: StatusVariant =
     firstTokenSeconds == null
       ? 'neutral'
@@ -103,9 +113,7 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
               )}
             />
           )}
-          <span className='text-muted-foreground shrink-0'>
-            {t('First token')}
-          </span>
+          <span className='text-muted-foreground shrink-0'>{firstLabel}</span>
           <span className={cn('tabular-nums', textColorMap[firstTokenVariant])}>
             {firstTokenLabel}
           </span>

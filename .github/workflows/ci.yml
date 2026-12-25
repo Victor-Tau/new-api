@@ -20,8 +20,9 @@ concurrency:
 # queued runs start, and a base branch can advance after the merge event.
 jobs:
   backend:
+    needs: frontend
     name: Backend vet, build, and test
-    if: github.event.action != 'closed' || github.event.pull_request.merged == true
+    if: ${{ !cancelled() && (github.event.action != 'closed' || github.event.pull_request.merged == true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -111,6 +112,14 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
+
+      - name: Lint changed frontend files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || 'main' }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          git diff --relative --name-only --diff-filter=ACMR -z FETCH_HEAD HEAD -- 'src/*.ts' 'src/*.tsx' |
+            xargs -0 -r bunx --no-install oxlint -c .oxlintrc.json --
 
       - name: Typecheck
         run: bun check -b

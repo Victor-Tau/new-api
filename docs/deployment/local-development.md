@@ -41,7 +41,7 @@ chmod +x "new-api-$tag"
 | --- | --- |
 | Release (Linux amd64) | 带签名的镜像和更新清单、二进制及校验和、Docker 安装包、Compose 配置和安装脚本 |
 | CI 后端 | 根模块及三个独立 Go 模块的 vet、构建和测试，Rust 与 Go 计数对照 |
-| CI 前端 | Bun 类型检查和测试 |
+| CI 前端 | 变更文件的 lint、Bun 类型检查和测试。前后端任务串行执行，每次最多使用两核 |
 | [Build Electron App](../../.github/workflows/electron-build.yml) | 手动选择分支，下载 Windows 桌面开发安装包 |
 
 专项测试、基准和其他编译步骤也应放在工作流中，先推送再验证。涉及数据库行为的改动仍须在真实 SQLite、MySQL 和 PostgreSQL 上验证，详见 [AGENTS.md](../../AGENTS.md)。

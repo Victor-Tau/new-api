@@ -600,7 +600,7 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	}
 
 	common2.SetContextKey(c, appconstant.ContextKeyUpstreamRequestOrigin, req.URL.Scheme+"://"+req.URL.Host)
-	resp, err := relayClient.Do(req)
+	resp, err := common2.GetRelayTiming(c).DoUpstream(&relayClient, req, info.ChannelId)
 	if err != nil {
 		if cause := c.Request.Context().Err(); info.IsStream && cause != nil && errors.Is(err, cause) {
 			return nil, types.NewErrorWithStatusCode(cause, "request_cancelled", http.StatusRequestTimeout, types.ErrOptionWithSkipRetry())

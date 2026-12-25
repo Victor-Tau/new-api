@@ -99,6 +99,7 @@ func ChatAdmission() gin.HandlerFunc {
 		if !slots.TryAcquire(1) {
 			if timeout <= 0 || !queue.TryAcquire(1) {
 				chatRequests.rejected.Add(1)
+				common.GetRelayTiming(c).Reject("queue_full")
 				rejectChatRequest(c, false)
 				return
 			}
@@ -110,6 +111,7 @@ func ChatAdmission() gin.HandlerFunc {
 			queue.Release(1)
 			chatRequests.waiting.Add(-1)
 			chatRequests.waitMicros.Add(time.Since(start).Microseconds())
+			common.GetRelayTiming(c).RecordQueue(start)
 			if err != nil {
 				if ctx.Err() != nil {
 					chatRequests.canceled.Add(1)
@@ -117,6 +119,7 @@ func ChatAdmission() gin.HandlerFunc {
 					return
 				}
 				chatRequests.timedOut.Add(1)
+				common.GetRelayTiming(c).Reject("queue_timeout")
 				rejectChatRequest(c, false)
 				return
 			}
@@ -144,6 +147,7 @@ func AdmitChatStream(c *gin.Context) (release func(), err *types.NewAPIError) {
 		active := chatRequests.activeStreams.Load()
 		if active >= limit {
 			chatRequests.streamRejected.Add(1)
+			common.GetRelayTiming(c).Reject("stream_limit")
 			c.Header("Retry-After", "1")
 			return nil, types.NewOpenAIError(errors.New(i18n.T(c, i18n.MsgRelayBusy)), ChatOverloadCode, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 		}
@@ -196,12 +200,14 @@ func ChatTargetAdmission() gin.HandlerFunc {
 		if l.maxUser > 0 && l.users[user] >= l.maxUser {
 			l.mu.Unlock()
 			chatRequests.userRejected.Add(1)
+			common.GetRelayTiming(c).Reject("user_limit")
 			rejectChatRequest(c, true)
 			return
 		}
 		if l.maxChannel > 0 && l.channels[channel] >= l.maxChannel {
 			l.mu.Unlock()
 			chatRequests.channelRejected.Add(1)
+			common.GetRelayTiming(c).Reject("channel_limit")
 			rejectChatRequest(c, false)
 			return
 		}
@@ -246,6 +252,7 @@ func MoveChatChannelSlot(c *gin.Context, channel int) *types.NewAPIError {
 	if l.channels[channel] >= l.maxChannel {
 		l.mu.Unlock()
 		chatRequests.channelRejected.Add(1)
+		common.GetRelayTiming(c).Reject("channel_limit")
 		c.Header("Retry-After", "1")
 		return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgRelayBusy)), ChatOverloadCode, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 	}

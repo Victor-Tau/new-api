@@ -225,16 +225,54 @@ func ClaudeData(c *gin.Context, resp dto.ClaudeResponse) error {
 		c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)})
 		c.Render(-1, common.CustomEvent{Data: "data: " + string(jsonData)})
 	}
-	_ = FlushWriter(c)
+	if flushErr := FlushWriter(c); err == nil && flushErr == nil && !c.IsAborted() {
+		recordClaudeOutput(c, resp)
+	}
 	return nil
 }
 
 func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) error {
-	return writeStreamEvent(c, resp.Type, data)
+	if err := writeStreamEvent(c, resp.Type, data); err != nil {
+		return err
+	}
+	recordClaudeOutput(c, resp)
+	return nil
+}
+
+func recordClaudeOutput(c *gin.Context, resp dto.ClaudeResponse) {
+	switch resp.Type {
+	case "content_block_start":
+		if b := resp.ContentBlock; b != nil {
+			tool := (b.Type == "tool_use" || b.Type == "server_tool_use") && (b.Id != "" || b.Name != "")
+			common.GetRelayTiming(c).RecordOutput(b.Type == "text" && b.GetText() != "", tool)
+		}
+	case "content_block_delta":
+		if d := resp.Delta; d != nil {
+			tool := d.Type == "input_json_delta" && d.PartialJson != nil && *d.PartialJson != ""
+			common.GetRelayTiming(c).RecordOutput(d.Type == "text_delta" && d.GetText() != "", tool)
+		}
+	}
 }
 
 func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data string) error {
-	return writeStreamEvent(c, resp.Type, data)
+	if err := writeStreamEvent(c, resp.Type, data); err != nil {
+		return err
+	}
+	switch resp.Type {
+	case "response.output_text.delta":
+		common.GetRelayTiming(c).RecordOutput(resp.Delta != "", false)
+	case "response.function_call_arguments.delta", "response.custom_tool_call_input.delta":
+		common.GetRelayTiming(c).RecordOutput(false, resp.Delta != "")
+	case "response.output_item.added":
+		if item := resp.Item; item != nil {
+			switch item.Type {
+			case "function_call", "custom_tool_call", "web_search_call", "file_search_call",
+				"computer_call", "code_interpreter_call", "image_generation_call", "mcp_call":
+				common.GetRelayTiming(c).RecordOutput(false, item.CallId != "" || item.ID != "" || item.Name != "")
+			}
+		}
+	}
+	return nil
 }
 
 func writeStreamEvent(c *gin.Context, eventType, data string) error {
@@ -289,7 +327,37 @@ func ObjectData(c *gin.Context, object any) error {
 	if err != nil {
 		return fmt.Errorf("error marshalling object: %w", err)
 	}
-	return StringData(c, string(jsonData))
+	if err := StringData(c, string(jsonData)); err != nil {
+		return err
+	}
+	switch chunk := object.(type) {
+	case dto.ChatCompletionsStreamResponse:
+		RecordChatOutput(c, &chunk)
+	case *dto.ChatCompletionsStreamResponse:
+		RecordChatOutput(c, chunk)
+	}
+	return nil
+}
+
+// RecordChatOutput observes an already parsed and flushed Chat chunk. Empty
+// role changes, reasoning, usage and tool indices alone are not output.
+func RecordChatOutput(c *gin.Context, chunk *dto.ChatCompletionsStreamResponse) {
+	if chunk == nil || c.IsAborted() {
+		return
+	}
+	var text, tool bool
+	for i := range chunk.Choices {
+		delta := &chunk.Choices[i].Delta
+		text = text || delta.GetContentString() != ""
+		for _, call := range delta.ToolCalls {
+			if call.ID != "" || call.Function.Name != "" || call.Function.Arguments != "" ||
+				(call.Custom != nil && (call.Custom.Name != "" || call.Custom.Input != "")) {
+				tool = true
+				break
+			}
+		}
+	}
+	common.GetRelayTiming(c).RecordOutput(text, tool)
 }
 
 func Done(c *gin.Context) {
