@@ -186,8 +186,8 @@ Start with the [documentation index](./docs/README.md). Guides under `docs/` are
 
 | Topic | Document |
 | --- | --- |
-| Architecture | [Overview](./docs/architecture/overview.md) · [Fork features](./docs/architecture/fork-features.md) · [Authentication and sessions](./docs/architecture/authentication.md) |
-| Deployment | [Deployment](./docs/deployment/deployment.md) · [Environment variables](./docs/deployment/environment-variables.md) · [Local development](./docs/deployment/local-development.md) · [BT Panel](./docs/deployment/bt-panel.md) |
+| Architecture | [Overview](./docs/architecture/overview.md) · [Relay performance](./docs/architecture/relay-performance.md) · [Fork features](./docs/architecture/fork-features.md) · [Authentication and sessions](./docs/architecture/authentication.md) |
+| Deployment | [Deployment](./docs/deployment/deployment.md) · [Environment variables](./docs/deployment/environment-variables.md) · [Development and remote builds](./docs/deployment/local-development.md) · [BT Panel](./docs/deployment/bt-panel.md) |
 | Usage | [API endpoints](./docs/guides/api-endpoints.md) · [Channel settings](./docs/guides/channel-settings.md) · OpenAPI: [management](./docs/openapi/api.json), [relay](./docs/openapi/relay.json) |
 | Extensions | [Task plugins](./pluginkit/README.md) · [Task Plugin API v1](./pluginkit/v1.md) · [RelayKit](./relaykit/README.md) · [TokenKit](./tokenkit/README.md) · [Desktop app](./electron/README.md) |
 | Contributing | [AGENTS.md](./AGENTS.md) · [Frontend conventions](./web/AGENTS.md) · [Security policy](./.github/SECURITY.md) |

@@ -9,7 +9,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [系统架构](./architecture/overview.md) | 模块职责、请求链路、后台任务、内嵌资源 |
-| [中转性能瓶颈与 Rust 重构建议](./architecture/relay-performance.md) | 两核 Go 与 Rust 分词和中转实测、SSE 写入对照、账务排队 |
+| [中转性能分析与 Rust 分词实测](./architecture/relay-performance.md) | 两核基准、SSE 写入对照、线上排队与回压排查 |
 | [定制特性](./architecture/fork-features.md) | 相对上游新增或改变的功能、接口、配置项和代码位置 |
 | [用户鉴权与登录会话](./architecture/authentication.md) | Access Token、Refresh Cookie、PAT、二次验证、可信代理 |
 
@@ -46,7 +46,7 @@ OpenAPI 描述文件：[管理接口](./openapi/api.json)、[模型接口](./ope
 | [前端数据表格](../web/src/components/data-table/README.md) | 数据表格组件 |
 | [constant/README.md](../constant/README.md) | 常量包约定 |
 | [electron/README.md](../electron/README.md) | 桌面端开发与打包 |
-| [scripts/README.md](../scripts/README.md) | 运维脚本 |
+| [scripts/README.md](../scripts/README.md) | 发布、上游耗时测量和中转负载测试 |
 
 ## 协作与治理
 

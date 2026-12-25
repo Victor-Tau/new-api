@@ -20,13 +20,14 @@
 | 特性 | 说明 | 主要代码 |
 | --- | --- | --- |
 | Stripe 充值 | 报价与 Checkout 使用同一规则；支持小额服务费和免收门槛、精简格式（thin）事件，订单按 Checkout Session ID 关联 | `controller/topup_stripe.go`、`setting/payment_stripe.go` |
-| 批量记账 | 钱包与关联令牌在同一事务中结算，失败时隔离重试，提交响应丢失时通过数据库回执确认结果 | `model/utils.go`、`model/quota_settlement.go` |
+| 批量记账 | 钱包与关联令牌在同一事务中结算，失败时隔离重试，启用[钱包写入回执](../deployment/environment-variables.md#钱包写入回执)后可核对提交结果 | `model/wallet_settlement.go`、`model/quota_settlement.go` |
 | 邮件模板 | 注册和找回密码使用统一的 HTML 模板，插图随邮件内嵌发送 | `service/email_template.go`、`common/email_mime.go`、`web/email_assets.go` |
 
 ## 中转与渠道
 
 | 特性 | 说明 | 主要代码 |
 | --- | --- | --- |
+| Rust 文本计数 | [TokenKit](../../tokenkit/README.md#rust-分词) 加速 GPT 与 o 系列分词以及其他模型的文本估算，保留纯 Go 回退 | `tokenkit/rust/`、`tokenkit/count_rust.go` |
 | Codex 模型目录 | `GET /v1/codex/models`，只返回当前令牌可用的渠道模型 | `controller/codex_models.go` |
 | 强制服务等级 | 渠道可为全部或指定的上游模型强制设置 `service_tier`，并选择是否加收费用 | `relay/service_tier.go` |
 | 仅限 Responses WebSocket | 渠道可拒绝 HTTP Responses 请求；没有其他可用渠道时返回 `426 Upgrade Required` | `middleware/distributor.go`、`relay/responses_websocket.go` |
@@ -65,5 +66,5 @@
 ## 构建与语言
 
 - 服务端二进制和容器镜像只发布 Linux amd64。
-- `.github/workflows/build-linux-amd64.yml` 可手动构建二进制，不创建发布。
+- 所有编译均在 GitHub Actions 上完成。[分支构建](../../.github/workflows/build-linux-amd64.yml)由推送或手动触发，生成开发产物。正式发布按[发布流程](../deployment/deployment.md#维护者发布)执行。
 - 控制台和后端只保留英语和简体中文。

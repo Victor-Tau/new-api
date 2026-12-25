@@ -29,7 +29,7 @@ New API 是用 Go 编写的 AI API 网关：对外提供统一的模型接口，
 | 模块 | 职责 |
 | --- | --- |
 | [`relaykit/`](../../relaykit/README.md) | 协议 DTO 与协议转换 |
-| [`tokenkit/`](../../tokenkit/README.md) | 文本和图片 Token 计数与估算 |
+| [`tokenkit/`](../../tokenkit/README.md) | 文本和图片 Token 计数与估算。Linux amd64 发布版通过 Rust 加速文本处理，详见[中转性能分析](./relay-performance.md) |
 | [`pluginkit/`](../../pluginkit/README.md) | 插件 API v1 契约与 JavaScript 执行层 |
 
 ## 模型请求链路

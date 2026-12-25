@@ -64,9 +64,15 @@ cp deploy/.env.example .env
 | `LOG_SQL_MAX_LIFETIME` | 继承 `SQL_MAX_LIFETIME` | 独立日志库连接最大生命周期（秒），共用池时忽略 |
 | `CONSUME_LOG_LANES` | `4` | 消费明细并发写入队列数，限制为 1 至 4，SQLite 固定为 1，ClickHouse 不使用 |
 | `CONSUME_LOG_WAIT_US` | `0` | 空闲队列首笔消费明细的合批等待目标，限制为 0 至 1000 微秒，满 32 笔提前写入。ClickHouse 不使用 |
-| `WALLET_WRITE_RECEIPTS` | `false` | 在主库为钱包与令牌同事务的预扣和补扣写回执。回执持续保留，需要单独规划空间。主库提交报错后，系统会[核对本批回执](../../model/wallet_settlement.go)。回执只覆盖同一事务内的钱包和令牌写入，无法对客户端重发的新请求去重。 |
+| `WALLET_WRITE_RECEIPTS` | `false` | 为钱包与令牌的预扣和补扣写入[交易回执](#钱包写入回执)。启用前需评估主库存储空间 |
 | `SQL_SLOW_THRESHOLD_MS` | `200` | 慢查询日志阈值，单位毫秒，`0` 表示关闭 |
 | `SKIP_64BIT_QUOTA_SCHEMA_CHECK` | `false` | 跳过额度列的 64 位检查 |
+
+### 钱包写入回执
+
+启用 `WALLET_WRITE_RECEIPTS` 后，[钱包写入逻辑](../../model/wallet_settlement.go)在扣款事务中先写入回执，以操作阶段和服务端请求 ID 区分每笔预扣和补扣。回执持续保留，需单独规划存储和归档。
+
+如果事务提交报错，网关会核对本批回执。全部匹配时，`usage_writes.wallet_confirmed_after_error` 增加。无法确认时，`usage_writes.wallet_uncertain` 增加，应按请求 ID 核对账目，避免重复扣款。回执只覆盖同一事务内的钱包和令牌写入，客户端重发请求会生成新的请求 ID。
 
 ## 缓存与同步
 
@@ -116,7 +122,7 @@ cp deploy/.env.example .env
 
 上述对话并发保护仅用于 `POST /v1/chat/completions`、`POST /v1/completions` 和 `POST /v1/messages`。进程上限在鉴权前检查，只有总上限、等待人数、等待毫秒数均为正数时才排队。队列已满或等待超时返回 503。单用户、单渠道上限可独立开启，选定渠道后、预扣前检查，超限分别立即返回 429、503。重试切换渠道也会检查新渠道容量，未结算的预扣按原失败流程退还。
 
-同一上游地址配置成多个渠道时，各渠道独立计数。以上限制不影响已在执行的结算、异步任务和 WebSocket。可通过根管理员接口 `GET /api/performance/stats` 的 `chat_admission` 和 `usage_writes` 观察排队、拒绝和写入耗时。参见[排队和写入指标的计算方法](../architecture/relay-performance.md#短请求与高并发收尾)。
+同一上游地址配置成多个渠道时，各渠道独立计数。以上限制不影响已在执行的结算、异步任务和 WebSocket。根管理员可通过 `GET /api/performance/stats` 查看当前排队人数、拒绝次数和写入耗时，详见[性能指标解读](../architecture/relay-performance.md#如何定位线上等待)。
 
 ## 限流
 
