@@ -122,18 +122,25 @@ test('renders inline formatting and resolves release links against the source in
 })
 
 test('changing language chooses Chinese when declared and otherwise displays English with a fallback notice', async () => {
+  const englishOnly = english
+    .replaceAll('1.2.0', '1.1.0')
+    .replace('translations:\n  zh-CN: CHANGELOG.zh-CN.md\n', '')
   vi.stubGlobal(
     'fetch',
-    vi.fn(
-      async (url: string) =>
-        new Response(url.endsWith('CHANGELOG.zh-CN.md') ? chinese : english)
-    )
+    vi.fn(async (url: string) => {
+      if (url.includes('/1.1.0/')) return new Response(englishOnly)
+      return new Response(
+        url.endsWith('CHANGELOG.zh-CN.md') ? chinese : english
+      )
+    })
   )
-  renderPanel()
+  const view = renderPanel()
   expect(await screen.findByText('Configure resolution prices.')).toBeVisible()
   await act(() => i18next.changeLanguage('zhCN'))
   expect(await screen.findByText('配置分辨率价格。')).toBeVisible()
-  await act(() => i18next.changeLanguage('fr'))
+  // Unsupported interface languages normalize to English. Keep Chinese
+  // selected and open a release without a translation to exercise fallback.
+  view.setVersion('1.1.0')
   expect(
     await screen.findByText(
       'This changelog is not available in your language. Showing English.'

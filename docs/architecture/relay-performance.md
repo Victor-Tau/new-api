@@ -58,7 +58,7 @@
 | 指标 | 计时范围与限制 |
 | --- | --- |
 | 网关前置处理 | 从生成请求 ID 到[免预扣判断日志](../../service/billing_session.go#L224)。包括请求解析、渠道选择、分词及计价等工作，无法单独代表 Rust 分词或全部转发前耗时。 |
-| 网关首事件 | [消费日志中的 `frt`](../../service/log_info_generate.go#L115) 从[渠道选择后的计时点](../../middleware/distributor.go#L171)算至首个符合条件的 SSE 数据帧。 |
+| 网关首事件 | [消费日志中的 `frt`](../../service/log_info_generate.go#L120) 从[渠道选择后的计时点](../../middleware/distributor.go#L175)算至首个符合条件的 SSE 数据帧。 |
 | 网关请求总耗时 | Gin 处理器持有请求的时间，包括等待上游、流式输出和收尾。 |
 | Nginx 请求总耗时 | [`$request_time`](https://nginx.org/en/docs/http/ngx_http_log_module.html#log_format) 从读到客户端首批字节算至发送结束并写日志，不包含客户端发起请求前的准备或收到内容后的渲染。 |
 | Nginx 额外耗时 | 逐请求计算 `$request_time - $upstream_response_time`。在本次单次代理请求中，主要涵盖转发前接收请求和网关响应结束后的下行收尾。 |
@@ -68,7 +68,7 @@
 
 ## 首字延迟与分段计时
 
-[Responses 转发路径](../../relay/channel/openai/relay_responses.go#L80)使用[默认首帧判断](../../relay/helper/stream_scanner.go#L445)。`response.created`、`response.in_progress` 等事件可能早于首个非空 `response.output_text.delta`。工具调用也可能先于文字出现，甚至整次请求都没有文字。
+[Responses 转发路径](../../relay/channel/openai/relay_responses.go#L80)使用[默认首帧判断](../../relay/helper/stream_scanner.go#L451)。`response.created`、`response.in_progress` 等事件可能早于首个非空 `response.output_text.delta`。工具调用也可能先于文字出现，甚至整次请求都没有文字。
 
 结合 57 条请求的时间戳，估计从 Nginx 读到请求至收到网关响应头的 P50 为 **2.88～3.21 s**，P95 为 **7.15～7.65 s**。估算下界使用可确认发生在网关接手前的时间，上界将全部额外耗时计入响应头之前。用户看到首字还取决于有效内容何时生成、下行传输和渲染。
 
@@ -114,7 +114,7 @@
 建议按以下顺序逐项对照，每次只改变一个因素。
 
 1. **先测客户端请求体压缩。** [解压中间件](../../middleware/gzip.go)支持 Zstd、Gzip 和 Brotli。优先对长 JSON 请求试用 Zstd，比较传输字节数、客户端压缩时间、网关解压开销和首字延迟。假设上传带宽为 2 Mbps，1 MB 请求仅传输数据就需约 4 s，若压缩至 300 KB 或 150 KB，理论时间分别为 1.2 s 和 0.6 s。v0.2.4 的日志缺少请求大小和压缩状态，示例仅说明量级。
-2. **单独测试关闭请求缓冲。** 仅在 `/v1/responses` 的对照流量上试用 `proxy_request_buffering off`，保留现有响应缓冲、缓存及代理协议设置。[渠道分发](../../middleware/distributor.go#L328)仍需读取并验证完整 JSON。部分等待可能转入 Gin，需同时核对客户端首字、峰值内存和慢连接占用。开始转发请求体后，Nginx 无法再把该请求切换到另一台代理上游。
+2. **单独测试关闭请求缓冲。** 仅在 `/v1/responses` 的对照流量上试用 `proxy_request_buffering off`，保留现有响应缓冲、缓存及代理协议设置。[渠道分发](../../middleware/distributor.go#L332)仍需读取并验证完整 JSON。部分等待可能转入 Gin，需同时核对客户端首字、峰值内存和慢连接占用。开始转发请求体后，Nginx 无法再把该请求切换到另一台代理上游。
 3. **减少重复上下文。** 对支持会话状态的上游，分别验证 `previous_response_id` 增量输入、WebSocket 长连接、会话固定路由和上下文压缩。连接复用本身不会减少请求字节。启用增量输入前应核对会话隔离、断线恢复、上下文一致性及用量结算。网关向上游发送压缩请求体也需先确认对端支持。
 
 ## 总耗时与渠道选择
@@ -134,11 +134,11 @@
 
 ## 连接稳定性与重试
 
-旧版运行期间，约 57 s 内有 20 个请求在渠道 8 累计记录 80 次 503，每个请求尝试 4 次。实例配置 `RetryTimes=3`，[重试循环](../../controller/relay.go#L226)允许首次请求后最多重试 3 次。另有一批 17 个 503 在网关侧快速返回，缺少明确的拒绝原因，需补充准入、资源保护和渠道选择的分类记录。
+旧版运行期间，约 57 s 内有 20 个请求在渠道 8 累计记录 80 次 503，每个请求尝试 4 次。实例配置 `RetryTimes=3`，[重试循环](../../controller/relay.go#L229)允许首次请求后最多重试 3 次。另有一批 17 个 503 在网关侧快速返回，缺少明确的拒绝原因，需补充准入、资源保护和渠道选择的分类记录。
 
 - **减少重复失败。** 对可重试错误限制同一故障渠道的尝试次数，设置总等待预算并加入带随机抖动的退避。连续失败后短暂熔断，优先选择兼容且能恢复会话的健康渠道，再用少量请求探测恢复。有效输出开始后禁止自动重放，避免重复内容和重复计费。
 - **分开统计 HTTP 成功与流式完整。** 同时记录 HTTP 状态、流结束原因和最终响应状态。区分客户端主动取消、上游失败、空闲超时和写入失败。HTTP 200 可能伴随流中断。
-- **试验 SSE 心跳。** [默认配置](../../setting/operation_setting/general_setting.go#L28)关闭心跳，间隔为 60 s。可在长推理和工具调用流量上测试每 15～20 s 发送一次 [SSE 注释心跳](../../relay/helper/common.go#L269)。首次写入会提交 HTTP 响应头，需验证此后上游失败时的错误传递和重试行为。心跳不能充当首字。
+- **试验 SSE 心跳。** [默认配置](../../setting/operation_setting/general_setting.go#L28)关闭心跳，间隔为 60 s。可在长推理和工具调用流量上测试每 15～20 s 发送一次 [SSE 注释心跳](../../relay/helper/common.go#L307)。首次写入会提交 HTTP 响应头，需验证此后上游失败时的错误传递和重试行为。心跳不能充当首字。
 - **按阶段设置超时。** 观察实例的 `STREAMING_TIMEOUT` 为 300 s，Nginx 读写超时为 600 s，网关等待上游响应头的默认上限为 1,800 s。先按模型和渠道统计首字节及最长无数据间隔，再协调外层代理、网关和客户端的超时。保留现有流式空闲保护，避免对长生成统一缩短总时限。
 - **先测连接复用。** [默认传输配置](../../common/init.go#L112)允许全局 500 个、每主机 100 个空闲连接，空闲超时 90 s。[HTTP 客户端](../../service/http_client.go#L96)尝试协商 HTTP/2，默认关闭 HTTP/2 空闲探测。可独立测试 Nginx 的 `proxy_socket_keepalive on`，观察失效连接和重连次数。上线后 16:40～16:50 UTC 宿主机 CPU 平均空闲率为 96.52%，16:50 内存使用率为 25.88%。目前没有连接池耗尽的证据。
 
@@ -208,7 +208,7 @@ GPT-4o 长请求发往模拟上游前的耗时从 10.692 ms 降至 2.569 ms。�
 
 “发往上游前”从进入 Gin 到模拟上游收到调用为止。总耗时还包括测试请求构造、响应转发、结算和清理。Claude 行使用相同的 OpenAI 兼容 Chat 协议，以便比较模型名选择的计数路径。
 
-默认开启 `CountToken`。[请求预扣](../../relay/request_billing.go#L23)在渠道重试循环之前调用[请求计数](../../service/token_counter.go#L59)。GPT 和 o 系列使用 tiktoken，Claude 和 Gemini 使用[字符类别加权估算](../../tokenkit/tokenkit.go#L149)。两条路径的精度目标不同，直接切换到估算会改变预扣依据。
+默认开启 `CountToken`。[请求预扣](../../relay/request_billing.go#L24)在渠道重试循环之前调用[请求计数](../../service/token_counter.go#L59)。GPT 和 o 系列使用 tiktoken，Claude 和 Gemini 使用[字符类别加权估算](../../tokenkit/tokenkit.go#L149)。两条路径的精度目标不同，直接切换到估算会改变预扣依据。
 
 单独测量预热后的 GPT-4o 分词时，输入从 16 KiB 增至 256 KiB，耗时从 2.53 ms 增至 39.28 ms，累计分配从 1.10 MB 增至 17.61 MB。
 
@@ -216,7 +216,7 @@ GPT-4o 长请求发往模拟上游前的耗时从 10.692 ms 降至 2.569 ms。�
 
 ## 流式输出与事件写入
 
-在 1 KiB 输入、1,024 个内容帧的 Responses 场景中，分词仅占 CPU 的 2.71%，[writeStreamEvent](../../relay/helper/common.go#L240) 占 CPU 的 37.70%、累计分配的 49.46%。当前路径分别格式化并渲染 `event` 和 `data` 字段，再刷新响应。[Chat 路径](../../common/custom-event.go#L97)已经采用单次写入发送数据和分隔符。
+在 1 KiB 输入、1,024 个内容帧的 Responses 场景中，分词仅占 CPU 的 2.71%，[writeStreamEvent](../../relay/helper/common.go#L278) 占 CPU 的 37.70%、累计分配的 49.46%。当前路径分别格式化并渲染 `event` 和 `data` 字段，再刷新响应。[Chat 路径](../../common/custom-event.go#L97)已经采用单次写入发送数据和分隔符。
 
 用临时 Go overlay 做独立对照，A 为原实现，B 将同一事件的两个字段和分隔符拼成一块字节缓冲区，一次写出，仍然每个事件刷新。按 A、B、B、A、A、B 顺序运行，每组取三轮中位数。此组基线与上表独立测量。
 
