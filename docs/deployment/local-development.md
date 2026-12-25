@@ -4,38 +4,42 @@
 
 本地可以编辑文件、检查差异、校验文档链接、使用 Git 和运行已编译产物。禁止在开发机、服务器或本地容器中编译，包括会触发编译的测试、类型检查、开发服务器和容器重建。远程任务失败时查看日志，修复后重新推送。无法推送或运行 Actions 时保留未验证状态。
 
-## 推送与验证
+## 远程编译与发布
 
-1. 确认要提交的文件，运行 `git diff --cached --check`，提交后将当前工作分支推送至 GitHub。
-2. 每次分支推送都会触发 [Build (Linux amd64)](../../.github/workflows/build-linux-amd64.yml)。运行器依次构建前端、Rust 分词库和 Go 网关，再校验版本及 SHA-256。同一分支有更新时，旧构建会取消。
-3. 在 Actions 中核对运行记录的提交 SHA 和结果。需要模块级检查时，选择 [CI](../../.github/workflows/ci.yml) 并在已推送的分支上点击 **Run workflow**。拉取请求也会触发 CI。
+**每次服务端远程编译成功后，必须在同一工作流中直接发布新版 GitHub Release。** 收到服务端编译请求时，按[维护者发布流程](./deployment.md#维护者发布)准备新版本。禁止只生成开发包，也不要将开发产物重新编译后再发布。
 
-已安装并登录 GitHub CLI 时，可从仓库根目录查询当前提交。刚推送后若未列出运行记录，等待 GitHub 创建任务后再查询。
+1. 在已与远端同步的 `main` 上核对变更和更新日志。用相同选项依次执行 `scripts/publish --check <tag>` 和 `scripts/publish <tag>`，由脚本原子推送发布提交与新标签。
+2. [Release (Linux amd64)](../../.github/workflows/release.yml) 自动检查更新策略和 TokenKit，编译内嵌前端的网关，并用同一二进制制作镜像、在线更新包和离线安装包。
+3. 工作流完成校验和签名后直接发布。核对 GitHub Release、镜像摘要、签名和安装文件。失败时检查运行日志，不得移动已有标签或覆盖已发布的版本。
+
+普通分支推送不会生成独立的服务端安装包。只需验证代码时，在已推送的分支上手动运行 [CI](../../.github/workflows/ci.yml)，或通过拉取请求触发检查。
+
+## 查看发布结果
+
+在仓库根目录执行以下命令，核对当前发布提交和工作流结果。将 `RUN_ID` 替换为查询到的运行编号。
 
 ```bash
-git push -u origin HEAD
-gh run list --workflow build-linux-amd64.yml --commit "$(git rev-parse HEAD)"
-```
-
-将下方的 `RUN_ID` 替换为上一步列出的运行编号。在 Linux amd64 上可下载并校验当前提交的产物。
-
-```bash
+gh run list --workflow release.yml --commit "$(git rev-parse HEAD)"
 gh run watch RUN_ID --exit-status
-sha=$(git rev-parse HEAD)
-gh run download RUN_ID --name "new-api-linux-amd64-$sha" --dir "build/$sha"
-cd "build/$sha/build"
-sha256sum --check checksums-linux.txt
-chmod +x "new-api-build-$sha"
-"./new-api-build-$sha" --version
 ```
 
-版本应为 `build-<完整提交 SHA>`。该开发产物内嵌前端和 [Rust TokenKit](../../tokenkit/README.md#rust-分词)，没有发布签名。正式部署使用[发布镜像](./deployment.md)，开发验证无需创建标签。
+在 Linux amd64 上下载并校验正式版二进制。请在空目录中执行以下命令，示例版本可替换为需要核对的标签。
+
+```bash
+tag=v0.2.4
+gh release download "$tag" -R Victor-Tau/new-api -p "new-api-$tag" -p checksums-linux.txt
+sha256sum --check checksums-linux.txt
+chmod +x "new-api-$tag"
+"./new-api-$tag" --version
+```
+
+输出应与标签一致。服务端只支持[单实例 Docker 部署](./deployment.md)。
 
 ## 检查范围
 
 | 工作流 | 检查或产物 |
 | --- | --- |
-| Build (Linux amd64) | 组合构建、版本、校验和及按提交 SHA 命名的开发产物 |
+| Release (Linux amd64) | 带签名的镜像和更新清单、二进制及校验和、Docker 安装包、Compose 配置和安装脚本 |
 | CI 后端 | 根模块及三个独立 Go 模块的 vet、构建和测试，Rust 与 Go 计数对照 |
 | CI 前端 | Bun 类型检查和测试 |
 | [Build Electron App](../../.github/workflows/electron-build.yml) | 手动选择分支，下载 Windows 桌面开发安装包 |
@@ -44,7 +48,7 @@ chmod +x "new-api-build-$sha"
 
 ## 使用已有开发镜像
 
-如需配合 PostgreSQL 和 Redis 调试，可用 `docker load` 导入已由 GitHub Actions 构建的镜像，确保本地镜像名为 `new-api-dev:local` 后运行 `make dev-api`。该命令使用 `--no-build`。常规分支构建提供 Linux 二进制，Docker 正式镜像和安装包由发布工作流提供。
+如需配合 PostgreSQL 和 Redis 调试，可用 `docker load` 导入已由 GitHub Actions 构建的镜像，确保本地镜像名为 `new-api-dev:local` 后运行 `make dev-api`。该命令使用 `--no-build`。
 
 ## 重置安装向导
 

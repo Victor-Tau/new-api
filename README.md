@@ -170,7 +170,7 @@ For production, use the [Compose configuration](./docker-compose.yml) with Postg
 └── Dockerfile.dev, docker-compose.dev.yml, makefile
 ```
 
-Push your branch to compile on GitHub Actions. All builds and tests that compile source must run on GitHub-hosted runners. The [development guide](./docs/deployment/local-development.md) (中文) explains how to run CI, verify the commit, and download the prebuilt application. Read [AGENTS.md](./AGENTS.md) before contributing.
+All compilation runs on GitHub-hosted runners. Each successful server build publishes a new GitHub Release in the same workflow. Use CI for branch and pull request checks. The [development guide](./docs/deployment/local-development.md) (中文) explains how to run CI, verify the commit, and download the prebuilt application. Read [AGENTS.md](./AGENTS.md) before contributing.
 
 To merge upstream changes, add the original project as a remote:
 

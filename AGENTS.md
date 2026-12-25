@@ -33,16 +33,17 @@ This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI pro
 
 All compilation MUST run in GitHub Actions on GitHub-hosted runners after the source commit is pushed. This applies to development, verification, benchmarks, and releases, including all Go modules, Rust, frontend assets, Docker images, and Electron. Never compile on a workstation, this server, a local container, or a self-hosted runner. This also covers commands that implicitly compile, such as `go run`, `go test`, `go vet`, Cargo, TypeScript checks, dev servers, and Docker Compose builds. All compiler commands elsewhere in these instructions and module guides are for Actions steps only.
 
+**Every successful remote server build MUST immediately publish a new versioned GitHub Release in the same workflow.** Treat a request to compile the server remotely as a request to build and publish the next version. Follow the release procedure below, including the changelog and atomic push of `main` and a new annotated tag. Never stop at an Actions artifact, create a standalone distribution build, or rebuild between compilation and publication. If a release fails, report the failure and resume the unpublished tag when safe. Never move a tag or overwrite a published version.
+
 - Locally, edit files, inspect diffs, run checks that do not compile code, and use prebuilt artifacts. Do not spoof the Actions environment or fall back to local compilation if a workflow fails.
-- Push the authorized branch to GitHub. Use the workflow for the pushed commit and verify its SHA, outcome, and required artifacts before reporting success. If push permission or Actions access is missing, report the blocker. Do not create a release tag for a development build.
+- Push the authorized branch to GitHub. Use the workflow for the pushed commit and verify its SHA, outcome, and required artifacts before reporting success. If push permission or Actions access is missing, report the blocker. Pull request tests, module checks, and benchmarks are verification only. They must not produce deployable server packages or publish unmerged changes.
 - Follow the [development guide](docs/deployment/local-development.md) for dispatch, logs, and artifact download.
 
 | Task | GitHub Actions workflow |
 | --- | --- |
-| Build the frontend, Rust TokenKit, and Linux amd64 gateway | [Build (Linux amd64)](.github/workflows/build-linux-amd64.yml) on branch push or manual dispatch |
+| Build the frontend, Rust TokenKit, and Linux amd64 gateway, then publish the signed release | [Release (Linux amd64)](.github/workflows/release.yml) on the version tag pushed by `scripts/publish` |
 | Vet, build, and test the Go modules independently, compare Rust and Go, and check the frontend | [CI](.github/workflows/ci.yml) on pull requests or manual dispatch |
 | Package the Windows desktop app | [Build Electron App](.github/workflows/electron-build.yml) by manual dispatch |
-| Publish a signed release | [Release (Linux amd64)](.github/workflows/release.yml) under the release procedure below |
 
 `web/dist` is not in Git. CI creates the embed placeholder on the runner for backend-only checks. Application builds embed the frontend built from the same commit.
 

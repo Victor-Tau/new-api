@@ -6,7 +6,9 @@
 
 ## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.2.3...main)
 
-- **性能** Linux amd64 服务端和源码 Docker 镜像使用 Rust 加速 GPT 和 o 系列分词以及 Claude、Gemini 等模型的文本估算，减少长上下文请求发往上游前的等待。直接使用 Go 构建仍可使用原分词器。
+- **升级与回退** 单实例 Docker 部署可从 v0.2.3 在线升级。升级前请备份数据库和数据卷。此版本没有数据库结构变更。
+- **性能** Linux amd64 服务端使用 Rust 加速 GPT 和 o 系列分词及 Claude、Gemini 等模型的文本估算。64 KiB GPT-4o 混合代码输入的[两核分词实测](./docs/architecture/relay-performance.md#rust-分词与估算实测)从 10.445 ms 降至 1.758 ms。无效 UTF-8 输入仍由 Go 处理。
+- **构建** 服务端统一由 GitHub Actions 远程编译，校验和签名通过后直接发布新版 Release。普通分支推送不再单独生成开发包。
 
 ## [v0.2.3](https://github.com/Victor-Tau/new-api/compare/v0.2.2...v0.2.3) - 2026-12-24
 

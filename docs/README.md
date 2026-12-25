@@ -18,7 +18,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [部署指南](./deployment/deployment.md) | Docker 单实例部署、版本发布、在线升级与回退 |
-| [开发与远程编译](./deployment/local-development.md) | 推送分支、GitHub Actions 验证、下载和运行产物 |
+| [开发与远程编译](./deployment/local-development.md) | GitHub Actions 检查、远程编译与发布、下载和验证产物 |
 | [环境变量](./deployment/environment-variables.md) | 服务端读取的全部环境变量及默认值 |
 | [宝塔面板部署](./deployment/bt-panel.md) | 使用宝塔 Docker 功能部署 |
 

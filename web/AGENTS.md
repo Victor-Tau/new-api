@@ -202,7 +202,7 @@
 
 ### 3.16 构建与部署
 
-遵循[仓库远程编译规则](../AGENTS.md#remote-builds-only-mandatory)。先将提交推送到 GitHub，所有编译、类型检查和测试均在 GitHub 托管的 Actions 运行器上执行。本机和服务器禁止执行会编译源代码的命令，包括启动 Rsbuild 开发服务器。下列编译命令仅用于工作流。
+遵循[仓库远程编译规则](../AGENTS.md#remote-builds-only-mandatory)。先将提交推送到 GitHub，所有编译、类型检查和测试均在 GitHub 托管的 Actions 运行器上执行。本机和服务器禁止执行会编译源代码的命令，包括启动 Rsbuild 开发服务器。下列编译命令仅用于工作流。每次包含控制台的服务端远程编译成功后，必须由同一工作流直接发布新版 GitHub Release。
 
 - 使用 Rsbuild，配置见 `rsbuild.config.ts`；脚本以 `package.json` 为准（如 `bun run dev`、`bun run build`、`bun check -b`、`bun run lint`、`bun run format`），包管理见 [3.15 依赖管理](#315-依赖管理)。
 - 代码分割与懒加载策略见 [3.4 性能](#34-性能)；资源使用合适格式与压缩，环境变量用 `.env` 且以 `VITE_` 前缀，不在代码中硬编码。

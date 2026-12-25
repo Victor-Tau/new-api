@@ -66,5 +66,5 @@
 ## 构建与语言
 
 - 服务端二进制和容器镜像只发布 Linux amd64。
-- 所有编译均在 GitHub Actions 上完成。[分支构建](../../.github/workflows/build-linux-amd64.yml)由推送或手动触发，生成开发产物。正式发布按[发布流程](../deployment/deployment.md#维护者发布)执行。
+- 所有编译均在 GitHub Actions 上完成。每次服务端远程编译成功后，由[发布工作流](../../.github/workflows/release.yml)直接发布新版 Release，见[发布流程](../deployment/deployment.md#维护者发布)。
 - 控制台和后端只保留英语和简体中文。

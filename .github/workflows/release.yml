@@ -22,7 +22,11 @@ jobs:
     if: github.repository == 'Victor-Tau/new-api'
     name: Linux amd64 Release
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: taskset -c 0,1 bash --noprofile --norc -eo pipefail {0}
     env:
+      CARGO_BUILD_JOBS: 2
       GOMAXPROCS: 2
       RAYON_NUM_THREADS: 2
       IMAGE: ghcr.io/victor-tau/new-api
@@ -69,6 +73,16 @@ jobs:
           go-version-file: go.mod
       - name: Check update policy
         run: go test -p 2 ./internal/update
+      - name: Check TokenKit independently
+        working-directory: tokenkit
+        env:
+          GOWORK: 'off'
+          CGO_ENABLED: '1'
+        run: |
+          go build ./...
+          go test ./...
+          make -C .. build-tokenkit-rust
+          go test -tags tokenkit_rust,netgo,osusergo -ldflags '-extldflags=-static' -count=1 ./...
       - name: Build application once
         env:
           CI: ""
@@ -76,6 +90,7 @@ jobs:
           make build-web RELEASE_VERSION="$RELEASE_VERSION"
           make build-linux-amd64 RELEASE_VERSION="$RELEASE_VERSION"
           test "$("build/new-api-$RELEASE_VERSION" --version)" = "$RELEASE_VERSION"
+          (cd build && sha256sum --check checksums-linux.txt)
           mkdir build/image
           cp "build/new-api-$RELEASE_VERSION" build/image/new-api
           cp LICENSE NOTICE THIRD-PARTY-LICENSES.md build/image/
@@ -85,6 +100,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+        with:
+          driver-opts: cpuset-cpus=0-1
       - uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
         id: image
         with:
@@ -103,7 +120,7 @@ jobs:
           set -euo pipefail
           docker pull --platform linux/amd64 "$IMAGE@$DIGEST"
           docker tag "$IMAGE@$DIGEST" "$IMAGE:$RELEASE_VERSION"
-          test "$(docker run --rm --cpus=2 --entrypoint /new-api "$IMAGE:$RELEASE_VERSION" --version)" = "$RELEASE_VERSION"
+          test "$(docker run --rm --cpus=2 --cpuset-cpus=0-1 --entrypoint /new-api "$IMAGE:$RELEASE_VERSION" --version)" = "$RELEASE_VERSION"
           cd build
           archive="new-api-docker-$RELEASE_VERSION-linux-amd64.tar.gz"
           docker save "$IMAGE:$RELEASE_VERSION" | gzip -1 > "$archive"
@@ -132,6 +149,8 @@ jobs:
           openssl pkeyutl -sign -rawin -inkey "$RUNNER_TEMP/release.pem" -in build/release.json -out build/release.sig
           test "$(wc -c <build/release.sig)" -eq 64
           cosign sign --yes "$IMAGE@$DIGEST"
+          openssl pkey -in "$RUNNER_TEMP/release.pem" -pubout -out "$RUNNER_TEMP/release.pub"
+          openssl pkeyutl -verify -rawin -pubin -inkey "$RUNNER_TEMP/release.pub" -in build/release.json -sigfile build/release.sig
       - name: Publish verified assets before promoting stable
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -150,3 +169,13 @@ jobs:
           if [[ "$RELEASE_VERSION" != *-* ]]; then
             docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
           fi
+      - name: Archive the published binary and checksum
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: new-api-linux-amd64-${{ github.sha }}
+          path: |
+            build/new-api-${{ env.RELEASE_VERSION }}
+            build/checksums-linux.txt
+            THIRD-PARTY-LICENSES.md
+          if-no-files-found: error
