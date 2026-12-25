@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.2.4...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.2.5...main)
+
+## [v0.2.5](https://github.com/Victor-Tau/new-api/compare/v0.2.4...v0.2.5) - 2026-12-25
 
 - **升级与回退** 单实例 Docker 部署可从 v0.2.4 在线升级，升级前请备份数据库和数据卷。新增字段沿用日志的 JSON 扩展信息，无需迁移或回填。
 - **中转日志** 区分首个 SSE 事件、网关首次刷新文字和首次工具调用，记录最长输出间隔。管理员可查看读取请求体、排队、渠道选择、Token 估算、结算和每次上游 HTTP 请求的连接复用、写入及首字节耗时。服务端新增按请求 ID 关联的 `[RELAY]` 完成记录，便于定位快速拒绝和流中断。
