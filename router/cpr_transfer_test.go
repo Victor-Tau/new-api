@@ -371,11 +371,27 @@ data: {"type":"response.completed","response":{"status":"completed","id":"r","ou
 
 	// Verify bounded sampling on a fixed session. A new configuration affects
 	// the next request only, even while the old private stream is blocked.
-	opts.SamplePermyriad = 0
-	save()
-	send(responses, body(0), false)
-	opts.SamplePermyriad = 10000
-	save()
+	// The same authorized session keeps its bucket as the rate increases.
+	enrolled := false
+	for _, rate := range []int{0, 100, 500, 2000, 5000, 10000} {
+		opts.SamplePermyriad = rate
+		save()
+		first := h.post(t, responses, body(0))
+		require.Equal(t, 200, first.status)
+		require.Len(t, arrivals, 1)
+		selected := !(<-arrivals).direct
+		if enrolled || rate == 10000 {
+			require.True(t, selected)
+		}
+		if rate == 0 {
+			require.False(t, selected)
+		}
+		enrolled = selected
+		repeated, _ := send(responses, body(0), selected)
+		require.Equal(t, first.quota, repeated.quota)
+	}
+	// Sub-threshold requests stay on the pinned direct target.
+	send(responses, strings.Replace(body(0), history, history[:64<<10], 1), false)
 	hold.Store(true)
 	issue := func() *http.Request {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)

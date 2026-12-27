@@ -13,9 +13,11 @@ import (
 	"os"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
@@ -306,4 +308,52 @@ func TestCPRAdmissionCancellation(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Empty(t, buffers)
 	assert.Empty(t, jobs)
+}
+
+// Exhaust the application's temporary-file allowance, never the host
+// filesystem. A reader failure must not turn into an origin request or
+// surrender the original cursor to a failed encoding attempt.
+func TestCPRStorageQuota(t *testing.T) {
+	old := common.GetDiskCacheConfig()
+	t.Cleanup(func() { common.SetDiskCacheConfig(old) })
+	common.SetDiskCacheConfig(common.DiskCacheConfig{Enabled: true, ThresholdMB: 0, MaxSizeMB: 1, Path: t.TempDir()})
+	before := common.GetDiskCacheStats()
+	raw := bytes.Repeat([]byte("x"), 1<<20)
+	storage, err := common.CreateBodyStorage(raw)
+	require.NoError(t, err)
+	defer storage.Close()
+	require.True(t, storage.IsDisk())
+	require.False(t, common.IsDiskCacheAvailable(1))
+	p := &Profile{config: config{AllowCache: true}, caps: capabilities{Epoch: strings.Repeat("e", 32), Routes: []string{"responses"}, MaxRaw: maxRaw}, checkAfter: time.Now().Add(time.Minute)}
+	opts := Options{Stream: true, Session: "quota", Config: &dto.CPRChannelConfig{Mode: "private", SamplePermyriad: 10000, OnUnavailable: "direct_mesh"}}
+	body := common.NewReplayableBodyReader(storage)
+	req, err := http.NewRequest("POST", "https://origin.test/v1/responses", body)
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	req.ContentLength = body.Size()
+	req.GetBody = func() (io.ReadCloser, error) { return nil, syscall.ENOSPC }
+	attempt, err := p.Prepare(req, opts)
+	require.Nil(t, attempt)
+	require.ErrorIs(t, err, syscall.ENOSPC)
+	require.Empty(t, buffers)
+	require.Empty(t, jobs)
+	req.GetBody = body.NewReader
+	a, err := p.Prepare(req, opts)
+	require.NoError(t, err)
+	require.True(t, a.Private())
+	assert.Equal(t, raw, a.rawBody)
+	a.Close()
+	head := make([]byte, 8)
+	_, err = io.ReadFull(req.Body, head)
+	require.NoError(t, err)
+	assert.Equal(t, raw[:8], head)
+	require.NoError(t, req.Body.Close())
+	require.NoError(t, storage.Close())
+	after := common.GetDiskCacheStats()
+	assert.Equal(t, before.ActiveDiskFiles, after.ActiveDiskFiles)
+	assert.Equal(t, before.ActiveMemoryBuffers, after.ActiveMemoryBuffers)
+	assert.Equal(t, before.CurrentDiskUsageBytes, after.CurrentDiskUsageBytes)
+	files, err := os.ReadDir(common.GetDiskCacheDir())
+	require.NoError(t, err)
+	assert.Empty(t, files)
 }
