@@ -597,8 +597,14 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 						continue
 					}
 					attempt.FirstFrame(incoming.received)
-					if attempt != nil && s.lockedRoute.CPRTransport {
-						observeCPRWSHeaders(attempt, incoming.body, true)
+					timing.RecordEventAt(incoming.received)
+					if attempt != nil {
+						if rejection.ResponseID != "" {
+							attempt.ResponseID = common.DiagnosticToken(rejection.ResponseID)
+						}
+						if s.lockedRoute.CPRTransport {
+							observeCPRWSHeaders(attempt, incoming.body, true)
+						}
 					}
 					if accepted {
 						if rejection.Error != nil {
@@ -642,7 +648,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 					}
 					timing.ObserveResponse(event.Type, currentID, incoming.body)
 					if attempt != nil {
-						if currentID != "" && (event.Type == "response.created" || event.Type == "response.completed" || event.Type == "response.done") {
+						if currentID != "" && strings.HasPrefix(event.Type, "response.") && common.IsRelayEvent(event.Type) {
 							attempt.ResponseID = common.DiagnosticToken(currentID)
 						}
 						if s.lockedRoute.CPRTransport && event.Type == "response.metadata" {

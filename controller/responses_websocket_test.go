@@ -1190,8 +1190,10 @@ func TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation(t *testing
 
 	for _, tc := range []struct {
 		name, upstream, wantType, wantMessage, wantCode string
+		cpr                                             bool
 		status                                          int
 	}{
+		{name: "CPR rejection", cpr: true, upstream: `{"type":"error","response_id":"rejected","status":429,"headers":{"x-request-id":"upstream-error","x-gateway-request-id":"gateway-error","authorization":"excluded-field"},"error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"Please retry later"}}`, status: http.StatusTooManyRequests, wantType: "rate_limit_error", wantMessage: "Please retry later", wantCode: "rate_limit_exceeded"},
 		{name: "structured error", upstream: `{"type":"error","response_id":"rejected","status":400,"error":{"type":"invalid_request_error","code":"invalid_input","message":"Invalid input"}}`, status: http.StatusBadRequest, wantType: "invalid_request_error", wantMessage: "Invalid input", wantCode: "invalid_input"},
 		// A frame without an error object is still reported as a request error.
 		{name: "bare error", upstream: `{"type":"error","status":500,"message":"upstream rejected"}`, status: http.StatusInternalServerError, wantType: "invalid_request_error", wantMessage: "upstream rejected", wantCode: "unknown_error"},
@@ -1200,7 +1202,7 @@ func TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation(t *testing
 			preConsumed := make(chan int, 1)
 			tokenID := make(chan int, 1)
 			// Pre-consume no longer estimates completion tokens, so an output-priced expression reserves nothing to refund.
-			fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, func(ws *websocket.Conn, _ *http.Request) {
+			fixture := newResponsesWSFixture(t, tc.cpr, `tier("request", fixed(0.002))`, func(ws *websocket.Conn, _ *http.Request) {
 				if _, _, err := ws.ReadMessage(); !assert.NoError(t, err) {
 					return
 				}
@@ -1214,6 +1216,9 @@ func TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation(t *testing
 				}
 				_, _, _ = ws.ReadMessage()
 			})
+			if tc.cpr {
+				fixture.configureCPR(t)
+			}
 			tokenID <- fixture.token.Id
 			// Refund is asynchronous. Observe committed token writes instead of waiting
 			// a fixed delay or returning while its worker still uses the test database.
@@ -1260,6 +1265,17 @@ func TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation(t *testing
 			assert.Contains(t, failures[0].Content, tc.wantMessage)
 			assert.Equal(t, tc.wantCode, gjson.Get(failures[0].Other, "error_code").String())
 			assert.EqualValues(t, tc.status, gjson.Get(failures[0].Other, "status_code").Int())
+			record := gjson.Parse(failures[0].Other)
+			assert.True(t, record.Get("timing.first_event_ms").Exists())
+			assert.False(t, record.Get("timing.first_output_wait_ms").Exists())
+			if tc.cpr {
+				attempt := record.Get("admin_info.timing.attempts.0")
+				assert.Equal(t, "gateway-error", attempt.Get("gateway_request_id").Str)
+				assert.Equal(t, "upstream-error", attempt.Get("upstream_request_id").Str)
+				assert.Equal(t, "rejected", attempt.Get("response_id").Str)
+				assert.NotContains(t, failures[0].Other, "excluded-field")
+				assert.NotContains(t, record.Get("timing").Raw, "gateway-error")
+			}
 		})
 	}
 }
@@ -2094,6 +2110,16 @@ func TestCPRResponsesWSTransportBinding(t *testing.T) {
 	assertResponsesWSAccounting(t, fixture, []int{1000})
 }
 
+func (fixture *responsesWSBillingTest) configureCPR(t *testing.T) {
+	t.Helper()
+	fixture.channel.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{
+		CPRZstd: true, Routes: []dto.AdvancedCustomRoute{{IncomingPath: "/v1/responses", UpstreamPath: *fixture.channel.BaseURL + "/v1/responses", CPRTransport: true}},
+	}})
+	require.NoError(t, model.DB.Model(fixture.channel).Updates(map[string]any{
+		"type": constant.ChannelTypeAdvancedCustom, "settings": fixture.channel.OtherSettings, "header_override": `{"x-responsesapi-include-timing-metrics":"true"}`,
+	}).Error)
+}
+
 func TestCPRResponsesWSPerTurnTiming(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	events := [][]string{
@@ -2131,12 +2157,7 @@ func TestCPRResponsesWSPerTurnTiming(t *testing.T) {
 		}
 		_, _, _ = ws.ReadMessage()
 	})
-	fixture.channel.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{
-		CPRZstd: true, Routes: []dto.AdvancedCustomRoute{{IncomingPath: "/v1/responses", UpstreamPath: *fixture.channel.BaseURL + "/v1/responses", CPRTransport: true}},
-	}})
-	require.NoError(t, model.DB.Model(fixture.channel).Updates(map[string]any{
-		"type": constant.ChannelTypeAdvancedCustom, "settings": fixture.channel.OtherSettings, "header_override": `{"x-responsesapi-include-timing-metrics":"true"}`,
-	}).Error)
+	fixture.configureCPR(t)
 	for i, payload := range []string{
 		`{"type":"response.create","model":"ws-billing","input":"private-input","reasoning":{"effort":"high"}}`,
 		`{"type":"response.create","model":"ws-billing","input":"next","previous_response_id":"resp_1"}`,
