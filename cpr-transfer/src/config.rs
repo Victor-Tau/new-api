@@ -106,8 +106,9 @@ impl Config {
             roots.add(ca?)?;
         }
         let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
-        let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
-            .build()?;
+        let verifier =
+            WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+                .build()?;
         let allowed = CertificateDer::from_pem_file(&self.allowed_peer_cert)?;
         let chain =
             CertificateDer::pem_file_iter(&self.server_cert)?.collect::<Result<Vec<_>, _>>()?;

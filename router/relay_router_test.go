@@ -1,7 +1,9 @@
 package router
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/cprtransfer/testprofile"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
@@ -30,6 +33,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 	"gorm.io/gorm"
 )
 
@@ -847,6 +851,124 @@ func TestCPRRejectAndUnknownDeliveryRefundOnce(t *testing.T) {
 			require.NoError(t, model.DB.First(&token, h.tokenID).Error)
 			assert.Equal(t, user.Quota, token.RemainQuota)
 			assert.Zero(t, token.UsedQuota)
+		})
+	}
+}
+
+// Compare exactly what CPR consumes after channel policy and model mapping.
+// All three routes share one loopback handler, including the legacy control.
+func TestCPRFinalBodyParity(t *testing.T) {
+	if os.Getenv("CPR_TEST_GATEWAY") == "" {
+		t.Skip("requires standalone gateway")
+	}
+	h := newRelayHarness(t, middleware.RequestId(), func(c *gin.Context) {
+		c.Request.Header.Set("Session-Id", "parity")
+		c.Next()
+	})
+	type arrival struct {
+		private             bool
+		raw                 []byte
+		contentType, accept string
+	}
+	received := make(chan arrival, 3)
+	const path = "/v1/responses"
+	origin := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, path, r.URL.Path)
+		assert.Equal(t, "Bearer synthetic", r.Header.Get("Authorization"))
+		assert.Equal(t, "origin.test", r.Host)
+		for name := range r.Header {
+			assert.False(t, strings.HasPrefix(strings.ToLower(name), "x-cprt-"))
+		}
+		b, err := io.ReadAll(r.Body)
+		if !assert.NoError(t, err) {
+			return
+		}
+		if r.TLS != nil {
+			assert.Equal(t, "zstd", r.Header.Get("Content-Encoding"))
+			dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
+			if !assert.NoError(t, err) {
+				return
+			}
+			defer dec.Close()
+			b, err = dec.DecodeAll(b, nil)
+			if !assert.NoError(t, err) {
+				return
+			}
+		}
+		received <- arrival{r.TLS == nil, b, r.Header.Get("Content-Type"), r.Header.Get("Accept")}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\ndata: {\"type\":\"response.completed\",\"response\":%s}\n\n", cprJSON)
+	})
+	local := httptest.NewServer(origin)
+	t.Cleanup(local.Close)
+	direct := httptest.NewUnstartedServer(origin)
+	pki := os.Getenv("CPR_TEST_PKI")
+	cert, err := tls.LoadX509KeyPair(pki+"/server.pem", pki+"/server.key")
+	require.NoError(t, err)
+	direct.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}
+	direct.EnableHTTP2 = true
+	direct.StartTLS()
+	t.Cleanup(direct.Close)
+	testprofile.Start(t, local.URL, direct.Listener.Addr().String())
+	const base = "https://origin.test"
+	pin := h.newChannel(constant.ChannelTypeCPR, "synthetic")
+	pin.BaseURL = common.GetPointer(base)
+	pin.SetOtherSettings(dto.ChannelOtherSettings{CPR: &dto.CPRChannelConfig{Profile: "test"}})
+	profile, err := pin.CPRProfile()
+	require.NoError(t, err)
+	// Pin the legacy comparator to the same synthetic HTTPS address.
+	client := service.GetHttpClient()
+	saved := client.Transport
+	client.Transport = profile.Direct.Transport
+	t.Cleanup(func() { client.Transport = saved })
+	history := strings.Repeat("test paragraph. ", 70000)
+	body := fmt.Sprintf(`{"model":"%s","input":"%s","stream":true,"service_tier":"default","metadata":{"extra":"保留","flag":false},"temperature":0,"store":false,"unknown":null}`, relayTestModel, history)
+	for _, pass := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pass=%t", pass), func(t *testing.T) {
+			var expected arrival
+			var charge int
+			for _, mode := range []string{"legacy", "direct", "private"} {
+				ch := h.newChannel(constant.ChannelTypeCPR, "synthetic")
+				ch.BaseURL = common.GetPointer(base)
+				ch.ModelMapping = common.GetPointer(`{"gpt-4o-mini":"gpt-4o"}`)
+				ch.ParamOverride = common.GetPointer(`{"temperature":0.5}`)
+				ch.SetSetting(dto.ChannelSettings{PassThroughBodyEnabled: pass})
+				other := dto.ChannelOtherSettings{ForceServiceTier: &dto.ForcedServiceTier{Value: "priority", Billing: "free"}}
+				if mode == "legacy" {
+					ch.Type = constant.ChannelTypeAdvancedCustom
+					other.AdvancedCustom = &dto.AdvancedCustomConfig{CPRZstd: true, Routes: []dto.AdvancedCustomRoute{{IncomingPath: path, UpstreamPath: base + path, CPRTransport: true}}}
+				} else {
+					other.CPR = &dto.CPRChannelConfig{Profile: "test", Mode: mode, SamplePermyriad: 10000}
+				}
+				ch.SetOtherSettings(other)
+				require.NoError(t, ch.ValidateSettings())
+				h.install(t, ch)
+				outcome := h.post(t, path, body)
+				require.Equal(t, http.StatusOK, outcome.status, outcome.body)
+				require.Positive(t, outcome.quota)
+				require.Len(t, received, 1)
+				got := <-received
+				assert.Equal(t, mode == "private", got.private)
+				assert.Equal(t, "gpt-4o", gjson.GetBytes(got.raw, "model").String())
+				assert.Equal(t, "priority", gjson.GetBytes(got.raw, "service_tier").String())
+				assert.Equal(t, "保留", gjson.GetBytes(got.raw, "metadata.extra").String())
+				assert.Equal(t, "false", gjson.GetBytes(got.raw, "store").Raw)
+				if pass {
+					assert.Equal(t, "null", gjson.GetBytes(got.raw, "unknown").Raw)
+					assert.Equal(t, "0", gjson.GetBytes(got.raw, "temperature").Raw)
+				} else {
+					assert.Equal(t, 0.5, gjson.GetBytes(got.raw, "temperature").Float())
+				}
+				if mode == "legacy" {
+					expected = got
+					charge = outcome.quota
+					continue
+				}
+				assert.True(t, bytes.Equal(expected.raw, got.raw), "final payload differs from 58")
+				assert.Equal(t, expected.contentType, got.contentType)
+				assert.Equal(t, expected.accept, got.accept)
+				assert.Equal(t, charge, outcome.quota)
+			}
 		})
 	}
 }

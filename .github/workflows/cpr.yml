@@ -63,18 +63,20 @@ jobs:
           (cd relaykit && go build ./... && go test ./dto)
           go test ./internal/cprtransfer/...
       - name: Test transient databases
-        env:
-          TEST_MYSQL_DSN: root@tcp(127.0.0.1:33061)/transport_test?parseTime=true
-          TEST_POSTGRES_DSN: host=127.0.0.1 port=54321 user=postgres dbname=transport_test sslmode=disable
         run: |
           docker network create --internal cpr-db
           trap 'docker rm -f cpr-mysql cpr-postgres; docker network rm cpr-db' EXIT
-          docker run --rm --name cpr-mysql --cpuset-cpus=0,1 --network cpr-db -d -p 127.0.0.1:33061:3306 -e MYSQL_ALLOW_EMPTY_PASSWORD=yes -e MYSQL_DATABASE=transport_test mysql:8.0
-          docker run --rm --name cpr-postgres --cpuset-cpus=0,1 --network cpr-db -d -p 127.0.0.1:54321:5432 -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=transport_test postgres:16
+          docker run --rm --name cpr-mysql --cpuset-cpus=0,1 --network cpr-db -d -e MYSQL_ALLOW_EMPTY_PASSWORD=yes -e MYSQL_DATABASE=transport_test mysql:8.0
+          docker run --rm --name cpr-postgres --cpuset-cpus=0,1 --network cpr-db -d -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=transport_test postgres:16
           for db in cpr-mysql cpr-postgres; do
             docker inspect -f '{{.HostConfig.CpusetCpus}}' "$db" | grep -x '0,1'
           done
           timeout 120 bash -c 'until docker exec cpr-mysql mysqladmin ping -h127.0.0.1 --silent && docker exec cpr-postgres pg_isready -h127.0.0.1; do sleep 2; done'
+          mysql_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' cpr-mysql)
+          pg_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' cpr-postgres)
+          test -n "$mysql_ip" && test -n "$pg_ip"
+          export TEST_MYSQL_DSN="root@tcp($mysql_ip:3306)/transport_test?parseTime=true"
+          export TEST_POSTGRES_DSN="host=$pg_ip port=5432 user=postgres dbname=transport_test sslmode=disable"
           go test -v -count=1 -run '^TestInferencePresetSettingsAndDatabaseRoundTrip$' ./model | tee "$RUNNER_TEMP/db.log"
           for db in sqlite mysql postgres; do
             grep -F -- "--- PASS: TestInferencePresetSettingsAndDatabaseRoundTrip/$db/CPR65 " "$RUNNER_TEMP/db.log"
@@ -96,6 +98,8 @@ jobs:
               openssl x509 -req -in "$peer.csr" -CA ca.pem -CAkey ca.key -CAcreateserial -days 1 -out "$peer.pem" -extfile ext
             done
           )
-          (cd cpr-transfer && cargo build --locked)
-          export CPR_TEST_GATEWAY="$PWD/cpr-transfer/target/debug/cpr-transfer"
+          (cd cpr-transfer && cargo build --locked --release)
+          export CPR_TEST_GATEWAY="$PWD/cpr-transfer/target/release/cpr-transfer"
+          export CPR_TEST_PERFORMANCE=1
+          getconf CLK_TCK
           go test -count=1 -v -p 1 -run 'TestCPR|TestResponsesWebSocket|TestStreamCancelBeforeHeaders|TestChatBusyRetryRefundsReservation|TestOaiResponsesStreamHandlerCompletionLifecycle|TestResponsesCancelDuringUpload|TestRelayLogKeepsAttempt|TestUpstreamGetBody|TestResponsesStreamOutcomesPreserveAccounting' ./model ./relay/channel ./relay/channel/openai ./relay/channel/advancedcustom ./relay/helper ./controller ./router

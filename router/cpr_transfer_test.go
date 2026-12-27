@@ -204,7 +204,7 @@ func TestCPRTransferRelay(t *testing.T) {
 		_, hash := send(responses, body(i), false)
 		require.Equal(t, hashes[i], hash)
 	}
-	require.Equal(t, 2, cprtransfer.Stats(ch.Id)["hits"])
+	require.Equal(t, 1, cprtransfer.Stats(ch.Id)["observed_hits"])
 	opts.Mode = "private"
 	opts.CacheRequests = false
 	for _, tc := range []struct {

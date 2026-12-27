@@ -3,14 +3,24 @@ use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::{BodyExt, Full};
 use hyper::{
-    HeaderMap, Request, Response, body::Incoming, client::conn::http2::{self, SendRequest},
-    server::conn::http1, service::service_fn,
+    HeaderMap, Request, Response,
+    body::Incoming,
+    client::conn::http2::{self, SendRequest},
+    server::conn::http1,
+    service::service_fn,
 };
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use serde_json::{Value, json};
 use std::{
-    fs, io, net::SocketAddr, path::PathBuf, process::{Child, Command, Stdio},
-    sync::{Arc, atomic::{AtomicUsize, Ordering::SeqCst}},
+    fs, io,
+    net::SocketAddr,
+    os::unix::fs::DirBuilderExt,
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::SeqCst},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
@@ -18,13 +28,17 @@ use tokio::{
     time::{sleep, timeout},
 };
 use tokio_rustls::{
-    TlsConnector, client::TlsStream,
+    TlsConnector,
+    client::TlsStream,
     rustls::{
         ClientConfig, RootCertStore,
         pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
     },
 };
-use tokio_tungstenite::{accept_async, client_async, tungstenite::{Message, client::IntoClientRequest}};
+use tokio_tungstenite::{
+    accept_async, client_async,
+    tungstenite::{Message, client::IntoClientRequest},
+};
 
 type Sender = SendRequest<Full<Bytes>>;
 const HOST: &str = "transfer.test";
@@ -49,29 +63,85 @@ impl Drop for Lab {
 
 impl Lab {
     fn prepare(origin: SocketAddr) -> Self {
-        let mut id = [0;16];
+        let mut id = [0; 16];
         getrandom::fill(&mut id).unwrap();
         let home = std::env::temp_dir().join(format!("cprt-{}", hex::encode(id)));
-        fs::create_dir(&home).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
         let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = reservation.local_addr().unwrap();
-        let lab = Self { home, address, child: None };
-        let openssl = |args: &[&str]| {
-            assert!(Command::new("openssl").current_dir(&lab.home)
-                .args(args).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success());
+        let lab = Self {
+            home,
+            address,
+            child: None,
         };
-        openssl(&["req", "-new", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
-            "-nodes", "-subj", "/CN=Synthetic CA", "-days", "1", "-keyout", "ca.key",
-            "-out", "ca.pem", "-addext", "basicConstraints=critical,CA:TRUE"]);
-        for (i, name) in ["server","client","other"].iter().enumerate() {
-            openssl(&["req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
-                "-nodes", "-subj", &format!("/CN={name}"), "-keyout", &format!("{name}.key"),
-                "-out", "leaf.csr"]);
+        let openssl = |args: &[&str]| {
+            assert!(
+                Command::new("openssl")
+                    .current_dir(&lab.home)
+                    .args(args)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        openssl(&[
+            "req",
+            "-new",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-nodes",
+            "-subj",
+            "/CN=Synthetic CA",
+            "-days",
+            "1",
+            "-keyout",
+            "ca.key",
+            "-out",
+            "ca.pem",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+        ]);
+        for (i, name) in ["server", "client", "other"].iter().enumerate() {
+            openssl(&[
+                "req",
+                "-new",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:P-256",
+                "-nodes",
+                "-subj",
+                &format!("/CN={name}"),
+                "-keyout",
+                &format!("{name}.key"),
+                "-out",
+                "leaf.csr",
+            ]);
             let purpose = if i == 0 { "serverAuth" } else { "clientAuth" };
             fs::write(lab.home.join("ext"), format!("basicConstraints=CA:FALSE\nsubjectAltName=DNS:{HOST}\nextendedKeyUsage={purpose}\n")).unwrap();
-            openssl(&["x509", "-req", "-in", "leaf.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
-                "-set_serial", &(i+1).to_string(), "-days", "1", "-extfile", "ext",
-                "-out", &format!("{name}.pem")]);
+            openssl(&[
+                "x509",
+                "-req",
+                "-in",
+                "leaf.csr",
+                "-CA",
+                "ca.pem",
+                "-CAkey",
+                "ca.key",
+                "-set_serial",
+                &(i + 1).to_string(),
+                "-days",
+                "1",
+                "-extfile",
+                "ext",
+                "-out",
+                &format!("{name}.pem"),
+            ]);
         }
         let cfg = json!({
             "listen":address,
@@ -96,9 +166,13 @@ impl Lab {
             process.kill().unwrap();
             process.wait().unwrap();
         }
-        self.child = Some(Command::new(env!("CARGO_BIN_EXE_cpr-transfer"))
-            .current_dir(&self.home)
-            .args(["--config", "config.json"]).spawn().unwrap());
+        self.child = Some(
+            Command::new(env!("CARGO_BIN_EXE_cpr-transfer"))
+                .current_dir(&self.home)
+                .args(["--config", "config.json"])
+                .spawn()
+                .unwrap(),
+        );
         timeout(Duration::from_secs(5), async {
             loop {
                 if TcpStream::connect(self.address).await.is_ok() {
@@ -107,7 +181,9 @@ impl Lab {
                 assert!(self.child.as_mut().unwrap().try_wait().unwrap().is_none());
                 sleep(Duration::from_millis(10)).await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
     }
 
     async fn tls(&self, name: &str, alpn: &[u8]) -> anyhow::Result<TlsStream<TcpStream>> {
@@ -118,18 +194,24 @@ impl Lab {
             .with_protocol_versions(&[&tokio_rustls::rustls::version::TLS13])?
             .with_root_certificates(roots)
             .with_client_auth_cert(
-                vec![CertificateDer::from_pem_file(self.home.join(format!("{name}.pem")))?],
+                vec![CertificateDer::from_pem_file(
+                    self.home.join(format!("{name}.pem")),
+                )?],
                 PrivateKeyDer::from_pem_file(self.home.join(format!("{name}.key")))?,
             )?;
         cfg.alpn_protocols.push(alpn.to_owned());
         let stream = TcpStream::connect(self.address).await?;
-        Ok(TlsConnector::from(Arc::new(cfg)).connect(HOST.try_into()?, stream).await?)
+        Ok(TlsConnector::from(Arc::new(cfg))
+            .connect(HOST.try_into()?, stream)
+            .await?)
     }
 
     async fn sender(&self, name: &str) -> anyhow::Result<Sender> {
         let tls = self.tls(name, b"h2").await?;
         let (client, conn) = http2::handshake(TokioExecutor::new(), TokioIo::new(tls)).await?;
-        tokio::spawn(async move { let _ = conn.await; });
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
         Ok(client)
     }
 }
@@ -151,18 +233,25 @@ fn post(data: Vec<u8>, effect: &str) -> Request<Full<Bytes>> {
         .header("authorization", AUTH)
         .header("content-length", data.len())
         .header("x-test-effect", effect)
-        .body(Full::new(data.into())).unwrap()
+        .body(Full::new(data.into()))
+        .unwrap()
 }
 
 fn get(path: &str) -> Request<Full<Bytes>> {
-    Request::get(format!("https://{HOST}{path}")).body(Full::new(Bytes::new())).unwrap()
+    Request::get(format!("https://{HOST}{path}"))
+        .body(Full::new(Bytes::new()))
+        .unwrap()
 }
 
 async fn query(client: &mut Sender, req: Request<Full<Bytes>>) -> (u16, HeaderMap, Bytes) {
     client.ready().await.unwrap();
     let response = client.send_request(req).await.unwrap();
     let (parts, body) = response.into_parts();
-    (parts.status.as_u16(), parts.headers, body.collect().await.unwrap().to_bytes())
+    (
+        parts.status.as_u16(),
+        parts.headers,
+        body.collect().await.unwrap().to_bytes(),
+    )
 }
 
 async fn epoch(client: &mut Sender) -> Vec<u8> {
@@ -172,14 +261,22 @@ async fn epoch(client: &mut Sender) -> Vec<u8> {
     hex::decode(capabilities["epoch"].as_str().unwrap()).unwrap()
 }
 
-async fn mock(req: Request<Incoming>, calls: Arc<AtomicUsize>) -> io::Result<Response<Full<Bytes>>> {
+async fn mock(
+    req: Request<Incoming>,
+    calls: Arc<AtomicUsize>,
+) -> io::Result<Response<Full<Bytes>>> {
     calls.fetch_add(1, SeqCst);
     let (parts, body) = req.into_parts();
     assert_eq!(parts.uri.path(), "/v1/responses");
     assert_eq!(parts.headers["host"], "origin.test");
     assert_eq!(parts.headers["content-type"], "application/json");
     assert_eq!(parts.headers["authorization"], AUTH);
-    assert!(!parts.headers.keys().any(|name| name.as_str().starts_with("x-cprt-")));
+    assert!(
+        !parts
+            .headers
+            .keys()
+            .any(|name| name.as_str().starts_with("x-cprt-"))
+    );
     let raw = body.collect().await.unwrap().to_bytes();
     let status = match parts.headers["x-test-effect"].to_str().unwrap() {
         "drop" => return Err(io::Error::other("synthetic close")),
@@ -191,12 +288,14 @@ async fn mock(req: Request<Incoming>, calls: Arc<AtomicUsize>) -> io::Result<Res
         .header("x-cprt-result", "miss_not_sent")
         .header("x-cprt-base", "invalid")
         .header("x-gateway-request-id", "synthetic-id")
-        .body(Full::new(raw)).unwrap())
+        .body(Full::new(raw))
+        .unwrap())
 }
 
 #[tokio::test]
 async fn isolated_h2_and_ws() {
     timeout(Duration::from_secs(45), exercise()).await.unwrap();
+    timeout(Duration::from_secs(20), interrupted_origin()).await.unwrap();
 }
 
 async fn exercise() {
@@ -211,7 +310,9 @@ async fn exercise() {
             let counter = counter.clone();
             tokio::spawn(async move {
                 let svc = service_fn(move |req| mock(req, counter.clone()));
-                let _ = http1::Builder::new().serve_connection(TokioIo::new(tcp), svc).await;
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(tcp), svc)
+                    .await;
             });
         }
     });
@@ -220,7 +321,11 @@ async fn exercise() {
     }
     let mut client = lab.sender("client").await.unwrap();
     let first_epoch = epoch(&mut client).await;
-    let expires = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64 + 60000;
+    let expires = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        + 60000;
     let frame = |key, id| packet(key, &first_epoch, id, expires);
     let vectors: Value = serde_json::from_str(include_str!("vectors.json")).unwrap();
     let first = vectors["first"].as_str().unwrap().as_bytes();
@@ -232,6 +337,14 @@ async fn exercise() {
     let mut wrong = post(frame("full_hex", 2), "ok");
     *wrong.uri_mut() = "https://wrong.test/transfer/v1/responses".parse().unwrap();
     assert_eq!(query(&mut client, wrong).await.0, 400);
+    for header in ["authorization","x-cprt-epoch","x-cprt-origin-content-type"] {
+        let mut invalid = post(frame("full_hex",11), "ok");
+        invalid.headers_mut().append(header, AUTH.parse().unwrap());
+        assert_eq!(query(&mut client, invalid).await.0, 400);
+    }
+    let mut expired = frame("full_hex", 12);
+    expired[88..96].fill(0);
+    assert_eq!(query(&mut client, post(expired, "ok")).await.0, 400);
     assert_eq!(calls.load(SeqCst), 0);
     let mut private = frame("full_hex", 3);
     private[4] = 2;
@@ -239,21 +352,27 @@ async fn exercise() {
     assert_eq!(status, 200);
     assert_eq!(raw, first);
     assert!(!h.contains_key("x-cprt-snapshot"));
-    let metrics: Value = serde_json::from_slice(&query(&mut client, get("/metrics")).await.2).unwrap();
+    let metrics: Value =
+        serde_json::from_slice(&query(&mut client, get("/metrics")).await.2).unwrap();
     assert_eq!(metrics["snapshots"], 0);
 
-    let (status, h, raw) = query(&mut client, post(frame("full_hex",4), "ok")).await;
+    let (status, h, raw) = query(&mut client, post(frame("full_hex", 4), "ok")).await;
     assert_eq!(status, 200);
     assert_eq!(raw, first);
     assert_eq!(h["x-cprt-result"], "origin");
     assert!(!h.contains_key("x-cprt-base"));
     let base = hex::decode(h["x-cprt-snapshot"].as_bytes()).unwrap();
-    let mut delta = frame("delta_hex",5);
+    let mut delta = frame("delta_hex", 5);
     delta[72..88].copy_from_slice(&base);
     let mut mismatch = delta.clone();
     mismatch[24] += 1;
     mismatch[40] += 1;
     assert_eq!(query(&mut client, post(mismatch, "ok")).await.0, 403);
+    let mut altered = delta.clone();
+    altered[24..40].fill(13);
+    let mut wrong_key = post(altered, "ok");
+    wrong_key.headers_mut().insert("authorization", "Bearer alternate".parse().unwrap());
+    assert_eq!(query(&mut client, wrong_key).await.0, 403);
     assert_eq!(query(&mut client, post(delta.clone(), "ok")).await.2, next);
     assert_eq!(query(&mut client, post(delta.clone(), "ok")).await.0, 409);
     // 64 bytes cannot hold both bodies. Referencing the evicted base now
@@ -263,24 +382,73 @@ async fn exercise() {
     assert_eq!(status, 409);
     assert_eq!(h["x-cprt-result"], "miss_not_sent");
     assert!(raw.is_empty());
-    assert_eq!(query(&mut client, post(frame("recovery_hex",6), "drop")).await.0, 409);
-    assert_eq!(query(&mut client, post(frame("recovery_hex",6), "ok")).await.2, next);
-    assert_eq!(query(&mut client, post(frame("recovery_hex",6), "ok")).await.0, 409);
+    assert_eq!(
+        query(&mut client, post(frame("recovery_hex", 6), "drop"))
+            .await
+            .0,
+        409
+    );
+    assert_eq!(
+        query(&mut client, post(frame("recovery_hex", 6), "ok"))
+            .await
+            .2,
+        next
+    );
+    assert_eq!(
+        query(&mut client, post(frame("recovery_hex", 6), "ok"))
+            .await
+            .0,
+        409
+    );
     assert_eq!(calls.load(SeqCst), 4);
 
-    let (status, h, _) = query(&mut client, post(frame("full_hex",7), "reject")).await;
+    let (status, h, _) = query(&mut client, post(frame("full_hex", 7), "reject")).await;
     assert_eq!(status, 409);
     assert_eq!(h["x-cprt-result"], "origin");
-    let (status, h, _) = query(&mut client, post(frame("full_hex",8), "drop")).await;
+    let (status, h, _) = query(&mut client, post(frame("full_hex", 8), "drop")).await;
     assert_eq!(status, 502);
     assert_eq!(h["x-cprt-result"], "unknown");
-    assert_eq!(query(&mut client, post(frame("full_hex",8), "ok")).await.0, 409);
+    assert_eq!(
+        query(&mut client, post(frame("full_hex", 8), "ok")).await.0,
+        409
+    );
     assert_eq!(calls.load(SeqCst), 6);
+    let mut other = lab.sender("client").await.unwrap();
+    let duplicate = frame("full_hex", 14);
+    let (a, b) = tokio::join!(
+        query(&mut client, post(duplicate.clone(), "ok")),
+        query(&mut other, post(duplicate, "ok"))
+    );
+    let mut statuses = [a.0, b.0];
+    statuses.sort();
+    assert_eq!(statuses, [200,409]);
+    assert_eq!(calls.load(SeqCst), 7);
     lab.start().await;
     let mut new_client = lab.sender("client").await.unwrap();
-    assert_ne!(epoch(&mut new_client).await, first_epoch);
-    assert_eq!(query(&mut new_client, post(frame("full_hex",9), "ok")).await.0, 409);
-    assert_eq!(calls.load(SeqCst), 6);
+    let new_epoch = epoch(&mut new_client).await;
+    assert_ne!(new_epoch, first_epoch);
+    assert_eq!(
+        query(&mut new_client, post(frame("full_hex", 9), "ok"))
+            .await
+            .0,
+        409
+    );
+    assert_eq!(calls.load(SeqCst), 7);
+    // H2 DATA boundaries are independent of the 148-byte CPR1 header.
+    let mut split = packet("full_hex", &new_epoch, 15, expires);
+    split[4] = 2;
+    let (parts, _) = post(split.clone(), "ok").into_parts();
+    let bytes = split.into_iter().map(|b| {
+        Ok::<_, io::Error>(hyper::body::Frame::data(Bytes::from(vec![b])))
+    });
+    let req = Request::from_parts(parts, http_body_util::StreamBody::new(futures_util::stream::iter(bytes)));
+    let tls = lab.tls("client", b"h2").await.unwrap();
+    let (mut chunks, conn) = http2::handshake(TokioExecutor::new(), TokioIo::new(tls)).await.unwrap();
+    let task = tokio::spawn(conn);
+    let received = chunks.send_request(req).await.unwrap();
+    assert_eq!(received.into_body().collect().await.unwrap().to_bytes(), first);
+    assert_eq!(calls.load(SeqCst), 8);
+    task.abort();
     server.abort();
     let _ = server.await;
     drop(lab);
@@ -288,6 +456,17 @@ async fn exercise() {
     let ws_origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut ws_lab = Lab::prepare(ws_origin.local_addr().unwrap());
     ws_lab.start().await;
+    // Every rejected handshake must fail before the mock sees a connection.
+    for header in [None, Some("origin"), Some("x-cprt-epoch")] {
+        let mut request = format!("wss://{HOST}/transfer/v1/ws").into_client_request().unwrap();
+        if let Some(name) = header {
+            request.headers_mut().insert("authorization", AUTH.parse().unwrap());
+            request.headers_mut().insert(name, "untrusted".parse().unwrap());
+        }
+        let tls = ws_lab.tls("client", b"http/1.1").await.unwrap();
+        assert!(matches!(client_async(request, tls).await,
+            Err(tokio_tungstenite::tungstenite::Error::Http(r)) if r.status() == 403));
+    }
     let echo = tokio::spawn(async move {
         let (tcp, _) = ws_origin.accept().await.unwrap();
         let mut socket = accept_async(tcp).await.unwrap();
@@ -300,14 +479,110 @@ async fn exercise() {
     let mut health = ws_lab.sender("client").await.unwrap();
     let ws_epoch = epoch(&mut health).await;
     let tls = ws_lab.tls("client", b"http/1.1").await.unwrap();
-    let mut req = format!("wss://{HOST}/transfer/v1/ws").into_client_request().unwrap();
-    req.headers_mut().insert("authorization", AUTH.parse().unwrap());
+    let mut req = format!("wss://{HOST}/transfer/v1/ws")
+        .into_client_request()
+        .unwrap();
+    req.headers_mut()
+        .insert("authorization", AUTH.parse().unwrap());
     let (mut socket, _) = client_async(req, tls).await.unwrap();
     let mut binary = packet("full_hex", &ws_epoch, 10, expires);
     binary[4] = 2;
     socket.send(Message::Binary(binary.into())).await.unwrap();
     assert_eq!(socket.next().await.unwrap().unwrap().into_data(), first);
     socket.send(Message::Text("control".into())).await.unwrap();
-    assert_eq!(socket.next().await.unwrap().unwrap().to_text().unwrap(), "control");
+    assert_eq!(
+        socket.next().await.unwrap().unwrap().to_text().unwrap(),
+        "control"
+    );
     echo.await.unwrap();
+}
+
+async fn interrupted_origin() {
+    use std::io::{Read, Write};
+
+    let origin = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut lab = Lab::prepare(origin.local_addr().unwrap());
+    lab.start().await;
+    let mut sender = lab.sender("client").await.unwrap();
+    let generation = epoch(&mut sender).await;
+    let expires = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64 + 60000;
+
+    // The first stream is aborted before origin headers, the second after
+    // receiving a heartbeat. In both cases the gateway must close the origin.
+    // A third stream stays open across SIGTERM and graceful H2 GOAWAY.
+    for id in [21, 22, 23] {
+        let (finish, go) = std::sync::mpsc::channel::<()>();
+        let (sent, received) = tokio::sync::oneshot::channel();
+        let listener = origin.try_clone().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let listener = TcpListener::from_std(listener).unwrap();
+        let task = tokio::spawn(async move {
+            let (conn, _) = listener.accept().await.unwrap();
+            tokio::task::spawn_blocking(move || {
+                let mut sock = conn.into_std().unwrap();
+                sock.set_nonblocking(false).unwrap();
+                sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut buf = [0; 8192];
+                let mut n = 0;
+                loop {
+                    let read = sock.read(&mut buf[n..]).unwrap();
+                    assert!(read > 0);
+                    n += read;
+                    if buf[..n].windows(4).position(|v| v == b"\r\n\r\n")
+                        .is_some_and(|i| n >= i + 4 + 44) {
+                        break;
+                    }
+                }
+                if id >= 22 {
+                    sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n: \n\n\r\n").unwrap();
+                }
+                sent.send(()).unwrap();
+                if id == 23 {
+                    go.recv_timeout(Duration::from_secs(5)).unwrap();
+                    sock.write_all(b"2\r\nok\r\n0\r\n\r\n").unwrap();
+                    return;
+                }
+                match sock.read(&mut buf) {
+                    Ok(0) => {}
+                    Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {}
+                    other => panic!("origin still open after cancellation {other:?}"),
+                }
+            }).await.unwrap();
+        });
+        let mut request = packet("full_hex", &generation, id, expires);
+        request[4] = 2;
+        sender.ready().await.unwrap();
+        let response = sender.send_request(post(request, "cancel"));
+        if id == 21 {
+            let mut pending = Box::pin(response);
+            tokio::select! {
+                _ = &mut pending => panic!("unexpected headers"),
+                r = received => r.unwrap(),
+            }
+            drop(pending);
+        } else {
+            let mut stream = response.await.unwrap().into_body();
+            received.await.unwrap();
+            assert_eq!(stream.frame().await.unwrap().unwrap().into_data().unwrap().as_ref(), b": \n\n");
+            if id == 23 {
+                let pid = lab.child.as_ref().unwrap().id().to_string();
+                assert!(Command::new("kill").args(["-TERM", &pid]).status().unwrap().success());
+                timeout(Duration::from_secs(3), async {
+                    while TcpStream::connect(lab.address).await.is_ok() {
+                        sleep(Duration::from_millis(10)).await;
+                    }
+                }).await.unwrap();
+                finish.send(()).unwrap();
+                assert_eq!(stream.collect().await.unwrap().to_bytes().as_ref(), b"ok");
+                task.await.unwrap();
+                break;
+            }
+            drop(stream);
+        }
+        task.await.unwrap();
+        let metrics: Value = serde_json::from_slice(&query(&mut sender, get("/metrics")).await.2).unwrap();
+        assert_eq!(metrics["active_uploads"], 0);
+        assert_eq!(metrics["snapshots"], 0);
+        assert_eq!(metrics["origin_posts"], id - 20);
+    }
 }

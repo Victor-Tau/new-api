@@ -198,6 +198,10 @@ func (p *Profile) Prepare(req *http.Request, o Options) (*Attempt, error) {
 			a.spans, a.reusable, a.hit = copies, int64(total), total > 0
 		}
 	}
+	// Count only admitted business requests after the route, payload and
+	// cache policy gates. Manual probes bypass sampling and stay separate.
+	a.eligible = !o.Manual
+	a.private = private
 	if observe {
 		a.next.until = time.Now().Add(time.Minute)
 		a.Close()

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -2233,6 +2234,7 @@ func TestCPRChannelWSS(t *testing.T) {
 	pki := os.Getenv("CPR_TEST_PKI")
 	cert, err := tls.LoadX509KeyPair(filepath.Join(pki, "server.pem"), filepath.Join(pki, "server.key"))
 	require.NoError(t, err)
+	var reference [2][]byte
 	for _, tc := range []struct {
 		name, mode       string
 		enabled, viaRust bool
@@ -2260,7 +2262,15 @@ func TestCPRChannelWSS(t *testing.T) {
 					assert.Equal(t, "response.create", gjson.GetBytes(data, "type").String())
 					assert.Equal(t, "gpt-4o", gjson.GetBytes(data, "model").String())
 					idx := calls.Add(1)
-					assert.Equal(t, text+fmt.Sprint(idx), gjson.GetBytes(data, "input").String())
+					if !assert.LessOrEqual(t, idx, int32(len(reference))) {
+						return
+					}
+					assert.True(t, text+fmt.Sprint(idx) == gjson.GetBytes(data, "input").String())
+					if reference[idx-1] == nil {
+						reference[idx-1] = bytes.Clone(data)
+					} else {
+						assert.True(t, bytes.Equal(data, reference[idx-1]), "response.create must match direct bytes")
+					}
 					done := fmt.Sprintf(`{"type":"response.completed","response":{"id":"cpr_%d","status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`, idx)
 					if err := ws.WriteMessage(websocket.TextMessage, []byte(done)); err != nil {
 						return
@@ -2303,7 +2313,9 @@ func TestCPRChannelWSS(t *testing.T) {
 			assert.Equal(t, []string{"served-model"}, models)
 			assert.EqualValues(t, 1, discoveries.Load())
 			for i := 1; i <= 2; i++ {
-				require.NoError(t, fixture.client.WriteJSON(map[string]any{"type": "response.create", "model": "ws-billing", "input": text + fmt.Sprint(i)}))
+				payload, err := common.Marshal(map[string]any{"type": "response.create", "model": "ws-billing", "input": text + fmt.Sprint(i)})
+				require.NoError(t, err)
+				require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, payload))
 				event := readResponsesWSTestEvent(t, fixture.client)
 				require.Equal(t, "response.completed", event["type"], "%v", event)
 			}
@@ -2318,7 +2330,7 @@ func TestCPRChannelWSS(t *testing.T) {
 				channel.SetOtherSettings(dto.ChannelOtherSettings{CPR: opts})
 				require.NoError(t, model.DB.Model(channel).Update("settings", channel.OtherSettings).Error)
 			}
-			require.NoError(t, fixture.client.WriteJSON(map[string]any{"type": "response.create", "model": "ws-billing", "input": "blocked"}))
+			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"blocked"}`)))
 			rejected := readResponsesWSTestEvent(t, fixture.client)
 			assert.Equal(t, "error", rejected["type"])
 			fixture.closeAndWait(t)

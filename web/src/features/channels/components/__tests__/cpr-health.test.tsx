@@ -43,6 +43,14 @@ test('a failed probe can be retried and transfer metrics follow the selected lan
         success: true,
         data: {
           requests: 1024,
+          eligible: 500,
+          measured: 1015,
+          observed: 300,
+          observed_hits: 200,
+          observed_raw_bytes: 155000,
+          observed_wire_bytes: 31000,
+          estimated_private_bytes: 9000,
+          private_wire_bytes: 2000,
           sessions: 20,
           hits: 80,
           reusable_bytes: 120000,
@@ -67,6 +75,12 @@ test('a failed probe can be retried and transfer metrics follow the selected lan
   await user.click(check)
   expect(await screen.findByText('160 KB')).toBeVisible()
   expect(probe).toHaveBeenCalledTimes(2)
+  expect(screen.getByText('Direct uploads observed')).toBeVisible()
+  expect(screen.getByText('31 KB')).toBeVisible()
+  expect(screen.getByText('Estimated private uploads')).toBeVisible()
+  expect(screen.getByText('9 KB')).toBeVisible()
+  expect(screen.getByText('77.42')).toBeVisible()
+  expect(screen.getByText('70.97')).toBeVisible()
   expect(screen.getByText('1,024')).toBeVisible()
   await act(() => language.changeLanguage('zhCN'))
   expect(screen.getByRole('button', { name: '检查 CPR 传输服务' })).toBeEnabled()

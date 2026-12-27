@@ -6,7 +6,7 @@ use hyper::HeaderMap;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, VecDeque, hash_map::Entry},
-    sync::Arc,
+    sync::{Arc, Weak},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -85,6 +85,7 @@ enum Phase {
 struct Transaction {
     binding: Binding,
     phase: Phase,
+    active: Weak<()>,
 }
 
 struct Snapshot {
@@ -128,7 +129,7 @@ impl Store {
     pub fn cleanup(&mut self, now: u64, instant: Instant) {
         self.high_water_time = self.high_water_time.max(now);
         self.transactions
-            .retain(|_, tx| tx.binding.expires > self.high_water_time);
+            .retain(|_, tx| tx.binding.expires > self.high_water_time || tx.active.strong_count() > 0);
         self.snapshots.retain(|s| s.expires > instant);
     }
 
@@ -166,6 +167,7 @@ impl Store {
                 entry.insert(Transaction {
                     binding,
                     phase: Phase::Receiving,
+                    active: Weak::new(),
                 });
             }
             Entry::Occupied(mut entry)
@@ -189,7 +191,7 @@ impl Store {
         Ok((snapshot.expires > Instant::now()).then(|| Reference(snapshot.clone())))
     }
 
-    pub fn verified(&mut self, frame: &Frame, missing: bool, now: u64) -> Checked<()> {
+    pub fn verified(&mut self, frame: &Frame, missing: bool, now: u64) -> Checked<Arc<()>> {
         self.high_water_time = self.high_water_time.max(now);
         let tx = self.transactions.get_mut(&frame.tx).ok_or("expired")?;
         if frame.expires <= self.high_water_time || tx.phase != Phase::Receiving {
@@ -203,7 +205,10 @@ impl Store {
         } else {
             Phase::Forwarding
         };
-        Ok(())
+        // A long-running stream can outlive the ingress replay deadline.
+        let lease = Arc::new(());
+        tx.active = Arc::downgrade(&lease);
+        Ok(lease)
     }
 
     pub fn publish(
@@ -295,9 +300,13 @@ mod tests {
         assert!(store.claim(&recovery, changed, now).is_err());
         assert!(store.claim(&recovery, identity(&recovery), now).is_ok());
         assert!(store.claim(&recovery, binding, now).is_err());
-        store.verified(&recovery, false, now).unwrap();
+        let lease = store.verified(&recovery, false, now).unwrap();
         assert!(store.claim(&recovery, binding, now).is_err());
         store.cleanup(delta.expires, Instant::now());
+        assert_eq!(store.stats().0, 1);
+        drop(lease);
+        store.cleanup(delta.expires, Instant::now());
+        assert_eq!(store.stats().0, 0);
         assert!(store.claim(&delta, binding, now).is_err());
     }
 

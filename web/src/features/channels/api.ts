@@ -93,6 +93,14 @@ export async function getInferenceStatus(
 
 export interface CPRStats {
   requests: number
+  eligible: number
+  measured: number
+  observed: number
+  observed_hits: number
+  observed_raw_bytes: number
+  observed_wire_bytes: number
+  estimated_private_bytes: number
+  private_wire_bytes: number
   hits: number
   sessions: number
   reusable_bytes: number

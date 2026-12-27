@@ -180,13 +180,13 @@ fn reply_id(reply: &mut Reply, frame: &Frame, epoch: Id) {
     h.insert("x-cprt-exchange", (frame.exchange as u16).into());
 }
 
-fn stream_body(incoming: Incoming) -> UnsyncBoxBody<Bytes, io::Error> {
+fn stream_body(incoming: Incoming, lease: Arc<()>) -> UnsyncBoxBody<Bytes, io::Error> {
     // One pull per downstream poll. Dropping this stream also drops the origin
     // body. Never forward trailers (in particular, no late control fields).
-    let data = stream::try_unfold(incoming, |mut source| async move {
+    let data = stream::try_unfold((incoming, lease), |(mut source, lease)| async move {
         match timeout(IDLE, source.frame()).await {
             Ok(None) => Ok(None),
-            Ok(Some(Ok(frame))) if frame.is_data() => Ok(Some((frame, source))),
+            Ok(Some(Ok(frame))) if frame.is_data() => Ok(Some((frame, (source, lease)))),
             Ok(Some(Ok(_))) => Ok(None),
             Ok(Some(Err(_))) => Err(io::Error::other("origin read interrupted")),
             Err(_) => Err(io::ErrorKind::TimedOut.into()),
@@ -252,13 +252,22 @@ pub fn clean(headers: &HeaderMap) -> HeaderMap {
     output
 }
 
+fn json_media(content: &str) -> bool {
+    let mut parts = content.split(';');
+    if !parts.next().is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json")) {
+        return false;
+    }
+    let Some(param) = parts.next() else { return true };
+    let Some((name, value)) = param.split_once('=') else { return false };
+    parts.next().is_none()
+        && name.trim().eq_ignore_ascii_case("charset")
+        && (value.trim().eq_ignore_ascii_case("utf-8") || value.trim().eq_ignore_ascii_case("\"utf-8\""))
+}
+
 fn origin_headers(headers: &HeaderMap, cfg: &Config) -> Checked<HeaderMap> {
     authorize(headers)?;
     let content = single(headers, "x-cprt-origin-content-type")?;
-    if !matches!(
-        content.to_ascii_lowercase().as_str(),
-        "application/json" | "application/json; charset=utf-8" | "application/json;charset=utf-8"
-    ) || single(headers, "content-type")? != MIME
+    if !json_media(content) || single(headers, "content-type")? != MIME
         || single(headers, "accept-encoding")? != "identity"
         || headers.len() > 128
     {
@@ -419,7 +428,7 @@ impl Gateway {
             copies,
         )?);
         let binding = Binding::new(frame, path, &headers, self.secret);
-        let restored = self
+        let (restored, lease) = self
             .decode(frame, packet.slice(HEADER..), binding, false)
             .await?;
         let Some(raw) = restored else {
@@ -443,10 +452,11 @@ impl Gateway {
         let (parts, source) = response.into_parts();
         let mut reply = Response::builder()
             .status(parts.status)
-            .body(stream_body(source))
+            .body(stream_body(source, lease))
             .unwrap();
         let h = reply.headers_mut();
         *h = clean(&parts.headers);
+        h.remove("authorization");
         h.insert("x-cprt-result", "origin".parse().unwrap());
         if parts.status == 200 && !frame.no_store && cfg.snapshot_bytes > 0 {
             let ttl = Duration::from_millis(cfg.snapshot_ttl_ms)
@@ -470,7 +480,7 @@ impl Gateway {
         payload: Bytes,
         binding: Binding,
         ws: bool,
-    ) -> Checked<Option<Bytes>> {
+    ) -> Checked<(Option<Bytes>, Arc<()>)> {
         if ws && !frame.no_store {
             return Err("bad_frame");
         }
@@ -488,11 +498,11 @@ impl Gateway {
             let _ = tx.send(result);
         });
         let restored = rx.await.map_err(|_| "cancelled")??;
-        self.store
+        let lease = self.store
             .lock()
             .unwrap()
             .verified(frame, restored.is_none(), now_ms())?;
-        Ok(restored)
+        Ok((restored, lease))
     }
 
     pub async fn create_message(&self, packet: Bytes, headers: &HeaderMap) -> Checked<Bytes> {
@@ -502,6 +512,7 @@ impl Gateway {
         let binding = Binding::new(&frame, "ws", headers, self.secret);
         self.decode(&frame, packet.slice(HEADER..), binding, true)
             .await?
+            .0
             .ok_or("bad_frame")
     }
 }
@@ -512,6 +523,9 @@ mod tests {
 
     #[test]
     fn private_and_hop_headers_are_never_relayed() {
+        assert!(json_media("application/json; Charset = \"UTF-8\""));
+        assert!(!json_media("application/json; charset=utf-8; charset=utf-8"));
+        assert!(!json_media("application/json; charset=latin1"));
         let mut h = HeaderMap::new();
         for key in [
             "connection",

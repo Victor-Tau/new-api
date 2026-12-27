@@ -30,36 +30,92 @@ function TransferMetrics(props: { stats: CPRStats }) {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const stats = props.stats
   if (!stats.requests) {
-    return <p className='text-muted-foreground'>{t('No data in the last 15 minutes')}</p>
+    return (
+      <p className='text-muted-foreground'>
+        {t('No data in the last 15 minutes')}
+      </p>
+    )
   }
   const metrics = [
-    [t('Active sessions'), formatNumber(stats.sessions, locale)],
     [t('Requests'), formatNumber(stats.requests, locale)],
-    [t('Cache hits'), formatNumber(stats.hits, locale)],
-    [t('Estimated reusable bytes'), formatBytes(stats.reusable_bytes, locale)],
-    [t('Request size'), formatBytes(stats.raw_bytes, locale)],
-    [t('Transferred'), formatBytes(stats.wire_bytes, locale)],
-    [t('Bytes saved vs uncompressed'), formatBytes(stats.raw_bytes - stats.wire_bytes, locale)],
+    [t('Eligible requests'), formatNumber(stats.eligible, locale)],
+    [t('Active sessions'), formatNumber(stats.sessions, locale)],
+    [t('Private cache hits'), formatNumber(stats.hits, locale)],
     [t('Full refills'), formatNumber(stats.refills, locale)],
     [t('Failures'), formatNumber(stats.failures, locale)],
     [
       t('Average time to first output (ms)'),
-      stats.first_output_ms > 0 ? formatNumber(stats.first_output_ms, locale) : '—',
+      stats.first_output_ms > 0
+        ? formatNumber(stats.first_output_ms, locale)
+        : '—',
     ],
+    [t('Measured requests'), formatNumber(stats.measured, locale)],
   ]
-
+  if (stats.measured > 0) {
+    metrics.push(
+      [t('Request size'), formatBytes(stats.raw_bytes, locale)],
+      [t('Transferred'), formatBytes(stats.wire_bytes, locale)],
+      [t('Private uploads'), formatBytes(stats.private_wire_bytes, locale)],
+      [
+        t('Bytes saved vs uncompressed'),
+        formatBytes(stats.raw_bytes - stats.wire_bytes, locale),
+      ]
+    )
+  }
+  if (stats.observed > 0) {
+    metrics.push(
+      [t('Observed requests'), formatNumber(stats.observed, locale)],
+      [t('Simulated hits'), formatNumber(stats.observed_hits, locale)],
+      [t('Estimated reusable bytes'), formatBytes(stats.reusable_bytes, locale)],
+      [
+        t('Observed request size'),
+        formatBytes(stats.observed_raw_bytes, locale),
+      ],
+      [
+        t('Direct uploads observed'),
+        formatBytes(stats.observed_wire_bytes, locale),
+      ],
+      [
+        t('Estimated private uploads'),
+        formatBytes(stats.estimated_private_bytes, locale),
+      ],
+      [
+        t('Reusable share (%)'),
+        formatNumber(100 * stats.reusable_bytes / stats.observed_raw_bytes, locale),
+      ],
+      [
+        t('Direct compression savings (%)'),
+        formatNumber(100 * (1 - stats.observed_wire_bytes / stats.observed_raw_bytes), locale),
+      ],
+      [
+        t('Estimated savings vs direct (%)'),
+        formatNumber(100 * (1 - stats.estimated_private_bytes / stats.observed_wire_bytes), locale),
+      ]
+    )
+  }
   return (
-    <dl
-      aria-label={t('Last 15 minutes')}
-      className='grid grid-cols-2 gap-3 sm:grid-cols-3'
-    >
-      {metrics.map(([label, value]) => (
-        <div key={label}>
-          <dt className='text-muted-foreground'>{label}</dt>
-          <dd className='font-medium tabular-nums'>{value}</dd>
-        </div>
-      ))}
-    </dl>
+    <>
+      <dl
+        aria-label={t('Last 15 minutes')}
+        className='grid grid-cols-2 gap-3 sm:grid-cols-3'
+      >
+        {metrics.map(([label, value]) => (
+          <div key={label}>
+            <dt className='text-muted-foreground'>{label}</dt>
+            <dd className='font-medium tabular-nums'>{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className='text-muted-foreground text-xs'>
+        {t('Byte totals cover completed requests with known sizes on this server.')}
+        {stats.observed > 0 && (
+          <>
+            {' '}
+            {t('Private upload estimates apply the observed compression ratio to new bytes.')}
+          </>
+        )}
+      </p>
+    </>
   )
 }
 

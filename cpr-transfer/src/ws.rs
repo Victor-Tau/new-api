@@ -90,6 +90,7 @@ async fn handshake(
                 .body(Full::new(content.unwrap_or_default().into()))?;
             *reply.headers_mut() = clean(&parts.headers);
             reply.headers_mut().remove("content-length");
+            reply.headers_mut().remove("authorization");
             return Ok(reply);
         }
         Err(_) => return Err(anyhow!("origin unavailable")),
@@ -100,6 +101,7 @@ async fn handshake(
     let reply_headers = reply.headers_mut();
     *reply_headers = clean(response.headers());
     reply_headers.remove("content-length");
+    reply_headers.remove("authorization");
     reply_headers.insert("connection", "Upgrade".parse()?);
     reply_headers.insert("upgrade", "websocket".parse()?);
     reply_headers.insert(

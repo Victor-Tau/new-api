@@ -1,0 +1,228 @@
+package cprtransfer
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/klauspost/compress/zstd"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+)
+
+// Read the shared reference frames independently of the receiver. Re-encode
+// the same fields and compare headers, allowing different Zstd bitstreams.
+func TestCPRWireVectors(t *testing.T) {
+	b, err := os.ReadFile("../../cpr-transfer/tests/vectors.json")
+	require.NoError(t, err)
+	dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
+	require.NoError(t, err)
+	defer dec.Close()
+	for _, prefix := range []string{"", "zstd."} {
+		get := func(k string) string { return gjson.GetBytes(b, prefix+k).String() }
+		original := func(name string) []byte {
+			if prefix == "" {
+				return []byte(get(name))
+			}
+			var chunks []string
+			for _, item := range gjson.GetBytes(b, prefix+name+"_input").Array() {
+				chunks = append(chunks, `"`+strings.Repeat(item.Get("text").String(), int(item.Get("repeat").Int()))+`"`)
+			}
+			return []byte(get("prefix") + strings.Join(chunks, ",") + get("suffix"))
+		}
+		base := original("first")
+		for _, kind := range []string{"full_hex", "delta_hex", "recovery_hex"} {
+			if prefix != "" && kind == "recovery_hex" {
+				continue
+			}
+			t.Run(prefix+kind, func(t *testing.T) {
+				want := original("next")
+				if kind == "full_hex" {
+					want = base
+				}
+				packet, err := hex.DecodeString(get(kind))
+				require.NoError(t, err)
+				require.GreaterOrEqual(t, len(packet), headerSize)
+				value := func(i int) int { return int(binary.BigEndian.Uint32(packet[i:])) }
+				literal := packet[headerSize:]
+				require.Equal(t, value(112), len(literal))
+				if packet[5] == 1 {
+					literal, err = dec.DecodeAll(literal, nil)
+					require.NoError(t, err)
+				}
+				var spans []span
+				if packet[4] == 1 {
+					off, n, pos := value(100), value(104), value(108)
+					spans = []span{{off, n, pos}}
+					literal = bytes.Join([][]byte{literal[:pos], base[off : off+n], literal[pos:]}, nil)
+				}
+				require.Equal(t, want, literal)
+				tx := transaction{[16]byte(packet[8:]), [16]byte(packet[24:]), digest(packet[40:]), int64(binary.BigEndian.Uint64(packet[88:])), sha256.Sum256(want)}
+				f, err := tx.encode(t.Context(), want, false, [16]byte(packet[72:]), spans, packet[6], maxEncoded)
+				require.NoError(t, err)
+				generated, err := io.ReadAll(f.reader())
+				require.NoError(t, err)
+				if prefix == "" {
+					require.Equal(t, packet, generated)
+				} else {
+					assert.Equal(t, packet[:112], generated[:112])
+					assert.Equal(t, packet[116:148], generated[116:148])
+				}
+			})
+		}
+	}
+}
+
+func TestCPRPlanningAndLease(t *testing.T) {
+	data := bytes.Repeat([]byte{'a'}, 16*block)
+	altered := bytes.Clone(data)
+	altered[8*block] = 'b'
+	scanBody := func(b []byte, moved bool) index {
+		x, err := scan(t.Context(), b, moved)
+		require.NoError(t, err)
+		return x
+	}
+	x, y := scanBody(data, false), scanBody(altered, false)
+	one, n := plan(x, y, len(data), false)
+	require.Len(t, one, 1)
+	require.Equal(t, 8*block, n)
+	spans, n := plan(x, y, len(data), true)
+	require.Len(t, spans, 2)
+	require.Equal(t, 15*block, n)
+	tx := newTransaction(strings.Repeat("a", 32), scope("owner"), altered)
+	f, err := tx.encode(t.Context(), altered, false, randomID(), spans, 0, maxEncoded)
+	require.NoError(t, err)
+	assert.Equal(t, "589824,458752,65536", f.extra)
+	img := `"data:image/png;base64,` + strings.Repeat("abcd", 4*block) + `"`
+	shifted := []byte("new" + img)
+	for _, enabled := range []bool{false, true} {
+		matches, _ := plan(scanBody([]byte(img), enabled), scanBody(shifted, enabled), len(shifted), false)
+		assert.Equal(t, enabled, len(matches) == 1)
+	}
+	id := scope("abc", "d")
+	assert.NotEqual(t, id, scope("ab", "cd"))
+	owner, _ := lease(id, 123)
+	require.NotNil(t, owner)
+	other, _ := lease(id, 123)
+	assert.Nil(t, other)
+	x.until = time.Now().Add(time.Minute)
+	release(id, owner, x, 100, false)
+	owner, old := lease(id, 123)
+	require.Equal(t, x.blocks, old.blocks)
+	Invalidate(123)
+	release(id, owner, y, 200, false)
+	owner, old = lease(id, 123)
+	require.Empty(t, old.blocks)
+	x.until = time.Now().Add(-time.Second)
+	release(id, owner, x, 100, false)
+	owner, old = lease(id, 123)
+	require.Empty(t, old.blocks)
+	release(id, owner, index{}, 0, true)
+}
+
+func TestCPRBoundaries(t *testing.T) {
+	o := Options{Session: "s", Stream: true, Config: &dto.CPRChannelConfig{SamplePermyriad: 10000}}
+	for _, boundary := range []int{32 << 10, 256 << 10, 1 << 20, 4 << 20, 10 << 20, 16 << 20, 20 << 20, 24 << 20} {
+		for _, size := range []int{boundary - 1, boundary, boundary + 1} {
+			data := bytes.Repeat([]byte{'x'}, size)
+			req, err := http.NewRequest("POST", "https://origin.test/v1/responses", bytes.NewReader(data))
+			require.NoError(t, err)
+			req.Header.Set("Content-Type", "application/json")
+			assert.Equal(t, size >= 1<<20 && size <= maxRaw, eligible(req, o))
+			if size <= maxRaw {
+				tx := newTransaction(strings.Repeat("f", 32), scope("owner"), data)
+				f, err := tx.encode(t.Context(), data, true, [16]byte{}, nil, 0, maxEncoded)
+				require.NoError(t, err)
+				assert.EqualValues(t, 2, f.head[4])
+				assert.Equal(t, size >= 32<<10, f.head[5] == 1)
+				assert.LessOrEqual(t, f.size, headerSize+maxEncoded)
+			}
+		}
+	}
+	req, err := http.NewRequest("POST", "https://origin.test/v1/responses", strings.NewReader("sample"))
+	require.NoError(t, err)
+	for _, n := range []int64{5, 7} {
+		req.ContentLength = n
+		_, err := readSource(t.Context(), req)
+		require.Error(t, err)
+	}
+	req.ContentLength = -1
+	assert.False(t, eligible(req, o))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	req.ContentLength = 6
+	_, err = readSource(ctx, req)
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
+func TestCPRIdentityAndMiss(t *testing.T) {
+	h := http.Header{}
+	h.Set("Session-Id", "test")
+	s := Session(h)
+	require.NotEmpty(t, s)
+	h.Add("Session_id", "test")
+	require.Empty(t, Session(h))
+	assert.False(t, Sample(s, 0))
+	assert.True(t, Sample(s, 10000))
+	for _, n := range []int{100, 500, 2000, 5000} {
+		assert.Equal(t, Sample(s, n), Sample(s, n))
+	}
+	for _, ip := range []string{"203.0.113.7:443", "[::]:443", "origin.test:443", "0.0.0.0:80"} {
+		_, err := target("https://origin.test", ip, nil, nil)
+		assert.ErrorIs(t, err, ErrProfile)
+	}
+	base := randomID()
+	h = http.Header{}
+	h.Set("X-CPRT-Result", "miss_not_sent")
+	h.Set("X-CPRT-Base", hex.EncodeToString(base[:]))
+	h.Set("Cache-Control", "no-store")
+	resp := &http.Response{StatusCode: 409, Header: h, Body: http.NoBody}
+	require.True(t, trustedMiss(resp, base))
+	for _, key := range []string{"X-CPRT-Result", "X-CPRT-Base", "X-CPRT-Snapshot", "X-CPRT-Code", "Cache-Control"} {
+		resp.Header = h.Clone()
+		resp.Header.Add(key, "bad")
+		assert.False(t, trustedMiss(resp, base))
+	}
+	resp.Header = h
+	resp.Body = io.NopCloser(strings.NewReader("not empty"))
+	assert.False(t, trustedMiss(resp, base))
+}
+
+func TestCPRObserveNoRetention(t *testing.T) {
+	req, err := http.NewRequest("POST", "https://origin.test/v1/responses", strings.NewReader(`{"model":"demo","input":"`+strings.Repeat("x", 1<<20)+`"}`))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	p := &Profile{config: config{AllowCache: true}}
+	o := Options{Channel: 99, Session: "stable", Identity: []string{"user", "token", "group", "key"}, Stream: true, Config: &dto.CPRChannelConfig{Mode: "observe", SamplePermyriad: 10000}}
+	defer Invalidate(o.Channel)
+	for _, tc := range []struct{ allowed, success, hit bool }{{false, true, false}, {true, false, false}, {true, true, false}, {true, true, true}} {
+		o.Config.CacheRequests = tc.allowed
+		a, err := p.Prepare(req, o)
+		require.NoError(t, err)
+		assert.False(t, a.Private())
+		assert.Equal(t, tc.hit, a.hit)
+		assert.Equal(t, tc.allowed, a.writer != nil)
+		a.Finish(tc.success, 0)
+		a.Close()
+	}
+	for i := range o.Identity {
+		old := o.Identity[i]
+		o.Identity[i] = "changed"
+		a, err := p.Prepare(req, o)
+		require.NoError(t, err)
+		assert.False(t, a.hit)
+		a.Finish(true, 0)
+		a.Close()
+		o.Identity[i] = old
+	}
+}
