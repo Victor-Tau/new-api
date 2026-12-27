@@ -102,4 +102,4 @@ jobs:
           export CPR_TEST_GATEWAY="$PWD/cpr-transfer/target/release/cpr-transfer"
           export CPR_TEST_PERFORMANCE=1
           getconf CLK_TCK
-          go test -count=1 -v -p 1 -run 'TestCPR|TestResponsesWebSocket|TestStreamCancelBeforeHeaders|TestChatBusyRetryRefundsReservation|TestOaiResponsesStreamHandlerCompletionLifecycle|TestResponsesCancelDuringUpload|TestRelayLogKeepsAttempt|TestUpstreamGetBody|TestResponsesStreamOutcomesPreserveAccounting' ./model ./relay/channel ./relay/channel/openai ./relay/channel/advancedcustom ./relay/helper ./controller ./router
+          go test -count=1 -v -p 1 -run 'TestCPR|TestResponsesWebSocket|TestStreamCancelBeforeHeaders|TestChatBusyRetryRefundsReservation|TestOaiResponsesStreamHandlerCompletionLifecycle|TestResponsesCancelDuringUpload|TestRelayLogKeepsAttempt|TestUpstreamGetBody|TestResponsesStreamOutcomesPreserveAccounting' ./middleware ./model ./relay/channel ./relay/channel/openai ./relay/channel/advancedcustom ./relay/helper ./controller ./router

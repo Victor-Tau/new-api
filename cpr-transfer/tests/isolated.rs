@@ -295,7 +295,9 @@ async fn mock(
 #[tokio::test]
 async fn isolated_h2_and_ws() {
     timeout(Duration::from_secs(45), exercise()).await.unwrap();
-    timeout(Duration::from_secs(20), interrupted_origin()).await.unwrap();
+    timeout(Duration::from_secs(20), interrupted_origin())
+        .await
+        .unwrap();
 }
 
 async fn exercise() {
@@ -337,8 +339,12 @@ async fn exercise() {
     let mut wrong = post(frame("full_hex", 2), "ok");
     *wrong.uri_mut() = "https://wrong.test/transfer/v1/responses".parse().unwrap();
     assert_eq!(query(&mut client, wrong).await.0, 400);
-    for header in ["authorization","x-cprt-epoch","x-cprt-origin-content-type"] {
-        let mut invalid = post(frame("full_hex",11), "ok");
+    for header in [
+        "authorization",
+        "x-cprt-epoch",
+        "x-cprt-origin-content-type",
+    ] {
+        let mut invalid = post(frame("full_hex", 11), "ok");
         invalid.headers_mut().append(header, AUTH.parse().unwrap());
         assert_eq!(query(&mut client, invalid).await.0, 400);
     }
@@ -371,7 +377,9 @@ async fn exercise() {
     let mut altered = delta.clone();
     altered[24..40].fill(13);
     let mut wrong_key = post(altered, "ok");
-    wrong_key.headers_mut().insert("authorization", "Bearer alternate".parse().unwrap());
+    wrong_key
+        .headers_mut()
+        .insert("authorization", "Bearer alternate".parse().unwrap());
     assert_eq!(query(&mut client, wrong_key).await.0, 403);
     assert_eq!(query(&mut client, post(delta.clone(), "ok")).await.2, next);
     assert_eq!(query(&mut client, post(delta.clone(), "ok")).await.0, 409);
@@ -421,7 +429,7 @@ async fn exercise() {
     );
     let mut statuses = [a.0, b.0];
     statuses.sort();
-    assert_eq!(statuses, [200,409]);
+    assert_eq!(statuses, [200, 409]);
     assert_eq!(calls.load(SeqCst), 7);
     lab.start().await;
     let mut new_client = lab.sender("client").await.unwrap();
@@ -438,15 +446,23 @@ async fn exercise() {
     let mut split = packet("full_hex", &new_epoch, 15, expires);
     split[4] = 2;
     let (parts, _) = post(split.clone(), "ok").into_parts();
-    let bytes = split.into_iter().map(|b| {
-        Ok::<_, io::Error>(hyper::body::Frame::data(Bytes::from(vec![b])))
-    });
-    let req = Request::from_parts(parts, http_body_util::StreamBody::new(futures_util::stream::iter(bytes)));
+    let bytes = split
+        .into_iter()
+        .map(|b| Ok::<_, io::Error>(hyper::body::Frame::data(Bytes::from(vec![b]))));
+    let req = Request::from_parts(
+        parts,
+        http_body_util::StreamBody::new(futures_util::stream::iter(bytes)),
+    );
     let tls = lab.tls("client", b"h2").await.unwrap();
-    let (mut chunks, conn) = http2::handshake(TokioExecutor::new(), TokioIo::new(tls)).await.unwrap();
+    let (mut chunks, conn) = http2::handshake(TokioExecutor::new(), TokioIo::new(tls))
+        .await
+        .unwrap();
     let task = tokio::spawn(conn);
     let received = chunks.send_request(req).await.unwrap();
-    assert_eq!(received.into_body().collect().await.unwrap().to_bytes(), first);
+    assert_eq!(
+        received.into_body().collect().await.unwrap().to_bytes(),
+        first
+    );
     assert_eq!(calls.load(SeqCst), 8);
     task.abort();
     server.abort();
@@ -458,10 +474,16 @@ async fn exercise() {
     ws_lab.start().await;
     // Every rejected handshake must fail before the mock sees a connection.
     for header in [None, Some("origin"), Some("x-cprt-epoch")] {
-        let mut request = format!("wss://{HOST}/transfer/v1/ws").into_client_request().unwrap();
+        let mut request = format!("wss://{HOST}/transfer/v1/ws")
+            .into_client_request()
+            .unwrap();
         if let Some(name) = header {
-            request.headers_mut().insert("authorization", AUTH.parse().unwrap());
-            request.headers_mut().insert(name, "untrusted".parse().unwrap());
+            request
+                .headers_mut()
+                .insert("authorization", AUTH.parse().unwrap());
+            request
+                .headers_mut()
+                .insert(name, "untrusted".parse().unwrap());
         }
         let tls = ws_lab.tls("client", b"http/1.1").await.unwrap();
         assert!(matches!(client_async(request, tls).await,
@@ -505,7 +527,11 @@ async fn interrupted_origin() {
     lab.start().await;
     let mut sender = lab.sender("client").await.unwrap();
     let generation = epoch(&mut sender).await;
-    let expires = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64 + 60000;
+    let expires = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        + 60000;
 
     // The first stream is aborted before origin headers, the second after
     // receiving a heartbeat. In both cases the gateway must close the origin.
@@ -563,15 +589,33 @@ async fn interrupted_origin() {
         } else {
             let mut stream = response.await.unwrap().into_body();
             received.await.unwrap();
-            assert_eq!(stream.frame().await.unwrap().unwrap().into_data().unwrap().as_ref(), b": \n\n");
+            assert_eq!(
+                stream
+                    .frame()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .into_data()
+                    .unwrap()
+                    .as_ref(),
+                b": \n\n"
+            );
             if id == 23 {
                 let pid = lab.child.as_ref().unwrap().id().to_string();
-                assert!(Command::new("kill").args(["-TERM", &pid]).status().unwrap().success());
+                assert!(
+                    Command::new("kill")
+                        .args(["-TERM", &pid])
+                        .status()
+                        .unwrap()
+                        .success()
+                );
                 timeout(Duration::from_secs(3), async {
                     while TcpStream::connect(lab.address).await.is_ok() {
                         sleep(Duration::from_millis(10)).await;
                     }
-                }).await.unwrap();
+                })
+                .await
+                .unwrap();
                 finish.send(()).unwrap();
                 assert_eq!(stream.collect().await.unwrap().to_bytes().as_ref(), b"ok");
                 task.await.unwrap();
@@ -580,7 +624,8 @@ async fn interrupted_origin() {
             drop(stream);
         }
         task.await.unwrap();
-        let metrics: Value = serde_json::from_slice(&query(&mut sender, get("/metrics")).await.2).unwrap();
+        let metrics: Value =
+            serde_json::from_slice(&query(&mut sender, get("/metrics")).await.2).unwrap();
         assert_eq!(metrics["active_uploads"], 0);
         assert_eq!(metrics["snapshots"], 0);
         assert_eq!(metrics["origin_posts"], id - 20);

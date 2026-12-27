@@ -128,8 +128,9 @@ impl Store {
 
     pub fn cleanup(&mut self, now: u64, instant: Instant) {
         self.high_water_time = self.high_water_time.max(now);
-        self.transactions
-            .retain(|_, tx| tx.binding.expires > self.high_water_time || tx.active.strong_count() > 0);
+        self.transactions.retain(|_, tx| {
+            tx.binding.expires > self.high_water_time || tx.active.strong_count() > 0
+        });
         self.snapshots.retain(|s| s.expires > instant);
     }
 

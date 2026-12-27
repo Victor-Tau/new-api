@@ -66,7 +66,7 @@ func (a *Attempt) Private() bool       { return a.rawBody != nil }
 func (a *Attempt) DirectBytes(n int64) { a.wire = n }
 
 func eligible(req *http.Request, o Options) bool {
-	if req.GetBody == nil || req.ContentLength <= 0 || req.ContentLength > maxRaw || (!o.Manual && req.ContentLength < 1<<20) {
+	if req.Method != http.MethodPost || (req.URL.Path != "/v1/responses" && req.URL.Path != "/v1/chat/completions") || req.GetBody == nil || req.ContentLength <= 0 || req.ContentLength > maxRaw || (!o.Manual && req.ContentLength < 1<<20) {
 		return false
 	}
 	if !o.Manual {
@@ -80,7 +80,7 @@ func eligible(req *http.Request, o Options) bool {
 			return false
 		}
 	}
-	for _, name := range []string{"Idempotency-Key", "X-Idempotency-Key", "Content-Encoding", "Digest", "Content-Digest", "Content-MD5", "Signature", "Signature-Input"} {
+	for _, name := range []string{"Idempotency-Key", "X-Idempotency-Key", "Content-Encoding", "Digest", "Content-Digest", "Content-MD5", "Signature", "Signature-Input", "Expect", "Trailer"} {
 		if len(req.Header.Values(name)) > 0 {
 			return false
 		}

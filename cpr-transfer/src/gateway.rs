@@ -30,7 +30,7 @@ use std::{
 use tokio::{
     net::TcpListener,
     signal::unix::{SignalKind, signal},
-    sync::{Semaphore, oneshot, watch},
+    sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch},
     task::JoinSet,
     time::timeout,
 };
@@ -40,6 +40,19 @@ pub const IDLE: Duration = Duration::from_secs(90);
 type Reply = Response<UnsyncBoxBody<Bytes, io::Error>>;
 type OriginClient = Client<HttpConnector, Full<Bytes>>;
 
+// Canceled CPU workers and early origin responses may outlive a request
+// future. Keep its admission slot until all outstanding buffers are dropped.
+struct Upload {
+    data: Bytes,
+    _slot: Arc<OwnedSemaphorePermit>,
+}
+
+impl AsRef<[u8]> for Upload {
+    fn as_ref(&self) -> &[u8] {
+        &self.data
+    }
+}
+
 pub struct Gateway {
     pub config: Config,
     epoch: Id,
@@ -47,7 +60,7 @@ pub struct Gateway {
     client: OriginClient,
     store: Mutex<Store>,
     cpu: Arc<Semaphore>,
-    uploads: Semaphore,
+    uploads: Arc<Semaphore>,
     websockets: Semaphore,
     exchanges: AtomicU64,
     forwards: AtomicU64,
@@ -77,7 +90,7 @@ pub async fn run() -> anyhow::Result<()> {
         epoch: random_id(),
         secret: random_id(),
         cpu: Arc::new(Semaphore::new(1)),
-        uploads: Semaphore::new(2),
+        uploads: Arc::new(Semaphore::new(2)),
         websockets: Semaphore::new(2),
         exchanges: AtomicU64::new(0),
         forwards: AtomicU64::new(0),
@@ -254,20 +267,29 @@ pub fn clean(headers: &HeaderMap) -> HeaderMap {
 
 fn json_media(content: &str) -> bool {
     let mut parts = content.split(';');
-    if !parts.next().is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json")) {
+    if !parts
+        .next()
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"))
+    {
         return false;
     }
-    let Some(param) = parts.next() else { return true };
-    let Some((name, value)) = param.split_once('=') else { return false };
+    let Some(param) = parts.next() else {
+        return true;
+    };
+    let Some((name, value)) = param.split_once('=') else {
+        return false;
+    };
     parts.next().is_none()
         && name.trim().eq_ignore_ascii_case("charset")
-        && (value.trim().eq_ignore_ascii_case("utf-8") || value.trim().eq_ignore_ascii_case("\"utf-8\""))
+        && (value.trim().eq_ignore_ascii_case("utf-8")
+            || value.trim().eq_ignore_ascii_case("\"utf-8\""))
 }
 
 fn origin_headers(headers: &HeaderMap, cfg: &Config) -> Checked<HeaderMap> {
     authorize(headers)?;
     let content = single(headers, "x-cprt-origin-content-type")?;
-    if !json_media(content) || single(headers, "content-type")? != MIME
+    if !json_media(content)
+        || single(headers, "content-type")? != MIME
         || single(headers, "accept-encoding")? != "identity"
         || headers.len() > 128
     {
@@ -414,7 +436,7 @@ impl Gateway {
         if !(HEADER..=HEADER + MAX_RAW).contains(&size) {
             return Err("too_large");
         }
-        let _upload = self.uploads.try_acquire().map_err(|_| "busy")?;
+        let slot = Arc::new(self.uploads.clone().try_acquire_owned().map_err(|_| "busy")?);
         self.exchanges.fetch_add(1, Relaxed);
         let generation = self.store.lock().unwrap().generation;
         let packet = timeout(Duration::from_secs(60), read_packet(source, size))
@@ -428,9 +450,12 @@ impl Gateway {
             copies,
         )?);
         let binding = Binding::new(frame, path, &headers, self.secret);
-        let (restored, lease) = self
-            .decode(frame, packet.slice(HEADER..), binding, false)
-            .await?;
+        let payload = Bytes::from_owner(Upload {
+            data: packet.slice(HEADER..),
+            _slot: slot.clone(),
+        });
+        drop(packet);
+        let (restored, lease) = self.decode(frame, payload, binding, false).await?;
         let Some(raw) = restored else {
             self.misses.fetch_add(1, Relaxed);
             let mut resp = control(409, "miss_not_sent", None);
@@ -439,8 +464,12 @@ impl Gateway {
             return Ok(resp);
         };
 
+        let upload = Bytes::from_owner(Upload {
+            data: raw.clone(),
+            _slot: slot.clone(),
+        });
         let mut upstream = Request::post(format!("{}{path}", cfg.origin))
-            .body(Full::new(raw.clone()))
+            .body(Full::new(upload))
             .map_err(|_| "bad_target")?;
         *upstream.headers_mut() = headers;
         let started = Instant::now();
@@ -498,7 +527,8 @@ impl Gateway {
             let _ = tx.send(result);
         });
         let restored = rx.await.map_err(|_| "cancelled")??;
-        let lease = self.store
+        let lease = self
+            .store
             .lock()
             .unwrap()
             .verified(frame, restored.is_none(), now_ms())?;
@@ -506,11 +536,15 @@ impl Gateway {
     }
 
     pub async fn create_message(&self, packet: Bytes, headers: &HeaderMap) -> Checked<Bytes> {
-        let _upload = self.uploads.try_acquire().map_err(|_| "busy")?;
+        let slot = Arc::new(self.uploads.clone().try_acquire_owned().map_err(|_| "busy")?);
         let head = packet.get(..HEADER).ok_or("bad_frame")?;
         let frame = Frame::parse(head, packet.len(), self.epoch, now_ms(), None)?;
         let binding = Binding::new(&frame, "ws", headers, self.secret);
-        self.decode(&frame, packet.slice(HEADER..), binding, true)
+        let payload = Bytes::from_owner(Upload {
+            data: packet.slice(HEADER..),
+            _slot: slot,
+        });
+        self.decode(&frame, payload, binding, true)
             .await?
             .0
             .ok_or("bad_frame")
@@ -524,7 +558,9 @@ mod tests {
     #[test]
     fn private_and_hop_headers_are_never_relayed() {
         assert!(json_media("application/json; Charset = \"UTF-8\""));
-        assert!(!json_media("application/json; charset=utf-8; charset=utf-8"));
+        assert!(!json_media(
+            "application/json; charset=utf-8; charset=utf-8"
+        ));
         assert!(!json_media("application/json; charset=latin1"));
         let mut h = HeaderMap::new();
         for key in [

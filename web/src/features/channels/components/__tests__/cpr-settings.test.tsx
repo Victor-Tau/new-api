@@ -67,7 +67,10 @@ test('private mode exposes optional paths and requires caching for image reuse',
   expect(sample).toHaveValue(0)
   await user.clear(sample)
   await user.type(sample, '100')
-  expect(screen.getByRole('switch', { name: 'Private WSS' })).toBeDisabled()
+  const privateWS = screen.getByRole('switch', { name: 'Private WSS' })
+  expect(privateWS).toHaveAttribute('aria-disabled', 'true')
+  await user.click(privateWS)
+  expect(privateWS).not.toBeChecked()
   const images = { name: 'Reuse images moved within a request' }
   expect(screen.queryByRole('switch', images)).not.toBeInTheDocument()
   const cache = screen.getByRole('switch', { name: 'Allow short-term request caching' })

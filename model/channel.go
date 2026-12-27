@@ -958,13 +958,18 @@ func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *
 	if paramOverride != nil {
 		updateData.ParamOverride = paramOverride
 	}
-	if headerOverride != nil {
+	if headerOverride != nil || paramOverride != nil {
 		var channels []Channel
 		if err := DB.Where("tag = ? AND type = ?", tag, constant.ChannelTypeCPR).Find(&channels).Error; err != nil {
 			return err
 		}
 		for i := range channels {
-			channels[i].HeaderOverride = headerOverride
+			if headerOverride != nil {
+				channels[i].HeaderOverride = headerOverride
+			}
+			if paramOverride != nil {
+				channels[i].ParamOverride = paramOverride
+			}
 			if err := channels[i].ValidateSettings(); err != nil {
 				return err
 			}

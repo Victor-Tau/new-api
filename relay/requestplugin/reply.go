@@ -955,7 +955,9 @@ func (w *replyWriter) finishWhole() {
 		w.ResponseWriter.Header().Set("Content-Length", strconv.Itoa(len(answer)))
 	}
 	w.ResponseWriter.WriteHeader(status)
-	_, _ = w.ResponseWriter.Write(answer)
+	if n, err := w.ResponseWriter.Write(answer); (err != nil || n != len(answer)) && w.info != nil {
+		w.info.CPRReplyFailed = true
+	}
 }
 
 // stopError is the error the client gets for the stop, and logs a failure.
@@ -1141,7 +1143,9 @@ func (w *replyWriter) out(data []byte) {
 		w.socket(data)
 		return
 	}
-	_, _ = w.ResponseWriter.Write(data)
+	if n, err := w.ResponseWriter.Write(data); (err != nil || n != len(data)) && w.info != nil {
+		w.info.CPRReplyFailed = true
+	}
 }
 
 // eventFields reads the text of a stream event in the client's format: delta

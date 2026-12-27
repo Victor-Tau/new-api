@@ -174,8 +174,14 @@ func TestCPRIdentityAndMiss(t *testing.T) {
 	require.Empty(t, Session(h))
 	assert.False(t, Sample(s, 0))
 	assert.True(t, Sample(s, 10000))
-	for _, n := range []int{100, 500, 2000, 5000} {
-		assert.Equal(t, Sample(s, n), Sample(s, n))
+	selected := false
+	for _, n := range []int{100, 500, 2000, 5000, 10000} {
+		now := Sample(s, n)
+		if selected {
+			assert.True(t, now, "increasing a rollout cannot drop an enrolled session")
+		}
+		selected = now
+		assert.Equal(t, now, Sample(s, n))
 	}
 	for _, ip := range []string{"203.0.113.7:443", "[::]:443", "origin.test:443", "0.0.0.0:80"} {
 		_, err := target("https://origin.test", ip, nil, nil)

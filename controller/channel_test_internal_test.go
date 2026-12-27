@@ -550,9 +550,22 @@ func TestCPRChannelManagement(t *testing.T) {
 			assert.Equal(t, "cpr", channelOwnerName(constant.ChannelTypeCPR))
 			assert.Equal(t, string(constant.EndpointTypeOpenAIResponse), normalizeChannelTestEndpoint(ch, ""))
 			assert.False(t, common.SupportsResponsesCompact(ch.Type, constant.APITypeAdvancedCustom))
-			_, err = buildCPRModelPreviewChannel(fetchModelsRequest{ChannelID: id, Type: constant.ChannelTypeCPR, BaseURL: common.GetPointer("https://elsewhere.test")})
-			require.Error(t, err)
-			_, err = buildCPRModelPreviewChannel(fetchModelsRequest{ChannelID: id, Type: constant.ChannelTypeCPR, CPRProfile: "unknown"})
+			for _, preview := range []fetchModelsRequest{
+				{ChannelID: id, Type: constant.ChannelTypeCPR, BaseURL: common.GetPointer("https://elsewhere.test")},
+				{ChannelID: id, Type: constant.ChannelTypeCPR, CPRProfile: "unknown"},
+				{ChannelID: id, Type: constant.ChannelTypeCPR, Key: "unexpected-key"},
+				{ChannelID: id, Type: constant.ChannelTypeCPR, Proxy: common.GetPointer("http://proxy.test")},
+				{ChannelID: id, Type: constant.ChannelTypeCPR, AdvancedCustom: common.GetPointer("{}")},
+				{Type: constant.ChannelTypeCPR, Key: "preview", CPRProfile: "test", BaseURL: common.GetPointer("https://origin.test@elsewhere.test")},
+			} {
+				candidate, err := buildCPRModelPreviewChannel(preview)
+				require.Error(t, err)
+				assert.Nil(t, candidate)
+			}
+			candidate, err := buildCPRModelPreviewChannel(fetchModelsRequest{ChannelID: id, Type: constant.ChannelTypeCPR, CPRProfile: "test", BaseURL: ch.BaseURL})
+			require.NoError(t, err)
+			require.Equal(t, ch.Key, candidate.Key)
+			_, err = buildAdvancedCustomModelPreviewChannel(fetchModelsRequest{ChannelID: id, Type: constant.ChannelTypeAdvancedCustom, BaseURL: common.GetPointer("https://elsewhere.test")})
 			require.Error(t, err)
 			for _, patch := range []string{
 				`"setting":"{\"tls_insecure_skip_verify\":true}"`,
@@ -576,6 +589,25 @@ func TestCPRChannelManagement(t *testing.T) {
 			assert.False(t, cfg.AdvancedCustom.CPRZstd)
 			assert.Equal(t, "synthetic-secret", current.Key)
 			assert.NotContains(t, current.OtherSettings, "advanced_custom")
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Set("id", 1)
+			c.Set("role", common.RoleRootUser)
+			c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+			c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(id)}}
+			CopyChannel(c)
+			result.Success = false
+			result.Data.ID = 0
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &result))
+			require.True(t, result.Success, recorder.Body.String())
+			require.NotEqual(t, id, result.Data.ID)
+			copy, err := model.CacheGetChannel(result.Data.ID)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, copy.Delete()); model.InitChannelCache() })
+			assert.Equal(t, current.OtherSettings, copy.OtherSettings)
+			assert.Equal(t, current.Key, copy.Key)
+			assert.Equal(t, current.GetBaseURL(), copy.GetBaseURL())
+			assert.NotContains(t, recorder.Body.String(), "synthetic-secret")
 			stale := model.Channel{Id: id, OtherSettings: ch.OtherSettings}
 			assert.ErrorIs(t, stale.UpdateCPR(ch, ch.Key), model.ErrChannelKeyChanged)
 		})

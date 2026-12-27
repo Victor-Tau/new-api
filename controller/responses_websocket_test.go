@@ -15,12 +15,14 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/cprtransfer"
 	"github.com/QuantumNous/new-api/internal/cprtransfer/testprofile"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
@@ -2242,6 +2244,7 @@ func TestCPRChannelWSS(t *testing.T) {
 		{"direct", "direct", true, false},
 		{"switch off", "private", false, false},
 		{"private", "private", true, true},
+		{"outage", "private", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -2290,11 +2293,14 @@ func TestCPRChannelWSS(t *testing.T) {
 			direct.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}
 			direct.StartTLS()
 			t.Cleanup(direct.Close)
-			testprofile.Start(t, fixture.upstream.URL, direct.Listener.Addr().String())
+			gateway := testprofile.Start(t, fixture.upstream.URL, direct.Listener.Addr().String())
 			channel := fixture.channel
 			channel.Type = constant.ChannelTypeCPR
 			channel.BaseURL = common.GetPointer("https://origin.test")
 			opts := &dto.CPRChannelConfig{Profile: "test", Mode: tc.mode, SamplePermyriad: 10000, PrivateWS: tc.enabled}
+			if tc.name == "outage" {
+				opts.OnUnavailable = "direct_mesh"
+			}
 			channel.SetOtherSettings(dto.ChannelOtherSettings{CPR: opts})
 			require.NoError(t, channel.ValidateSettings())
 			require.NoError(t, model.DB.Model(channel).Updates(map[string]any{"type": channel.Type, "base_url": *channel.BaseURL, "settings": channel.OtherSettings}).Error)
@@ -2312,6 +2318,12 @@ func TestCPRChannelWSS(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, []string{"served-model"}, models)
 			assert.EqualValues(t, 1, discoveries.Load())
+			if tc.name == "outage" {
+				p, err := channel.CPRProfile()
+				require.NoError(t, err)
+				require.NoError(t, gateway.Process.Signal(syscall.SIGTERM))
+				require.Eventually(t, func() bool { return errors.Is(p.Health(t.Context()), cprtransfer.ErrOffline) }, 5*time.Second, 30*time.Millisecond)
+			}
 			for i := 1; i <= 2; i++ {
 				payload, err := common.Marshal(map[string]any{"type": "response.create", "model": "ws-billing", "input": text + fmt.Sprint(i)})
 				require.NoError(t, err)
@@ -2325,6 +2337,10 @@ func TestCPRChannelWSS(t *testing.T) {
 				require.NoError(t, fixture.token.SelectUpdate())
 			case "switch off":
 				require.NoError(t, model.DB.Model(channel).Update("key", "rotated").Error)
+			case "outage":
+				// A changed trust configuration requires a fresh handshake even
+				// if the physical connection fell back to the authorized origin.
+				testprofile.Write(t)
 			default:
 				opts.PrivateWS = false
 				channel.SetOtherSettings(dto.ChannelOtherSettings{CPR: opts})

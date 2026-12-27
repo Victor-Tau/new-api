@@ -2,6 +2,7 @@ package router
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"fmt"
@@ -10,9 +11,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -48,6 +51,10 @@ func TestCPRTransferRelay(t *testing.T) {
 	require.NoError(t, model.DB.AutoMigrate(&model.AuditLog{}))
 	arrivals := make(chan cprArrival, 8)
 	var reject atomic.Int32
+	var hold atomic.Bool
+	release := make(chan struct{})
+	drain := sync.OnceFunc(func() { close(release) })
+	defer drain()
 	origin := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "Bearer fixture", r.Header.Get("Authorization"))
 		assert.Equal(t, "origin.test", r.Host)
@@ -72,7 +79,15 @@ func TestCPRTransferRelay(t *testing.T) {
 		} else {
 			assert.Empty(t, r.Header.Get("Content-Encoding"))
 		}
+		pause := hold.Load()
 		arrivals <- cprArrival{sha256.Sum256(raw), r.TLS != nil}
+		if pause {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		}
 		w.Header().Set("X-CPRT-Result", "miss_not_sent")
 		w.Header().Set("X-CPRT-Tx", "untrusted")
 		w.Header().Set("Content-Type", "application/json")
@@ -206,6 +221,38 @@ func TestCPRTransferRelay(t *testing.T) {
 	}
 	require.Equal(t, 1, cprtransfer.Stats(ch.Id)["observed_hits"])
 	opts.Mode = "private"
+	// Independently gate disjoint spans and an image moved by a non-block
+	// amount. Verify with the actual receiver against direct decoded bytes.
+	for _, moved := range []bool{false, true} {
+		var payloads [2]string
+		for i := range payloads {
+			var text string
+			if moved {
+				text = strings.Repeat("!", i*3) + "data:image/png;base64," + strings.Repeat("QUJD", 320000)
+			} else {
+				text = strings.Repeat("X", 590000) + fmt.Sprint(i) + strings.Repeat("Y", 590000)
+			}
+			payloads[i] = fmt.Sprintf(`{"model":"%s","input":"%s","stream":true}`, relayTestModel, text)
+		}
+		opts.Mode = "direct"
+		save()
+		var reference [2][32]byte
+		for i := range payloads {
+			_, reference[i] = send(responses, payloads[i], false)
+		}
+		for _, enabled := range []bool{false, true} {
+			opts.Mode = "private"
+			opts.MultiCopy = enabled && !moved
+			opts.MovedImages = enabled && moved
+			save()
+			for i := range payloads {
+				out, hash := send(responses, payloads[i], true)
+				require.Equal(t, reference[i], hash)
+				require.Equal(t, i == 1 && enabled, strings.Contains(out.log.Other, "cpr-delta"))
+			}
+		}
+	}
+
 	opts.CacheRequests = false
 	for _, tc := range []struct {
 		path   string
@@ -227,6 +274,71 @@ func TestCPRTransferRelay(t *testing.T) {
 		assert.Equal(t, baseline.quota, private.quota)
 		assert.Equal(t, normalizedReply(baseline.body), normalizedReply(private.body))
 	}
+	// Verify bounded sampling on a fixed session. A new configuration affects
+	// the next request only, even while the old private stream is blocked.
+	opts.SamplePermyriad = 0
+	save()
+	send(responses, body(0), false)
+	opts.SamplePermyriad = 10000
+	save()
+	hold.Store(true)
+	issue := func() *http.Request {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		t.Cleanup(cancel)
+		req, err := http.NewRequestWithContext(ctx, "POST", h.gateway.URL+responses, strings.NewReader(body(1)))
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer "+relayTestToken)
+		req.Header.Set("Content-Type", "application/json")
+		return req
+	}
+	startTurn := func(req *http.Request) bool {
+		resp, err := h.gateway.Client().Do(req)
+		if err != nil {
+			return false
+		}
+		defer resp.Body.Close()
+		answer, err := io.ReadAll(resp.Body)
+		return err == nil && resp.StatusCode == 200 && bytes.Contains(answer, []byte("response.completed"))
+	}
+	oldTurn := make(chan bool, 1)
+	pending := issue()
+	go func() { oldTurn <- startTurn(pending) }()
+	select {
+	case old := <-arrivals:
+		require.False(t, old.direct)
+	case <-pending.Context().Done():
+		t.Fatal("private stream did not start")
+	}
+	hold.Store(false)
+	opts.Mode = "direct"
+	save()
+	require.True(t, startTurn(issue()))
+	require.Len(t, arrivals, 1)
+	require.True(t, (<-arrivals).direct)
+	drain()
+	require.True(t, <-oldTurn)
+	h.waitIdle(t)
+	opts.Mode = "private"
+	opts.OnUnavailable = "direct_mesh"
+	save()
+	// A known failed capability probe is a pre-dispatch condition. A new
+	// receiver generation must not be given the stopped instance's references.
+	p, err := ch.CPRProfile()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+	require.NoError(t, cmd.Wait())
+	require.ErrorIs(t, p.Health(t.Context()), cprtransfer.ErrOffline)
+	send(responses, body(0), false)
+	opts.OnUnavailable = "reject"
+	save()
+	denied := h.post(t, responses, body(0))
+	require.NotEqual(t, 200, denied.status)
+	require.Zero(t, denied.quota)
+	require.Empty(t, arrivals)
+	testprofile.Start(t, plain.URL, direct.Listener.Addr().String())
+	recovered, _ := send(responses, body(0), true)
+	require.Contains(t, recovered.log.Other, "cpr-full")
+
 	for _, status := range []int32{409, 429, 503} {
 		reject.Store(status)
 		result, _ := send(responses, body(0), true)

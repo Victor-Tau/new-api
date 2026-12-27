@@ -51,10 +51,9 @@ func Sample(session string, n int) bool {
 	if session == "" || n <= 0 {
 		return false
 	}
-	return int(binary.BigEndian.Uint32(scopeBytes(session))%10000) < n
+	v := scope(session)
+	return int(binary.BigEndian.Uint32(v[:])%10000) < n
 }
-
-func scopeBytes(s string) []byte { v := scope(s); return v[:] }
 
 const block = 64 << 10
 
@@ -222,6 +221,21 @@ func release(k digest, e *entry, x index, size int, miss bool) {
 	e.writing = false
 	if time.Now().Before(x.until) {
 		e.index, e.size = x, size
+		// Drop idle indexes even if there is no subsequent traffic. A
+		// renewed lease has its own deadline and must survive this callback.
+		deadline := x.until
+		time.AfterFunc(time.Until(deadline), func() {
+			cache.Lock()
+			defer cache.Unlock()
+			if current := cache.entries[k]; current != nil && current.until.Equal(deadline) {
+				if current.writing {
+					current.index = index{}
+					current.size = 0
+				} else {
+					delete(cache.entries, k)
+				}
+			}
+		})
 		// Simulate a bounded receiver in observe mode, oldest expiry first.
 		for {
 			total := 0

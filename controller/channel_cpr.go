@@ -38,7 +38,8 @@ func GetCPRHealth(c *gin.Context) {
 }
 
 func buildCPRModelPreviewChannel(req fetchModelsRequest) (*model.Channel, error) {
-	if req.AdvancedCustom != nil || req.TaskPluginKey != "" || (req.Proxy != nil && *req.Proxy != "") ||
+	if req.Type != constant.ChannelTypeCPR || req.ChannelID < 0 || (req.ChannelID != 0 && strings.TrimSpace(req.Key) != "") ||
+		req.AdvancedCustom != nil || req.TaskPluginKey != "" || (req.Proxy != nil && *req.Proxy != "") ||
 		(req.HeaderOverride != nil && *req.HeaderOverride != "") {
 		return nil, common.NewMessage("Invalid CPR channel settings")
 	}
@@ -46,7 +47,10 @@ func buildCPRModelPreviewChannel(req fetchModelsRequest) (*model.Channel, error)
 	if key != "" {
 		ch := &model.Channel{Type: constant.ChannelTypeCPR, Key: key, BaseURL: req.BaseURL}
 		ch.SetOtherSettings(dto.ChannelOtherSettings{CPR: &dto.CPRChannelConfig{Profile: req.CPRProfile}})
-		return ch, ch.ValidateSettings()
+		if err := ch.ValidateSettings(); err != nil {
+			return nil, err
+		}
+		return ch, nil
 	}
 	if req.ChannelID <= 0 {
 		return nil, common.NewMessage("Invalid parameters")
@@ -60,7 +64,10 @@ func buildCPRModelPreviewChannel(req fetchModelsRequest) (*model.Channel, error)
 		(req.CPRProfile != "" && req.CPRProfile != opts.Profile) {
 		return nil, common.NewMessage("Changing the CPR target requires a new key")
 	}
-	return ch, ch.ValidateSettings()
+	if err := ch.ValidateSettings(); err != nil {
+		return nil, err
+	}
+	return ch, nil
 }
 
 // Discovery has no arbitrary route, override, proxy or redirect support.

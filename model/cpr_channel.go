@@ -39,6 +39,24 @@ func (channel *Channel) effectiveCPRSettings() (dto.ChannelOtherSettings, error)
 			return dto.ChannelOtherSettings{}, ErrCPRChannelSettings
 		}
 	}
+	// Body patches are supported. Header operations in parameter overrides
+	// would otherwise bypass the prohibition on stored credential overrides.
+	if channel.ParamOverride != nil && strings.TrimSpace(*channel.ParamOverride) != "" {
+		var patch struct {
+			Operations []struct {
+				Mode string `json:"mode"`
+			} `json:"operations"`
+		}
+		if common.UnmarshalJsonStr(*channel.ParamOverride, &patch) != nil {
+			return dto.ChannelOtherSettings{}, ErrCPRChannelSettings
+		}
+		for _, operation := range patch.Operations {
+			switch strings.ToLower(strings.TrimSpace(operation.Mode)) {
+			case "set_header", "delete_header", "move_header", "copy_header", "pass_headers":
+				return dto.ChannelOtherSettings{}, ErrCPRChannelSettings
+			}
+		}
+	}
 	cfg, err := common.BuildCPRConfig(channel.GetBaseURL(), other.CPR)
 	if err != nil {
 		return dto.ChannelOtherSettings{}, ErrCPRChannelSettings
@@ -71,6 +89,9 @@ func (channel *Channel) MergedCPREdit(previous *Channel) Channel {
 	}
 	if next.Setting == nil {
 		next.Setting = previous.Setting
+	}
+	if next.ParamOverride == nil {
+		next.ParamOverride = previous.ParamOverride
 	}
 	if next.HeaderOverride == nil {
 		next.HeaderOverride = previous.HeaderOverride
@@ -124,7 +145,7 @@ func (channel *Channel) UpdateCPR(previous *Channel, key string) error {
 		if stored.Type != previous.Type || stored.Key != previous.Key ||
 			stored.GetBaseURL() != previous.GetBaseURL() || stored.OtherSettings != previous.OtherSettings ||
 			!reflect.DeepEqual(stored.Setting, previous.Setting) || !reflect.DeepEqual(stored.HeaderOverride, previous.HeaderOverride) ||
-			!reflect.DeepEqual(stored.ChannelInfo, previous.ChannelInfo) {
+			!reflect.DeepEqual(stored.ChannelInfo, previous.ChannelInfo) || !reflect.DeepEqual(stored.ParamOverride, previous.ParamOverride) {
 			return ErrChannelKeyChanged
 		}
 		if err := channel.validateCPREdit(&stored, key); err != nil {

@@ -184,6 +184,21 @@ impl Frame {
         base: Option<&[u8]>,
         cancelled: impl Fn() -> bool,
     ) -> Checked<Option<Bytes>> {
+        if self.delta() && base.is_none() {
+            // Consume and validate all literals before permitting a refill.
+            // There is no body to reconstruct, so one scratch block suffices.
+            let mut remaining = self.raw_len - self.spans.iter().map(|s| s.count).sum::<usize>();
+            let mut scratch = [0; 65536];
+            while remaining > 0 {
+                let n = remaining.min(scratch.len());
+                read_chunks(source, &mut scratch[..n], &cancelled)?;
+                remaining -= n;
+            }
+            if source.read(&mut [0]).map_err(|_| BAD)? != 0 {
+                return Err(BAD);
+            }
+            return Ok(None);
+        }
         let mut buf = vec![0; self.raw_len];
         let mut copied = 0;
         let mut cursor = 0;
@@ -203,9 +218,6 @@ impl Frame {
         read_chunks(source, &mut buf[cursor..], &cancelled)?;
         if source.read(&mut [0]).map_err(|_| BAD)? != 0 {
             return Err(BAD);
-        }
-        if self.delta() && base.is_none() {
-            return Ok(None);
         }
         let mut hash = Sha256::new();
         for part in buf.chunks(65536) {

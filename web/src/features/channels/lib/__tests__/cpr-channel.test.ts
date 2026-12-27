@@ -117,6 +117,7 @@ describe('CPR channel', () => {
     }
     const channel = channelSchema.parse({
       ...draft,
+      group: 'VIP0',
       id: 3,
       created_time: 0,
       test_time: 0,

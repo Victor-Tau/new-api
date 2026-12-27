@@ -330,6 +330,7 @@ func TestCPRChannelFailsClosed(t *testing.T) {
 		{Setting: common.GetPointer(`{"proxy":"https://proxy.test"}`)},
 		{Setting: common.GetPointer(`{"task_plugin_key":"test"}`)},
 		{HeaderOverride: common.GetPointer(`{"Authorization":"not-the-channel-key"}`)},
+		{ParamOverride: common.GetPointer(`{"operations":[{"mode":"copy_header","from":"Authorization","to":"x-foo"}]}`)},
 		{OtherSettings: `{"cpr":{"profile":"wrong"}}`},
 		{Type: constant.ChannelTypeOpenAI, OtherSettings: `{}`},
 	} {
