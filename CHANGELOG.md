@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.3.1...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.3.2...main)
+
+## [v0.3.2](https://github.com/Victor-Tau/new-api/compare/v0.3.1...v0.3.2) - 2026-12-27
 
 - **使用日志** 在「查看」中可独立显示「推理强度」和「端点」。点击耗时打开[分段计时卡片](./docs/architecture/relay-performance.md#v032-耗时明细)，历史日志的首帧标为「首响应」。CSV 增加协议、首输出等待、首次可见推理和端点等字段，「首个 SSE 事件」列改为「首个事件」，保留原始数值。
 - **Responses WebSocket** 每轮独立记录首事件、首字、首次工具调用和输出间隔，管理员可检查连接复用、握手、首帧、发送大小、压缩协商、是否携带上轮响应 ID 和可用的请求标识。上游返回有效性能指标时，卡片显示引擎耗时、API 开销和响应总耗时。
