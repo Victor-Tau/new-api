@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/QuantumNous/new-api/internal/cprtransfer"
 	"io"
 	"net/http"
 	"net/url"
@@ -415,7 +416,33 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		return nil, err
 	}
 	var upload *common2.UpstreamUpload
-	if route.CPRTransport && req.Method == http.MethodPost {
+	var profile *cprtransfer.Profile
+	var attempt *cprtransfer.Attempt
+	if info.ChannelMeta != nil && info.ChannelType == appconstant.ChannelTypeCPR {
+		common2.SetContextKey(c, appconstant.ContextKeyCPRAttempt, true)
+		if !route.CPRTransport || req.Method != http.MethodPost {
+			return nil, cprtransfer.ErrProfile
+		}
+		profile, err = protectedProfile(info, req.Header)
+		if err != nil {
+			return nil, err
+		}
+		req = req.WithContext(c.Request.Context())
+		req.Header.Set("Accept-Encoding", "identity")
+		attempt, err = profile.Prepare(req, cprOptions(c, info))
+		if err != nil {
+			return nil, err
+		}
+		defer attempt.Close()
+		info.CPRFinish = attempt.Pending.Finish
+		if attempt.Private() {
+			c.Set("cpr_path", "private")
+			upload = &common2.UpstreamUpload{}
+		} else {
+			c.Set("cpr_path", "direct")
+		}
+	}
+	if upload == nil && route.CPRTransport && req.Method == http.MethodPost {
 		if info.IsStream {
 			req.Header.Set("Accept-Encoding", "identity")
 		}
@@ -424,7 +451,17 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 			limit = cprDecodedLimit
 		}
 		var storage common2.BodyStorage
-		upload, storage, err = prepareCPRUpload(c.Request.Context(), req, limit)
+		if profile != nil {
+			if limit != 0 && cprtransfer.TryEncoder() {
+				upload, storage, err = prepareCPRUploadLimit(c.Request.Context(), req, limit, 16<<20)
+				cprtransfer.EndEncoder()
+			} else {
+				upload, storage, err = prepareCPRUpload(c.Request.Context(), req, 0)
+			}
+			attempt.DirectBytes(req.ContentLength)
+		} else {
+			upload, storage, err = prepareCPRUpload(c.Request.Context(), req, limit)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -461,7 +498,7 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		}
 	}
 	dispatched = true
-	resp, err := doRequest(c, req, info, upload)
+	resp, err := dispatchRequest(c, req, info, upload, profile, attempt)
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)
 	}
@@ -567,6 +604,26 @@ func DialWebSocket(a Adaptor, c *gin.Context, info *common.RelayInfo, attempt *c
 	if info.ChannelSetting.TLSInsecureSkipVerify {
 		dialer.TLSClientConfig = common2.InsecureTLSConfig
 	}
+	if info.ChannelMeta != nil && info.ChannelType == appconstant.ChannelTypeCPR {
+		common2.SetContextKey(c, appconstant.ContextKeyCPRAttempt, true)
+		p, err := protectedProfile(info, targetHeader)
+		if err != nil {
+			return nil, err
+		}
+		cfg := info.ChannelOtherSettings.CPR
+		session := cprtransfer.Session(c.Request.Header)
+		if session == "" {
+			session = info.RequestId
+		}
+		usePrivate := cfg.Mode == "private" && cfg.PrivateWS && (cfg.SamplePermyriad == 10000 || cprtransfer.Sample(session, cfg.SamplePermyriad))
+		d, raw, epoch, err := p.WebSocket(c.Request.Context(), usePrivate, cfg.OnUnavailable == "direct_mesh")
+		if err != nil {
+			return nil, err
+		}
+		c.Set("cpr_ws_generation", p.Generation)
+		c.Set("cpr_ws_epoch", epoch)
+		dialer, fullRequestURL = *d, raw
+	}
 	started := time.Now()
 	targetConn, resp, err := dialer.DialContext(c.Request.Context(), fullRequestURL, targetHeader)
 	attempt.Handshake(started, resp, err == nil)
@@ -607,8 +664,20 @@ func keepUpstreamRedirectResponse(_ *http.Request, _ []*http.Request) error {
 }
 
 func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo, upload *common2.UpstreamUpload) (*http.Response, error) {
+	return dispatchRequest(c, req, info, upload, nil, nil)
+}
+
+func dispatchRequest(c *gin.Context, req *http.Request, info *common.RelayInfo, upload *common2.UpstreamUpload, profile *cprtransfer.Profile, attempt *cprtransfer.Attempt) (*http.Response, error) {
 	cpr := upload != nil
-	client, err := service.GetHttpClientWithProxySettings(info.ChannelSetting.Proxy, info.ChannelSetting)
+	var client *http.Client
+	var err error
+	if profile != nil {
+		client = profile.Direct
+	} else if info.ChannelMeta != nil && info.ChannelType == appconstant.ChannelTypeCPR {
+		err = cprtransfer.ErrProfile
+	} else {
+		client, err = service.GetHttpClientWithProxySettings(info.ChannelSetting.Proxy, info.ChannelSetting)
+	}
 	if err != nil {
 		if req.Body != nil {
 			req.Body.Close()
@@ -657,7 +726,19 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo, upload
 			req.GetBody = nil
 		}
 	}
-	resp, err := common2.GetRelayTiming(c).DoUpstream(&relayClient, req, info.ChannelId, upload)
+	var resp *http.Response
+	if attempt != nil && attempt.Private() {
+		resp, err = attempt.Send(req, common2.GetRelayTiming(c))
+	} else {
+		if profile != nil {
+			req.GetBody = nil
+		}
+		resp, err = common2.GetRelayTiming(c).DoUpstream(&relayClient, req, info.ChannelId, upload)
+	}
+	if profile != nil && resp != nil {
+		cprtransfer.Strip(resp.Header)
+		info.CPROriginOK = resp.StatusCode == http.StatusOK
+	}
 	if err != nil {
 		if cause := c.Request.Context().Err(); info.IsStream && cause != nil && errors.Is(err, cause) {
 			return nil, types.NewErrorWithStatusCode(cause, "request_cancelled", http.StatusRequestTimeout, types.ErrOptionWithSkipRetry())

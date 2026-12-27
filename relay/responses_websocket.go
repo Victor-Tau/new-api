@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/QuantumNous/new-api/internal/cprtransfer"
 	"io"
 	"net/http"
 	"reflect"
@@ -106,6 +107,7 @@ type responsesWSCallState struct {
 }
 
 type responsesWSSession struct {
+	transferEpoch  string
 	ctx            context.Context
 	cancel         context.CancelFunc
 	client         *websocket.Conn
@@ -139,6 +141,7 @@ type responsesWSSession struct {
 	lockedKeyIndex       int
 	lockedContext        map[appconstant.ContextKey]any
 	lockedRoute          dto.AdvancedCustomRoute
+	lockedCPRGeneration  string
 	lockedHeaderOverride map[string]any
 }
 
@@ -437,6 +440,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			if attempt != nil {
 				s.compression = attempt.WSCompression
 			}
+			s.transferEpoch = c.GetString("cpr_ws_epoch")
 			if !s.setTarget(target) {
 				attempt.Failed()
 				return types.NewError(context.Canceled, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
@@ -449,6 +453,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			s.lockedChannelID, s.lockedGroup = channel.Id, info.UsingGroup
 			s.lockedKey, s.lockedKeyIndex = info.ApiKey, info.ChannelMultiKeyIndex
 			s.lockedHeaderOverride = relaycommon.GetEffectiveHeaderOverride(info)
+			s.lockedCPRGeneration = c.GetString("cpr_ws_generation")
 			s.lockedRoute, _ = connectionOtherSettings(c, channel).AdvancedCustom.MatchPathForModel(c.Request.URL.Path, modelName)
 			s.lockedContext = make(map[appconstant.ContextKey]any)
 			for _, key := range []appconstant.ContextKey{
@@ -825,7 +830,14 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 	}
 	otherSettings := connectionOtherSettings(c, channel)
 	route, matched := otherSettings.AdvancedCustom.MatchPathForModel(c.Request.URL.Path, model)
-	requiresRoute := channel.Type == appconstant.ChannelTypeAdvancedCustom || channel.Type == appconstant.ChannelTypeTaskPlugin
+	if channel.Type == appconstant.ChannelTypeCPR {
+		previous, ok := s.lockedContext[appconstant.ContextKeyChannelOtherSetting].(dto.ChannelOtherSettings)
+		p, err := channel.CPRProfile()
+		if !ok || err != nil || p.Generation != s.lockedCPRGeneration || !reflect.DeepEqual(previous.CPR, otherSettings.CPR) {
+			return types.NewErrorWithStatusCode(errors.New("upstream connection settings changed; reconnect required"), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+		}
+	}
+	requiresRoute := appconstant.SupportsProtectedCPRRoute(channel.Type) || channel.Type == appconstant.ChannelTypeTaskPlugin
 	if requiresRoute && !matched ||
 		strings.TrimSpace(route.UpstreamPath) != strings.TrimSpace(s.lockedRoute.UpstreamPath) ||
 		route.IsNative() != s.lockedRoute.IsNative() ||
@@ -1022,7 +1034,16 @@ func observeCPRWSHeaders(attempt *common.WSAttempt, raw []byte, failure bool) {
 func (s *responsesWSSession) writeCreate(payload []byte, attempt *common.WSAttempt) error {
 	previous := ojson.GetBytesNoCopy(payload, "previous_response_id")
 	started := time.Now()
-	if err := s.writeTarget(websocket.TextMessage, payload); err != nil {
+	kind := websocket.TextMessage
+	if s.transferEpoch != "" {
+		frame, err := cprtransfer.WSFrame(s.ctx, s.transferEpoch, payload)
+		if err != nil {
+			attempt.Failed()
+			return err
+		}
+		kind, payload = websocket.BinaryMessage, frame
+	}
+	if err := s.writeTarget(kind, payload); err != nil {
 		attempt.Failed()
 		return err
 	}

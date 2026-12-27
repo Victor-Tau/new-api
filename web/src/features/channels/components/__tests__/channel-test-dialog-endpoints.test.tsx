@@ -157,3 +157,28 @@ test('CPR checks capabilities without testing a model and limits generation path
     'OpenAI Responses (/v1/responses)',
   ])
 })
+
+test('only an explicit CPR generation test reports its actual delivery path', async () => {
+  const user = userEvent.setup()
+  vi.mocked(api.get).mockResolvedValueOnce({
+    data: { success: true, time: 0.5, cpr_path: 'private' },
+  })
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog channel={channel(65)} />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  expect(await screen.findByText(/may incur charges/)).toBeVisible()
+  expect(api.get).not.toHaveBeenCalled()
+  const models = screen.getByRole('region', { name: 'Channel models' })
+  await user.click(
+    within(models).getByRole('button', { name: 'Test Connection' })
+  )
+  expect(await screen.findByText(/Private transfer/)).toBeVisible()
+  expect(api.get).toHaveBeenCalledExactlyOnceWith(
+    '/api/channel/test/9',
+    expect.objectContaining({ params: { model: 'model-a' } })
+  )
+})

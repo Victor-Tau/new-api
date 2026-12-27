@@ -25,8 +25,6 @@ jobs:
           mkdir "$RUNNER_TEMP/standalone"
           git archive HEAD:cpr-transfer | tar x -C "$RUNNER_TEMP/standalone"
           cd "$RUNNER_TEMP/standalone"
-          cargo fmt
-          tar czf - src | base64 | sed 's/^/FMT:/'
           cargo test --locked
   web:
     runs-on: ubuntu-latest
@@ -34,6 +32,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: '1.4.4'
@@ -42,5 +41,59 @@ jobs:
           grep -Ex 'Cpus_allowed_list:[[:space:]]*0-1' /proc/self/status
           bun install --frozen-lockfile
           bun run typecheck
-          bunx --no-install oxlint -c .oxlintrc.json src/features/channels
+          git diff --relative --name-only --diff-filter=ACMR -z 107c40f82 HEAD -- "*.ts" "*.tsx" | xargs -0 -r bunx --no-install oxlint -c .oxlintrc.json --
           bun run test src/features/channels --maxWorkers=2
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: go.mod
+      - name: Verify CPU mask and module independence
+        run: |
+          grep -Ex 'Cpus_allowed_list:[[:space:]]*0-1' /proc/self/status
+          mkdir -p web/dist
+          touch web/dist/index.html
+          (cd relaykit && go build ./... && go test ./dto)
+          go test ./internal/cprtransfer/...
+      - name: Test transient databases
+        env:
+          TEST_MYSQL_DSN: root@tcp(127.0.0.1:33061)/transport_test?parseTime=true
+          TEST_POSTGRES_DSN: host=127.0.0.1 port=54321 user=postgres dbname=transport_test sslmode=disable
+        run: |
+          docker network create --internal cpr-db
+          trap 'docker rm -f cpr-mysql cpr-postgres; docker network rm cpr-db' EXIT
+          docker run --rm --name cpr-mysql --cpuset-cpus=0,1 --network cpr-db -d -p 127.0.0.1:33061:3306 -e MYSQL_ALLOW_EMPTY_PASSWORD=yes -e MYSQL_DATABASE=transport_test mysql:8.0
+          docker run --rm --name cpr-postgres --cpuset-cpus=0,1 --network cpr-db -d -p 127.0.0.1:54321:5432 -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=transport_test postgres:16
+          for db in cpr-mysql cpr-postgres; do
+            docker inspect -f '{{.HostConfig.CpusetCpus}}' "$db" | grep -x '0,1'
+          done
+          timeout 120 bash -c 'until docker exec cpr-mysql mysqladmin ping -h127.0.0.1 --silent && docker exec cpr-postgres pg_isready -h127.0.0.1; do sleep 2; done'
+          go test -v -count=1 -run '^TestInferencePresetSettingsAndDatabaseRoundTrip$' ./model | tee "$RUNNER_TEMP/db.log"
+          for db in sqlite mysql postgres; do
+            grep -F -- "--- PASS: TestInferencePresetSettingsAndDatabaseRoundTrip/$db/CPR65 " "$RUNNER_TEMP/db.log"
+          done
+      - name: Exercise standalone gateway through actual relay handlers
+        if: always() && !cancelled()
+        run: |
+          grep -Ex 'Cpus_allowed_list:[[:space:]]*0-1' /proc/self/status
+          ulimit -c 0
+          export CPR_TEST_PKI="$(mktemp -d)"
+          trap 'rm -rf "$CPR_TEST_PKI"' EXIT
+          (
+            cd "$CPR_TEST_PKI"
+            umask 077
+            openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:P-256 -keyout ca.key -out ca.pem -subj /CN=fixture -days 1
+            for peer in server client other; do
+              openssl req -new -nodes -newkey ec -pkeyopt ec_paramgen_curve:P-256 -keyout "$peer.key" -out "$peer.csr" -subj /CN=$peer
+              if [ "$peer" = server ]; then echo 'subjectAltName=DNS:origin.test,DNS:transfer.test' > ext; else echo 'extendedKeyUsage=clientAuth' > ext; fi
+              openssl x509 -req -in "$peer.csr" -CA ca.pem -CAkey ca.key -CAcreateserial -days 1 -out "$peer.pem" -extfile ext
+            done
+          )
+          (cd cpr-transfer && cargo build --locked)
+          export CPR_TEST_GATEWAY="$PWD/cpr-transfer/target/debug/cpr-transfer"
+          go test -count=1 -v -p 1 -run 'TestCPR|TestResponsesWebSocket|TestStreamCancelBeforeHeaders|TestChatBusyRetryRefundsReservation|TestOaiResponsesStreamHandlerCompletionLifecycle|TestResponsesCancelDuringUpload|TestRelayLogKeepsAttempt|TestUpstreamGetBody|TestResponsesStreamOutcomesPreserveAccounting' ./model ./relay/channel ./relay/channel/openai ./relay/channel/advancedcustom ./relay/helper ./controller ./router

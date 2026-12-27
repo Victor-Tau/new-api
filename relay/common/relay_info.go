@@ -86,16 +86,18 @@ type TokenCountMeta struct {
 }
 
 type RelayInfo struct {
-	TokenId           int
-	TokenKey          string
-	TokenGroup        string
-	UserId            int
-	UsingGroup        string // 使用的分组，当auto跨分组重试时，会变动
-	UserGroup         string // 用户所在分组
-	TokenUnlimited    bool
-	StartTime         time.Time
-	FirstResponseTime time.Time
-	isFirstResponse   bool
+	CPRFinish                                     func(bool, float64)
+	CPROriginOK, CPRJSONCompleted, CPRReplyFailed bool
+	TokenId                                       int
+	TokenKey                                      string
+	TokenGroup                                    string
+	UserId                                        int
+	UsingGroup                                    string // 使用的分组，当auto跨分组重试时，会变动
+	UserGroup                                     string // 用户所在分组
+	TokenUnlimited                                bool
+	StartTime                                     time.Time
+	FirstResponseTime                             time.Time
+	isFirstResponse                               bool
 	//SendLastReasoningResponse bool
 	IsStream               bool
 	IsGeminiBatchEmbedding bool
@@ -351,7 +353,33 @@ func (info *RelayInfo) ApplyBillingServiceTier(c *gin.Context, input *billingexp
 	return previous == nil || *previous != value
 }
 
+func (info *RelayInfo) FinishCPR(success bool, timing *common.RelayTiming) {
+	if info.CPRFinish == nil {
+		return
+	}
+	finish := info.CPRFinish
+	info.CPRFinish = nil
+	ok := info.CPRJSONCompleted
+	if info.IsStream {
+		o := info.StreamStatus.OutcomeSnapshot()
+		ok = o.Response == ResponseOutcomeCompleted && !o.HasErrors && (o.EndReason == StreamEndReasonDone || o.EndReason == StreamEndReasonEOF)
+	}
+	var first float64
+	if timing != nil {
+		out, _ := timing.Snapshot()
+		if out.FirstTextMS != nil {
+			first = *out.FirstTextMS
+		}
+		if out.FirstToolCallMS != nil && (first == 0 || first > *out.FirstToolCallMS) {
+			first = *out.FirstToolCallMS
+		}
+	}
+	finish(success && ok && info.CPROriginOK && !info.CPRReplyFailed && !info.PerformanceBusinessRejection, first)
+}
+
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
+	info.FinishCPR(false, nil)
+	info.CPROriginOK, info.CPRJSONCompleted, info.CPRReplyFailed = false, false, false
 	info.ResponseModel = nil
 	info.outboundModelName = ""
 	info.FinalRequestRelayFormat = ""
@@ -408,7 +436,7 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 		channelMeta.ChannelOtherSettings = channelOtherSettings
 	}
 
-	if (channelType == constant.ChannelTypeAdvancedCustom || providerPlugin) &&
+	if (constant.SupportsProtectedCPRRoute(channelType) || providerPlugin) &&
 		!channelMeta.ChannelSetting.PassThroughBodyEnabled &&
 		c.Request != nil && c.Request.URL != nil {
 		route, matched := channelMeta.ChannelOtherSettings.AdvancedCustom.MatchPathForModel(common.NormalizeRelayPath(c.Request.URL.Path), info.OriginModelName)
@@ -545,6 +573,7 @@ var streamSupportedChannels = map[int]bool{
 	constant.ChannelTypeMiniMax:        true,
 	constant.ChannelTypeSiliconFlow:    true,
 	constant.ChannelTypeAdvancedCustom: true,
+	constant.ChannelTypeCPR:            true,
 	constant.ChannelTypeSub2API:        true,
 	constant.ChannelTypeNewAPI:         true,
 	constant.ChannelTypeVLLM:           true,

@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"github.com/QuantumNous/new-api/constant"
 	"io"
 	"strings"
 
@@ -83,7 +84,7 @@ func prepareTextPassthrough(c *gin.Context, info *relaycommon.RelayInfo, origina
 		return nil, nil, apiErr
 	}
 	observeUpstreamServiceTier(info, nil, storage)
-	if common.DebugEnabled && info.RelayFormat == types.RelayFormatOpenAI {
+	if info.ChannelType != constant.ChannelTypeCPR && common.DebugEnabled && info.RelayFormat == types.RelayFormatOpenAI {
 		if debugBytes, err := storage.Bytes(); err == nil {
 			logger.LogDebug(c, "requestBody: %s", debugBytes)
 		}

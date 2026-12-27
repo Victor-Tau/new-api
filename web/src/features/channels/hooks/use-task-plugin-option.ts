@@ -27,7 +27,11 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getTaskPluginOptions } from '../api'
-import { CHANNEL_TYPE_TASK_PLUGIN, MODEL_FETCHABLE_TYPES } from '../constants'
+import {
+  CHANNEL_TYPE_CPR,
+  CHANNEL_TYPE_TASK_PLUGIN,
+  MODEL_FETCHABLE_TYPES,
+} from '../constants'
 import { parseChannelSettings } from '../lib/channel-utils'
 import type { Channel } from '../types'
 
@@ -77,8 +81,8 @@ export function useChannelModelFetchable(
 }
 
 /**
- * Whether a channel's balance can be queried: always for a built-in channel
- * type, which the server answers for, and for a plugin channel only when its
+ * Built-in channels other than CPR offer a balance query,
+ * which the server answers. A plugin channel offers one only when its
  * plugin can query one. Without the bind permission the plugin's abilities
  * are unknown, so the action stays and the server answers.
  */
@@ -91,6 +95,7 @@ export function useChannelBalanceQueryable(
       ? parseChannelSettings(channel.setting)?.task_plugin_key
       : undefined
   const plugin = useTaskPluginOption(pluginKey)
+  if (channel.type === CHANNEL_TYPE_CPR) return false
   return (
     channel.type !== CHANNEL_TYPE_TASK_PLUGIN ||
     !canBind ||

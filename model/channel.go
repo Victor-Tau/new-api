@@ -959,6 +959,16 @@ func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *
 		updateData.ParamOverride = paramOverride
 	}
 	if headerOverride != nil {
+		var channels []Channel
+		if err := DB.Where("tag = ? AND type = ?", tag, constant.ChannelTypeCPR).Find(&channels).Error; err != nil {
+			return err
+		}
+		for i := range channels {
+			channels[i].HeaderOverride = headerOverride
+			if err := channels[i].ValidateSettings(); err != nil {
+				return err
+			}
+		}
 		updateData.HeaderOverride = headerOverride
 	}
 
@@ -1081,6 +1091,16 @@ func SearchTags(keyword string, group string, model string, idSort bool) ([]*str
 }
 
 func (channel *Channel) ValidateSettings() error {
+	if channel.Type == constant.ChannelTypeCPR {
+		p, err := channel.CPRProfile()
+		if err != nil {
+			return err
+		}
+		if channel.GetOtherSettings().CPR.CacheRequests && !p.AllowCache {
+			return ErrCPRProfile
+		}
+		return nil
+	}
 	channelParams := &dto.ChannelSettings{}
 	if channel.Setting != nil && *channel.Setting != "" {
 		err := common.Unmarshal([]byte(*channel.Setting), channelParams)
@@ -1104,6 +1124,9 @@ func (channel *Channel) ValidateSettings() error {
 			return err
 		}
 	}
+	if channelOtherSettings.CPR != nil {
+		return ErrCPRChannelSettings
+	}
 	if err := channelOtherSettings.ValidateToolLossPolicy(); err != nil {
 		return err
 	}
@@ -1120,7 +1143,7 @@ func (channel *Channel) ValidateSettings() error {
 	}
 	if channelOtherSettings.AdvancedCustom != nil {
 		for _, route := range channelOtherSettings.AdvancedCustom.Routes {
-			if route.CPRTransport && (channel.Type != constant.ChannelTypeAdvancedCustom || channelParams.TLSInsecureSkipVerify || common.TLSInsecureSkipVerify) {
+			if route.CPRTransport && (!constant.SupportsProtectedCPRRoute(channel.Type) || channelParams.TLSInsecureSkipVerify || common.TLSInsecureSkipVerify) {
 				return fmt.Errorf("CPR transport requires an advanced custom channel with verified TLS")
 			}
 		}
@@ -1141,6 +1164,9 @@ func (channel *Channel) GetSetting() dto.ChannelSettings {
 	if channel.Setting != nil && *channel.Setting != "" {
 		err := common.Unmarshal([]byte(*channel.Setting), &setting)
 		if err != nil {
+			if channel.Type == constant.ChannelTypeCPR {
+				return dto.ChannelSettings{}
+			}
 			common.SysLog(common.LogText("failed to unmarshal setting: channel_id=%d, error=%v", channel.Id, err))
 			channel.Setting = nil // 清空设置以避免后续错误
 			// Only the cleared column is written: the rest of this copy, its key
@@ -1161,6 +1187,10 @@ func (channel *Channel) SetSetting(setting dto.ChannelSettings) {
 }
 
 func (channel *Channel) GetOtherSettings() dto.ChannelOtherSettings {
+	if channel.Type == constant.ChannelTypeCPR {
+		settings, _ := channel.effectiveCPRSettings()
+		return settings
+	}
 	setting := dto.ChannelOtherSettings{}
 	if channel.OtherSettings != "" {
 		err := common.UnmarshalJsonStr(channel.OtherSettings, &setting)
@@ -1178,6 +1208,9 @@ func (channel *Channel) GetOtherSettings() dto.ChannelOtherSettings {
 }
 
 func (channel *Channel) SetOtherSettings(setting dto.ChannelOtherSettings) {
+	if channel.Type == constant.ChannelTypeCPR {
+		setting.AdvancedCustom = nil
+	}
 	settingBytes, err := common.Marshal(setting)
 	if err != nil {
 		common.SysLog(common.LogText("failed to marshal setting: channel_id=%d, error=%v", channel.Id, err))

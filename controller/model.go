@@ -97,6 +97,10 @@ func init() {
 	}
 	channelId2Models = make(map[int][]string)
 	for i := 1; i <= constant.ChannelTypeDummy; i++ {
+		// Discover CPR models on the approved origin only.
+		if i == constant.ChannelTypeCPR {
+			continue
+		}
 		apiType, success := common.ChannelType2APIType(i)
 		if !success || apiType == constant.APITypeAIProxyLibrary {
 			if models := channelTypePluginModels(i); len(models) > 0 {
@@ -353,6 +357,9 @@ func DashboardListModels(c *gin.Context) {
 		modelsByChannel[channelType] = append([]string(nil), models...)
 	}
 	for channelType := 1; channelType <= constant.ChannelTypeDummy; channelType++ {
+		if channelType == constant.ChannelTypeCPR {
+			continue
+		}
 		if models := channelTypePluginModels(channelType); len(models) > 0 {
 			modelsByChannel[channelType] = models
 		}

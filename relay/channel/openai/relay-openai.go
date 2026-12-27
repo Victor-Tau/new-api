@@ -336,6 +336,12 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 
+	info.CPRJSONCompleted = len(simpleResponse.Choices) > 0
+	for _, choice := range simpleResponse.Choices {
+		if choice.FinishReason == "" {
+			info.CPRJSONCompleted = false
+		}
+	}
 	info.ObserveResponseModel(simpleResponse.Model)
 	for _, choice := range simpleResponse.Choices {
 		if choice.FinishReason == constant.FinishReasonContentFilter {

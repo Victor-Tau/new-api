@@ -414,6 +414,9 @@ func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 		return normalizeModelNames(models), nil
 	}
 
+	if channel.Type == constant.ChannelTypeCPR {
+		return fetchCPRModels(channel)
+	}
 	if constant.IsAdvancedCustomChannel(channel.Type) {
 		return fetchAdvancedCustomUpstreamModelIDs(channel, baseURL)
 	}
@@ -581,6 +584,7 @@ func sendChannelRequest(channel *model.Channel, request *http.Request) (*http.Re
 }
 
 func updateChannelUpstreamModelSettings(channel *model.Channel, settings dto.ChannelOtherSettings, updateModels bool) error {
+	before := channel.OtherSettings
 	channel.SetOtherSettings(settings)
 	updates := map[string]any{
 		"settings": channel.OtherSettings,
@@ -588,7 +592,15 @@ func updateChannelUpstreamModelSettings(channel *model.Channel, settings dto.Cha
 	if updateModels {
 		updates["models"] = channel.Models
 	}
-	return model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error
+	db := model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id)
+	if channel.Type == constant.ChannelTypeCPR {
+		if err := channel.ValidateSettings(); err != nil {
+			return err
+		}
+		// Never resurrect an old cache policy after concurrent revocation.
+		db = db.Where("type = ? AND settings = ?", channel.Type, before)
+	}
+	return db.Updates(updates).Error
 }
 
 func checkAndPersistChannelUpstreamModelUpdates(

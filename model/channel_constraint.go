@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
@@ -102,6 +103,17 @@ func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilte
 		if !constant.IsAdvancedCustomChannel(ch.Type) {
 			return true
 		}
+		if ch.Type == constant.ChannelTypeCPR {
+			switch filter.RequestPath {
+			case "/v1/chat/completions":
+				if common.IsOpenAIResponseOnlyModel(modelName) {
+					return false
+				}
+			case "/v1/responses":
+			default:
+				return false
+			}
+		}
 		config := ch.GetOtherSettings().AdvancedCustom
 		return config != nil && config.SupportsPathForModel(filter.RequestPath, modelName)
 	case dto.FilterTaskPluginIdentity:
@@ -135,7 +147,7 @@ func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilte
 		switch ch.Type {
 		case constant.ChannelTypeOpenAI, constant.ChannelTypeAzure, constant.ChannelTypeCodex, constant.ChannelTypeSub2API, constant.ChannelTypeNewAPI:
 			return true
-		case constant.ChannelTypeAdvancedCustom:
+		case constant.ChannelTypeAdvancedCustom, constant.ChannelTypeCPR:
 			// The session forwards native Responses events without protocol
 			// conversion, so only a converter-free /v1/responses route qualifies.
 			route, ok := ch.GetOtherSettings().AdvancedCustom.MatchPathForModel("/v1/responses", modelName)

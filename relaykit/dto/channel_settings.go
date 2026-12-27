@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/MoeForge/moego/regexp"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
@@ -148,7 +149,65 @@ func (tier *ForcedServiceTier) Validate() error {
 	return nil
 }
 
+// CPRChannelConfig contains only channel policy. Dial addresses, retention
+// authorization and TLS material belong to the host profile.
+type CPRChannelConfig struct {
+	Mode            string `json:"mode"`
+	Profile         string `json:"profile"`
+	DirectZstd      *bool  `json:"direct_zstd,omitempty"`
+	CacheRequests   bool   `json:"cache_requests"`
+	OnUnavailable   string `json:"on_unavailable"`
+	SamplePermyriad int    `json:"sample_permyriad"`
+	SyncResponses   bool   `json:"sync_responses"`
+	ChatJSON        bool   `json:"chat_json"`
+	ChatSSE         bool   `json:"chat_sse"`
+	MultiCopy       bool   `json:"multi_copy"`
+	MovedImages     bool   `json:"moved_images"`
+	PrivateWS       bool   `json:"private_ws"`
+}
+
+func (c *CPRChannelConfig) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := kitutil.Unmarshal(data, &fields); err != nil || fields == nil {
+		return fmt.Errorf("invalid CPR channel settings")
+	}
+	for key, raw := range fields {
+		switch key {
+		case "mode", "profile", "direct_zstd", "cache_requests", "on_unavailable", "sample_permyriad", "sync_responses", "chat_json", "chat_sse", "multi_copy", "moved_images", "private_ws":
+			if string(raw) == "null" {
+				return fmt.Errorf("invalid CPR channel settings")
+			}
+		default:
+			return fmt.Errorf("unknown CPR channel setting")
+		}
+	}
+	type config CPRChannelConfig
+	var v config
+	if err := kitutil.Unmarshal(data, &v); err != nil {
+		return fmt.Errorf("invalid CPR channel settings")
+	}
+	if v.Mode == "" {
+		v.Mode = "direct"
+	}
+	if v.OnUnavailable == "" {
+		v.OnUnavailable = "reject"
+	}
+	*c = CPRChannelConfig(v)
+	return nil
+}
+
+func (c *CPRChannelConfig) Validate() error {
+	if c == nil || c.Profile == "" || len(c.Profile) > 64 || strings.TrimSpace(c.Profile) != c.Profile ||
+		c.SamplePermyriad < 0 || c.SamplePermyriad > 10000 ||
+		(c.Mode != "direct" && c.Mode != "observe" && c.Mode != "private") ||
+		(c.OnUnavailable != "reject" && c.OnUnavailable != "direct_mesh") {
+		return fmt.Errorf("invalid CPR channel settings")
+	}
+	return nil
+}
+
 type ChannelOtherSettings struct {
+	CPR                                   *CPRChannelConfig     `json:"cpr,omitempty"`
 	AzureResponsesVersion                 string                `json:"azure_responses_version,omitempty"`
 	VertexKeyType                         VertexKeyType         `json:"vertex_key_type,omitempty"`    // "json" or "api_key"
 	VertexProjectID                       string                `json:"vertex_project_id,omitempty"`  // 仅当 vertex_key_type=api_key 时使用；JSON 模式下从 service account 解析

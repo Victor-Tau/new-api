@@ -1,0 +1,155 @@
+package model
+
+import (
+	"errors"
+	"reflect"
+	"slices"
+	"strings"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/cprtransfer"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"gorm.io/gorm"
+)
+
+var ErrCPRChannelSettings = errors.New("Invalid CPR channel settings")
+var ErrCPRProfile = errors.New("CPR profile or origin is not approved")
+
+// Read-only. Never repair malformed credentials or routing settings during
+// selection. The dialer independently resolves the profile at dispatch.
+func (channel *Channel) effectiveCPRSettings() (dto.ChannelOtherSettings, error) {
+	var params dto.ChannelSettings
+	var other dto.ChannelOtherSettings
+	if channel.Type != constant.ChannelTypeCPR ||
+		(channel.Setting != nil && *channel.Setting != "" && common.UnmarshalJsonStr(*channel.Setting, &params) != nil) ||
+		common.UnmarshalJsonStr(channel.OtherSettings, &other) != nil || other.CPR.Validate() != nil ||
+		params.TLSInsecureSkipVerify || common.TLSInsecureSkipVerify || params.Proxy != "" ||
+		(params.HTTPProtocol != "" && params.HTTPProtocol != dto.HTTPProtocolAuto) ||
+		params.HTTP2ConnectionShards < 0 || params.HTTP2ConnectionShards > 1 ||
+		(params.ResponsesWebSocketRequired && !params.ResponsesWebSocketEnabled) ||
+		params.TaskPluginKey != "" || len(params.TaskExtendPluginKeys) > 0 ||
+		other.AdvancedCustom != nil || len(other.PluginConfig) != 0 || len(other.PluginRoutes) != 0 ||
+		other.ValidateToolLossPolicy() != nil || other.ForceServiceTier.Validate() != nil {
+		return dto.ChannelOtherSettings{}, ErrCPRChannelSettings
+	}
+	if channel.HeaderOverride != nil && strings.TrimSpace(*channel.HeaderOverride) != "" {
+		var headers map[string]any
+		if common.UnmarshalJsonStr(*channel.HeaderOverride, &headers) != nil || len(headers) != 0 {
+			return dto.ChannelOtherSettings{}, ErrCPRChannelSettings
+		}
+	}
+	cfg, err := common.BuildCPRConfig(channel.GetBaseURL(), other.CPR)
+	if err != nil {
+		return dto.ChannelOtherSettings{}, ErrCPRChannelSettings
+	}
+	other.AdvancedCustom = cfg
+	return other, nil
+}
+
+func (channel *Channel) CPRProfile() (*cprtransfer.Profile, error) {
+	other, err := channel.effectiveCPRSettings()
+	if err != nil {
+		return nil, err
+	}
+	p, err := cprtransfer.Resolve(other.CPR.Profile, channel.GetBaseURL())
+	if err != nil {
+		return nil, ErrCPRProfile
+	}
+	return p, nil
+}
+
+// Validate the effective row, including fields a partial edit left unchanged.
+// GORM skips nil pointers and zero strings during struct updates.
+func (channel *Channel) MergedCPREdit(previous *Channel) Channel {
+	next := *channel
+	if next.Type == 0 {
+		next.Type = previous.Type
+	}
+	if next.BaseURL == nil {
+		next.BaseURL = previous.BaseURL
+	}
+	if next.Setting == nil {
+		next.Setting = previous.Setting
+	}
+	if next.HeaderOverride == nil {
+		next.HeaderOverride = previous.HeaderOverride
+	}
+	if next.OtherSettings == "" {
+		next.OtherSettings = previous.OtherSettings
+	}
+	return next
+}
+
+func (channel *Channel) validateCPREdit(previous *Channel, key string) error {
+	next := channel.MergedCPREdit(previous)
+	if err := next.ValidateSettings(); err != nil {
+		return err
+	}
+	// A change of target must replace every key, including all multi-key
+	// slots. A stored key is never used for previewing a different origin.
+	changed := previous.Type != next.Type || previous.GetBaseURL() != next.GetBaseURL()
+	if !changed {
+		old := previous.GetOtherSettings().CPR
+		fresh := next.GetOtherSettings().CPR
+		changed = old == nil || fresh == nil || old.Profile != fresh.Profile
+	}
+	if changed {
+		if strings.TrimSpace(key) == "" {
+			return errors.New("Changing the CPR target requires a new key")
+		}
+		oldKeys := previous.GetKeys()
+		for k := range strings.SplitSeq(key, "\n") {
+			if slices.Contains(oldKeys, strings.TrimSpace(k)) {
+				return errors.New("Changing the CPR target requires a new key")
+			}
+		}
+	}
+	return nil
+}
+
+// A target change and its replacement key must become visible together. A
+// stale edit must not restore an earlier profile or move a newer credential.
+func (channel *Channel) UpdateCPR(previous *Channel, key string) error {
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		lock := sqliteChannelKeyLock(channel.Id)
+		lock.Lock()
+		defer lock.Unlock()
+	}
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var stored Channel
+		if err := lockForUpdate(tx).First(&stored, channel.Id).Error; err != nil {
+			return err
+		}
+		if stored.Type != previous.Type || stored.Key != previous.Key ||
+			stored.GetBaseURL() != previous.GetBaseURL() || stored.OtherSettings != previous.OtherSettings ||
+			!reflect.DeepEqual(stored.Setting, previous.Setting) || !reflect.DeepEqual(stored.HeaderOverride, previous.HeaderOverride) ||
+			!reflect.DeepEqual(stored.ChannelInfo, previous.ChannelInfo) {
+			return ErrChannelKeyChanged
+		}
+		if err := channel.validateCPREdit(&stored, key); err != nil {
+			return err
+		}
+		channel.Key = key
+		if channel.ChannelInfo.IsMultiKey {
+			channel.Keys = nil
+			channel.ChannelInfo.MultiKeySize = len(channel.GetKeys())
+			for index := range channel.ChannelInfo.MultiKeyStatusList {
+				if index >= channel.ChannelInfo.MultiKeySize {
+					delete(channel.ChannelInfo.MultiKeyStatusList, index)
+				}
+			}
+		}
+		if err := tx.Model(&stored).Updates(channel).Error; err != nil {
+			return err
+		}
+		if err := tx.First(channel, channel.Id).Error; err != nil {
+			return err
+		}
+		return channel.UpdateAbilities(tx)
+	})
+	if err == nil {
+		cprtransfer.Invalidate(channel.Id)
+	}
+	return err
+}

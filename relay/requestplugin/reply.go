@@ -1544,6 +1544,9 @@ func (w *replyWriter) finish() {
 		}
 	}
 	stopped := w.stopped
+	if stopped && w.info != nil {
+		w.info.CPRReplyFailed = true
+	}
 	w.mode = replyPassing
 	w.mu.Unlock()
 	if stopped {

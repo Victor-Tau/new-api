@@ -3991,7 +3991,7 @@
     "Mean request latency": "平均请求耗时",
     "Mean time per output token": "每输出 Token 平均耗时",
     "Mean time to first token": "平均首 Token 延迟",
-    "Measure reuse on sampled requests. Each request goes directly to CPR once.": "对抽样请求统计复用情况。每个请求仅直连 CPR 一次。",
+    "Allow caching to measure reuse on sampled requests. Each request goes directly to CPR once.": "允许缓存后才能统计抽样请求的复用情况。每个请求仅直连 CPR 一次。",
     "Media access expired. Please try again.": "媒体访问已过期，请重试。",
     "Media preview failed. Please try again.": "媒体预览失败，请重试。",
     "Media pricing": "媒体定价",

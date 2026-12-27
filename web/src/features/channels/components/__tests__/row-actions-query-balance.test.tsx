@@ -61,6 +61,7 @@ afterEach(() => {
 
 test.each([
   { name: 'a built-in channel', type: 1, plugin: '', shown: true },
+  { name: 'a CPR channel', type: 65, plugin: '', shown: false },
   {
     name: 'a plugin that reports one',
     type: 61,

@@ -75,7 +75,7 @@ func ChannelType2APIType(channelType int) (int, bool) {
 		apiType = constant.APITypeReplicate
 	case constant.ChannelTypeCodex:
 		apiType = constant.APITypeCodex
-	case constant.ChannelTypeAdvancedCustom, constant.ChannelTypeVLLM, constant.ChannelTypeSGLang:
+	case constant.ChannelTypeCPR, constant.ChannelTypeAdvancedCustom, constant.ChannelTypeVLLM, constant.ChannelTypeSGLang:
 		apiType = constant.APITypeAdvancedCustom
 	case constant.ChannelTypeSub2API:
 		apiType = constant.APITypeSub2API
@@ -97,6 +97,9 @@ func ChannelType2APIType(channelType int) (int, bool) {
 }
 
 func SupportsResponsesCompact(channelType, apiType int) bool {
+	if channelType == constant.ChannelTypeCPR {
+		return false
+	}
 	switch apiType {
 	case constant.APITypeOpenAI,
 		constant.APITypeCodex,

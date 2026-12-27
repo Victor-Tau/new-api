@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/cprtransfer"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pkg/modelmapping"
@@ -144,6 +145,9 @@ func channelIDsFromChannels(channels []*model.Channel) []int {
 }
 
 func closeActiveChannelWebSockets(channelIDs []int) {
+	for _, id := range channelIDs {
+		cprtransfer.Invalidate(id)
+	}
 	service.CloseActiveWebSocketsForChannels(channelIDs, service.ChannelDisabledCloseReason)
 }
 
@@ -631,6 +635,9 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 
 	// 校验 channel settings
 	if err := channel.ValidateSettings(); err != nil {
+		if errors.Is(err, model.ErrCPRChannelSettings) || errors.Is(err, model.ErrCPRProfile) {
+			return common.NewMessage(err.Error())
+		}
 		return common.NewMessage("Invalid channel settings format: {{error}}", map[string]any{"error": err.Error()})
 	}
 	if channel.Type == constant.ChannelTypeTaskPlugin {
@@ -962,7 +969,7 @@ func AddChannel(c *gin.Context) {
 		}
 		localChannel := addChannelRequest.Channel
 		localChannel.Key = key
-		if addChannelRequest.BatchAddSetKeyPrefix2Name && len(keys) > 1 {
+		if localChannel.Type != constant.ChannelTypeCPR && addChannelRequest.BatchAddSetKeyPrefix2Name && len(keys) > 1 {
 			keyPrefix := localChannel.Key
 			if len(localChannel.Key) > 8 {
 				keyPrefix = localChannel.Key[:8]
@@ -996,6 +1003,9 @@ func AddChannel(c *gin.Context) {
 		createAudit["base_url_source"] = "plugin_default"
 	}
 	recordManageAudit(c, "channel.create", createAudit)
+	if addChannelRequest.Channel.Type == constant.ChannelTypeCPR {
+		model.InitChannelCache()
+	}
 	ids := make([]int, len(channels))
 	results := make([]gin.H, 0, len(inputIndices))
 	for i, channel := range channels {
@@ -1297,14 +1307,22 @@ func UpdateChannel(c *gin.Context) {
 
 	baseURLFromPluginDefault := channel.Type == constant.ChannelTypeTaskPlugin &&
 		(channel.BaseURL == nil || strings.TrimSpace(*channel.BaseURL) == "")
-	// 使用统一的校验函数
-	if err := validateChannel(&channel.Channel, false); err != nil {
-		common.ApiError(c, err)
-		return
-	}
 	// Preserve existing ChannelInfo to ensure multi-key channels keep correct state even if the client does not send ChannelInfo in the request.
 	originChannel, err := model.GetChannelById(channel.Id, true)
 	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	// Validate partial edits against the settings GORM will keep. Avoid
+	// filling in omitted fields on the actual patch.
+	cprEdit := originChannel.Type == constant.ChannelTypeCPR || channel.Type == constant.ChannelTypeCPR
+	if cprEdit && (channel.Type == constant.ChannelTypeCPR || channel.Type == 0) {
+		merged := channel.MergedCPREdit(originChannel)
+		if err := validateChannel(&merged, false); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	} else if err := validateChannel(&channel.Channel, false); err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -1471,7 +1489,10 @@ func UpdateChannel(c *gin.Context) {
 	// A new key is made from the key stored when the channel's key lock is
 	// held, the lock a credential refresh also takes to write its result.
 	var keyBefore, keyAfter string
-	if keyChanged {
+	if cprEdit {
+		keyBefore, keyAfter = originChannel.Key, keptKey
+		err = channel.UpdateCPR(originChannel, keptKey)
+	} else if keyChanged {
 		stored, err := model.UpdateChannelLocked(channel.Id, func(stored *model.Channel) error {
 			next, err := nextKey(stored.Key)
 			if err != nil {
@@ -1489,7 +1510,9 @@ func UpdateChannel(c *gin.Context) {
 		}
 		keyAfter = stored.Key
 	}
-	err = channel.Update()
+	if !cprEdit {
+		err = channel.Update()
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -1616,6 +1639,7 @@ func equalStringPtr(a, b *string) bool {
 }
 
 type fetchModelsRequest struct {
+	CPRProfile     string  `json:"cpr_profile"`
 	ChannelID      int     `json:"channel_id"`
 	BaseURL        *string `json:"base_url"`
 	Type           int     `json:"type"`
@@ -1751,7 +1775,14 @@ func FetchModels(c *gin.Context) {
 	}
 
 	var channel *model.Channel
-	if req.Type == constant.ChannelTypeAdvancedCustom || req.ChannelID > 0 {
+	if req.Type == constant.ChannelTypeCPR {
+		var err error
+		channel, err = buildCPRModelPreviewChannel(req)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	} else if req.Type == constant.ChannelTypeAdvancedCustom || req.ChannelID > 0 {
 		var err error
 		channel, err = buildAdvancedCustomModelPreviewChannel(req)
 		if err != nil {

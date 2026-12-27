@@ -42,7 +42,7 @@ import type { ChannelFormValues } from '../../lib/channel-form'
 
 export function CPRChannelSettings(props: { disabled?: boolean }) {
   const { t } = useTranslation()
-  const { control } = useFormContext<ChannelFormValues>()
+  const { control, setValue } = useFormContext<ChannelFormValues>()
   const id = useId()
   const [mode, cache, ws] = useWatch({
     control,
@@ -131,7 +131,13 @@ export function CPRChannelSettings(props: { disabled?: boolean }) {
                   disabled={props.disabled}
                   options={modes}
                   value={field.value}
-                  onValueChange={field.onChange}
+                  onValueChange={(next) => {
+                    if (!next || next === field.value) return
+                    // Consent to retain digests never authorizes retaining
+                    // the original request when switching to private mode.
+                    setValue('cpr.cache_requests', false, { shouldDirty: true })
+                    field.onChange(next)
+                  }}
                 />
               </FormControl>
               <FormMessage />
@@ -141,7 +147,7 @@ export function CPRChannelSettings(props: { disabled?: boolean }) {
       </FieldGroup>
       {mode === 'observe' && (
         <FieldDescription>
-          {t('Measure reuse on sampled requests. Each request goes directly to CPR once.')}
+          {t('Allow caching to measure reuse on sampled requests. Each request goes directly to CPR once.')}
         </FieldDescription>
       )}
       {mode === 'private' && (

@@ -62,6 +62,7 @@ const (
 	ChannelTypeVLLM           = 62
 	ChannelTypeSGLang         = 63
 	ChannelTypeOpenCode       = 64
+	ChannelTypeCPR            = 65
 	ChannelTypeDummy          // this one is only for count, do not add any channel after this
 
 )
@@ -134,6 +135,7 @@ var ChannelBaseURLs = []string{
 	"",                                          //62
 	"",                                          //63
 	"https://opencode.ai/inference/openai",      //64
+	"",                                          //65
 }
 
 func GetChannelBaseURL(channelType int) string {
@@ -205,6 +207,7 @@ var ChannelTypeNames = map[int]string{
 	ChannelTypeVLLM:           "vLLM",
 	ChannelTypeSGLang:         "SGLang",
 	ChannelTypeOpenCode:       "OpenCode",
+	ChannelTypeCPR:            "Codex Proxy RS (CPR)",
 }
 
 func GetChannelTypeName(channelType int) string {
@@ -238,10 +241,14 @@ var ChannelSpecialBases = map[string]ChannelSpecialBase{
 	},
 }
 
+func SupportsProtectedCPRRoute(channelType int) bool {
+	return channelType == ChannelTypeAdvancedCustom || channelType == ChannelTypeCPR
+}
+
 // IsAdvancedCustomChannel includes named channels backed by route presets.
 func IsAdvancedCustomChannel(channelType int) bool {
 	switch channelType {
-	case ChannelTypeAdvancedCustom, ChannelTypeVLLM, ChannelTypeSGLang:
+	case ChannelTypeCPR, ChannelTypeAdvancedCustom, ChannelTypeVLLM, ChannelTypeSGLang:
 		return true
 	default:
 		return false

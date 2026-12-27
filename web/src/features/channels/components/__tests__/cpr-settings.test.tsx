@@ -85,3 +85,17 @@ test('private mode exposes optional paths and requires caching for image reuse',
     private_ws: false,
   })
 })
+
+test('allowing observation never opts private transfers into body retention', async () => {
+  const user = userEvent.setup()
+  render(<CPRForm onSave={() => {}} />)
+  const mode = screen.getByRole('combobox', { name: 'Transport mode' })
+  const caching = { name: 'Allow short-term request caching' }
+  await user.click(mode)
+  await user.click(await screen.findByRole('option', { name: 'Observe only' }))
+  await user.click(screen.getByRole('switch', caching))
+  expect(screen.getByRole('switch', caching)).toBeChecked()
+  await user.click(mode)
+  await user.click(await screen.findByRole('option', { name: 'Private transfer' }))
+  expect(screen.getByRole('switch', caching)).not.toBeChecked()
+})

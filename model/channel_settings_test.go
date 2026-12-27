@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	filterdto "github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/internal/cprtransfer/testprofile"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -143,6 +144,74 @@ func TestInferencePresetSettingsAndDatabaseRoundTrip(t *testing.T) {
 				require.NoError(t, db.Raw("select version()").Scan(&version).Error)
 			}
 			t.Logf("%s version: %s", dialect, version)
+			t.Run("CPR65", func(t *testing.T) {
+				testprofile.Write(t)
+				ch := Channel{Type: constant.ChannelTypeCPR, BaseURL: common.GetPointer("https://origin.test"),
+					Key: "test-client", Name: "CPR", Models: "synthetic", OtherSettings: `{"cpr":{"profile":"test"}}`}
+				require.NoError(t, ch.ValidateSettings())
+				require.NoError(t, table.Create(&ch).Error)
+				for _, mode := range []string{"direct", "observe", "private", "direct"} {
+					var loaded Channel
+					require.NoError(t, table.First(&loaded, ch.Id).Error)
+					require.NoError(t, loaded.ValidateSettings())
+					cfg := loaded.GetOtherSettings()
+					require.NotNil(t, cfg.CPR)
+					require.NotNil(t, cfg.AdvancedCustom)
+					assert.Equal(t, mode, cfg.CPR.Mode)
+					assert.Equal(t, "reject", cfg.CPR.OnUnavailable)
+					assert.Equal(t, mode != "direct", cfg.CPR.CacheRequests)
+					assert.Equal(t, mode == "direct", cfg.AdvancedCustom.CPRZstd)
+					assert.Equal(t, mode == "private", cfg.CPR.PrivateWS)
+					assert.Equal(t, mode == "private", cfg.CPR.ChatJSON)
+					assert.Equal(t, mode == "private", cfg.CPR.ChatSSE)
+					assert.Equal(t, mode == "private", cfg.CPR.SyncResponses)
+					assert.Equal(t, mode == "private", cfg.CPR.MovedImages)
+					assert.Equal(t, mode == "private", cfg.CPR.MultiCopy)
+					assert.NotContains(t, loaded.OtherSettings, "advanced_custom")
+					for _, path := range []string{"/v1/chat/completions", "/v1/responses"} {
+						route, ok := cfg.AdvancedCustom.MatchPath(path)
+						require.True(t, ok)
+						assert.Equal(t, "https://origin.test"+path, route.UpstreamPath)
+						assert.True(t, route.CPRTransport)
+						assert.True(t, route.IsNative())
+						assert.Equal(t, "Bearer {api_key}", route.Auth.Value)
+					}
+					loaded.SetSetting(dto.ChannelSettings{ResponsesWebSocketEnabled: true})
+					for _, filter := range []filterdto.ChannelFilter{
+						{Kind: filterdto.FilterRequestPath, RequestPath: "/v1/responses"},
+						{Kind: filterdto.FilterResponsesHTTP}, {Kind: filterdto.FilterResponsesWebSocket},
+					} {
+						ok, _ := ChannelSatisfiesFilters(&loaded, "synthetic", []filterdto.ChannelFilter{filter})
+						assert.True(t, ok)
+					}
+					for _, path := range []string{"/v1/models", "/v1/images/edits", "/v1/responses/compact", "/v1/messages"} {
+						ok, _ := ChannelSatisfiesFilters(&loaded, "synthetic", []filterdto.ChannelFilter{{Kind: filterdto.FilterRequestPath, RequestPath: path}})
+						assert.False(t, ok)
+					}
+					var next string
+					switch mode {
+					case "direct":
+						next = "observe"
+						assert.Zero(t, cfg.CPR.SamplePermyriad)
+					case "observe":
+						next = "private"
+						assert.Zero(t, cfg.CPR.SamplePermyriad)
+					case "private":
+						next = "direct"
+						assert.Equal(t, 10000, cfg.CPR.SamplePermyriad)
+					}
+					enabled := next == "private"
+					cfg.CPR = &dto.CPRChannelConfig{Mode: next, Profile: "test", CacheRequests: next != "direct", DirectZstd: common.GetPointer(next == "direct"),
+						PrivateWS: enabled, ChatJSON: enabled, ChatSSE: enabled, SyncResponses: enabled, MultiCopy: enabled, MovedImages: enabled}
+					if enabled {
+						cfg.CPR.SamplePermyriad = 10000
+					}
+					cfg.UpstreamModelUpdateCheckEnabled = true
+					loaded.SetOtherSettings(cfg)
+					require.NoError(t, loaded.ValidateSettings())
+					require.NoError(t, table.Save(&loaded).Error)
+				}
+			})
 			t.Run("CPR", func(t *testing.T) {
 				ch := &Channel{Type: constant.ChannelTypeAdvancedCustom, Name: "gateway", Key: "synthetic", Status: common.ChannelStatusEnabled}
 				route := dto.AdvancedCustomRoute{IncomingPath: "/v1/responses", UpstreamPath: "https://example.invalid/v1/responses", PassThroughBodyEnabled: true}
@@ -232,4 +301,41 @@ func TestInferencePresetSettingsAndDatabaseRoundTrip(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCPRChannelFailsClosed(t *testing.T) {
+	testprofile.Write(t)
+	valid := Channel{Type: constant.ChannelTypeCPR, Key: "key", BaseURL: common.GetPointer("https://origin.test"), OtherSettings: `{"cpr":{"profile":"test"}}`}
+	require.NoError(t, valid.ValidateSettings())
+	for _, raw := range []string{
+		`{`, `{}`, `{"cpr":{"profile":"test","mode":"unknown"}}`, `{"cpr":{"profile":"test","sample_permyriad":-1}}`,
+		`{"cpr":{"profile":"test","sample_permyriad":10001}}`, `{"cpr":{"profile":"test","cache_requests":null}}`,
+		`{"cpr":{"profile":"test","on_unavailable":"public"}}`, `{"cpr":{"profile":"test","dial":"elsewhere"}}`,
+		`{"cpr":{"profile":"test"},"advanced_custom":{}}`,
+	} {
+		ch := valid
+		ch.OtherSettings = raw
+		require.Error(t, ch.ValidateSettings())
+		assert.Nil(t, ch.GetOtherSettings().AdvancedCustom)
+		assert.Equal(t, raw, ch.OtherSettings)
+	}
+	for _, base := range []string{"http://origin.test", "https://elsewhere.test", "https://test@origin.test", "https://origin.test/x", "https://origin.test?", "https://origin.test#"} {
+		ch := valid
+		ch.BaseURL = &base
+		assert.Error(t, ch.ValidateSettings())
+	}
+	for _, patch := range []Channel{
+		{Setting: common.GetPointer(`{"tls_insecure_skip_verify":true}`)},
+		{Setting: common.GetPointer(`{"responses_websocket_required":true}`)},
+		{Setting: common.GetPointer(`{"proxy":"https://proxy.test"}`)},
+		{Setting: common.GetPointer(`{"task_plugin_key":"test"}`)},
+		{HeaderOverride: common.GetPointer(`{"Authorization":"not-the-channel-key"}`)},
+		{OtherSettings: `{"cpr":{"profile":"wrong"}}`},
+		{Type: constant.ChannelTypeOpenAI, OtherSettings: `{}`},
+	} {
+		assert.Error(t, patch.validateCPREdit(&valid, valid.Key))
+	}
+	other := valid
+	other.Type = constant.ChannelTypeOpenAI
+	assert.Error(t, other.ValidateSettings())
 }

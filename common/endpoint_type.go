@@ -4,6 +4,12 @@ import "github.com/QuantumNous/new-api/constant"
 
 // GetEndpointTypesByChannelType 获取渠道最优先端点类型（所有的渠道都支持 OpenAI 端点）
 func GetEndpointTypesByChannelType(channelType int, modelName string) []constant.EndpointType {
+	if channelType == constant.ChannelTypeCPR {
+		if IsOpenAIResponseOnlyModel(modelName) {
+			return []constant.EndpointType{constant.EndpointTypeOpenAIResponse}
+		}
+		return []constant.EndpointType{constant.EndpointTypeOpenAIResponse, constant.EndpointTypeOpenAI}
+	}
 	// The DeepSeek Search and Fetch routing names serve only their endpoint.
 	switch modelName {
 	case constant.DeepSeekSearchModel:

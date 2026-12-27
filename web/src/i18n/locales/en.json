@@ -3991,7 +3991,7 @@
     "Mean request latency": "Mean request latency",
     "Mean time per output token": "Mean time per output token",
     "Mean time to first token": "Mean time to first token",
-    "Measure reuse on sampled requests. Each request goes directly to CPR once.": "Measure reuse on sampled requests. Each request goes directly to CPR once.",
+    "Allow caching to measure reuse on sampled requests. Each request goes directly to CPR once.": "Allow caching to measure reuse on sampled requests. Each request goes directly to CPR once.",
     "Media access expired. Please try again.": "Media access expired. Please try again.",
     "Media preview failed. Please try again.": "Media preview failed. Please try again.",
     "Media pricing": "Media pricing",

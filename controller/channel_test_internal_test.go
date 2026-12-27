@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/cprtransfer/testprofile"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/relay"
@@ -522,4 +523,60 @@ func TestTestAllChannelsRejectsExistingActiveTask(t *testing.T) {
 	require.Equal(t, http.StatusConflict, recorder.Code)
 	require.Contains(t, recorder.Body.String(), existing.TaskID)
 	require.Contains(t, recorder.Body.String(), "A channel test task is already running or queued")
+}
+
+func TestCPRChannelManagement(t *testing.T) {
+	setupChannelManagementTest(t)
+	testprofile.Write(t)
+	for _, cache := range []bool{true, false} {
+		t.Run(fmt.Sprintf("cache=%t", cache), func(t *testing.T) {
+			common.MemoryCacheEnabled = cache
+			creation := postAddChannel(t, 1, common.RoleRootUser, `{"mode":"single","channel":{"name":"synthetic CPR","type":65,"key":"synthetic-secret","models":"served-model","group":"default","base_url":"https://origin.test","settings":"{\"cpr\":{\"profile\":\"test\"}}"}}`)
+			var result struct {
+				Success bool `json:"success"`
+				Data    struct {
+					ID int `json:"id"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(creation.Body.Bytes(), &result))
+			require.True(t, result.Success, creation.Body.String())
+			id := result.Data.ID
+			require.Positive(t, id)
+			ch, err := model.CacheGetChannel(id)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, ch.Delete()); model.InitChannelCache() })
+			assert.Equal(t, "direct", ch.GetOtherSettings().CPR.Mode)
+			assert.Empty(t, channelId2Models[constant.ChannelTypeCPR])
+			assert.Equal(t, string(constant.EndpointTypeOpenAIResponse), normalizeChannelTestEndpoint(ch, ""))
+			assert.False(t, common.SupportsResponsesCompact(ch.Type, constant.APITypeAdvancedCustom))
+			_, err = buildCPRModelPreviewChannel(fetchModelsRequest{ChannelID: id, Type: constant.ChannelTypeCPR, BaseURL: common.GetPointer("https://elsewhere.test")})
+			require.Error(t, err)
+			_, err = buildCPRModelPreviewChannel(fetchModelsRequest{ChannelID: id, Type: constant.ChannelTypeCPR, CPRProfile: "unknown"})
+			require.Error(t, err)
+			for _, patch := range []string{
+				`"setting":"{\"tls_insecure_skip_verify\":true}"`,
+				`"base_url":"https://elsewhere.test"`,
+				`"type":1,"settings":"{}"`,
+				`"header_override":"{\"Host\":\"elsewhere.test\"}"`,
+				`"settings":"{\"cpr\":{\"profile\":\"test\",\"transfer\":\"untrusted\"}}"`,
+			} {
+				reply := putUpdateChannel(t, 1, common.RoleRootUser, fmt.Sprintf(`{"id":%d,%s}`, id, patch))
+				assert.Contains(t, reply.Body.String(), `"success":false`)
+				assert.NotContains(t, reply.Body.String(), "synthetic-secret")
+			}
+			update := putUpdateChannel(t, 1, common.RoleRootUser, fmt.Sprintf(`{"id":%d,"settings":"{\"cpr\":{\"profile\":\"test\",\"mode\":\"observe\",\"direct_zstd\":false,\"sample_permyriad\":0}}"}`, id))
+			require.Contains(t, update.Body.String(), `"success":true`)
+			assert.NotContains(t, update.Body.String(), "synthetic-secret")
+			current, err := model.CacheGetChannel(id)
+			require.NoError(t, err)
+			cfg := current.GetOtherSettings()
+			require.NotNil(t, cfg.CPR)
+			assert.Equal(t, "observe", cfg.CPR.Mode)
+			assert.False(t, cfg.AdvancedCustom.CPRZstd)
+			assert.Equal(t, "synthetic-secret", current.Key)
+			assert.NotContains(t, current.OtherSettings, "advanced_custom")
+			stale := model.Channel{Id: id, OtherSettings: ch.OtherSettings}
+			assert.ErrorIs(t, stale.UpdateCPR(ch, ch.Key), model.ErrChannelKeyChanged)
+		})
+	}
 }

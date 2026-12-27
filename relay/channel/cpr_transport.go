@@ -26,7 +26,18 @@ func checkCPRTarget(a Adaptor, info *relaycommon.RelayInfo, target *url.URL, hos
 	provider, ok := a.(interface {
 		CPRRoute() dto.AdvancedCustomRoute
 	})
-	if !ok || info.ChannelMeta == nil || info.ChannelType != constant.ChannelTypeAdvancedCustom {
+	if info.ChannelMeta == nil || !constant.SupportsProtectedCPRRoute(info.ChannelType) {
+		return dto.AdvancedCustomRoute{}, nil
+	}
+	if info.ChannelType == constant.ChannelTypeCPR {
+		if !ok || target == nil || !provider.CPRRoute().SupportsCPRZstd() ||
+			info.ChannelOtherSettings.CPR == nil || info.ChannelSetting.Proxy != "" ||
+			target.RawQuery != "" || target.ForceQuery || target.Fragment != "" ||
+			provider.CPRRoute().UpstreamPath != info.ChannelBaseUrl+target.EscapedPath() {
+			return dto.AdvancedCustomRoute{}, types.NewError(errors.New("invalid CPR transport target"), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+		}
+	}
+	if !ok {
 		return dto.AdvancedCustomRoute{}, nil
 	}
 	route := provider.CPRRoute()
@@ -67,6 +78,9 @@ func (r cancellableBody) Read(p []byte) (int, error) {
 // Encode from a separate cursor. Joining the writer before returning is
 // essential: an overflow, disk error or cancellation may stop the reader early.
 func encodeCPRBody(ctx context.Context, req *http.Request) (common.BodyStorage, error) {
+	return encodeCPRBodyLimit(ctx, req, cprMaxEncodedBytes)
+}
+func encodeCPRBodyLimit(ctx context.Context, req *http.Request, encodedLimit int64) (common.BodyStorage, error) {
 	src, err := req.GetBody()
 	if err != nil {
 		return nil, err
@@ -91,7 +105,7 @@ func encodeCPRBody(ctx context.Context, req *http.Request) (common.BodyStorage, 
 		}
 		writer.CloseWithError(err)
 	}()
-	storage, err := common.CreateBodyStorageFromReader(reader, req.ContentLength, min(req.ContentLength-1, cprMaxEncodedBytes))
+	storage, err := common.CreateBodyStorageFromReader(reader, req.ContentLength, min(req.ContentLength-1, encodedLimit))
 	reader.Close()
 	<-done
 	if ctx.Err() != nil {
@@ -109,6 +123,9 @@ func encodeCPRBody(ctx context.Context, req *http.Request) (common.BodyStorage, 
 // Prepare a single attempt after all JSON edits, before signing. A zero
 // limit disables compression without disabling delivery protection.
 func prepareCPRUpload(ctx context.Context, req *http.Request, limit int64) (*common.UpstreamUpload, common.BodyStorage, error) {
+	return prepareCPRUploadLimit(ctx, req, limit, cprMaxEncodedBytes)
+}
+func prepareCPRUploadLimit(ctx context.Context, req *http.Request, limit, encodedLimit int64) (*common.UpstreamUpload, common.BodyStorage, error) {
 	upload := &common.UpstreamUpload{Encoding: "identity"}
 	if req.ContentLength > 0 || req.Body == nil || req.Body == http.NoBody {
 		upload.EncodedBytes = common.GetPointer(req.ContentLength)
@@ -131,7 +148,7 @@ func prepareCPRUpload(ctx context.Context, req *http.Request, limit int64) (*com
 		return upload, nil, nil
 	}
 	start := time.Now()
-	storage, err := encodeCPRBody(ctx, req)
+	storage, err := encodeCPRBodyLimit(ctx, req, encodedLimit)
 	upload.EncodeMS = common.GetPointer(float64(time.Since(start).Microseconds()) / 1000)
 	if err != nil {
 		if cause := ctx.Err(); cause != nil {

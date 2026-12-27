@@ -3,6 +3,7 @@ package controller
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/cprtransfer/testprofile"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
@@ -278,6 +280,7 @@ func TestResponsesWSRequestRunnerSharesRedisSuccessLimitWithHTTP(t *testing.T) {
 }
 
 type responsesWSBillingTest struct {
+	upstream     *httptest.Server
 	httpUpstream http.HandlerFunc
 	httpDone     chan struct{}
 	user         *model.User
@@ -400,6 +403,7 @@ func newResponsesWSFixture(t *testing.T, secure bool, expression string, handle 
 		defer upstreamClosed.Do(func() { close(fixture.upstreamDone) })
 		handle(ws, r)
 	}))
+	fixture.upstream = upstream
 	t.Cleanup(upstream.Close)
 	if secure {
 		// Trust only the local test server, with normal hostname verification.
@@ -2217,4 +2221,147 @@ func TestCPRResponsesWSPerTurnTiming(t *testing.T) {
 		assert.NotContains(t, output.Raw, "req_first")
 		assert.NotContains(t, output.Raw, "resp_")
 	}
+}
+
+// The TLS and cleartext listeners share only the synthetic CPR endpoint.
+// Seeing a cleartext local hop proves the real mTLS transfer service was used.
+func TestCPRChannelWSS(t *testing.T) {
+	if os.Getenv("CPR_TEST_GATEWAY") == "" {
+		t.Skip("requires standalone gateway")
+	}
+	require.NoError(t, i18n.Init())
+	pki := os.Getenv("CPR_TEST_PKI")
+	cert, err := tls.LoadX509KeyPair(filepath.Join(pki, "server.pem"), filepath.Join(pki, "server.key"))
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, mode       string
+		enabled, viaRust bool
+	}{
+		{"direct", "direct", true, false},
+		{"switch off", "private", false, false},
+		{"private", "private", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			text := strings.Repeat("synthetic-", 110000)
+			fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, func(ws *websocket.Conn, r *http.Request) {
+				assert.Equal(t, tc.viaRust, r.TLS == nil)
+				assert.Equal(t, "/v1/responses", r.URL.Path)
+				assert.Equal(t, "Bearer upstream-first", r.Header.Get("Authorization"))
+				for name := range r.Header {
+					assert.False(t, strings.HasPrefix(strings.ToLower(name), "x-cprt-"))
+				}
+				for {
+					kind, data, err := ws.ReadMessage()
+					if err != nil {
+						return
+					}
+					assert.Equal(t, websocket.TextMessage, kind)
+					assert.Equal(t, "response.create", gjson.GetBytes(data, "type").String())
+					assert.Equal(t, "gpt-4o", gjson.GetBytes(data, "model").String())
+					idx := calls.Add(1)
+					assert.Equal(t, text+fmt.Sprint(idx), gjson.GetBytes(data, "input").String())
+					done := fmt.Sprintf(`{"type":"response.completed","response":{"id":"cpr_%d","status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`, idx)
+					if err := ws.WriteMessage(websocket.TextMessage, []byte(done)); err != nil {
+						return
+					}
+				}
+			})
+			var discoveries atomic.Int32
+			fixture.httpUpstream = func(w http.ResponseWriter, r *http.Request) {
+				discoveries.Add(1)
+				assert.NotNil(t, r.TLS)
+				assert.Equal(t, http.MethodGet, r.Method)
+				assert.Equal(t, "/v1/models", r.URL.Path)
+				assert.Equal(t, "Bearer synthetic-discovery", r.Header.Get("Authorization"))
+				_, _ = io.WriteString(w, `{"data":[{"id":"served-model"}]}`)
+			}
+			direct := httptest.NewUnstartedServer(fixture.upstream.Config.Handler)
+			direct.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}
+			direct.StartTLS()
+			t.Cleanup(direct.Close)
+			testprofile.Start(t, fixture.upstream.URL, direct.Listener.Addr().String())
+			channel := fixture.channel
+			channel.Type = constant.ChannelTypeCPR
+			channel.BaseURL = common.GetPointer("https://origin.test")
+			opts := &dto.CPRChannelConfig{Profile: "test", Mode: tc.mode, SamplePermyriad: 10000, PrivateWS: tc.enabled}
+			channel.SetOtherSettings(dto.ChannelOtherSettings{CPR: opts})
+			require.NoError(t, channel.ValidateSettings())
+			require.NoError(t, model.DB.Model(channel).Updates(map[string]any{"type": channel.Type, "base_url": *channel.BaseURL, "settings": channel.OtherSettings}).Error)
+			w := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(w)
+			ctx.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+			ctx.Params = gin.Params{{Key: "id", Value: fmt.Sprint(channel.Id)}}
+			GetCPRHealth(ctx)
+			require.True(t, gjson.GetBytes(w.Body.Bytes(), "success").Bool())
+			require.Zero(t, calls.Load())
+			require.Zero(t, discoveries.Load())
+			preview, err := buildCPRModelPreviewChannel(fetchModelsRequest{Type: constant.ChannelTypeCPR, BaseURL: channel.BaseURL, Key: "synthetic-discovery", CPRProfile: "test"})
+			require.NoError(t, err)
+			models, err := fetchChannelUpstreamModelIDs(preview)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"served-model"}, models)
+			assert.EqualValues(t, 1, discoveries.Load())
+			for i := 1; i <= 2; i++ {
+				require.NoError(t, fixture.client.WriteJSON(map[string]any{"type": "response.create", "model": "ws-billing", "input": text + fmt.Sprint(i)}))
+				event := readResponsesWSTestEvent(t, fixture.client)
+				require.Equal(t, "response.completed", event["type"], "%v", event)
+			}
+			switch tc.name {
+			case "direct":
+				fixture.token.Status = common.TokenStatusDisabled
+				require.NoError(t, fixture.token.SelectUpdate())
+			case "switch off":
+				require.NoError(t, model.DB.Model(channel).Update("key", "rotated").Error)
+			default:
+				opts.PrivateWS = false
+				channel.SetOtherSettings(dto.ChannelOtherSettings{CPR: opts})
+				require.NoError(t, model.DB.Model(channel).Update("settings", channel.OtherSettings).Error)
+			}
+			require.NoError(t, fixture.client.WriteJSON(map[string]any{"type": "response.create", "model": "ws-billing", "input": "blocked"}))
+			rejected := readResponsesWSTestEvent(t, fixture.client)
+			assert.Equal(t, "error", rejected["type"])
+			fixture.closeAndWait(t)
+			assert.EqualValues(t, 1, fixture.connections.Load())
+			assert.EqualValues(t, 2, calls.Load())
+			assertResponsesWSAccounting(t, fixture, []int{1000, 1000})
+		})
+	}
+}
+
+// The administrative smoke test intentionally uses a tiny synthetic body.
+// Private mode must still exercise the actual receiver at zero rollout.
+func TestCPRChannelGeneration(t *testing.T) {
+	if os.Getenv("CPR_TEST_GATEWAY") == "" {
+		t.Skip("requires standalone gateway")
+	}
+	require.NoError(t, i18n.Init())
+	fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, func(*websocket.Conn, *http.Request) { t.Error("unexpected WS generation") })
+	var calls atomic.Int32
+	fixture.httpUpstream = func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		assert.Equal(t, "/v1/responses", r.URL.Path)
+		assert.Equal(t, http.MethodPost, r.Method)
+		assert.Equal(t, "Bearer upstream-first", r.Header.Get("Authorization"))
+		for name := range r.Header {
+			assert.False(t, strings.HasPrefix(strings.ToLower(name), "x-cprt-"))
+		}
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		assert.Equal(t, "gpt-4o", gjson.GetBytes(body, "model").String())
+		assert.True(t, gjson.GetBytes(body, "stream").Bool())
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: "+`{"type":"response.completed","response":{"id":"manual","status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`+"\n\n")
+	}
+	testprofile.Start(t, fixture.upstream.URL, fixture.upstream.Listener.Addr().String())
+	ch := fixture.channel
+	ch.Type = constant.ChannelTypeCPR
+	ch.BaseURL = common.GetPointer("https://origin.test")
+	ch.SetOtherSettings(dto.ChannelOtherSettings{CPR: &dto.CPRChannelConfig{Profile: "test", Mode: "private", CacheRequests: true}})
+	require.NoError(t, ch.ValidateSettings())
+	outcome := testChannel(t.Context(), ch, fixture.user.Id, "ws-billing", "", true)
+	require.NoError(t, outcome.localErr)
+	require.Nil(t, outcome.newAPIError)
+	assert.Equal(t, "private", outcome.context.GetString("cpr_path"))
+	assert.EqualValues(t, 1, calls.Load())
 }

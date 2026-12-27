@@ -1159,8 +1159,6 @@ export function transformFormDataToUpdatePayload(
     name: formData.name,
     type: formData.type,
     base_url: normalizeBaseUrl(formData.base_url) || null,
-    openai_organization:
-      formData.type === CHANNEL_TYPE_CPR ? null : formData.openai_organization || null,
     models: formData.models,
     group: formatGroups(formData.group),
     model_mapping: formData.model_mapping || null,
@@ -1173,8 +1171,6 @@ export function transformFormDataToUpdatePayload(
     remark: formData.remark || '',
     setting: buildSettingJSON(formData),
     param_override: formData.param_override || null,
-    header_override:
-      formData.type === CHANNEL_TYPE_CPR ? null : formData.header_override || null,
     settings: buildSettingsJSON(formData),
     other: formData.other || '',
   }

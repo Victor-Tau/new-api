@@ -145,7 +145,9 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 			return newAPIError
 		}
 
-		logger.LogDebug(c, "text request body: %s", jsonData)
+		if info.ChannelType != constant.ChannelTypeCPR {
+			logger.LogDebug(c, "text request body: %s", jsonData)
+		}
 
 		body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
 		if err != nil {
