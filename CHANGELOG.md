@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.3.0...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.3.1...main)
+
+## [v0.3.1](https://github.com/Victor-Tau/new-api/compare/v0.3.0...v0.3.1) - 2026-12-27
 
 - **升级与回退** 本版通过 Docker 镜像升级，无需迁移数据库。请先备份数据库和数据卷。回退至 v0.3.0 前，请关闭 Zstd 请求压缩及 Alpha Search 的 CPR 保护并保存渠道，否则旧版会拒绝该渠道的整组路由。
 - **搜索保护** 高级自定义渠道的原生 `/v1/alpha/search` 路由可开启 [CPR 保护](./docs/guides/channel-settings.md#cpr-保护)。填写匹配的完整 HTTPS 地址后，可追踪请求 ID、保留有效限流提示并阻止重复转发。
