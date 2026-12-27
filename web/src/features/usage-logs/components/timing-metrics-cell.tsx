@@ -197,7 +197,7 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
         ref={panelRef}
         initialFocus={panelRef}
         align='end'
-        className='max-h-[min(80dvh,var(--available-height))] w-96 max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain p-3 tabular-nums [--log-label:46%] [&>div]:shrink-0'
+        className='max-h-[min(80dvh,var(--available-height))] w-96 max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain p-3 tabular-nums [&_[data-slot=log-detail-row]]:grid-cols-[46%_minmax(0,1fr)] [&>div]:shrink-0'
       >
         <PopoverTitle className='sr-only'>{t('Timing details')}</PopoverTitle>
         <RelayTimingDetails
