@@ -225,7 +225,7 @@ describe('CPR protection', () => {
             {
               ...route,
               incoming_path: path,
-              upstream_path: 'https://example.invalid' + path,
+              upstream_path: `https://example.invalid${path}`,
             },
           ],
         })
