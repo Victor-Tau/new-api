@@ -280,7 +280,7 @@ func TestCPRAdmissionCancellation(t *testing.T) {
 	req, err := http.NewRequest("POST", "https://origin.test/v1/responses", bytes.NewReader(bytes.Repeat([]byte("x"), 10<<20)))
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")
-	p := &Profile{config: config{AllowCache: true}, caps: capabilities{Routes: []string{"responses"}, MaxRaw: maxRaw, Cache: true}, checkAfter: time.Now().Add(time.Minute)}
+	p := &Profile{config: config{AllowCache: true}, caps: capabilities{Epoch: strings.Repeat("b", 32), Routes: []string{"responses"}, MaxRaw: maxRaw, Cache: true}, checkAfter: time.Now().Add(time.Minute)}
 	o := Options{Channel: 81, Session: "only", Stream: true, Config: &dto.CPRChannelConfig{Mode: "private", CacheRequests: true, SamplePermyriad: 10000}}
 	defer Invalidate(o.Channel)
 	a, err := p.Prepare(req, o)
@@ -296,6 +296,7 @@ func TestCPRAdmissionCancellation(t *testing.T) {
 	fallback, err := p.Prepare(req, o)
 	require.NoError(t, err)
 	assert.False(t, fallback.Private())
+	assert.False(t, fallback.TryDirectEncoder())
 	concurrent.Close()
 	a.Close()
 	a.Finish(false, 0)

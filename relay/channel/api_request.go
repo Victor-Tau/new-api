@@ -420,17 +420,17 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if info.ChannelMeta != nil && info.ChannelType == appconstant.ChannelTypeCPR {
 		common2.SetContextKey(c, appconstant.ContextKeyCPRAttempt, true)
 		if _, signs := a.(RequestSigner); signs || !route.CPRTransport || req.Method != http.MethodPost {
-			return nil, cprtransfer.ErrProfile
+			return nil, cprFailure(c, http.StatusServiceUnavailable)
 		}
 		profile, err = protectedProfile(info, req.Header)
 		if err != nil {
-			return nil, err
+			return nil, cprFailure(c, http.StatusServiceUnavailable)
 		}
 		req = req.WithContext(c.Request.Context())
 		req.Header.Set("Accept-Encoding", "identity")
 		attempt, err = profile.Prepare(req, cprOptions(c, info))
 		if err != nil {
-			return nil, err
+			return nil, cprFailure(c, http.StatusServiceUnavailable)
 		}
 		defer attempt.Close()
 		info.CPRFinish = attempt.Pending.Finish
@@ -451,7 +451,7 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		}
 		var storage common2.BodyStorage
 		if profile != nil {
-			if limit != 0 && cprtransfer.TryEncoder() {
+			if limit != 0 && req.ContentLength >= cprZstdThreshold && attempt.TryDirectEncoder() {
 				upload, storage, err = prepareCPRUploadLimit(c.Request.Context(), req, limit, 16<<20)
 				cprtransfer.EndEncoder()
 			} else {
@@ -607,7 +607,7 @@ func DialWebSocket(a Adaptor, c *gin.Context, info *common.RelayInfo, attempt *c
 		common2.SetContextKey(c, appconstant.ContextKeyCPRAttempt, true)
 		p, err := protectedProfile(info, targetHeader)
 		if err != nil {
-			return nil, err
+			return nil, cprFailure(c, http.StatusServiceUnavailable)
 		}
 		cfg := info.ChannelOtherSettings.CPR
 		session := cprtransfer.Session(c.Request.Header)
@@ -617,7 +617,7 @@ func DialWebSocket(a Adaptor, c *gin.Context, info *common.RelayInfo, attempt *c
 		usePrivate := cfg.Mode == "private" && cfg.PrivateWS && (cfg.SamplePermyriad == 10000 || cprtransfer.Sample(session, cfg.SamplePermyriad))
 		d, raw, epoch, err := p.WebSocket(c.Request.Context(), usePrivate, cfg.OnUnavailable == "direct_mesh")
 		if err != nil {
-			return nil, err
+			return nil, cprFailure(c, http.StatusServiceUnavailable)
 		}
 		c.Set("cpr_ws_generation", p.Generation)
 		c.Set("cpr_ws_epoch", epoch)
@@ -633,6 +633,9 @@ func DialWebSocket(a Adaptor, c *gin.Context, info *common.RelayInfo, attempt *c
 			if resp.Body != nil {
 				_ = resp.Body.Close()
 			}
+		}
+		if info.ChannelMeta != nil && info.ChannelType == appconstant.ChannelTypeCPR {
+			return nil, cprFailure(c, statusCode)
 		}
 		return nil, types.NewErrorWithStatusCode(fmt.Errorf("dial failed to %s: %w", common.SanitizeURLForLog(fullRequestURL), err), types.ErrorCodeDoRequestFailed, statusCode)
 	}
@@ -741,6 +744,9 @@ func dispatchRequest(c *gin.Context, req *http.Request, info *common.RelayInfo, 
 	if err != nil {
 		if cause := c.Request.Context().Err(); info.IsStream && cause != nil && errors.Is(err, cause) {
 			return nil, types.NewErrorWithStatusCode(cause, "request_cancelled", http.StatusRequestTimeout, types.ErrOptionWithSkipRetry())
+		}
+		if profile != nil {
+			return nil, cprFailure(c, http.StatusBadGateway)
 		}
 		// A url.Error quotes the request URL, whose query may carry a
 		// credential: log its operation, the host and the cause only.

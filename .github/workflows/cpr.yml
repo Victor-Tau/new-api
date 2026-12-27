@@ -103,7 +103,7 @@ jobs:
           export CPR_TEST_GATEWAY="$PWD/cpr-transfer/target/release/cpr-transfer"
           export CPR_TEST_PERFORMANCE=1
           getconf CLK_TCK
-          go test -count=1 -v -p 1 -run 'TestCPR|TestRequestPluginsYieldToTheChannel|TestStreamScannerHandler|TestResponsesWebSocket|TestResponsesWSRequestRunner|TestSGLangChannelProtocols|TestApplyUpstreamBodyMetadata|TestStreamCancelBeforeHeaders|TestChatBusyRetryRefundsReservation|TestOaiResponsesStreamHandler|TestResponsesCancelDuringUpload|TestRelayLogKeepsAttempt|TestUpstreamGetBody|TestResponsesStreamOutcomesPreserveAccounting' ./middleware ./model ./relay/channel ./relay/channel/openai ./relay/channel/advancedcustom ./relay/helper ./controller ./router
+          go test -count=1 -v -p 1 -run 'TestCPR|TestReplayableBodiesOverOneStorageKeepOwnCursors|TestRequestPluginsYieldToTheChannel|TestStreamScannerHandler|TestStreamWriteDeadlineUnblocksStalledClient|TestStreamWriteBudget|TestResponsesWebSocket|TestResponsesWSRequestRunner|TestSGLangChannelProtocols|TestApplyUpstreamBodyMetadata|TestStreamCancelBeforeHeaders|TestChatBusyRetryRefundsReservation|TestOaiResponsesStreamHandler|TestResponsesCancelDuringUpload|TestRelayLogKeepsAttempt|TestUpstreamGetBody|TestResponsesStreamOutcomesPreserveAccounting' ./common ./middleware ./model ./relay/channel ./relay/channel/openai ./relay/channel/advancedcustom ./relay/helper ./controller ./router
   race:
     runs-on: ubuntu-latest
     steps:

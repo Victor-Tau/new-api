@@ -39,6 +39,14 @@ func TestReplayableBodiesOverOneStorageKeepOwnCursors(t *testing.T) {
 			_, err = storage.Seek(0, io.SeekStart)
 			require.NoError(t, err)
 			secondBody := NewReplayableBodyReader(storage)
+			borrowed, err := secondBody.(interface{ MemoryBytes() ([]byte, error) }).MemoryBytes()
+			require.NoError(t, err)
+			if disk {
+				assert.Nil(t, borrowed)
+			} else {
+				require.Equal(t, payload, borrowed)
+				assert.Same(t, &payload[0], &borrowed[0])
+			}
 			second, err := http.NewRequest(http.MethodPost, "https://example.com", secondBody)
 			require.NoError(t, err)
 			sent, err := io.ReadAll(second.Body)

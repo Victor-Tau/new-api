@@ -43,10 +43,23 @@ func TestCPRTransferRelay(t *testing.T) {
 	if os.Getenv("CPR_TEST_GATEWAY") == "" {
 		t.Skip("hosted relay integration")
 	}
+	beforeRetries := common.RetryTimes
+	common.RetryTimes = 2
+	t.Cleanup(func() { common.RetryTimes = beforeRetries })
+	var exchanges atomic.Int32
 	h := newRelayHarness(t, middleware.RequestId(), func(c *gin.Context) {
 		c.Request.Header.Set("Session-Id", "synthetic-session")
 		c.Request.Header.Set("X-Cprt-Result", "miss_not_sent")
 		c.Next()
+		if timing := common.GetRelayTiming(c); timing != nil {
+			_, stages := timing.Snapshot()
+			for _, attempt := range stages.Attempts {
+				if attempt.Upload != nil && strings.HasPrefix(attempt.Upload.Encoding, "cpr-") {
+					assert.Equal(t, "HTTP/2.0", attempt.Protocol)
+					exchanges.Add(1)
+				}
+			}
+		}
 	})
 	require.NoError(t, model.DB.AutoMigrate(&model.AuditLog{}))
 	arrivals := make(chan cprArrival, 8)
@@ -93,6 +106,12 @@ func TestCPRTransferRelay(t *testing.T) {
 		w.Header().Set("X-CPRT-Tx", "untrusted")
 		w.Header().Set("Content-Type", "application/json")
 		if status := int(reject.Load()); status != 0 {
+			if status < 0 {
+				panic(http.ErrAbortHandler)
+			}
+			if status == 307 {
+				w.Header().Set("Location", "/unused-redirect")
+			}
 			w.Header().Set("Retry-After", "3")
 			w.WriteHeader(status)
 			io.WriteString(w, `{"error":{"message":"synthetic failure","type":"upstream_error","code":"busy"}}`)
@@ -103,6 +122,20 @@ func TestCPRTransferRelay(t *testing.T) {
 			w.Header().Set("Content-Type", "text/event-stream")
 		}
 		if custom := responseOverride.Load(); custom != nil {
+			if strings.HasPrefix(*custom, ": heartbeat") {
+				// Real heartbeat interval, followed by a business failure after HTTP 200.
+				w.WriteHeader(http.StatusOK)
+				w.(http.Flusher).Flush()
+				select {
+				case <-time.After(15 * time.Second):
+				case <-r.Context().Done():
+					return
+				}
+				io.WriteString(w, ": heartbeat\n\n")
+				w.(http.Flusher).Flush()
+				io.WriteString(w, strings.TrimPrefix(*custom, ": heartbeat\n\n"))
+				return
+			}
 			io.WriteString(w, *custom)
 			return
 		}
@@ -204,6 +237,7 @@ func TestCPRTransferRelay(t *testing.T) {
 			require.Contains(t, result.log.Other, "-refill")
 		}
 	}
+	require.EqualValues(t, 4, exchanges.Load())
 	stats := cprtransfer.Stats(ch.Id)
 	require.Equal(t, 1, stats["refills"])
 	require.Equal(t, 1, stats["hits"])
@@ -394,6 +428,8 @@ data: {"type":"response.completed","response":{"status":"completed","id":"r","ou
 	save()
 	denied := h.post(t, responses, body(0))
 	require.NotEqual(t, 200, denied.status)
+	require.NotContains(t, denied.body, "transfer.test")
+	require.NotContains(t, denied.body, "127.0.0.1")
 	require.Zero(t, denied.quota)
 	require.Empty(t, arrivals)
 	testprofile.Start(t, plain.URL, direct.Listener.Addr().String())
@@ -406,5 +442,17 @@ data: {"type":"response.completed","response":{"status":"completed","id":"r","ou
 		if status != 409 {
 			assert.Equal(t, "3", result.header.Get("Retry-After"))
 		}
+	}
+
+	// Neither a redirect nor an origin disconnect can authorize a replay.
+	for _, code := range []int32{307, -1} {
+		reject.Store(code)
+		failed := h.post(t, responses, body(0))
+		require.NotEqual(t, 200, failed.status)
+		require.Len(t, arrivals, 1)
+		assert.False(t, (<-arrivals).direct)
+		assert.Zero(t, failed.quota)
+		assert.NotContains(t, failed.body, "transfer.test")
+		assert.NotContains(t, failed.body, "X-Cprt")
 	}
 }

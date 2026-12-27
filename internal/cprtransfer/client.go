@@ -50,6 +50,7 @@ type Attempt struct {
 	profile *Profile
 	caps    capabilities
 	rawBody []byte
+	tx      transaction
 	old     index
 	spans   []span
 	held    bool
@@ -63,6 +64,21 @@ func (a *Attempt) Close() {
 	a.rawBody = nil
 }
 
+// Direct compression borrows the same two upload slots as private
+// transfers. When both are occupied, send the original direct body once.
+func (a *Attempt) TryDirectEncoder() bool {
+	select {
+	case buffers <- struct{}{}:
+		a.held = true
+	default:
+		return false
+	}
+	if !TryEncoder() {
+		a.Close()
+		return false
+	}
+	return true
+}
 func (a *Attempt) Private() bool       { return a.rawBody != nil }
 func (a *Attempt) DirectBytes(n int64) { a.wire = n }
 
@@ -223,6 +239,7 @@ func (p *Profile) Prepare(req *http.Request, o Options) (*Attempt, error) {
 		a.Close()
 	} else {
 		a.rawBody = b
+		a.tx = newTransaction(a.caps.Epoch, a.key, b)
 	}
 	return a, nil
 }
@@ -327,7 +344,7 @@ func (a *Attempt) mayRefill() bool {
 
 func (a *Attempt) Send(req *http.Request, timing *common.RelayTiming) (*http.Response, error) {
 	defer req.Body.Close()
-	tx := newTransaction(a.caps.Epoch, a.key, a.rawBody)
+	tx := a.tx
 	for n := byte(0); n < 2; n++ {
 		resp, err := a.exchange(req, timing, tx, n)
 		if err != nil {
