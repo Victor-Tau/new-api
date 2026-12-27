@@ -1,0 +1,33 @@
+# Standalone loopback example for a dedicated test VM with CPUs 0 and 1.
+[Unit]
+Description=CPR private request transport
+After=network.target
+
+[Service]
+Type=simple
+User=cpr-transfer
+Group=cpr-transfer
+ExecStart=/opt/cpr-transfer/cpr-transfer --config /etc/cpr-transfer/transfer.json
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=120
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+CPUQuota=100%
+CPUAffinity=0 1
+AllowedCPUs=0 1
+MemoryMax=512M
+MemorySwapMax=0
+TasksMax=96
+LimitCORE=0

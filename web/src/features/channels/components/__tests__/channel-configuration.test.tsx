@@ -2426,6 +2426,65 @@ test('the model list tab saves a Codex upstream path alongside the OpenAI list r
   ])
 })
 
+test('CPR edits discover only from the bound profile and protect saved credentials', async () => {
+  editingChannel = {
+    ...editingChannel,
+    type: 65,
+    settings: '{"cpr":{"profile":"east"}}',
+  }
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true, data: ['preview-model'] } })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  const profile = await screen.findByDisplayValue('east')
+  await user.click(screen.getByRole('button', { name: 'Fetch from Upstream' }))
+  expect(
+    await screen.findByRole('checkbox', { name: 'preview-model' })
+  ).toBeVisible()
+  expect(post).toHaveBeenCalledWith(
+    '/api/channel/fetch_models',
+    expect.objectContaining({
+      type: 65,
+      channel_id: 42,
+      base_url: 'https://saved.example',
+      cpr_profile: 'east',
+      advanced_custom: undefined,
+      header_override: undefined,
+      proxy: undefined,
+    }),
+    expect.anything()
+  )
+  fireEvent.change(profile, { target: { value: 'west' } })
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  expect(
+    await screen.findByText('Changing the CPR target requires a new key')
+  ).toBeVisible()
+  expect(put).not.toHaveBeenCalled()
+})
+
+test('switching to CPR clears the previous provider credential and address', async () => {
+  const user = userEvent.setup()
+  render(<ConfigurationHarness />)
+  await user.click(screen.getByRole('option', { name: /^OpenAI / }))
+  fireEvent.change(screen.getByLabelText('API Key *'), {
+    target: { value: 'old-key' },
+  })
+  fireEvent.change(screen.getByLabelText(/Base URL/), {
+    target: { value: 'https://old.example' },
+  })
+  await user.click(screen.getByRole('button', { name: 'Change provider' }))
+  await user.click(screen.getByRole('option', { name: /^Codex Proxy RS / }))
+  expect(screen.getByLabelText('API Key *')).toHaveValue('')
+  expect(screen.getByLabelText(/Base URL/)).toHaveValue('')
+  expect(screen.getByRole('combobox', { name: 'Transport mode' })).toHaveValue(
+    'Direct over Mesh'
+  )
+})
+
 test('advanced custom edits preview draft connection settings with the saved key', async () => {
   editingChannel = {
     ...editingChannel,

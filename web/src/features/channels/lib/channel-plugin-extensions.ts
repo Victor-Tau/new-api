@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TaskPluginOption } from '../api'
 import {
+  CHANNEL_TYPE_CPR,
   CHANNEL_TYPE_NEW_API,
   CHANNEL_TYPE_OPTIONS,
   CHANNEL_TYPE_TASK_PLUGIN,
@@ -38,6 +39,7 @@ export const LEGACY_TASK_PLUGIN_KEYS: Readonly<
 
 export function supportsChannelPluginExtensions(channelType: number): boolean {
   return (
+    channelType !== CHANNEL_TYPE_CPR &&
     channelType !== CHANNEL_TYPE_TASK_PLUGIN &&
     !LEGACY_TASK_PLUGIN_KEYS[channelType] &&
     CHANNEL_TYPE_OPTIONS.some((option) => option.value === channelType)

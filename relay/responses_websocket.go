@@ -141,8 +141,13 @@ type responsesWSSession struct {
 	lockedKeyIndex       int
 	lockedContext        map[appconstant.ContextKey]any
 	lockedRoute          dto.AdvancedCustomRoute
-	lockedCPRGeneration  string
 	lockedHeaderOverride map[string]any
+
+	lockedCPRGeneration string
+	lockedCPRUser       int
+	lockedCPRToken      int
+	lockedCPRUserGroup  string
+	lockedCPRTokenGroup string
 }
 
 func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner ResponsesWSRequestRunner) *types.NewAPIError {
@@ -453,7 +458,12 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			s.lockedChannelID, s.lockedGroup = channel.Id, info.UsingGroup
 			s.lockedKey, s.lockedKeyIndex = info.ApiKey, info.ChannelMultiKeyIndex
 			s.lockedHeaderOverride = relaycommon.GetEffectiveHeaderOverride(info)
-			s.lockedCPRGeneration = c.GetString("cpr_ws_generation")
+			if channel.Type == appconstant.ChannelTypeCPR {
+				s.lockedCPRGeneration = c.GetString("cpr_ws_generation")
+				s.lockedCPRUser, s.lockedCPRToken = info.UserId, info.TokenId
+				s.lockedCPRUserGroup = common.GetContextKeyString(c, appconstant.ContextKeyUserGroup)
+				s.lockedCPRTokenGroup = common.GetContextKeyString(c, appconstant.ContextKeyTokenGroup)
+			}
 			s.lockedRoute, _ = connectionOtherSettings(c, channel).AdvancedCustom.MatchPathForModel(c.Request.URL.Path, modelName)
 			s.lockedContext = make(map[appconstant.ContextKey]any)
 			for _, key := range []appconstant.ContextKey{
@@ -833,7 +843,11 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 	if channel.Type == appconstant.ChannelTypeCPR {
 		previous, ok := s.lockedContext[appconstant.ContextKeyChannelOtherSetting].(dto.ChannelOtherSettings)
 		p, err := channel.CPRProfile()
-		if !ok || err != nil || p.Generation != s.lockedCPRGeneration || !reflect.DeepEqual(previous.CPR, otherSettings.CPR) {
+		if !ok || err != nil || p.Generation != s.lockedCPRGeneration || !reflect.DeepEqual(previous.CPR, otherSettings.CPR) ||
+			s.lockedCPRUser != common.GetContextKeyInt(c, appconstant.ContextKeyUserId) ||
+			s.lockedCPRToken != common.GetContextKeyInt(c, appconstant.ContextKeyTokenId) ||
+			s.lockedCPRUserGroup != common.GetContextKeyString(c, appconstant.ContextKeyUserGroup) ||
+			s.lockedCPRTokenGroup != common.GetContextKeyString(c, appconstant.ContextKeyTokenGroup) {
 			return types.NewErrorWithStatusCode(errors.New("upstream connection settings changed; reconnect required"), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
 		}
 	}

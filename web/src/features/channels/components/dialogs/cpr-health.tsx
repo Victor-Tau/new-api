@@ -34,7 +34,7 @@ function TransferMetrics(props: { stats: CPRStats }) {
   }
   const metrics = [
     [t('Active sessions'), formatNumber(stats.sessions, locale)],
-    [t('Eligible requests'), formatNumber(stats.requests, locale)],
+    [t('Requests'), formatNumber(stats.requests, locale)],
     [t('Cache hits'), formatNumber(stats.hits, locale)],
     [t('Estimated reusable bytes'), formatBytes(stats.reusable_bytes, locale)],
     [t('Request size'), formatBytes(stats.raw_bytes, locale)],

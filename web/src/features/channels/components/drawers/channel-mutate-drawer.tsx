@@ -1362,14 +1362,16 @@ export function ChannelMutateDrawer({
   const modelFetchable =
     MODEL_FETCHABLE_TYPES.has(currentType) ||
     (boundTaskPlugin?.provider === true && (isEditing || !pluginLogin))
-  const previewKey = isEditing && !isCPR ? undefined : currentKey
+  const previewKey = isEditing && (!isCPR || !currentKey?.trim())
+    ? undefined
+    : currentKey
   const previewRequest = useMemo<ChannelModelDiscoveryRequest>(
     () => ({
       kind: 'preview',
       data: {
         type: currentType,
         key: previewKey,
-        channel_id: isEditing && !previewKey?.trim() ? channelId || undefined : undefined,
+        channel_id: isEditing && !previewKey ? channelId || undefined : undefined,
         cpr_profile: currentCPRProfile,
         task_plugin_key:
           currentType === CHANNEL_TYPE_TASK_PLUGIN

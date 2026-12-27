@@ -96,7 +96,7 @@ func init() {
 		openAIModelsMap[aiModel.Id] = aiModel
 	}
 	channelId2Models = make(map[int][]string)
-	for i := 1; i <= constant.ChannelTypeDummy; i++ {
+	for i := 1; i < constant.ChannelTypeDummy; i++ {
 		// Discover CPR models on the approved origin only.
 		if i == constant.ChannelTypeCPR {
 			continue
@@ -140,6 +140,9 @@ func channelTypePluginModels(channelType int) []string {
 }
 
 func channelOwnerName(channelType int) string {
+	if channelType == constant.ChannelTypeCPR {
+		return "cpr"
+	}
 	apiType, success := common.ChannelType2APIType(channelType)
 	if !success {
 		return strings.ToLower(constant.GetChannelTypeName(channelType))
@@ -356,7 +359,7 @@ func DashboardListModels(c *gin.Context) {
 	for channelType, models := range channelId2Models {
 		modelsByChannel[channelType] = append([]string(nil), models...)
 	}
-	for channelType := 1; channelType <= constant.ChannelTypeDummy; channelType++ {
+	for channelType := 1; channelType < constant.ChannelTypeDummy; channelType++ {
 		if channelType == constant.ChannelTypeCPR {
 			continue
 		}

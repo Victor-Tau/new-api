@@ -1,12 +1,16 @@
 use crate::{
-    config::Config, state::{Binding, Store, now_ms, random_id},
-    wire::{Checked, Frame, HEADER, Id, MAX_RAW, MAX_ZSTD}, ws,
+    config::Config,
+    state::{Binding, Store, now_ms, random_id},
+    wire::{Checked, Frame, HEADER, Id, MAX_RAW, MAX_ZSTD},
+    ws,
 };
 use bytes::Bytes;
 use futures_util::stream;
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
-    HeaderMap, Method, Request, Response, body::{Body, Incoming}, server::conn::http2,
+    HeaderMap, Method, Request, Response,
+    body::{Body, Incoming},
+    server::conn::http2,
     service::service_fn,
 };
 use hyper_util::{
@@ -15,14 +19,20 @@ use hyper_util::{
 };
 use serde_json::json;
 use std::{
-    convert::Infallible, io,
-    sync::{Arc, Mutex, atomic::{AtomicU64, Ordering::Relaxed}},
+    convert::Infallible,
+    io,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
     time::{Duration, Instant},
 };
 use tokio::{
     net::TcpListener,
     signal::unix::{SignalKind, signal},
-    sync::{Semaphore, oneshot, watch}, task::JoinSet, time::timeout,
+    sync::{Semaphore, oneshot, watch},
+    task::JoinSet,
+    time::timeout,
 };
 
 const MIME: &str = "application/vnd.newapi.cpr-transfer.v1";
@@ -142,7 +152,8 @@ pub async fn run() -> anyhow::Result<()> {
     let _ = drain.send(true);
     let _ = timeout(Duration::from_secs(115), async {
         while tasks.join_next().await.is_some() {}
-    }).await;
+    })
+    .await;
     Ok(())
 }
 
@@ -194,7 +205,9 @@ pub fn single<'a>(headers: &'a HeaderMap, name: &str) -> Checked<&'a str> {
 }
 
 pub fn authorize(headers: &HeaderMap) -> Checked<()> {
-    let key = single(headers, "authorization")?.strip_prefix("Bearer ").ok_or("unauthorized")?;
+    let key = single(headers, "authorization")?
+        .strip_prefix("Bearer ")
+        .ok_or("unauthorized")?;
     if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic() && b != b',') {
         return Err("unauthorized");
     }
@@ -205,13 +218,33 @@ pub fn clean(headers: &HeaderMap) -> HeaderMap {
     let mut output = HeaderMap::new();
     for (name, value) in headers {
         let k = name.as_str();
-        if matches!(k, "host" | "connection" | "cookie" | "set-cookie" | "proxy-authorization"
-            | "proxy-authenticate" | "proxy-connection" | "forwarded" | "x-real-ip" |
-            "te" | "trailer" | "transfer-encoding" | "upgrade" | "keep-alive" | "via")
-            || k.starts_with("x-cprt-") || k.starts_with("x-forwarded-") ||
-            k.starts_with("sec-websocket-") ||
-            headers.get_all("connection").iter().filter_map(|s| s.to_str().ok())
-                .flat_map(|s| s.split(',')).any(|s| s.trim().eq_ignore_ascii_case(k)) {
+        if matches!(
+            k,
+            "host"
+                | "connection"
+                | "cookie"
+                | "set-cookie"
+                | "proxy-authorization"
+                | "proxy-authenticate"
+                | "proxy-connection"
+                | "forwarded"
+                | "x-real-ip"
+                | "te"
+                | "trailer"
+                | "transfer-encoding"
+                | "upgrade"
+                | "keep-alive"
+                | "via"
+        ) || k.starts_with("x-cprt-")
+            || k.starts_with("x-forwarded-")
+            || k.starts_with("sec-websocket-")
+            || headers
+                .get_all("connection")
+                .iter()
+                .filter_map(|s| s.to_str().ok())
+                .flat_map(|s| s.split(','))
+                .any(|s| s.trim().eq_ignore_ascii_case(k))
+        {
             continue;
         }
         output.append(name.clone(), value.clone());
@@ -222,19 +255,34 @@ pub fn clean(headers: &HeaderMap) -> HeaderMap {
 fn origin_headers(headers: &HeaderMap, cfg: &Config) -> Checked<HeaderMap> {
     authorize(headers)?;
     let content = single(headers, "x-cprt-origin-content-type")?;
-    if !matches!(content.to_ascii_lowercase().as_str(),
-        "application/json" | "application/json; charset=utf-8" | "application/json;charset=utf-8")
-        || single(headers, "content-type")? != MIME
+    if !matches!(
+        content.to_ascii_lowercase().as_str(),
+        "application/json" | "application/json; charset=utf-8" | "application/json;charset=utf-8"
+    ) || single(headers, "content-type")? != MIME
         || single(headers, "accept-encoding")? != "identity"
-        || headers.len() > 128 {
+        || headers.len() > 128
+    {
         return Err("bad_header");
     }
     for key in headers.keys() {
         let k = key.as_str();
-        if k.starts_with("x-cprt-") && k != "x-cprt-origin-content-type" &&
-            !(cfg.multi_copy && k == "x-cprt-copies") ||
-            matches!(k, "content-encoding" | "content-md5" | "signature" | "signature-input" |
-                "digest" | "content-digest" | "idempotency-key" | "x-idempotency-key" | "trailer" | "expect") {
+        if k.starts_with("x-cprt-")
+            && k != "x-cprt-origin-content-type"
+            && !(cfg.multi_copy && k == "x-cprt-copies")
+            || matches!(
+                k,
+                "content-encoding"
+                    | "content-md5"
+                    | "signature"
+                    | "signature-input"
+                    | "digest"
+                    | "content-digest"
+                    | "idempotency-key"
+                    | "x-idempotency-key"
+                    | "trailer"
+                    | "expect"
+            )
+        {
             return Err("bad_header");
         }
     }
@@ -247,8 +295,14 @@ fn origin_headers(headers: &HeaderMap, cfg: &Config) -> Checked<HeaderMap> {
 
 async fn read_packet(mut source: Incoming, len: usize) -> Checked<Bytes> {
     let mut data = Vec::with_capacity(len);
-    while let Some(frame) = timeout(Duration::from_secs(10), source.frame()).await.map_err(|_| "timeout")? {
-        let part = frame.map_err(|_| "short_read")?.into_data().map_err(|_| "trailer")?;
+    while let Some(frame) = timeout(Duration::from_secs(10), source.frame())
+        .await
+        .map_err(|_| "timeout")?
+    {
+        let part = frame
+            .map_err(|_| "short_read")?
+            .into_data()
+            .map_err(|_| "trailer")?;
         if part.len() > len - data.len() {
             return Err("too_large");
         }
@@ -313,17 +367,22 @@ impl Gateway {
             }
             _ => return Err("bad_route"),
         };
-        Ok(Response::builder().header("cache-control", "no-store")
-            .header("content-type", "application/json").body(body(value.to_string().into())).unwrap())
+        Ok(Response::builder()
+            .header("cache-control", "no-store")
+            .header("content-type", "application/json")
+            .body(body(value.to_string().into()))
+            .unwrap())
     }
 
     async fn route(&self, req: Request<Incoming>, parsed: &mut Option<Frame>) -> Checked<Reply> {
         let (parts, source) = req.into_parts();
         let cfg = &self.config;
-        if parts.uri.scheme_str() != Some("https") ||
-            parts.uri.authority().map(|a| a.as_str()) != Some(cfg.transfer_host.as_str()) ||
-            parts.uri.query().is_some() ||
-            (parts.headers.contains_key("host") && single(&parts.headers, "host")? != cfg.transfer_host) {
+        if parts.uri.scheme_str() != Some("https")
+            || parts.uri.authority().map(|a| a.as_str()) != Some(cfg.transfer_host.as_str())
+            || parts.uri.query().is_some()
+            || (parts.headers.contains_key("host")
+                && single(&parts.headers, "host")? != cfg.transfer_host)
+        {
             return Err("bad_target");
         }
         if parts.method == Method::GET && source.is_end_stream() {
@@ -337,42 +396,66 @@ impl Gateway {
         let headers = origin_headers(&parts.headers, cfg)?;
         let copies = if parts.headers.contains_key("x-cprt-copies") {
             Some(single(&parts.headers, "x-cprt-copies")?)
-        } else { None };
-        let size = single(&parts.headers, "content-length")?.parse::<usize>().map_err(|_| "bad_header")?;
+        } else {
+            None
+        };
+        let size = single(&parts.headers, "content-length")?
+            .parse::<usize>()
+            .map_err(|_| "bad_header")?;
         if !(HEADER..=HEADER + MAX_RAW).contains(&size) {
             return Err("too_large");
         }
         let _upload = self.uploads.try_acquire().map_err(|_| "busy")?;
         self.exchanges.fetch_add(1, Relaxed);
         let generation = self.store.lock().unwrap().generation;
-        let packet = timeout(Duration::from_secs(60), read_packet(source, size)).await.map_err(|_| "timeout")??;
-        let frame = parsed.insert(Frame::parse(&packet[..HEADER], size, self.epoch, now_ms(), copies)?);
+        let packet = timeout(Duration::from_secs(60), read_packet(source, size))
+            .await
+            .map_err(|_| "timeout")??;
+        let frame = parsed.insert(Frame::parse(
+            &packet[..HEADER],
+            size,
+            self.epoch,
+            now_ms(),
+            copies,
+        )?);
         let binding = Binding::new(frame, path, &headers, self.secret);
-        let restored = self.decode(frame, packet.slice(HEADER..), binding, false).await?;
+        let restored = self
+            .decode(frame, packet.slice(HEADER..), binding, false)
+            .await?;
         let Some(raw) = restored else {
             self.misses.fetch_add(1, Relaxed);
             let mut resp = control(409, "miss_not_sent", None);
-            resp.headers_mut().insert("x-cprt-base", hex::encode(frame.base).parse().unwrap());
+            resp.headers_mut()
+                .insert("x-cprt-base", hex::encode(frame.base).parse().unwrap());
             return Ok(resp);
         };
 
         let mut upstream = Request::post(format!("{}{path}", cfg.origin))
-            .body(Full::new(raw.clone())).map_err(|_| "bad_target")?;
+            .body(Full::new(raw.clone()))
+            .map_err(|_| "bad_target")?;
         *upstream.headers_mut() = headers;
         let started = Instant::now();
         self.forwards.fetch_add(1, Relaxed);
-        let response = timeout(IDLE, self.client.request(upstream)).await
-            .map_err(|_| "origin_timeout")?.map_err(|_| "origin_io")?;
+        let response = timeout(IDLE, self.client.request(upstream))
+            .await
+            .map_err(|_| "origin_timeout")?
+            .map_err(|_| "origin_io")?;
         let (parts, source) = response.into_parts();
-        let mut reply = Response::builder().status(parts.status)
-            .body(stream_body(source)).unwrap();
+        let mut reply = Response::builder()
+            .status(parts.status)
+            .body(stream_body(source))
+            .unwrap();
         let h = reply.headers_mut();
         *h = clean(&parts.headers);
         h.insert("x-cprt-result", "origin".parse().unwrap());
         if parts.status == 200 && !frame.no_store && cfg.snapshot_bytes > 0 {
             let ttl = Duration::from_millis(cfg.snapshot_ttl_ms)
                 .min(Duration::from_secs(120).saturating_sub(started.elapsed()));
-            let id = self.store.lock().unwrap().publish(binding.owner, raw, ttl, generation);
+            let id = self
+                .store
+                .lock()
+                .unwrap()
+                .publish(binding.owner, raw, ttl, generation);
             if let Some(id) = id {
                 h.insert("x-cprt-snapshot", hex::encode(id).parse().unwrap());
                 h.insert("x-cprt-ttl-ms", (ttl.as_millis() as u64).into());
@@ -381,9 +464,13 @@ impl Gateway {
         Ok(reply)
     }
 
-    async fn decode(&self, frame: &Frame, payload: Bytes, binding: Binding, ws: bool)
-        -> Checked<Option<Bytes>>
-    {
+    async fn decode(
+        &self,
+        frame: &Frame,
+        payload: Bytes,
+        binding: Binding,
+        ws: bool,
+    ) -> Checked<Option<Bytes>> {
         if ws && !frame.no_store {
             return Err("bad_frame");
         }
@@ -395,11 +482,16 @@ impl Gateway {
         let (tx, rx) = oneshot::channel();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let result = work.restore(&payload, reference.as_ref().map(|s| s.bytes()), || tx.is_closed());
+            let result = work.restore(&payload, reference.as_ref().map(|s| s.bytes()), || {
+                tx.is_closed()
+            });
             let _ = tx.send(result);
         });
         let restored = rx.await.map_err(|_| "cancelled")??;
-        self.store.lock().unwrap().verified(frame, restored.is_none(), now_ms())?;
+        self.store
+            .lock()
+            .unwrap()
+            .verified(frame, restored.is_none(), now_ms())?;
         Ok(restored)
     }
 
@@ -408,7 +500,9 @@ impl Gateway {
         let head = packet.get(..HEADER).ok_or("bad_frame")?;
         let frame = Frame::parse(head, packet.len(), self.epoch, now_ms(), None)?;
         let binding = Binding::new(&frame, "ws", headers, self.secret);
-        self.decode(&frame, packet.slice(HEADER..), binding, true).await?.ok_or("bad_frame")
+        self.decode(&frame, packet.slice(HEADER..), binding, true)
+            .await?
+            .ok_or("bad_frame")
     }
 }
 
@@ -419,8 +513,15 @@ mod tests {
     #[test]
     fn private_and_hop_headers_are_never_relayed() {
         let mut h = HeaderMap::new();
-        for key in ["connection", "x-cprt-result", "x-cprt-tx", "x-forwarded-for",
-            "proxy-authorization", "host", "x-private"] {
+        for key in [
+            "connection",
+            "x-cprt-result",
+            "x-cprt-tx",
+            "x-forwarded-for",
+            "proxy-authorization",
+            "host",
+            "x-private",
+        ] {
             h.insert(key, "x-private".parse().unwrap());
         }
         h.insert("retry-after", "2".parse().unwrap());

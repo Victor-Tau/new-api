@@ -63,7 +63,7 @@ const (
 	ChannelTypeSGLang         = 63
 	ChannelTypeOpenCode       = 64
 	ChannelTypeCPR            = 65
-	ChannelTypeDummy          // this one is only for count, do not add any channel after this
+	ChannelTypeDummy          = ChannelTypeCPR + 1 // exclusive upper bound
 
 )
 

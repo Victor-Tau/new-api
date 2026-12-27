@@ -1,0 +1,55 @@
+# cpr-transfer
+
+这是独立的 Linux Rust 服务。只依赖本目录，不链接 CPR 或 New API。它把通过双向 TLS 校验的私有帧还原为普通 HTTP 请求或原生 WebSocket 消息，模型执行、用户授权和结算仍归原业务层处理。
+
+## 隔离验证
+
+使用支持 Rust 2024 的稳定工具链、C 编译器和 OpenSSL 命令行。在 GitHub 托管的临时 Linux 运行器上单独导出本目录并限制全部验证进程使用同一组两个可用核心。以下示例假定可用 CPU 为 0 和 1。
+
+```sh
+taskset -c 0,1 bash -euc '
+  grep -Ex "Cpus_allowed_list:[[:space:]]*0-1" /proc/self/status
+  export CARGO_BUILD_JOBS=2
+  cargo test --locked
+'
+```
+
+`tests/isolated.rs` 仅使用回环地址。测试生成临时 CA、服务证书和两张同 CA 的客户端证书，通过真实子进程检查证书绑定、目标检查、正文、幂等状态、重启和 WSS。退出时停止子进程并删除测试目录。`tests/vectors.json` 是共享的五个协议向量，单元测试另覆盖损坏、尾随帧、越界和缓存状态。
+
+## 独立运行
+
+配置见 [transfer.json](deploy/transfer.json)。只在隔离运行器准备专用凭据和合成 CPR。构建验证用进程后，按如下方式启动。
+
+```sh
+taskset -c 0,1 target/debug/cpr-transfer --config deploy/transfer.json
+```
+
+若验证流程只执行了单元测试，可在同一 GitHub 托管环境执行 `taskset -c 0,1 cargo build --locked -j 2`。不需要其他项目的源码或环境变量。不要把私钥放入代码目录。示例 [systemd 单元](deploy/cpr-transfer.service) 适用于专用测试机，默认仅允许回环网络。进程以非特权账号运行，限制 CPU、内存、交换空间及核心转储。在使用前核实目标主机支持所列 cgroup 和网络限制。
+
+| 配置 | 含义 |
+| --- | --- |
+| `listen` | 仅允许带端口的回环、私网或 CGNAT 地址，拒绝通配监听 |
+| `transfer_host` | 客户端 URL 的完整 authority，包含显式端口，域名同时必须与 TLS SNI 一致 |
+| `client_ca`、`allowed_peer_cert` | PEM 格式的客户端专用 CA 和单个授权客户端叶证书。先验证信任链，再核对叶证书字节 |
+| `server_cert`、`server_key` | TLS 服务证书链和私钥。客户端应单独校验服务端 CA 和域名 |
+| `origin` | 固定 `http://` 加回环 IP 和端口。禁止域名、用户信息、路径和查询。只在可信的独立命名空间内使用此本机明文段 |
+| `origin_host` | 标准 CPR 业务请求的 Host。无法改变实际拨号目标 |
+| `snapshot_bytes` | 默认 0，表示关闭。仅在得到完整正文留存授权后设置，最大 128 MiB。每个 CPR 凭据驻留上限 48 MiB |
+| `snapshot_ttl_ms` | 默认和上限均为 60000。自然过期时禁止引用，每 250 ms 清理，复原后保留总时长最多约 120 秒 |
+| `chat`、`multi_copy`、`private_ws` | 独立开关，默认均关闭。Go 端另有同步 Responses、Chat JSON、Chat SSE、移动图片等放量开关 |
+
+配置缺失、含未知字段、证书不可读或监听失败都会停止启动。证书轮换应先更新信任，再排空旧进程并替换叶证书和固定身份。服务每次启动生成新 epoch，旧快照和旧事务不再可用。不要在同一 profile 后轮询多个实例。
+
+## 传输与恢复
+
+- 仅 TLS 1.3。HTTP/2 使用 ALPN `h2`。`GET /transfer/v1/capabilities` 显示 epoch、路由、编码、限额和能力。`GET /livez`、`/readyz`、`/metrics` 使用相同的双向认证，均不回源。就绪仅表示本机接收器可用。聚合指标不含凭据、摘要、快照标识或提示词。
+- `POST /transfer/v1/responses` 固定转向 `/v1/responses`。开启 Chat 后 `POST /transfer/v1/chat/completions` 固定转向 `/v1/chat/completions`。必须提供 Bearer、`Accept-Encoding: identity`、准确长度、`Content-Type: application/vnd.newapi.cpr-transfer.v1` 和 `X-CPRT-Origin-Content-Type: application/json`。
+- 148 字节大端 CPR1 头后跟 identity 或单帧 Zstd 字面量。正文至多 24 MiB，压后至多 16 MiB，窗口至多 8 MiB。第一个复制段写在帧头，额外最多三段由 `X-CPRT-Copies` 传递，各段为十进制 `offset,count,head`，段间用分号分隔。head 是从解码后字面量开头起算的绝对位置，必须非递减。逐段复原后校验长度和整包 SHA-256，通过后才能回源。
+- 单进程独占一个授权对端和一个固定目标。事务按 tx 登记，补全额外核对 scope、业务路径、凭据、业务头、原文长度、摘要和原期限。只有初次合法 DELTA 的基线缺失才进入 NEED_FULL 并返回空 409 和 `miss_not_sent`。相同事务只能领取一次 FULL 补全。普通 409、连接中断和未知交付均不能重放。防重范围止于该进程 epoch 和事务期限。
+- 每个 HTTP/2 连接最多 16 流，最多两条连接、两个收包任务、一个解码任务。CPU 任务在分块边界检查取消。JSON 和 SSE 按下游拉取透传，丢弃逐跳头、私有前缀及 trailer。禁止跟随重定向和连接池重试。NO_STORE 忽略快照路径，仍保留到期前防重所需的事务元数据。
+- 私有 WSS 使用单独的 ALPN `http/1.1`，路径 `/transfer/v1/ws`，每条连接独占一条原生 CPR 连接。二进制 create 使用 FULL + NO_STORE 帧，校验后还原为文本。文本控制事件和原生响应保持原样，Ping/Pong 在各自链路处理。连接关闭时透传关闭码，不重连或迁移 create。最多两条并发会话。此路径不使用跨轮快照。
+- SIGUSR1 清空已有快照并阻止清空前的候选再次发布。正在复原的任务可能持有不可变引用直到退出。撤权时先停止发送缓存请求，再清理并排空。SIGTERM、SIGINT 停止新连接，对 HTTP/2 发起优雅关闭，最多等待 115 秒。释放引用无法保证物理擦除。
+
+## 身份与边界
+
+参考 [OWASP ASVS 5.0.0 V12](https://github.com/OWASP/ASVS/blob/v5.0.0/5.0/en/0x21-V12-Secure-Communication.md) 12.1.1–12.1.3、12.3.4、12.3.5，以及 [认证](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)、[会话管理](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)、[双向 TLS](https://cheatsheetseries.owasp.org/cheatsheets/Transport_Layer_Security_Cheat_Sheet.html) 和 [WebSocket 安全](https://cheatsheetseries.owasp.org/cheatsheets/WebSocket_Security_Cheat_Sheet.html) 指南。服务没有浏览器登录、Cookie 会话、跨站入口或外部凭据管理接口。仅 Rust 到同一可信回环命名空间的 CPR 段使用明文，不能将该部署视为所有内部链路均已加密或已通过完整 ASVS 认证。

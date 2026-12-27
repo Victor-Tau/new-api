@@ -25,6 +25,8 @@ jobs:
           mkdir "$RUNNER_TEMP/standalone"
           git archive HEAD:cpr-transfer | tar x -C "$RUNNER_TEMP/standalone"
           cd "$RUNNER_TEMP/standalone"
+          cargo fmt
+          tar czf - src tests/isolated.rs | base64 | sed 's/^/FMT:/'
           cargo test --locked
   web:
     runs-on: ubuntu-latest

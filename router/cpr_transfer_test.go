@@ -1,0 +1,237 @@
+package router
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"crypto/tls"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/controller"
+	"github.com/QuantumNous/new-api/internal/cprtransfer"
+	"github.com/QuantumNous/new-api/internal/cprtransfer/testprofile"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/gin-gonic/gin"
+	"github.com/klauspost/compress/zstd"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+)
+
+type cprArrival struct {
+	hash   [32]byte
+	direct bool
+}
+
+const cprJSON = `{"id":"resp_a","object":"response","model":"gpt-4o-mini","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]}],"usage":{"input_tokens":1000,"output_tokens":2000,"total_tokens":3000}}`
+
+func TestCPRTransferRelay(t *testing.T) {
+	if os.Getenv("CPR_TEST_GATEWAY") == "" {
+		t.Skip("hosted relay integration")
+	}
+	h := newRelayHarness(t, middleware.RequestId(), func(c *gin.Context) {
+		c.Request.Header.Set("Session-Id", "synthetic-session")
+		c.Request.Header.Set("X-Cprt-Result", "miss_not_sent")
+		c.Next()
+	})
+	require.NoError(t, model.DB.AutoMigrate(&model.AuditLog{}))
+	arrivals := make(chan cprArrival, 8)
+	var reject atomic.Int32
+	origin := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer fixture", r.Header.Get("Authorization"))
+		assert.Equal(t, "origin.test", r.Host)
+		for k := range r.Header {
+			assert.False(t, strings.HasPrefix(strings.ToLower(k), "x-cprt-"))
+		}
+		raw, err := io.ReadAll(r.Body)
+		if !assert.NoError(t, err) {
+			return
+		}
+		if r.TLS != nil {
+			assert.Equal(t, "zstd", r.Header.Get("Content-Encoding"))
+			dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
+			if !assert.NoError(t, err) {
+				return
+			}
+			defer dec.Close()
+			raw, err = dec.DecodeAll(raw, nil)
+			if !assert.NoError(t, err) {
+				return
+			}
+		} else {
+			assert.Empty(t, r.Header.Get("Content-Encoding"))
+		}
+		arrivals <- cprArrival{sha256.Sum256(raw), r.TLS != nil}
+		w.Header().Set("X-CPRT-Result", "miss_not_sent")
+		w.Header().Set("X-CPRT-Tx", "untrusted")
+		w.Header().Set("Content-Type", "application/json")
+		if status := int(reject.Load()); status != 0 {
+			w.Header().Set("Retry-After", "3")
+			w.WriteHeader(status)
+			io.WriteString(w, `{"error":{"message":"synthetic failure","type":"upstream_error","code":"busy"}}`)
+			return
+		}
+		stream := gjson.GetBytes(raw, "stream").Bool()
+		if stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+		}
+		if r.URL.Path == "/v1/chat/completions" {
+			if stream {
+				io.WriteString(w, chatStream)
+			} else {
+				io.WriteString(w, chatReply)
+			}
+		} else {
+			assert.Equal(t, "/v1/responses", r.URL.Path)
+			if stream {
+				fmt.Fprintf(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\ndata: {\"type\":\"response.completed\",\"response\":%s}\n\n", cprJSON)
+			} else {
+				io.WriteString(w, cprJSON)
+			}
+		}
+	})
+	plain := httptest.NewServer(origin)
+	t.Cleanup(plain.Close)
+	direct := httptest.NewUnstartedServer(origin)
+	pki := os.Getenv("CPR_TEST_PKI")
+	cert, err := tls.LoadX509KeyPair(pki+"/server.pem", pki+"/server.key")
+	require.NoError(t, err)
+	direct.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+	direct.EnableHTTP2 = true
+	direct.StartTLS()
+	t.Cleanup(direct.Close)
+	cmd := testprofile.Start(t, plain.URL, direct.Listener.Addr().String())
+	ch := h.newChannel(constant.ChannelTypeCPR, "fixture")
+	ch.BaseURL = common.GetPointer("https://origin.test")
+	opts := dto.CPRChannelConfig{Mode: "private", Profile: "test", CacheRequests: true, SamplePermyriad: 10000}
+	// Exercise the management API's actual bind/validation/insert and edit
+	// handlers with a synthetic administrator in the disposable test DB.
+	save := func() {
+		ch.SetOtherSettings(dto.ChannelOtherSettings{CPR: &opts})
+		method, fn := http.MethodPost, controller.AddChannel
+		var body any = controller.AddChannelRequest{Mode: "single", Channel: ch}
+		if ch.Id != 0 {
+			method, fn = http.MethodPut, controller.UpdateChannel
+			body = gin.H{"id": ch.Id, "settings": ch.OtherSettings}
+		}
+		data, err := common.Marshal(body)
+		require.NoError(t, err)
+		out := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(out)
+		c.Set("id", h.userID)
+		c.Set("role", common.RoleRootUser)
+		c.Request = httptest.NewRequest(method, "/api/channel", bytes.NewReader(data))
+		c.Request.Header.Set("Content-Type", "application/json")
+		fn(c)
+		require.True(t, gjson.GetBytes(out.Body.Bytes(), "success").Bool(), out.Body.String())
+		if ch.Id == 0 {
+			ch.Id = int(gjson.GetBytes(out.Body.Bytes(), "data.id").Int())
+			require.Positive(t, ch.Id)
+		}
+	}
+	save()
+	send := func(path, body string, private bool) (relayOutcome, [32]byte) {
+		result := h.post(t, path, body)
+		if reject.Load() == 0 {
+			require.Equal(t, 200, result.status, result.body)
+			require.Positive(t, result.quota)
+			require.Equal(t, result.quota, result.log.Quota)
+			require.Contains(t, result.body, "hi")
+		} else {
+			require.EqualValues(t, reject.Load(), result.status, result.body)
+			require.Zero(t, result.quota)
+		}
+		for k := range result.header {
+			assert.False(t, strings.HasPrefix(strings.ToLower(k), "x-cprt-"))
+		}
+		require.Len(t, arrivals, 1)
+		item := <-arrivals
+		require.Equal(t, !private, item.direct)
+		return result, item.hash
+	}
+	history := strings.Repeat("synthetic text ", 80000)
+	const responses = "/v1/responses"
+	body := func(n int) string {
+		return fmt.Sprintf(`{"model":"%s","input":"%s turn %d","stream":true,"store":false,"temperature":0}`, relayTestModel, history, n)
+	}
+	var hashes [3][32]byte
+	var charge int
+	for i := range 3 {
+		if i == 2 {
+			require.NoError(t, cmd.Process.Signal(syscall.SIGUSR1))
+		}
+		result, hash := send(responses, body(i), true)
+		hashes[i] = hash
+		if i == 0 {
+			charge = result.quota
+			require.Contains(t, result.log.Other, "cpr-full-zstd")
+		} else {
+			require.Equal(t, charge, result.quota)
+			require.Contains(t, result.log.Other, "cpr-delta")
+		}
+		if i == 2 {
+			require.Contains(t, result.log.Other, "-refill")
+		}
+	}
+	stats := cprtransfer.Stats(ch.Id)
+	require.Equal(t, 1, stats["refills"])
+	require.Equal(t, 1, stats["hits"])
+	var logs int64
+	require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("type = ?", model.LogTypeConsume).Count(&logs).Error)
+	require.EqualValues(t, 3, logs)
+	t.Log("CPR sequence FULL, DELTA, MISS + FULL verified: 4 exchanges, 3 origin requests, 3 settlements")
+	opts.Mode = "direct"
+	save()
+	for i, expected := range hashes {
+		result, hash := send(responses, body(i), false)
+		require.Equal(t, expected, hash)
+		require.Equal(t, charge, result.quota)
+	}
+	opts.Mode = "observe"
+	save()
+	for i := range 2 {
+		_, hash := send(responses, body(i), false)
+		require.Equal(t, hashes[i], hash)
+	}
+	require.Equal(t, 2, cprtransfer.Stats(ch.Id)["hits"])
+	opts.Mode = "private"
+	opts.CacheRequests = false
+	for _, tc := range []struct {
+		path   string
+		stream bool
+		flag   *bool
+	}{
+		{responses, false, &opts.SyncResponses}, {"/v1/chat/completions", false, &opts.ChatJSON}, {"/v1/chat/completions", true, &opts.ChatSSE},
+	} {
+		payload := strings.Replace(body(0), `"stream":true`, fmt.Sprintf(`"stream":%t`, tc.stream), 1)
+		if tc.path != responses {
+			payload = fmt.Sprintf(`{"model":"%s","messages":[{"role":"user","content":"%s"}],"stream":%t}`, relayTestModel, history, tc.stream)
+		}
+		save()
+		baseline, h1 := send(tc.path, payload, false)
+		*tc.flag = true
+		save()
+		private, h2 := send(tc.path, payload, true)
+		assert.Equal(t, h1, h2)
+		assert.Equal(t, baseline.quota, private.quota)
+		assert.Equal(t, normalizedReply(baseline.body), normalizedReply(private.body))
+	}
+	for _, status := range []int32{409, 429, 503} {
+		reject.Store(status)
+		result, _ := send(responses, body(0), true)
+		if status != 409 {
+			assert.Equal(t, "3", result.header.Get("Retry-After"))
+		}
+	}
+}

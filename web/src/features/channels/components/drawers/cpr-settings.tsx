@@ -131,7 +131,7 @@ export function CPRChannelSettings(props: { disabled?: boolean }) {
                   disabled={props.disabled}
                   options={modes}
                   value={field.value}
-                  onValueChange={(next) => {
+                  onValueChange={(next: string | null) => {
                     if (!next || next === field.value) return
                     // Consent to retain digests never authorizes retaining
                     // the original request when switching to private mode.

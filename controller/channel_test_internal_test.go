@@ -547,6 +547,7 @@ func TestCPRChannelManagement(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, ch.Delete()); model.InitChannelCache() })
 			assert.Equal(t, "direct", ch.GetOtherSettings().CPR.Mode)
 			assert.Empty(t, channelId2Models[constant.ChannelTypeCPR])
+			assert.Equal(t, "cpr", channelOwnerName(constant.ChannelTypeCPR))
 			assert.Equal(t, string(constant.EndpointTypeOpenAIResponse), normalizeChannelTestEndpoint(ch, ""))
 			assert.False(t, common.SupportsResponsesCompact(ch.Type, constant.APITypeAdvancedCustom))
 			_, err = buildCPRModelPreviewChannel(fetchModelsRequest{ChannelID: id, Type: constant.ChannelTypeCPR, BaseURL: common.GetPointer("https://elsewhere.test")})
