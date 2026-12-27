@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { CircleAlert } from 'lucide-react'
+import { useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -83,6 +84,7 @@ interface TimingMetricsCellProps {
 
 export function TimingMetricsCell(props: TimingMetricsCellProps) {
   const { t } = useTranslation()
+  const panelRef = useRef<HTMLDivElement>(null)
   const indicator = props.indicator ?? 'bar'
   const showFirstToken = props.isStream
   let firstLabel = t('First response')
@@ -192,8 +194,10 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
         {labels}
       </PopoverTrigger>
       <PopoverContent
+        ref={panelRef}
+        initialFocus={panelRef}
         align='end'
-        className='max-h-[min(80dvh,var(--available-height))] w-96 max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain p-3 tabular-nums [&>div]:shrink-0'
+        className='max-h-[min(80dvh,var(--available-height))] w-96 max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain p-3 tabular-nums [--log-label:46%] [&>div]:shrink-0'
       >
         <PopoverTitle className='sr-only'>{t('Timing details')}</PopoverTitle>
         <RelayTimingDetails

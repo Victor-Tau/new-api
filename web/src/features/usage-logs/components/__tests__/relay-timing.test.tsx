@@ -160,6 +160,8 @@ test('opens WS attempt details by keyboard and keeps request and response identi
   const card = await screen.findByRole('dialog', { name: 'Timing details' })
   expect(trigger).toHaveAttribute('aria-expanded', 'true')
   expect(card).toHaveClass('overflow-y-auto', 'max-w-[calc(100vw-2rem)]')
+  // Focusing the first copy button would scroll past the gateway timings.
+  await waitFor(() => expect(card).toHaveFocus())
   const popup = within(card)
   for (const label of [
     'First WS event',
