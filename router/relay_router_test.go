@@ -21,6 +21,9 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/plugins"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
@@ -390,6 +393,19 @@ func TestChatAdmissionProtectsSettledRequestsDuringLogStall(t *testing.T) {
 }
 
 func TestStreamCancelBeforeHeadersRefundsWithoutRetry(t *testing.T) {
+	for _, tc := range []cancelRoute{
+		{"chat", "/v1/chat/completions", "", ""},
+		{"responses", "/v1/responses", "/v1/responses", "none"},
+		{"converted", "/v1/chat/completions", "/v1/responses", relayconvert.ConverterOpenAIChatToOpenAIResponses},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkStreamCancel(t, tc) })
+	}
+}
+
+type cancelRoute struct{ name, path, target, converter string }
+
+func checkStreamCancel(t *testing.T, tc cancelRoute) {
+	t.Helper()
 	countTokens, trust, retries := constant.CountToken, operation_setting.GetQuotaSetting().TrustQuotaUSD, common.RetryTimes
 	constant.CountToken, operation_setting.GetQuotaSetting().TrustQuotaUSD, common.RetryTimes = true, 0, 2
 	t.Cleanup(func() {
@@ -414,13 +430,22 @@ func TestStreamCancelBeforeHeadersRefundsWithoutRetry(t *testing.T) {
 	defer upstream.Close()
 	defer close(stop)
 	channel := h.newChannel(constant.ChannelTypeOpenAI, "fixture")
+	if tc.target != "" {
+		channel.Type = constant.ChannelTypeAdvancedCustom
+		channel.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
+			IncomingPath: tc.path, UpstreamPath: tc.target, Converter: tc.converter, PassThroughBodyEnabled: tc.name == "responses",
+		}}}})
+	}
 	channel.BaseURL = &upstream.URL
 	h.install(t, channel)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	body := strings.Replace(relayTestBody, "hello there", strings.Repeat("hello there ", 16), 1)
 	body = strings.TrimSuffix(body, "}") + `,"stream":true}`
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.gateway.URL+"/v1/chat/completions", strings.NewReader(body))
+	if tc.path == "/v1/responses" {
+		body = `{"model":"` + relayTestModel + `","input":"` + strings.Repeat("hello there ", 16) + `","stream":true}`
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.gateway.URL+tc.path, strings.NewReader(body))
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+relayTestToken)
@@ -452,6 +477,9 @@ func TestStreamCancelBeforeHeadersRefundsWithoutRetry(t *testing.T) {
 	}
 	h.waitIdle(t)
 	assert.EqualValues(t, 1, attempts.Load())
+	var selected model.Channel
+	require.NoError(t, model.DB.Select("status").First(&selected, channel.Id).Error)
+	assert.Equal(t, common.ChannelStatusEnabled, selected.Status)
 	require.NoError(t, model.DB.First(&user, h.userID).Error)
 	require.NoError(t, model.DB.First(&token, h.tokenID).Error)
 	assert.Equal(t, 100_000_000, user.Quota)
@@ -539,4 +567,194 @@ func TestChatBusyRetryRefundsReservation(t *testing.T) {
 	assert.Equal(t, 100_000_000-user.UsedQuota, user.Quota)
 	assert.Equal(t, user.Quota, token.RemainQuota)
 	assert.Equal(t, user.UsedQuota, token.UsedQuota)
+}
+
+func TestCPRNativeRelay(t *testing.T) {
+	oldTrust, oldRetries, oldCount := operation_setting.GetQuotaSetting().TrustQuotaUSD, common.RetryTimes, constant.CountToken
+	operation_setting.GetQuotaSetting().TrustQuotaUSD, common.RetryTimes, constant.CountToken = 0, 2, true
+	t.Cleanup(func() {
+		operation_setting.GetQuotaSetting().TrustQuotaUSD, common.RetryTimes, constant.CountToken = oldTrust, oldRetries, oldCount
+	})
+	for _, path := range []string{"/v1/responses", "/v1/chat/completions"} {
+		for _, stream := range []bool{false, true} {
+			for _, pass := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/stream=%t/pass=%t", path, stream, pass), func(t *testing.T) {
+					h := newRelayHarness(t, middleware.RequestId())
+					var calls atomic.Int32
+					bodies := make(chan []byte, 4)
+					upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						call := calls.Add(1)
+						assert.Equal(t, path, r.URL.Path)
+						assert.Equal(t, http.MethodPost, r.Method)
+						wire, err := io.ReadAll(r.Body)
+						if !assert.NoError(t, err) {
+							return
+						}
+						assert.EqualValues(t, len(wire), r.ContentLength)
+						assert.Empty(t, r.Header.Get("Content-Encoding"))
+						if stream && call == 2 {
+							assert.Equal(t, "identity", r.Header.Get("Accept-Encoding"))
+						}
+						bodies <- wire
+						w.Header().Set("X-Gateway-Request-Id", "gateway-fixture")
+						w.Header().Set("X-Request-Id", "upstream-fixture")
+						w.Header().Set("Content-Type", "application/json")
+						if stream {
+							w.Header().Set("Content-Type", "text/event-stream")
+						}
+						if path == "/v1/chat/completions" {
+							if stream {
+								io.WriteString(w, chatStream)
+							} else {
+								io.WriteString(w, chatReply)
+							}
+							return
+						}
+						const response = `{"id":"resp_a","object":"response","model":"gpt-4o-mini","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]}],"usage":{"input_tokens":1000,"output_tokens":2000,"total_tokens":3000}}`
+						if !stream {
+							io.WriteString(w, response)
+							return
+						}
+						fmt.Fprintf(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\ndata: {\"type\":\"response.completed\",\"response\":%s}\n\ndata: [DONE]\n\n", response)
+					}))
+					defer upstream.Close()
+					client := service.GetHttpClient()
+					prev := client.Transport
+					client.Transport = upstream.Client().Transport
+					defer func() { client.Transport = prev }()
+					msg := strings.Repeat("const value = 42; ", 2048)
+					var fields string
+					if path == "/v1/responses" {
+						fields = `"input":"` + msg + `"`
+					} else {
+						fields = `"messages":[{"role":"user","content":"` + msg + `"}]`
+					}
+					body := fmt.Sprintf(`{"model":"%s",%s,"stream":%t,"temperature":0,"store":false,"metadata":{"fixture":"kept","x_unknown":null},"x_fixture":null}`, relayTestModel, fields, stream)
+					var plain []byte
+					var plainReply string
+					var charged int
+					for _, enabled := range []bool{false, true} {
+						ch := h.newChannel(constant.ChannelTypeAdvancedCustom, "synthetic")
+						ch.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
+							IncomingPath: path, UpstreamPath: upstream.URL + path, PassThroughBodyEnabled: pass, CPRTransport: enabled,
+						}}}})
+						require.NoError(t, ch.ValidateSettings())
+						h.install(t, ch)
+						out := h.post(t, path, body)
+						require.Equal(t, 200, out.status)
+						require.Contains(t, out.body, "hi")
+						require.Len(t, bodies, 1)
+						final := <-bodies
+						if pass {
+							assert.Equal(t, body, string(final))
+						}
+						assert.Contains(t, string(final), `"temperature":0`)
+						assert.Contains(t, string(final), `"store":false`)
+						assert.Contains(t, string(final), `"fixture":"kept"`)
+						assert.Contains(t, string(final), `"x_unknown":null`)
+						require.Positive(t, out.quota)
+						assert.Equal(t, out.quota, out.log.Quota)
+						if enabled {
+							assert.NotEmpty(t, out.header.Get(common.RequestIdKey))
+							assert.NotEqual(t, "gateway-fixture", out.header.Get(common.RequestIdKey))
+							assert.Equal(t, plain, final)
+							assert.Equal(t, plainReply, out.body)
+							assert.Equal(t, charged, out.quota)
+							assert.Equal(t, 1000, out.log.PromptTokens)
+							assert.Equal(t, 2000, out.log.CompletionTokens)
+							if stream {
+								assert.Contains(t, out.log.Other, `"status":"ok"`)
+								if path == "/v1/chat/completions" {
+									assert.Equal(t, 1, strings.Count(out.body, "[DONE]"))
+								} else {
+									assert.Equal(t, 1, strings.Count(out.body, `"type":"response.completed"`))
+								}
+							}
+							assert.Contains(t, out.log.Other, "gateway-fixture")
+							assert.Contains(t, out.log.Other, "upstream-fixture")
+							assert.Contains(t, out.log.Other, `"encoding":"identity"`)
+							assert.Contains(t, out.log.Other, fmt.Sprintf(`"original_bytes":%d`, len(final)))
+							assert.Contains(t, out.log.Other, fmt.Sprintf(`"encoded_bytes":%d`, len(final)))
+							assert.Empty(t, out.header.Get("X-Gateway-Request-Id"))
+						} else {
+							assert.NotContains(t, out.log.Other, `"gateway_request_id"`)
+							assert.NotContains(t, out.log.Other, `"upload"`)
+							plain, plainReply, charged = final, out.body, out.quota
+						}
+					}
+					assert.EqualValues(t, 2, calls.Load())
+					var logs int64
+					require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("type = ?", model.LogTypeConsume).Count(&logs).Error)
+					assert.EqualValues(t, 2, logs)
+					var user model.User
+					var token model.Token
+					require.NoError(t, model.DB.First(&user, h.userID).Error)
+					require.NoError(t, model.DB.First(&token, h.tokenID).Error)
+					assert.Equal(t, 2, user.RequestCount)
+					assert.Equal(t, 2*charged, user.UsedQuota)
+					assert.Equal(t, 100_000_000-2*charged, user.Quota)
+					assert.Equal(t, user.Quota, token.RemainQuota)
+					assert.Equal(t, user.UsedQuota, token.UsedQuota)
+				})
+			}
+		}
+	}
+}
+
+func TestCPRRejectAndUnknownDeliveryRefundOnce(t *testing.T) {
+	oldTrust, oldRetries, oldCount := operation_setting.GetQuotaSetting().TrustQuotaUSD, common.RetryTimes, constant.CountToken
+	operation_setting.GetQuotaSetting().TrustQuotaUSD, common.RetryTimes, constant.CountToken = 0, 2, true
+	t.Cleanup(func() {
+		operation_setting.GetQuotaSetting().TrustQuotaUSD, common.RetryTimes, constant.CountToken = oldTrust, oldRetries, oldCount
+	})
+	for _, status := range []int{400, 406, 415, 429, 503, 0} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			h := newRelayHarness(t, middleware.RequestId())
+			var calls atomic.Int32
+			upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				_, _ = io.Copy(io.Discard, r.Body)
+				if status == 0 {
+					panic(http.ErrAbortHandler)
+				}
+				if status == 429 || status == 503 {
+					w.Header().Set("Retry-After", "15")
+					w.Header().Set("Retry-After-Ms", "15000")
+				}
+				w.WriteHeader(status)
+				io.WriteString(w, `{"error":{"message":"fixture rejection","code":"invalid_json","type":"invalid_request_error"}}`)
+			}))
+			defer upstream.Close()
+			client := service.GetHttpClient()
+			prev := client.Transport
+			client.Transport = upstream.Client().Transport
+			defer func() { client.Transport = prev }()
+			ch := h.newChannel(constant.ChannelTypeAdvancedCustom, "synthetic")
+			ch.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
+				IncomingPath: "/v1/responses", UpstreamPath: upstream.URL + "/v1/responses", CPRTransport: true,
+			}}}})
+			h.install(t, ch)
+			out := h.post(t, "/v1/responses", `{"model":"`+relayTestModel+`","input":"`+strings.Repeat("text ", 8192)+`","stream":true}`)
+			if status != 0 {
+				assert.Equal(t, status, out.status)
+			} else {
+				assert.GreaterOrEqual(t, out.status, 500)
+			}
+			if status == 429 || status == 503 {
+				assert.Equal(t, "15", out.header.Get("Retry-After"))
+				assert.Equal(t, "15000", out.header.Get("Retry-After-Ms"))
+			}
+			assert.EqualValues(t, 1, calls.Load())
+			assert.Zero(t, out.quota)
+			assert.Zero(t, out.log.Id)
+			var user model.User
+			require.NoError(t, model.DB.First(&user, h.userID).Error)
+			assert.Equal(t, 100_000_000, user.Quota)
+			assert.Zero(t, user.RequestCount)
+			var token model.Token
+			require.NoError(t, model.DB.First(&token, h.tokenID).Error)
+			assert.Equal(t, user.Quota, token.RemainQuota)
+			assert.Zero(t, token.UsedQuota)
+		})
+	}
 }

@@ -94,7 +94,7 @@ jobs:
     name: Frontend typecheck and test
     if: github.event.action != 'closed' || github.event.pull_request.merged == true
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 18
     defaults:
       run:
         working-directory: web
@@ -121,8 +121,74 @@ jobs:
           git diff --relative --name-only --diff-filter=ACMR -z FETCH_HEAD HEAD -- 'src/*.ts' 'src/*.tsx' |
             xargs -0 -r bunx --no-install oxlint -c .oxlintrc.json --
 
+      - name: Check formatting of changed frontend files
+        run: |
+          git diff --relative --name-only --diff-filter=ACMR -z FETCH_HEAD HEAD -- 'src/*.ts' 'src/*.tsx' |
+            xargs -0 -r bunx --no-install oxfmt --check --
+
       - name: Typecheck
         run: bun check -b
 
       - name: Test
         run: bun run test
+
+  transport:
+    name: Isolated transport verification
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      GOWORK: 'off'
+      GOMAXPROCS: '2'
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+          MYSQL_DATABASE: transport_test
+        ports:
+          - '127.0.0.1:33061:3306'
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: transport_test
+        ports:
+          - '127.0.0.1:54321:5432'
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - name: Verify settings round trips on disposable databases
+        env:
+          TEST_MYSQL_DSN: root@tcp(127.0.0.1:33061)/transport_test?parseTime=true
+          TEST_POSTGRES_DSN: host=127.0.0.1 port=54321 user=postgres dbname=transport_test sslmode=disable
+        run: |
+          go test -v -count=1 -run '^TestInferencePresetSettingsAndDatabaseRoundTrip$' ./model | tee "$RUNNER_TEMP/roundtrip"
+          for engine in sqlite mysql postgres; do
+            grep -F -- "--- PASS: TestInferencePresetSettingsAndDatabaseRoundTrip/$engine/CPR " "$RUNNER_TEMP/roundtrip"
+          done
+      - name: Verify HTTPS proxy and relay contracts
+        run: |
+          if ! command -v nginx; then
+            sudo apt-get update
+            sudo apt-get install -y nginx
+          fi
+          nginx -v
+          TEST_NGINX_BIN="$(command -v nginx)" go test -count=1 -v ./internal/transportlab
+          go test -count=1 -p 1 -v -run 'TestCPR|TestStreamCancelBeforeHeaders|TestChatBusyRetryRefundsReservation|TestOaiResponsesStreamHandlerCompletionLifecycle|TestResponsesCancelDuringUpload|TestRelayLogKeepsAttempt|TestUpstreamGetBody|TestResponsesStreamOutcomesPreserveAccounting' ./relay/channel ./relay/channel/openai ./relay/channel/advancedcustom ./relay/helper ./router ./controller
+      - name: Race check cancellation, delivery and terminal handling
+        run: |
+          go test -race -count=1 -p 1 -v -run 'TestCPR|TestRelayLogKeepsAttempt|TestOaiResponsesStreamHandlerCompletionLifecycle|TestResponsesCancelDuringUpload' ./relay/helper ./relay/channel ./relay/channel/openai

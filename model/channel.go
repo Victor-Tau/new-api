@@ -1119,6 +1119,11 @@ func (channel *Channel) ValidateSettings() error {
 		}
 	}
 	if channelOtherSettings.AdvancedCustom != nil {
+		for _, route := range channelOtherSettings.AdvancedCustom.Routes {
+			if route.CPRTransport && (channel.Type != constant.ChannelTypeAdvancedCustom || channelParams.TLSInsecureSkipVerify || common.TLSInsecureSkipVerify) {
+				return fmt.Errorf("CPR transport requires an advanced custom channel with verified TLS")
+			}
+		}
 		if err := channelOtherSettings.AdvancedCustom.Validate(); err != nil {
 			return err
 		}

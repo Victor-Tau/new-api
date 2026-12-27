@@ -114,6 +114,34 @@ export function RelayTimingDetails(props: {
                   mono
                 />
               )}
+              {attempt.gateway_request_id && (
+                <DetailRow
+                  label={t('CPR request ID')}
+                  value={attempt.gateway_request_id}
+                  mono
+                />
+              )}
+              {attempt.upstream_request_id && (
+                <DetailRow
+                  label={t('Upstream Request ID')}
+                  value={attempt.upstream_request_id}
+                  mono
+                />
+              )}
+              {attempt.upload && (
+                <DetailRow
+                  label={t('Outbound encoding')}
+                  value={attempt.upload.encoding}
+                  mono
+                />
+              )}
+              {attempt.upload?.encoded_bytes != null && (
+                <DetailRow
+                  label={t('Outbound body (bytes)')}
+                  value={formatNumber(attempt.upload.encoded_bytes, locale)}
+                  mono
+                />
+              )}
               {attempt.protocol && (
                 <DetailRow
                   label={t('Protocol')}

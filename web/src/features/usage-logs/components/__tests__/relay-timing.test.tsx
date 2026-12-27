@@ -68,6 +68,9 @@ test('shows measured zeros, omits missing text and follows the selected language
             duration_ms: 90,
             upstream_conn_reused: false,
             status: 503,
+            gateway_request_id: 'cpr-2',
+            upstream_request_id: 'upstream-2',
+            upload: { encoding: 'identity', encoded_bytes: 128 },
           },
         ],
       }}
@@ -75,12 +78,17 @@ test('shows measured zeros, omits missing text and follows the selected language
   )
   expect(screen.getByText('Upstream attempt 2')).toBeVisible()
   expect(screen.getByText('503')).toBeVisible()
+  expect(screen.getByText('cpr-2')).toBeVisible()
+  expect(screen.getByText('upstream-2')).toBeVisible()
+  expect(screen.getByText('128')).toBeVisible()
+  expect(screen.getByText('identity')).toBeVisible()
   expect(screen.getByText('No')).toBeVisible()
   try {
     await act(async () => {
       await i18next.changeLanguage('zhCN')
     })
     expect(screen.getByText('首次工具调用')).toBeVisible()
+    expect(screen.getByText('CPR 请求 ID')).toBeVisible()
     await act(async () => {
       await i18next.changeLanguage('invalid_locale')
     })

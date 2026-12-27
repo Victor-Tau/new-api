@@ -1072,7 +1072,10 @@ func TestRelayLogKeepsAttemptSnapshotsAndOmitsRequestData(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/first" {
 			w.WriteHeader(http.StatusServiceUnavailable)
+			return
 		}
+		w.Header().Set("X-Gateway-Request-Id", "gateway-2")
+		w.Header().Set("X-Request-Id", "provider-2")
 	}))
 	defer server.Close()
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -1086,7 +1089,7 @@ func TestRelayLogKeepsAttemptSnapshotsAndOmitsRequestData(t *testing.T) {
 	do := func(path string, id int) {
 		req, err := http.NewRequest(http.MethodPost, server.URL+path+"?key=private", nil)
 		require.NoError(t, err)
-		resp, err := timing.DoUpstream(server.Client(), req, id)
+		resp, err := timing.DoUpstream(server.Client(), req, id, true)
 		require.NoError(t, err)
 		_, err = io.Copy(io.Discard, resp.Body)
 		require.NoError(t, err)
@@ -1098,6 +1101,10 @@ func TestRelayLogKeepsAttemptSnapshotsAndOmitsRequestData(t *testing.T) {
 	do("/second", 9)
 	_, admin := timing.Snapshot()
 	require.Len(t, admin.Attempts, 2)
+	assert.Empty(t, admin.Attempts[0].GatewayRequestID)
+	assert.Equal(t, "gateway-2", admin.Attempts[1].GatewayRequestID)
+	assert.Equal(t, "provider-2", admin.Attempts[1].UpstreamRequestID)
+	assert.NotContains(t, failed.JSONString(), "gateway-2")
 	assert.Equal(t, 8, admin.Attempts[0].ChannelID)
 	assert.Equal(t, http.StatusServiceUnavailable, admin.Attempts[0].Status)
 	assert.Equal(t, 9, admin.Attempts[1].ChannelID)

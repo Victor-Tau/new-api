@@ -1481,6 +1481,7 @@ func TestResponsesHTTPUpstreamFailureWritesOneErrorLog(t *testing.T) {
 // TEST_RESPONSES_SQL_DSN / TEST_RESPONSES_LOG_SQL_DSN optionally run these
 // entry-point regressions against isolated real MySQL/PostgreSQL databases.
 func TestResponsesStreamOutcomesPreserveAccounting(t *testing.T) {
+	require.NoError(t, i18n.Init())
 	for _, transport := range []string{"websocket", "http-sse"} {
 		for _, tc := range []struct {
 			name, expression, terminal string
@@ -2042,4 +2043,36 @@ func TestResponsesWebSocketPreRoutingRejectionsFollowHealthClassification(t *tes
 			assert.Zero(t, successes)
 		})
 	}
+}
+
+func TestCPRResponsesWSTransportBinding(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	const done = `{"type":"response.completed","response":{"id":"bound","status":"completed","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`
+	var calls atomic.Int32
+	fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, func(conn *websocket.Conn, _ *http.Request) {
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+			reply := strings.Replace(done, "bound", fmt.Sprintf("bound-%d", calls.Add(1)), 1)
+			if err := conn.WriteMessage(websocket.TextMessage, []byte(reply)); err != nil {
+				return
+			}
+		}
+	})
+	create := []byte(`{"type":"response.create","model":"ws-billing","input":"fixture"}`)
+	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, create))
+	require.Equal(t, "response.completed", readResponsesWSTestEvent(t, fixture.client)["type"])
+	// Simulate an updated handshake policy only in the isolated fixture DB.
+	// Existing sessions must not issue another generation under a stale policy.
+	updated := fixture.channel.GetSetting()
+	updated.TLSInsecureSkipVerify = true
+	fixture.channel.SetSetting(updated)
+	require.NoError(t, model.DB.Model(fixture.channel).Update("setting", fixture.channel.Setting).Error)
+	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, create))
+	assert.Equal(t, "error", readResponsesWSTestEvent(t, fixture.client)["type"])
+	fixture.closeAndWait(t)
+	assert.EqualValues(t, 1, calls.Load())
+	assert.EqualValues(t, 1, fixture.connections.Load())
+	assertResponsesWSAccounting(t, fixture, []int{1000})
 }

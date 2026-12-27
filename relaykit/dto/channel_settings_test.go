@@ -752,3 +752,22 @@ func TestChannelOtherSettingsValidateToolLossPolicy(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "tool_loss_policy")
 }
+
+func TestCPRRouteValidation(t *testing.T) {
+	for _, path := range []string{"/v1/chat/completions", "/v1/responses"} {
+		route := AdvancedCustomRoute{IncomingPath: path, UpstreamPath: "https://example.invalid" + path, CPRTransport: true}
+		cfg := AdvancedCustomConfig{Routes: []AdvancedCustomRoute{route}}
+		require.NoError(t, cfg.Validate())
+		for _, target := range []string{path, "http://example.invalid" + path, "https://example.invalid/v1/models", "https://{model}.invalid" + path, "https://user@example.invalid" + path, "https://example.invalid" + path + "?x=1", "https://example.invalid/%761/responses"} {
+			cfg.Routes[0].UpstreamPath = target
+			assert.Error(t, cfg.Validate(), target)
+		}
+		cfg.Routes[0] = route
+		cfg.Routes[0].Converter = "openai_chat_to_openai_responses"
+		assert.Error(t, cfg.Validate())
+		cfg.Routes[0] = route
+		cfg.Routes[0].CPRTransport = false
+		cfg.Routes[0].UpstreamPath = path
+		require.NoError(t, cfg.Validate())
+	}
+}

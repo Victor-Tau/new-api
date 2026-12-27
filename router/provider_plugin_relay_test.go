@@ -129,7 +129,7 @@ func (h *relayHarness) waitIdle(t *testing.T) {
 	}
 }
 
-func newRelayHarness(t *testing.T) *relayHarness {
+func newRelayHarness(t *testing.T, handlers ...gin.HandlerFunc) *relayHarness {
 	t.Helper()
 	setupRelayRouterTestDB(t)
 	require.NoError(t, i18n.Init())
@@ -147,6 +147,7 @@ func newRelayHarness(t *testing.T) *relayHarness {
 	token := model.Token{UserId: user.Id, Key: relayTestToken, Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: 100_000_000}
 	require.NoError(t, model.DB.Create(&token).Error)
 	engine := gin.New()
+	engine.Use(handlers...)
 	SetRelayRouter(engine)
 	SetTaskPluginProtocolRouter(engine)
 	harness := &relayHarness{upstream: newFakeUpstream(t), userID: user.Id, tokenID: token.Id}

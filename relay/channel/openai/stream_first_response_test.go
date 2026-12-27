@@ -429,3 +429,86 @@ func TestChatStreamConvertersKeepFinalUsage(t *testing.T) {
 		})
 	}
 }
+
+func TestCPRChatTerminalErrors(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 5
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	const failure = `{"error":{"type":"server_error","code":"capacity","message":"busy","headers":{"Retry-After":"15"},"extra":false}}`
+	const partial = `{"choices":[{"delta":{"content":"answer"}}],"usage":{"prompt_tokens":15,"completion_tokens":6,"total_tokens":21}}`
+	const finish = `{"choices":[{"delta":{},"finish_reason":"stop"}]}`
+	for _, tc := range []struct {
+		name, tail string
+		force      bool
+	}{
+		{"failed", "data: " + failure + "\n\ndata: [DONE]\n\n", false},
+		{"forced", "data: " + failure + "\n\ndata: [DONE]\n\n", true},
+		{"bare EOF after finish", "data: " + finish + "\n\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(out)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			common.SetContextKey(c, constant.ContextKeyCPRAttempt, true)
+			stream := true
+			info, err := relaycommon.GenRelayInfo(c, types.RelayFormatOpenAI, &dto.GeneralOpenAIRequest{Model: "gpt-4o", Stream: &stream}, nil)
+			require.NoError(t, err)
+			info.ChannelMeta = &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"}
+			info.DisablePing = true
+			info.ChannelSetting.ForceFormat = tc.force
+			body := ": keep-alive\n\ndata: " + partial + "\n\n" + tc.tail
+			usage, apiErr := OaiStreamHandler(c, info, &http.Response{Body: io.NopCloser(strings.NewReader(body))})
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			assert.Equal(t, 21, usage.TotalTokens)
+			assert.True(t, info.StreamStatus.ResponseFailed())
+			assert.Equal(t, 1, strings.Count(out.Body.String(), `"answer"`))
+			if strings.Contains(tc.tail, failure) {
+				assert.Equal(t, 1, strings.Count(out.Body.String(), failure))
+				assert.Equal(t, "capacity", info.StreamStatus.OutcomeSnapshot().ErrorCode)
+				assert.Equal(t, 1, strings.Count(out.Body.String(), "[DONE]"))
+			} else {
+				assert.NotContains(t, out.Body.String(), "[DONE]")
+			}
+		})
+	}
+}
+
+func TestCPRResponsesRequiresTerminal(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 5
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	for _, tc := range []struct {
+		name, tail, outcome string
+	}{
+		{"bare EOF", "", "failed"},
+		{"done without response", "data: [DONE]\n\n", "failed"},
+		{"completed without done", "data: " + `{"type":"response.completed","response":{"status":"completed"}}` + "\n\n", "completed"},
+		{"upstream failed", "data: " + `{"type":"response.failed","response":{"status":"failed","error":{"code":"busy","message":"busy"}}}` + "\n\n", "failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(out)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			common.SetContextKey(c, constant.ContextKeyCPRAttempt, true)
+			info := &relaycommon.RelayInfo{
+				OriginModelName: "gpt-4o", IsStream: true, DisablePing: true, StartTime: time.Now(),
+				RelayFormat: types.RelayFormatOpenAIResponses,
+				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"},
+			}
+			body := "data: " + `{"type":"response.output_text.delta","delta":"hello"}` + "\n\n" + tc.tail
+			_, apiErr := OaiResponsesStreamHandler(c, info, &http.Response{Body: io.NopCloser(strings.NewReader(body))})
+			require.Nil(t, apiErr)
+			assert.Equal(t, tc.outcome, info.StreamStatus.ResponseOutcome())
+			assert.Equal(t, 1, strings.Count(out.Body.String(), "hello"))
+			if tc.outcome == "failed" {
+				assert.NotContains(t, out.Body.String(), "response.completed")
+				if tc.name == "upstream failed" {
+					assert.Contains(t, out.Body.String(), "response.failed")
+				} else {
+					assert.Equal(t, "incomplete_stream", info.StreamStatus.OutcomeSnapshot().ErrorCode)
+				}
+			}
+		})
+	}
+}

@@ -372,6 +372,18 @@ export const channelFormSchema = z
       )
       const advancedCustomError =
         validateAdvancedCustomConfig(advancedCustomConfig)
+      if (
+        data.tls_insecure_skip_verify &&
+        advancedCustomConfig?.advanced_routes?.some(
+          (route) => route.cpr_transport
+        )
+      ) {
+        addRequiredIssue(
+          ctx,
+          'tls_insecure_skip_verify',
+          'CPR requires TLS verification'
+        )
+      }
       if (advancedCustomError) {
         addRequiredIssue(ctx, 'advanced_custom', advancedCustomError.message)
       }

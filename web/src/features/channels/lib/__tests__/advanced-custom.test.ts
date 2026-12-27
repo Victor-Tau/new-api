@@ -194,3 +194,42 @@ describe('advanced custom Responses to Anthropic Messages converter', () => {
     })
   })
 })
+
+describe('CPR protection', () => {
+  const route = {
+    incoming_path: '/v1/responses',
+    upstream_path: 'https://example.invalid/v1/responses',
+    cpr_transport: true,
+  }
+
+  test.each([
+    '/v1/responses',
+    'http://example.invalid/v1/responses',
+    'https://example.invalid/v1/chat/completions',
+    'https://example.invalid/v1/responses?next=1',
+    'https://{model}.invalid/v1/responses',
+    'https://example.invalid/path/../v1/responses',
+  ])('rejects an ambiguous or insecure target %s', (target) => {
+    expect(
+      validateAdvancedCustomConfig({
+        advanced_routes: [{ ...route, upstream_path: target }],
+      })
+    ).toMatchObject({ routeIndex: 0 })
+  })
+
+  test('accepts native HTTPS routes for both generation endpoints', () => {
+    for (const path of ['/v1/responses', '/v1/chat/completions']) {
+      expect(
+        validateAdvancedCustomConfig({
+          advanced_routes: [
+            {
+              ...route,
+              incoming_path: path,
+              upstream_path: 'https://example.invalid' + path,
+            },
+          ],
+        })
+      ).toBeNull()
+    }
+  })
+})

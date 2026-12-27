@@ -111,6 +111,7 @@ import {
   parseAdvancedCustomRouteModels,
   parseAdvancedCustomConfig,
   stringifyAdvancedCustomConfig,
+  supportsCprTransport,
   validateAdvancedCustomConfig,
   replaceAdvancedCustomForwardingRoutes,
   replaceAdvancedCustomManagementRoute,
@@ -1390,6 +1391,7 @@ function RouteEditor({
       converter: nextConverter,
       incoming_path: nextIncomingPath,
       upstream_path: defaults.upstream_path,
+      cpr_transport: undefined,
       auth: defaults.auth,
       pass_through_body_enabled: isAdvancedCustomPassThroughAllowed(
         nextConverter
@@ -1555,6 +1557,7 @@ function RouteEditor({
             onChange={(event) =>
               onChange({
                 upstream_path: event.target.value,
+                cpr_transport: undefined,
               })
             }
             placeholder={getAdvancedCustomUpstreamPathPlaceholder(
@@ -1688,6 +1691,28 @@ function RouteEditor({
 
       {errorMessage ? (
         <p className='text-destructive text-xs'>{t(errorMessage)}</p>
+      ) : null}
+
+      {converter === 'none' &&
+      (incomingPath === '/v1/responses' ||
+        incomingPath === '/v1/chat/completions') ? (
+        <div className='flex flex-wrap items-center gap-3 border-t pt-2'>
+          <FieldBlock label={t('CPR protection')} labelClassName='text-xs'>
+            <Switch
+              aria-label={t('CPR protection')}
+              checked={route.cpr_transport === true}
+              disabled={!route.cpr_transport && !supportsCprTransport(route)}
+              onCheckedChange={(checked) =>
+                onChange({ cpr_transport: checked })
+              }
+            />
+          </FieldBlock>
+          <p className='text-muted-foreground min-w-48 flex-1 text-xs'>
+            {t(
+              'Use a verified HTTPS URL with the same path. CPR handles retries. Administrators can trace requests and detect incomplete streams.'
+            )}
+          </p>
+        </div>
       ) : null}
 
       {authMode === 'header' || authMode === 'query' ? (

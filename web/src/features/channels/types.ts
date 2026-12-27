@@ -170,6 +170,7 @@ export interface AdvancedCustomRoute {
   upstream_path?: string
   converter?: AdvancedCustomConverter
   models?: string[]
+  cpr_transport?: boolean
   auth?: AdvancedCustomRouteAuth
   pass_through_body_enabled?: boolean
 }

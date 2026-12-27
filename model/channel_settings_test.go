@@ -143,6 +143,42 @@ func TestInferencePresetSettingsAndDatabaseRoundTrip(t *testing.T) {
 				require.NoError(t, db.Raw("select version()").Scan(&version).Error)
 			}
 			t.Logf("%s version: %s", dialect, version)
+			t.Run("CPR", func(t *testing.T) {
+				ch := &Channel{Type: constant.ChannelTypeAdvancedCustom, Name: "gateway", Key: "synthetic", Status: common.ChannelStatusEnabled}
+				route := dto.AdvancedCustomRoute{IncomingPath: "/v1/responses", UpstreamPath: "https://example.invalid/v1/responses", PassThroughBodyEnabled: true}
+				for _, enabled := range []bool{true, false} {
+					route.CPRTransport = enabled
+					ch.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{route}}})
+					require.NoError(t, ch.ValidateSettings())
+					require.NoError(t, table.Save(ch).Error)
+					var loaded Channel
+					require.NoError(t, table.First(&loaded, ch.Id).Error)
+					require.Equal(t, route, loaded.GetOtherSettings().AdvancedCustom.Routes[0])
+					// Read the stored JSON with the pre-v0.3.0 route fields
+					// used by v0.2.5. A rollback must keep HTTPS and passthrough.
+					var legacy struct {
+						AdvancedCustom struct {
+							Routes []struct {
+								IncomingPath           string `json:"incoming_path"`
+								UpstreamPath           string `json:"upstream_path"`
+								PassThroughBodyEnabled bool   `json:"pass_through_body_enabled"`
+							} `json:"advanced_routes"`
+						} `json:"advanced_custom"`
+					}
+					require.NoError(t, common.UnmarshalJsonStr(loaded.OtherSettings, &legacy))
+					require.Len(t, legacy.AdvancedCustom.Routes, 1)
+					previous := legacy.AdvancedCustom.Routes[0]
+					assert.Equal(t, route.IncomingPath, previous.IncomingPath)
+					assert.Equal(t, route.UpstreamPath, previous.UpstreamPath)
+					assert.True(t, previous.PassThroughBodyEnabled)
+					loaded.SetSetting(dto.ChannelSettings{TLSInsecureSkipVerify: true})
+					if enabled {
+						assert.Error(t, loaded.ValidateSettings())
+					} else {
+						assert.NoError(t, loaded.ValidateSettings())
+					}
+				}
+			})
 			for _, channelType := range []int{constant.ChannelTypeVLLM, constant.ChannelTypeSGLang} {
 				t.Run(fmt.Sprint(channelType), func(t *testing.T) {
 					channel := &Channel{Type: channelType, Key: "EMPTY", Name: "inference", Status: common.ChannelStatusEnabled}

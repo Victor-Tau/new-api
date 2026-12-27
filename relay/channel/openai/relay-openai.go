@@ -150,6 +150,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var last chatFrame
 	var secondLastStreamData string
 	var pending bool
+	cpr := common.GetContextKeyBool(c, constant.ContextKeyCPRAttempt)
 	directChat := info.RelayFormat == types.RelayFormatOpenAI && info.RelayMode == relayconstant.RelayModeChatCompletions
 	force, think := info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent
 	seenStreamToolCalls := make(map[string]struct{})
@@ -169,6 +170,18 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			}
 		}
 		last = parseChatFrame(data)
+		if cpr && directChat && len(last.response.Choices) == 0 {
+			// After headers, a rejection is an error envelope rather than a
+			// Chat chunk. Re-marshalling as choices drops codes and Retry-After.
+			if failure := ojson.Get(data, "error"); failure.Type != ojson.Null {
+				info.StreamStatus.MarkFailed(common.DiagnosticToken(failure.Get("code").String()), common.DiagnosticToken(failure.Get("type").String()), 0)
+				pending = false
+				if err := last.forward(c, info, false, false); err != nil {
+					sr.Stop(err)
+				}
+				return
+			}
+		}
 		observeStreamChoices(info, &last, seenStreamToolCalls, &streamFunctionCallNames)
 		if err := processTokenData(info, &last, &responseTextBuilder, &toolCount); err != nil {
 			logger.LogError(c, common.LogText("error processing stream token data: %s", err.Error()))
@@ -233,7 +246,14 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
 	}
 
-	HandleFinalResponse(c, info, last.data, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
+	if !cpr || info.StreamStatus.EndReason == relaycommon.StreamEndReasonDone {
+		if cpr && info.StreamStatus.ResponseFailed() {
+			// Preserve the actual terminator, never synthesize successful usage.
+			helper.Done(c)
+		} else {
+			HandleFinalResponse(c, info, last.data, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
+		}
+	}
 
 	return usage, nil
 }

@@ -735,6 +735,14 @@ export function validateAdvancedCustomConfig(
       }
     }
 
+    if (route.cpr_transport && !supportsCprTransport(route)) {
+      return {
+        routeIndex: index,
+        message:
+          'CPR requires the matching absolute HTTPS URL and native forwarding',
+      }
+    }
+
     const authError = validateRouteAuth(route.auth)
     if (authError) {
       return { routeIndex: index, message: authError }
@@ -818,6 +826,26 @@ export function buildAdvancedCustomAuth(
   }
 }
 
+export function supportsCprTransport(route: AdvancedCustomRoute): boolean {
+  const path = route.incoming_path?.trim()
+  const target = getAdvancedCustomRouteUpstreamPath(route)
+  if (
+    (route.converter && route.converter !== 'none') ||
+    (path !== '/v1/responses' && path !== '/v1/chat/completions') ||
+    !/^https:\/\/[^/?#@{}\\\s]+\/v1\//i.test(target)
+  ) {
+    return false
+  }
+  try {
+    const url = new URL(target)
+    return (
+      url.pathname === path && target.slice(target.indexOf('/', 8)) === path
+    )
+  } catch {
+    return false
+  }
+}
+
 function normalizeAdvancedCustomRoute(
   route: AdvancedCustomRoute
 ): AdvancedCustomRoute {
@@ -830,6 +858,7 @@ function normalizeAdvancedCustomRoute(
   if (models.length > 0) {
     nextRoute.models = models
   }
+  if (route.cpr_transport === true) nextRoute.cpr_transport = true
   if (route.pass_through_body_enabled === true) {
     nextRoute.pass_through_body_enabled = true
   }

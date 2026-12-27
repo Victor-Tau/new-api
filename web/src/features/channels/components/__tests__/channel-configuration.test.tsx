@@ -4051,3 +4051,47 @@ test.each([true, false])(
     }
   }
 )
+
+test('native HTTPS routes save, reload and disable CPR protection', async () => {
+  const save = vi.fn()
+  const user = userEvent.setup()
+  const editor = (value: string) => (
+    <AdvancedCustomEditorDialog
+      open
+      value={value}
+      onOpenChange={vi.fn()}
+      onSave={save}
+    />
+  )
+  const initial = JSON.stringify({
+    advanced_routes: [
+      {
+        incoming_path: '/v1/responses',
+        upstream_path: 'https://example.invalid/v1/responses',
+        converter: 'none',
+      },
+    ],
+  })
+  const first = render(editor(initial))
+  const toggle = () => screen.getByRole('switch', { name: 'CPR protection' })
+  expect(toggle()).not.toBeChecked()
+  toggle().focus()
+  await user.keyboard(' ')
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  const saved = save.mock.calls[0][0]
+  expect(JSON.parse(saved).advanced_routes[0]).toMatchObject({
+    cpr_transport: true,
+  })
+  first.unmount()
+  render(editor(saved))
+  expect(toggle()).toBeChecked()
+  await user.click(toggle())
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  expect(JSON.parse(save.mock.calls[1][0])).toEqual(JSON.parse(initial))
+  await user.click(toggle())
+  await user.clear(
+    screen.getByDisplayValue('https://example.invalid/v1/responses')
+  )
+  expect(toggle()).not.toBeChecked()
+  expect(toggle()).toBeDisabled()
+})

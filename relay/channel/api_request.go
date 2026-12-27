@@ -389,10 +389,17 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	// The SSE scanner can close a response body only after headers arrive.
 	// Propagate disconnects during dialing, upload and the header wait too.
 	if info.IsStream && (info.RelayMode == constant.RelayModeChatCompletions ||
-		info.RelayMode == constant.RelayModeCompletions || info.RelayFormat == types.RelayFormatClaude) {
+		info.RelayMode == constant.RelayModeCompletions || info.RelayMode == constant.RelayModeResponses ||
+		info.RelayFormat == types.RelayFormatClaude) {
 		req = req.WithContext(c.Request.Context())
 	}
 	ApplyUpstreamBodyMetadata(req, requestBody)
+	dispatched := false
+	defer func() {
+		if !dispatched && req.Body != nil {
+			req.Body.Close()
+		}
+	}()
 	headers := req.Header
 	err = a.SetupRequestHeader(c, &headers, info)
 	if err != nil {
@@ -402,6 +409,14 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	// 这样可以覆盖默认的 Authorization header 设置
 	if err = ApplyHeaderOverride(info, c, req); err != nil {
 		return nil, err
+	}
+	cpr, err := checkCPRTarget(a, info, req.URL, req.Host, "https")
+	if err != nil {
+		return nil, err
+	}
+	cpr = cpr && req.Method == http.MethodPost
+	if cpr && info.IsStream {
+		req.Header.Set("Accept-Encoding", "identity")
 	}
 	if err = signUpstreamRequest(a, c, info, req.Method, req.URL, req.Header); err != nil {
 		return nil, err
@@ -431,7 +446,8 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 			info.ObserveOutboundModel(model.Str)
 		}
 	}
-	resp, err := doRequest(c, req, info)
+	dispatched = true
+	resp, err := doRequest(c, req, info, cpr)
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)
 	}
@@ -464,7 +480,7 @@ func DoFormRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBod
 	if err = signUpstreamRequest(a, c, info, req.Method, req.URL, req.Header); err != nil {
 		return nil, err
 	}
-	resp, err := doRequest(c, req, info)
+	resp, err := doRequest(c, req, info, false)
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)
 	}
@@ -492,9 +508,11 @@ func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		return nil, fmt.Errorf("get request url failed: %w", err)
 	}
 	fullRequestURL = toWebSocketURL(fullRequestURL)
-	if targetURL, parseErr := url.Parse(fullRequestURL); parseErr == nil {
-		common2.SetContextKey(c, appconstant.ContextKeyUpstreamRequestOrigin, targetURL.Scheme+"://"+targetURL.Host)
+	targetURL, err := url.Parse(fullRequestURL)
+	if err != nil {
+		return nil, fmt.Errorf("get request url failed: %w", err)
 	}
+	common2.SetContextKey(c, appconstant.ContextKeyUpstreamRequestOrigin, targetURL.Scheme+"://"+targetURL.Host)
 	targetHeader := http.Header{}
 	err = a.SetupRequestHeader(c, &targetHeader, info)
 	if err != nil {
@@ -510,11 +528,10 @@ func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		targetHeader.Set(key, value)
 	}
 	targetHeader.Set("Content-Type", c.Request.Header.Get("Content-Type"))
+	if _, err = checkCPRTarget(a, info, targetURL, targetHeader.Get("Host"), "wss"); err != nil {
+		return nil, err
+	}
 	if _, signs := a.(RequestSigner); signs {
-		targetURL, parseErr := url.Parse(fullRequestURL)
-		if parseErr != nil {
-			return nil, fmt.Errorf("get request url failed: %w", parseErr)
-		}
 		if err = signUpstreamRequest(a, c, info, http.MethodGet, targetURL, targetHeader); err != nil {
 			return nil, err
 		}
@@ -559,7 +576,7 @@ func toWebSocketURL(raw string) string {
 }
 
 func DoRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http.Response, error) {
-	return doRequest(c, req, info)
+	return doRequest(c, req, info, false)
 }
 
 // keepUpstreamRedirectResponse stops net/http from following redirects while
@@ -568,9 +585,12 @@ func keepUpstreamRedirectResponse(_ *http.Request, _ []*http.Request) error {
 	return http.ErrUseLastResponse
 }
 
-func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http.Response, error) {
+func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo, cpr bool) (*http.Response, error) {
 	client, err := service.GetHttpClientWithProxySettings(info.ChannelSetting.Proxy, info.ChannelSetting)
 	if err != nil {
+		if req.Body != nil {
+			req.Body.Close()
+		}
 		return nil, fmt.Errorf("new proxy http client failed: %w", err)
 	}
 	// Clients are cached and shared across channels, so override redirect
@@ -592,7 +612,9 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		helper.SetEventStreamHeaders(c)
 		// 处理流式请求的 ping 保活
 		generalSettings := operation_setting.GetGeneralSetting()
-		if generalSettings.PingIntervalEnabled && !info.DisablePing {
+		// CPR may still return a rejection with Retry-After. Leave the status
+		// uncommitted until its headers arrive; the SSE scanner owns later pings.
+		if !cpr && generalSettings.PingIntervalEnabled && !info.DisablePing {
 			pingInterval := time.Duration(generalSettings.PingIntervalSeconds) * time.Second
 			stopPinger := helper.StartStreamKeepAlive(c, pingInterval)
 			defer stopPinger()
@@ -600,7 +622,20 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	}
 
 	common2.SetContextKey(c, appconstant.ContextKeyUpstreamRequestOrigin, req.URL.Scheme+"://"+req.URL.Host)
-	resp, err := common2.GetRelayTiming(c).DoUpstream(&relayClient, req, info.ChannelId)
+	if cpr {
+		common2.SetContextKey(c, appconstant.ContextKeyCPRAttempt, true)
+		// Go treats either of these headers as permission to transparently
+		// replay a POST after EOF on a reused HTTP/1.1 connection. Forward the
+		// signed headers, but do not offer a replay cursor to the transport
+		// in this case. The caller still owns the replayable original.
+		_, key := req.Header["Idempotency-Key"]
+		_, legacyKey := req.Header["X-Idempotency-Key"]
+		if key || legacyKey {
+			req = req.WithContext(req.Context())
+			req.GetBody = nil
+		}
+	}
+	resp, err := common2.GetRelayTiming(c).DoUpstream(&relayClient, req, info.ChannelId, cpr)
 	if err != nil {
 		if cause := c.Request.Context().Err(); info.IsStream && cause != nil && errors.Is(err, cause) {
 			return nil, types.NewErrorWithStatusCode(cause, "request_cancelled", http.StatusRequestTimeout, types.ErrOptionWithSkipRetry())
@@ -628,6 +663,13 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 			resp.Proto)
 	}
 
+	if cpr {
+		// Only the administrator trace needs the internal gateway identifier.
+		resp.Header.Del("X-Gateway-Request-Id")
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+			copyCPRRetryAdvice(c, resp.Header)
+		}
+	}
 	if upID := resp.Header.Get(common2.RequestIdKey); upID != "" {
 		c.Set(common2.UpstreamRequestIdKey, upID)
 	}
@@ -668,7 +710,7 @@ func DoTaskApiRequest(a TaskAdaptor, c *gin.Context, info *common.RelayInfo, req
 	if err = signUpstreamRequest(a, c, info, req.Method, req.URL, req.Header); err != nil {
 		return nil, err
 	}
-	resp, err := doRequest(c, req, info)
+	resp, err := doRequest(c, req, info, false)
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)
 	}

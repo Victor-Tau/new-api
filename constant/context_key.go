@@ -43,6 +43,8 @@ const (
 	// routes serve this request on a task plugin channel.
 	ContextKeyProviderPlugin ContextKey = "provider_plugin"
 
+	// ContextKeyCPRAttempt gives the gateway sole responsibility for generation retries.
+	ContextKeyCPRAttempt ContextKey = "cpr_attempt"
 	// ContextKeyUpstreamRequestOrigin is the scheme and host of the last upstream
 	// request, which differs from the base URL for absolute Advanced Custom routes
 	// and for adaptors that build official endpoints themselves.

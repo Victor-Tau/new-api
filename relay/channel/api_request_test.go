@@ -2,11 +2,24 @@ package channel
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	appconstant "github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -210,4 +223,218 @@ func TestToWebSocketURL(t *testing.T) {
 	} {
 		assert.Equal(t, want, toWebSocketURL(input), input)
 	}
+}
+
+type responsesTestAdaptor struct {
+	Adaptor
+	target string
+}
+
+func (a responsesTestAdaptor) GetRequestURL(*relaycommon.RelayInfo) (string, error) {
+	return a.target, nil
+}
+func (a responsesTestAdaptor) SetupRequestHeader(c *gin.Context, header *http.Header, info *relaycommon.RelayInfo) error {
+	SetupApiRequestHeader(info, c, header)
+	return nil
+}
+
+func TestResponsesCancelDuringUpload(t *testing.T) {
+	for _, stage := range []string{"before dial", "during upload"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			const size = 8 << 20
+			received := make(chan int64, 1)
+			release := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n, _ := io.CopyN(io.Discard, r.Body, 1)
+				cancel()
+				<-release
+				rest, _ := io.Copy(io.Discard, r.Body)
+				received <- n + rest
+			}))
+			defer server.Close()
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			if stage == "before dial" {
+				cancel()
+			}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/responses", nil)
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}, IsStream: true, RelayMode: constant.RelayModeResponses}
+			done := make(chan error, 1)
+			go func() {
+				resp, err := DoApiRequest(responsesTestAdaptor{target: server.URL}, c, info, strings.NewReader(strings.Repeat("a", size)))
+				if resp != nil {
+					resp.Body.Close()
+				}
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				var apiErr *types.NewAPIError
+				require.ErrorAs(t, err, &apiErr)
+				assert.Equal(t, types.ErrorCode("request_cancelled"), apiErr.GetErrorCode())
+				assert.True(t, types.IsSkipRetryError(apiErr))
+			case <-time.After(5 * time.Second):
+				t.Fatal("upstream request did not return on cancellation")
+			}
+			// Joining the server also checks that closing the upload unblocks its reader.
+			unblock()
+			server.Close()
+			if stage == "before dial" {
+				assert.Empty(t, received)
+			} else {
+				require.Len(t, received, 1)
+				assert.Less(t, <-received, int64(size))
+			}
+		})
+	}
+}
+
+func TestCPRRetryAdvice(t *testing.T) {
+	const date = "Mon, 10 May 2027 13:10:09 GMT"
+	for _, tc := range []struct {
+		seconds, millis         []string
+		wantSeconds, wantMillis string
+	}{
+		{[]string{"0"}, []string{"0050"}, "0", "50"},
+		{[]string{date}, nil, date, ""},
+		{[]string{"-1"}, []string{"1.5"}, "", ""},
+		{[]string{"1", "2"}, []string{date}, "", ""},
+		{[]string{"untrusted text"}, []string{"1", "2"}, "", ""},
+	} {
+		out := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(out)
+		copyCPRRetryAdvice(c, http.Header{"Retry-After": tc.seconds, "Retry-After-Ms": tc.millis})
+		assert.Equal(t, tc.wantSeconds, out.Header().Get("Retry-After"))
+		assert.Equal(t, tc.wantMillis, out.Header().Get("Retry-After-Ms"))
+	}
+}
+
+func TestCPRCancelDuringTLSHandshake(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	once := sync.OnceFunc(func() { close(started); <-release })
+	server.TLS = &tls.Config{MinVersion: tls.VersionTLS12, GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		once()
+		return nil, nil
+	}}
+	server.StartTLS()
+	defer server.Close()
+	finish := sync.OnceFunc(func() { close(release) })
+	defer finish()
+	service.InitHttpClient()
+	client := service.GetHttpClient()
+	prev := client.Transport
+	client.Transport = server.Client().Transport
+	defer func() { client.CloseIdleConnections(); client.Transport = prev }()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	post := func(ctx context.Context) error {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/responses", nil)
+		c.Request.Header.Set("Content-Type", "application/json")
+		info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}, IsStream: true, RelayMode: constant.RelayModeResponses}
+		resp, err := DoApiRequest(responsesTestAdaptor{target: server.URL + "/v1/responses"}, c, info, strings.NewReader(`{"input":"fixture"}`))
+		if resp != nil {
+			resp.Body.Close()
+		}
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- post(ctx) }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("handshake not started")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		var apiErr *types.NewAPIError
+		require.ErrorAs(t, err, &apiErr)
+		require.Equal(t, types.ErrorCode("request_cancelled"), apiErr.GetErrorCode())
+		assert.True(t, types.IsSkipRetryError(apiErr))
+	case <-time.After(2 * time.Second):
+		t.Fatal("request blocked until the TLS handshake ended")
+	}
+	assert.Zero(t, calls.Load())
+	finish()
+	next, stop := context.WithTimeout(t.Context(), 4*time.Second)
+	defer stop()
+	require.NoError(t, post(next))
+	client.CloseIdleConnections()
+	server.Close()
+	assert.EqualValues(t, 1, calls.Load(), "only the new request can reach the origin")
+}
+
+type signingFixture struct {
+	responsesTestAdaptor
+	route  dto.AdvancedCustomRoute
+	signed *atomic.Int32
+}
+
+func (a signingFixture) CPRRoute() dto.AdvancedCustomRoute { return a.route }
+func (a signingFixture) SignUpstreamRequest(_ *gin.Context, _ *relaycommon.RelayInfo, _ string, _ *url.URL, h http.Header) error {
+	a.signed.Add(1)
+	if h.Get("Content-Encoding") != "" {
+		return errors.New("unexpected content encoding")
+	}
+	h.Set("X-Fixture-Signature", "signed")
+	return nil
+}
+
+func TestCPRSigningAndTarget(t *testing.T) {
+	var calls, signed atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		assert.Equal(t, "signed", r.Header.Get("X-Fixture-Signature"))
+		assert.Empty(t, r.Header.Get("Content-Encoding"))
+		n, err := io.Copy(io.Discard, r.Body)
+		assert.NoError(t, err)
+		assert.Positive(t, n)
+		assert.Equal(t, n, r.ContentLength)
+		w.WriteHeader(204)
+	}))
+	defer server.Close()
+	service.InitHttpClient()
+	client := service.GetHttpClient()
+	prev := client.Transport
+	client.Transport = server.Client().Transport
+	defer func() { client.CloseIdleConnections(); client.Transport = prev }()
+	target := server.URL + "/v1/responses"
+	fixture := signingFixture{responsesTestAdaptor: responsesTestAdaptor{target: target}, signed: &signed, route: dto.AdvancedCustomRoute{IncomingPath: " /v1/responses ", UpstreamPath: target, CPRTransport: true}}
+	for _, wrongHost := range []bool{true, false} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/responses", nil)
+		c.Request.Header.Set("Content-Type", "application/json")
+		meta := &relaycommon.ChannelMeta{ChannelType: appconstant.ChannelTypeAdvancedCustom}
+		info := &relaycommon.RelayInfo{ChannelMeta: meta, RelayMode: constant.RelayModeResponses}
+		if wrongHost {
+			info.HeadersOverride = map[string]any{"Host": "other.invalid"}
+		}
+		resp, err := DoApiRequest(fixture, c, info, strings.NewReader(`{"input":"`+strings.Repeat("a", 64000)+`"}`))
+		if wrongHost {
+			require.Error(t, err)
+			assert.Nil(t, resp)
+			assert.Zero(t, calls.Load())
+			conn, err := DoWssRequest(fixture, c, info, nil)
+			require.ErrorContains(t, err, "invalid CPR transport target")
+			assert.Nil(t, conn)
+			assert.Zero(t, signed.Load())
+			continue
+		}
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		require.NoError(t, resp.Body.Close())
+		assert.Equal(t, 204, resp.StatusCode)
+	}
+	assert.EqualValues(t, 1, signed.Load())
+	assert.EqualValues(t, 1, calls.Load())
 }

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -37,16 +38,27 @@ type RelayStages struct {
 	Attempts        []UpstreamTiming `json:"attempts,omitempty"`
 }
 
+// UpstreamUpload describes the final body after relay rewrites. An absent
+// length means the size was unknown. It does not imply delivery to the peer.
+type UpstreamUpload struct {
+	OriginalBytes *int64 `json:"original_bytes,omitempty"`
+	EncodedBytes  *int64 `json:"encoded_bytes,omitempty"`
+	Encoding      string `json:"encoding"`
+}
+
 type UpstreamTiming struct {
-	ChannelID  int      `json:"channel_id"`
-	StartMS    float64  `json:"start_ms"`
-	DurationMS float64  `json:"duration_ms"`
-	ConnectMS  *float64 `json:"upstream_connect_ms,omitempty"`
-	Reused     *bool    `json:"upstream_conn_reused,omitempty"`
-	WriteMS    *float64 `json:"upstream_write_ms,omitempty"`
-	TTFBMS     *float64 `json:"upstream_ttfb_ms,omitempty"`
-	Status     int      `json:"status,omitempty"`
-	Protocol   string   `json:"protocol,omitempty"`
+	Upload            *UpstreamUpload `json:"upload,omitempty"`
+	GatewayRequestID  string          `json:"gateway_request_id,omitempty"`
+	UpstreamRequestID string          `json:"upstream_request_id,omitempty"`
+	ChannelID         int             `json:"channel_id"`
+	StartMS           float64         `json:"start_ms"`
+	DurationMS        float64         `json:"duration_ms"`
+	ConnectMS         *float64        `json:"upstream_connect_ms,omitempty"`
+	Reused            *bool           `json:"upstream_conn_reused,omitempty"`
+	WriteMS           *float64        `json:"upstream_write_ms,omitempty"`
+	TTFBMS            *float64        `json:"upstream_ttfb_ms,omitempty"`
+	Status            int             `json:"status,omitempty"`
+	Protocol          string          `json:"protocol,omitempty"`
 }
 
 // Request stages are written by the request handler. Stream callbacks run on
@@ -173,15 +185,41 @@ func (t *RelayTiming) Snapshot() (RelayOutputTiming, RelayStages) {
 	return output, stages
 }
 
+// DiagnosticToken allows bounded upstream identifiers and error classifications
+// in diagnostics, without retaining arbitrary header or message text.
+func DiagnosticToken(id string) string {
+	if len(id) > 128 {
+		return ""
+	}
+	for _, r := range id {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.' || r == ':') {
+			return ""
+		}
+	}
+	return id
+}
+
 // DoUpstream records one gateway HTTP attempt through response headers. The
 // transport can invoke trace hooks concurrently, even after Do returns.
 // Keep the callbacks isolated from the request and the frozen log entries.
-func (t *RelayTiming) DoUpstream(client *http.Client, req *http.Request, channelID int) (*http.Response, error) {
+func (t *RelayTiming) DoUpstream(client *http.Client, req *http.Request, channelID int, cpr bool) (*http.Response, error) {
 	if t == nil {
 		return client.Do(req)
 	}
 	start := time.Now()
 	attempt := UpstreamTiming{ChannelID: channelID, StartMS: milliseconds(start.Sub(t.start))}
+	if cpr {
+		upload := &UpstreamUpload{Encoding: "identity"}
+		if req.ContentLength > 0 || req.Body == nil || req.Body == http.NoBody {
+			upload.EncodedBytes = GetPointer(req.ContentLength)
+		}
+		if req.Header.Get("Content-Encoding") == "" || strings.EqualFold(req.Header.Get("Content-Encoding"), "identity") {
+			upload.OriginalBytes = upload.EncodedBytes
+		} else {
+			upload.Encoding = "preencoded"
+		}
+		attempt.Upload = upload
+	}
 	var mu sync.Mutex
 	var connected time.Time
 	trace := &httptrace.ClientTrace{
@@ -215,6 +253,14 @@ func (t *RelayTiming) DoUpstream(client *http.Client, req *http.Request, channel
 	if resp != nil {
 		attempt.Status = resp.StatusCode
 		attempt.Protocol = resp.Proto
+		if cpr {
+			if ids := resp.Header.Values("X-Gateway-Request-Id"); len(ids) == 1 {
+				attempt.GatewayRequestID = DiagnosticToken(ids[0])
+			}
+			if ids := resp.Header.Values("X-Request-Id"); len(ids) == 1 {
+				attempt.UpstreamRequestID = DiagnosticToken(ids[0])
+			}
+		}
 	}
 	t.AttemptCount++
 	// Bound the size of the final log even for unusually long retry chains.

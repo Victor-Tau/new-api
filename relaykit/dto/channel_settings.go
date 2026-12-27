@@ -239,12 +239,26 @@ type AdvancedCustomConfig struct {
 }
 
 type AdvancedCustomRoute struct {
+	CPRTransport           bool                     `json:"cpr_transport,omitempty"`
 	IncomingPath           string                   `json:"incoming_path,omitempty"`
 	UpstreamPath           string                   `json:"upstream_path,omitempty"`
 	Converter              string                   `json:"converter,omitempty"`
 	Models                 []string                 `json:"models,omitempty"`
 	Auth                   *AdvancedCustomRouteAuth `json:"auth,omitempty"`
 	PassThroughBodyEnabled bool                     `json:"pass_through_body_enabled,omitempty"`
+}
+
+func (r AdvancedCustomRoute) validateCPRTransport() error {
+	if !r.CPRTransport {
+		return nil
+	}
+	u, err := url.Parse(strings.TrimSpace(r.UpstreamPath))
+	if !r.IsNative() || (r.IncomingPath != "/v1/responses" && r.IncomingPath != "/v1/chat/completions") ||
+		err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.EscapedPath() != r.IncomingPath ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(r.UpstreamPath, "{}#") {
+		return fmt.Errorf("CPR transport requires the matching absolute HTTPS URL on a native Responses or Chat route")
+	}
+	return nil
 }
 
 // SupportsPassThroughBody reports whether the route converter leaves the request body untouched.
@@ -582,6 +596,9 @@ func (c *AdvancedCustomConfig) Validate() error {
 
 		if upstreamPath == "" {
 			return fmt.Errorf("advanced_custom.advanced_routes[%d].upstream_path is required", i)
+		}
+		if err := route.validateCPRTransport(); err != nil {
+			return fmt.Errorf("advanced_custom.advanced_routes[%d]: %w", i, err)
 		}
 		if err := validateAdvancedCustomUpstreamTarget(i, upstreamPath); err != nil {
 			return err

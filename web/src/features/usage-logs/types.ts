@@ -227,6 +227,13 @@ export interface RelayStages {
     upstream_conn_reused?: boolean
     upstream_write_ms?: number
     upstream_ttfb_ms?: number
+    gateway_request_id?: string
+    upstream_request_id?: string
+    upload?: {
+      original_bytes?: number
+      encoded_bytes?: number
+      encoding: string
+    }
     status?: number
     protocol?: string
   }[]

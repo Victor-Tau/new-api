@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -583,4 +584,57 @@ func TestUpstreamGetBody_HTTP2CannotRetryWithoutGetBody(t *testing.T) {
 	assert.Equal(t, 1, srv.streamCount)
 	require.Len(t, srv.attemptBodies, 1)
 	assert.Equal(t, payload, srv.attemptBodies[0])
+}
+
+func TestCPRUnknownDeliveryOnReusedConnection(t *testing.T) {
+	for _, key := range []string{"Idempotency-Key", "X-Idempotency-Key"} {
+		t.Run(key, func(t *testing.T) {
+			var calls atomic.Int32
+			firstPeer := make(chan string, 1)
+			upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					firstPeer <- r.RemoteAddr
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				n := calls.Add(1)
+				_, err := io.Copy(io.Discard, r.Body)
+				assert.NoError(t, err)
+				assert.Equal(t, "provided", r.Header.Get(key))
+				assert.Empty(t, r.Header.Get("Content-Encoding"))
+				if n == 1 {
+					assert.Equal(t, <-firstPeer, r.RemoteAddr)
+					// The entire generation body was received, but the server failed
+					// before any response bytes reached the client.
+					panic(http.ErrAbortHandler)
+				}
+				w.WriteHeader(http.StatusCreated)
+			}))
+			defer upstream.Close()
+			service.InitHttpClient()
+			client := service.GetHttpClient()
+			original := client.Transport
+			client.Transport = upstream.Client().Transport
+			defer func() { client.Transport = original }()
+			warm, err := client.Get(upstream.URL)
+			require.NoError(t, err)
+			require.NoError(t, warm.Body.Close())
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			common.StartRelayTiming(c)
+			req, err := http.NewRequest(http.MethodPost, upstream.URL+"/v1/responses", strings.NewReader(`{"input":"`+strings.Repeat("a", 48000)+`"}`))
+			require.NoError(t, err)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set(key, "provided")
+			resp, err := doRequest(c, req, &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}}, true)
+			if resp != nil {
+				resp.Body.Close()
+			}
+			assert.Error(t, err)
+			assert.EqualValues(t, 1, calls.Load(), "an idempotency header is not a guarantee of upstream deduplication")
+			replay, e := req.GetBody()
+			require.NoError(t, e)
+			require.NoError(t, replay.Close())
+		})
+	}
 }

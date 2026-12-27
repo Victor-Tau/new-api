@@ -189,8 +189,18 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 	if shouldUseGeminiStreamURL(a.converter, info) && info.RelayMode == relayconstant.RelayModeGemini {
 		info.DisablePing = true
 	}
-	return a.routeURL(info)
+	target, err := a.routeURL(info)
+	if err != nil || !a.route.CPRTransport || info.ChannelMeta == nil || info.ChannelType != constant.ChannelTypeAdvancedCustom {
+		return target, err
+	}
+	if info.ChannelSetting.TLSInsecureSkipVerify || common.TLSInsecureSkipVerify || a.upstreamURL != "" || a.upstreamPath != "" {
+		return "", types.NewError(errors.New("CPR transport requires a fixed endpoint and verified TLS"), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+	}
+	return target, nil
 }
+
+// CPRRoute returns the resolved route, including model-specific overrides.
+func (a *Adaptor) CPRRoute() dto.AdvancedCustomRoute { return a.route }
 
 // UseUpstreamPath sends the request to path, a path a provider plugin chose,
 // in place of the route's upstream_path. The caller has checked that it

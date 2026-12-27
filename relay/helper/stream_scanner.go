@@ -508,6 +508,18 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	}
 
 	cleanup()
+	if common.GetContextKeyBool(c, constant.ContextKeyCPRAttempt) {
+		// Chat may send usage after finish_reason, so require [DONE].
+		// Responses needs a protocol outcome even when [DONE] was received.
+		status := info.StreamStatus
+		responses := common.NormalizeRelayPath(c.Request.URL.Path) == "/v1/responses"
+		end := status.EndReason
+		missing := !responses && end == relaycommon.StreamEndReasonEOF ||
+			responses && status.ResponseOutcome() == "" && (end == relaycommon.StreamEndReasonEOF || end == relaycommon.StreamEndReasonDone)
+		if !status.ResponseFailed() && (end == relaycommon.StreamEndReasonScannerErr || missing) {
+			status.MarkFailed("incomplete_stream", "upstream_error", http.StatusBadGateway)
+		}
+	}
 	if info.ReceivedResponseCount == receivedBefore {
 		info.StreamStatus.MarkNoEvent(strings.ToValidUTF8(nonEventText.String(), ""), c.Writer.Size())
 	}
