@@ -4093,5 +4093,7 @@ test('native HTTPS routes save, reload and disable CPR protection', async () => 
     screen.getByDisplayValue('https://example.invalid/v1/responses')
   )
   expect(toggle()).not.toBeChecked()
-  expect(toggle()).toBeDisabled()
+  expect(toggle()).toHaveAttribute('aria-disabled', 'true')
+  await user.click(toggle())
+  expect(toggle()).not.toBeChecked()
 })
