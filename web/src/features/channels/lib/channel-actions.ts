@@ -287,7 +287,8 @@ export async function handleTestChannel(
     success: boolean,
     responseTime?: number,
     error?: string,
-    errorCode?: string
+    errorCode?: string,
+    cprPath?: ChannelTestResponse['cpr_path']
   ) => void
 ): Promise<void> {
   const payload =
@@ -319,7 +320,11 @@ export async function handleTestChannel(
             : undefined
         )
       }
-      onTestComplete?.(true, responseTime)
+      if (response.cpr_path) {
+        onTestComplete?.(true, responseTime, undefined, undefined, response.cpr_path)
+      } else {
+        onTestComplete?.(true, responseTime)
+      }
     } else {
       const errorMsg =
         getServerMessage(response) || i18next.t(ERROR_MESSAGES.TEST_FAILED)

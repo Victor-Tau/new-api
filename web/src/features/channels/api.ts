@@ -91,6 +91,29 @@ export async function getInferenceStatus(
   return requireServerSuccess(response.data).data
 }
 
+export interface CPRStats {
+  requests: number
+  hits: number
+  sessions: number
+  reusable_bytes: number
+  raw_bytes: number
+  wire_bytes: number
+  refills: number
+  failures: number
+  first_output_ms: number
+}
+
+export async function getCPRHealth(
+  channelId: number,
+  signal: AbortSignal
+): Promise<CPRStats> {
+  const response = await api.get<{ success: boolean; data: CPRStats }>(
+    `/api/channel/${channelId}/cpr/health`,
+    channelActionConfig({ signal, disableDuplicate: true })
+  )
+  return requireServerSuccess(response.data).data
+}
+
 export type TaskPluginOption = {
   sortPriority?: number
   website?: string
@@ -732,6 +755,7 @@ export async function fetchModels(data: {
   channel_id?: number
   task_plugin_key?: string
   advanced_custom?: string
+  cpr_profile?: string
   header_override?: string
   proxy?: string
 }): Promise<FetchModelsResponse> {

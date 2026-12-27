@@ -129,7 +129,30 @@ export interface ChannelSettings {
   no_charge_empty_failure?: boolean
 }
 
+export const cprSettingsSchema = z.object({
+  mode: z.enum(['direct', 'observe', 'private']),
+  profile: z.string(),
+  direct_zstd: z.boolean(),
+  cache_requests: z.boolean(),
+  on_unavailable: z.enum(['reject', 'direct_mesh']),
+  sample_permyriad: z
+    .number()
+    .refine(
+      (value) => Number.isInteger(value) && value >= 0 && value <= 10000,
+      'Enter a whole number from 0 to 10000.'
+    ),
+  sync_responses: z.boolean(),
+  chat_json: z.boolean(),
+  chat_sse: z.boolean(),
+  multi_copy: z.boolean(),
+  moved_images: z.boolean(),
+  private_ws: z.boolean(),
+})
+
+export type CPRSettings = z.infer<typeof cprSettingsSchema>
+
 export interface ChannelOtherSettings {
+  cpr?: Partial<CPRSettings>
   azure_responses_version?: string
   vertex_key_type?: 'json' | 'api_key'
   vertex_project_id?: string
@@ -242,6 +265,7 @@ export interface ChannelOpsResponse {
 }
 
 export interface ChannelTestResponse {
+  cpr_path?: 'direct' | 'private'
   success: boolean
   message?: string
   error_code?: string

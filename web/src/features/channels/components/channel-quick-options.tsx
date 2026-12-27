@@ -29,7 +29,11 @@ import { SettingsSwitchField } from '@/features/system-settings/components/setti
 import { ChannelHealthSource } from '@/features/system-settings/request-policies/related-policy-link'
 import { cn } from '@/lib/utils'
 
-import { CHANNEL_TYPE_TASK_PLUGIN, MODEL_FETCHABLE_TYPES } from '../constants'
+import {
+  CHANNEL_TYPE_CPR,
+  CHANNEL_TYPE_TASK_PLUGIN,
+  MODEL_FETCHABLE_TYPES,
+} from '../constants'
 import type { ChannelFormValues } from '../lib/channel-form'
 import {
   getHeaderPassthroughState,
@@ -140,27 +144,29 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
       },
       disabled: sensitiveDisabled,
     })
-    options.push({
-      key: 'passthrough-headers',
-      label: t('Pass Through Request Headers'),
-      description:
-        headerPassthroughState === 'invalid'
-          ? t('Fix the Request Header Override JSON first')
-          : t(
-              'Enable when the upstream needs client information from Codex or Claude Code headers; may expose client information'
-            ),
-      checked: headerPassthroughState === 'enabled',
-      onCheckedChange: (value) => {
-        if (!value) {
-          applyHeaderPassthrough(false)
-          return
-        }
-        void props.confirmEnablePassthrough('headers').then((confirmed) => {
-          if (confirmed) applyHeaderPassthrough(true)
-        })
-      },
-      disabled: sensitiveDisabled || headerPassthroughState === 'invalid',
-    })
+    if (props.channelType !== CHANNEL_TYPE_CPR) {
+      options.push({
+        key: 'passthrough-headers',
+        label: t('Pass Through Request Headers'),
+        description:
+          headerPassthroughState === 'invalid'
+            ? t('Fix the Request Header Override JSON first')
+            : t(
+                'Enable when the upstream needs client information from Codex or Claude Code headers; may expose client information'
+              ),
+        checked: headerPassthroughState === 'enabled',
+        onCheckedChange: (value) => {
+          if (!value) {
+            applyHeaderPassthrough(false)
+            return
+          }
+          void props.confirmEnablePassthrough('headers').then((confirmed) => {
+            if (confirmed) applyHeaderPassthrough(true)
+          })
+        },
+        disabled: sensitiveDisabled || headerPassthroughState === 'invalid',
+      })
+    }
     options.push({
       key: 'no-charge-empty-failure',
       label: t("Don't charge failures without output"),

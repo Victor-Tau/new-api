@@ -130,3 +130,30 @@ test('a built-in channel offers every endpoint', async () => {
   expect(options).toContain('OpenAI (/v1/chat/completions)')
   expect(api.get).not.toHaveBeenCalledWith('/api/task_plugin_options')
 })
+
+test('CPR checks capabilities without testing a model and limits generation paths', async () => {
+  const user = userEvent.setup()
+  vi.mocked(api.get).mockResolvedValueOnce({
+    data: { success: true, data: { requests: 0 } },
+  })
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog channel={channel(65)} />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  const probe = await screen.findByRole('button', { name: 'Check CPR transport' })
+  expect(api.get).not.toHaveBeenCalled()
+  await user.click(probe)
+  expect(await screen.findByText('No data in the last 15 minutes')).toBeVisible()
+  expect(api.get).toHaveBeenCalledExactlyOnceWith(
+    '/api/channel/9/cpr/health',
+    expect.anything()
+  )
+  expect(await endpointOptions()).toEqual([
+    'Auto detect (default)',
+    'OpenAI (/v1/chat/completions)',
+    'OpenAI Responses (/v1/responses)',
+  ])
+})

@@ -1,0 +1,15 @@
+{
+  "listen": "127.0.0.1:8443",
+  "transfer_host": "cpr-transfer.internal.example:8443",
+  "origin": "http://127.0.0.1:8080",
+  "origin_host": "cpr-origin.internal.example",
+  "client_ca": "/run/tls/client-ca.pem",
+  "allowed_peer_cert": "/run/tls/peer.pem",
+  "server_cert": "/run/tls/server.pem",
+  "server_key": "/run/tls/server-key.pem",
+  "snapshot_bytes": 0,
+  "snapshot_ttl_ms": 60000,
+  "chat": false,
+  "multi_copy": false,
+  "private_ws": false
+}

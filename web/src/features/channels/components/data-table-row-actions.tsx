@@ -59,6 +59,7 @@ import {
 } from '@/lib/admin-permissions'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { CHANNEL_TYPE_CPR } from '../constants'
 import {
   useChannelBalanceQueryable,
   useChannelModelFetchable,
@@ -112,6 +113,10 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
 
   const handleDirectTest = async (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation()
+    if (channel.type === CHANNEL_TYPE_CPR) {
+      handleTest()
+      return
+    }
     setIsTesting(true)
     try {
       await handleTestChannel(channel.id, { channelName: channel.name }, () => {

@@ -82,7 +82,7 @@ import { useIsMobile } from '@/hooks/use-mobile'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { updateChannel } from '../../api'
-import { CHANNEL_TYPE_TASK_PLUGIN } from '../../constants'
+import { CHANNEL_TYPE_CPR, CHANNEL_TYPE_TASK_PLUGIN } from '../../constants'
 import { useTaskPluginOption } from '../../hooks/use-task-plugin-option'
 import {
   channelsQueryKeys,
@@ -92,10 +92,14 @@ import {
 } from '../../lib'
 import type {
   Channel,
+  ChannelTestResponse,
   GetChannelsResponse,
   SearchChannelsResponse,
 } from '../../types'
 import { useChannels } from '../channels-provider'
+import { CPRHealth } from './cpr-health'
+
+const CPR_TEST_PATHS = ['/v1/responses', '/v1/chat/completions']
 
 type ChannelTestDialogProps = {
   open: boolean
@@ -118,6 +122,7 @@ type TestResult = {
   completedAt?: number
   error?: string
   errorCode?: string
+  cprPath?: ChannelTestResponse['cpr_path']
 }
 
 type BatchProgress = {
@@ -382,7 +387,8 @@ function ChannelTestDialogContent({
       ? parseChannelSettings(currentRow.setting)?.task_plugin_key
       : undefined
   )
-  const relayPaths = plugin?.relayPaths
+  const isCPR = currentRow.type === CHANNEL_TYPE_CPR
+  const relayPaths = isCPR ? CPR_TEST_PATHS : plugin?.relayPaths
   const endpointSelectItems = useMemo(
     () =>
       endpointTypeOptions
@@ -597,7 +603,7 @@ function ChannelTestDialogContent({
             stream: effectiveStreamTest || undefined,
             silent,
           },
-          (success, responseTime, error, errorCode) => {
+          (success, responseTime, error, errorCode, cprPath) => {
             const completedAt = Date.now()
             finalResult = {
               status: success ? 'success' : 'error',
@@ -605,6 +611,7 @@ function ChannelTestDialogContent({
               completedAt,
               error,
               errorCode,
+              cprPath,
             }
             updateTestResult(model, finalResult)
           }
@@ -1022,6 +1029,7 @@ function ChannelTestDialogContent({
         }
       >
         <div className='max-h-[78vh] space-y-4 overflow-y-auto py-4 pr-1'>
+          {isCPR && <CPRHealth key={currentRow.id} channelId={currentRow.id} />}
           <div className='grid gap-4 md:grid-cols-2'>
             <div className='grid gap-2'>
               <Label htmlFor='endpoint-type'>{t('Endpoint Type')}</Label>
@@ -1250,6 +1258,8 @@ function TestResultCell({
     return typeof result.responseTime === 'number' ? (
       <span className='text-muted-foreground text-sm'>
         {formatResponseTime(result.responseTime, t)}
+        {result.cprPath === 'private' && <span> · {t('Private transfer')}</span>}
+        {result.cprPath === 'direct' && <span> · {t('Direct over Mesh')}</span>}
       </span>
     ) : (
       <span className='text-muted-foreground text-sm'>-</span>

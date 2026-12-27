@@ -57,6 +57,7 @@ export function getChannelTypeIcon(type: number): string {
     62: 'Vllm', // vLLM
     63: 'SGLang', // SGLang
     64: 'OpenCode', // OpenCode
+    65: 'OpenAI', // Codex Proxy RS
     3: 'Azure', // Azure
 
     // Anthropic

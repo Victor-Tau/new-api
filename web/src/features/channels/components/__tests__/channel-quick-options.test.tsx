@@ -33,6 +33,7 @@ import { Form } from '@/components/ui/form'
 import { api } from '@/lib/api'
 
 import {
+  CHANNEL_TYPE_CPR,
   CHANNEL_TYPE_NEW_API,
   CHANNEL_TYPE_SUB2API,
   CHANNEL_TYPE_TASK_PLUGIN,
@@ -107,6 +108,17 @@ beforeEach(() => {
 })
 
 describe('header passthrough quick option', () => {
+  test('CPR permits body passthrough but hides client header passthrough', () => {
+    render(
+      <QuickOptionsHarness
+        channelType={CHANNEL_TYPE_CPR}
+        confirm={() => Promise.resolve(true)}
+      />
+    )
+    expect(screen.getByRole('switch', BODY_SWITCH)).toBeEnabled()
+    expect(screen.queryByRole('switch', HEADERS_SWITCH)).not.toBeInTheDocument()
+  })
+
   test('is checked when the header override contains the wildcard rule', () => {
     render(
       <QuickOptionsHarness

@@ -20,6 +20,7 @@ import { z } from 'zod'
 
 import {
   CLAUDE_FIELD_PASSTHROUGH_TYPES,
+  CHANNEL_TYPE_CPR,
   CHANNEL_TYPE_NEW_API,
   CHANNEL_TYPE_OLLAMA,
   CHANNEL_TYPE_TASK_PLUGIN,
@@ -31,7 +32,12 @@ import {
   MODEL_FETCHABLE_TYPES,
   OPENAI_FIELD_PASSTHROUGH_TYPES,
 } from '../constants'
-import type { Channel, ChannelOtherSettings } from '../types'
+import {
+  cprSettingsSchema,
+  type Channel,
+  type ChannelOtherSettings,
+  type CPRSettings,
+} from '../types'
 import {
   CHANNEL_TYPE_ADVANCED_CUSTOM,
   advancedCustomConfigUsesRelativeUpstreamPath,
@@ -202,6 +208,16 @@ function addRequiredIssue(
   })
 }
 
+function isCPROrigin(value?: string): boolean {
+  if (!value || !/^https:\/\/[^/?#@\\\s]+\/?$/.test(value)) return false
+  try {
+    const url = new URL(value)
+    return !!url.hostname && url.port !== '0'
+  } catch {
+    return false
+  }
+}
+
 export const channelFormSchema = z
   .object({
     name: z.string().min(1, ERROR_MESSAGES.REQUIRED_NAME),
@@ -255,6 +271,7 @@ export const channelFormSchema = z
       .optional()
       .refine(isOptionalJsonObject, ERROR_MESSAGES.INVALID_JSON),
     advanced_custom: z.string().optional(),
+    cpr: cprSettingsSchema.optional(),
     other: z.string().optional(),
     // Multi-key options (not sent to backend directly)
     multi_key_mode: z.enum(['single', 'batch', 'multi_to_single']).optional(),
@@ -364,6 +381,20 @@ export const channelFormSchema = z
       !data.task_plugin_key?.trim()
     ) {
       addRequiredIssue(ctx, 'task_plugin_key', 'Task plugin is required')
+    }
+
+    if (data.type === CHANNEL_TYPE_CPR) {
+      const profile = data.cpr?.profile.trim()
+      if (!profile || new TextEncoder().encode(profile).length > 64) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['cpr', 'profile'],
+          message: 'Enter a trusted CPR profile name of up to 64 bytes.',
+        })
+      }
+      if (!isCPROrigin(data.base_url?.trim())) {
+        addRequiredIssue(ctx, 'base_url', 'Approved HTTPS origin without a path')
+      }
     }
 
     if (data.type === CHANNEL_TYPE_ADVANCED_CUSTOM) {
@@ -488,6 +519,21 @@ export type ChannelFormValues = z.infer<typeof channelFormSchema>
 // Default Form Values
 // ============================================================================
 
+export const CPR_DEFAULTS: CPRSettings = {
+  mode: 'direct',
+  profile: '',
+  direct_zstd: true,
+  cache_requests: false,
+  on_unavailable: 'reject',
+  sample_permyriad: 0,
+  sync_responses: false,
+  chat_json: false,
+  chat_sse: false,
+  multi_copy: false,
+  moved_images: false,
+  private_ws: false,
+}
+
 export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   name: '',
   type: 1,
@@ -556,6 +602,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   upstream_model_update_auto_sync_enabled: false,
   upstream_model_update_ignored_models: '',
   advanced_custom: '',
+  cpr: CPR_DEFAULTS,
   plugin_config: {},
   plugin_routes: {},
   plugin_config_draft: null,
@@ -649,6 +696,7 @@ export function transformChannelToFormDefaults(
   let upstreamModelUpdateAutoSyncEnabled = false
   let upstreamModelUpdateIgnoredModels = ''
   let advancedCustom = ''
+  let cpr = CPR_DEFAULTS
   let pluginConfig: Record<string, unknown> = {}
   let pluginRoutes: Record<string, boolean> = {}
 
@@ -682,6 +730,15 @@ export function transformChannelToFormDefaults(
       )
         ? parsed.upstream_model_update_ignored_models.join(',')
         : ''
+      if (channel.type === CHANNEL_TYPE_CPR && isJsonObjectValue(parsed.cpr)) {
+        const config = cprSettingsSchema.safeParse({
+          ...CPR_DEFAULTS,
+          ...parsed.cpr,
+          mode: parsed.cpr.mode || CPR_DEFAULTS.mode,
+          on_unavailable: parsed.cpr.on_unavailable || CPR_DEFAULTS.on_unavailable,
+        })
+        if (config.success) cpr = config.data
+      }
       if (parsed.advanced_custom) {
         advancedCustom = stringifyAdvancedCustomConfig(parsed.advanced_custom)
       }
@@ -759,6 +816,7 @@ export function transformChannelToFormDefaults(
     upstream_model_update_auto_sync_enabled: upstreamModelUpdateAutoSyncEnabled,
     upstream_model_update_ignored_models: upstreamModelUpdateIgnoredModels,
     advanced_custom: advancedCustom,
+    cpr,
     plugin_config: pluginConfig,
     plugin_routes: pluginRoutes,
     plugin_config_draft: null,
@@ -820,6 +878,12 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
     settingObj.no_charge_empty_failure = true
   }
 
+  if (formData.type === CHANNEL_TYPE_CPR) {
+    settingObj.proxy = ''
+    delete settingObj.tls_insecure_skip_verify
+    delete settingObj.http_protocol
+    delete settingObj.http2_connection_shards
+  }
   return JSON.stringify(settingObj)
 }
 
@@ -981,6 +1045,16 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     }
   }
 
+  if (formData.type === CHANNEL_TYPE_CPR) {
+    settingsObj.cpr = {
+      ...CPR_DEFAULTS,
+      ...formData.cpr,
+      profile: formData.cpr?.profile.trim() ?? '',
+    }
+  } else {
+    delete settingsObj.cpr
+  }
+
   if (formData.type === CHANNEL_TYPE_ADVANCED_CUSTOM) {
     const advancedCustomConfig = parseAdvancedCustomConfig(
       formData.advanced_custom
@@ -1035,7 +1109,8 @@ export function transformFormDataToCreatePayload(formData: ChannelFormValues): {
     type: formData.type,
     base_url: normalizeBaseUrl(formData.base_url) || null,
     key: formData.key,
-    openai_organization: formData.openai_organization || null,
+    openai_organization:
+      formData.type === CHANNEL_TYPE_CPR ? null : formData.openai_organization || null,
     models: formData.models,
     group: formatGroups(formData.group),
     model_mapping: formData.model_mapping || null,
@@ -1049,7 +1124,8 @@ export function transformFormDataToCreatePayload(formData: ChannelFormValues): {
     remark: formData.remark || '',
     setting: buildSettingJSON(formData),
     param_override: formData.param_override || null,
-    header_override: formData.header_override || null,
+    header_override:
+      formData.type === CHANNEL_TYPE_CPR ? null : formData.header_override || null,
     settings: buildSettingsJSON(formData),
     other: formData.other || '',
   }
@@ -1083,7 +1159,8 @@ export function transformFormDataToUpdatePayload(
     name: formData.name,
     type: formData.type,
     base_url: normalizeBaseUrl(formData.base_url) || null,
-    openai_organization: formData.openai_organization || null,
+    openai_organization:
+      formData.type === CHANNEL_TYPE_CPR ? null : formData.openai_organization || null,
     models: formData.models,
     group: formatGroups(formData.group),
     model_mapping: formData.model_mapping || null,
@@ -1096,7 +1173,8 @@ export function transformFormDataToUpdatePayload(
     remark: formData.remark || '',
     setting: buildSettingJSON(formData),
     param_override: formData.param_override || null,
-    header_override: formData.header_override || null,
+    header_override:
+      formData.type === CHANNEL_TYPE_CPR ? null : formData.header_override || null,
     settings: buildSettingsJSON(formData),
     other: formData.other || '',
   }
@@ -1115,14 +1193,16 @@ export function transformFormDataToUpdatePayload(
 
   // Send explicit empty strings for nullable fields so GORM updates can clear them.
   payload.base_url = normalizeBaseUrl(formData.base_url) || ''
-  payload.openai_organization = formData.openai_organization || ''
+  payload.openai_organization =
+    formData.type === CHANNEL_TYPE_CPR ? '' : formData.openai_organization || ''
   payload.test_model = formData.test_model || ''
   payload.tag = formData.tag || ''
   payload.remark = formData.remark || ''
   payload.model_mapping = formData.model_mapping || ''
   payload.status_code_mapping = formData.status_code_mapping || ''
   payload.param_override = formData.param_override || ''
-  payload.header_override = formData.header_override || ''
+  payload.header_override =
+    formData.type === CHANNEL_TYPE_CPR ? '' : formData.header_override || ''
 
   return payload
 }

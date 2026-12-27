@@ -145,6 +145,7 @@ import {
   ADD_MODE_OPTIONS,
   CLAUDE_FIELD_PASSTHROUGH_TYPES,
   CHANNEL_STATUS_LABELS,
+  CHANNEL_TYPE_CPR,
   CHANNEL_TYPE_NEW_API,
   CHANNEL_TYPE_OLLAMA,
   CHANNEL_TYPE_OPTIONS,
@@ -171,6 +172,8 @@ import {
 } from '../../hooks/use-redirect-panel-placement'
 import {
   CHANNEL_FORM_DEFAULT_VALUES,
+  CPR_DEFAULTS,
+  parseChannelOtherSettings,
   CHANNEL_TYPE_ADVANCED_CUSTOM,
   channelFormSchema,
   routingFormSchema,
@@ -217,6 +220,7 @@ import { ChannelPluginExtensions } from '../channel-plugin-extensions'
 import { ChannelQuickOptions } from '../channel-quick-options'
 import { ChannelTypeLogo } from '../channel-type-badge'
 import { useChannels } from '../channels-provider'
+import { CPRChannelSettings } from './cpr-settings'
 import { AdvancedCustomEditorDialog } from '../dialogs/advanced-custom-editor-dialog'
 import { ConfigureModelsDialog } from '../dialogs/configure-models-dialog'
 import {
@@ -332,6 +336,7 @@ const SENSITIVE_FORM_FIELDS = [
   'settings',
   'setting',
   'advanced_custom',
+  'cpr',
   'is_enterprise_account',
   'vertex_key_type',
   'vertex_project_id',
@@ -654,9 +659,12 @@ export function ChannelMutateDrawer({
   const keyMode = formValues.key_mode
   const currentGroups = formValues.group
   const currentType = formValues.type
-  const baseUrlPlaceholder = [CHANNEL_TYPE_VLLM, CHANNEL_TYPE_SGLANG].includes(
-    currentType
-  )
+  const isCPR = currentType === CHANNEL_TYPE_CPR
+  const baseUrlPlaceholder = [
+    CHANNEL_TYPE_VLLM,
+    CHANNEL_TYPE_SGLANG,
+    CHANNEL_TYPE_CPR,
+  ].includes(currentType)
     ? t(
         getChannelTypeConfig(currentType).hints?.baseUrl ||
           FIELD_PLACEHOLDERS.BASE_URL
@@ -674,6 +682,7 @@ export function ChannelMutateDrawer({
   const upstreamModelUpdateCheckEnabled =
     formValues.upstream_model_update_check_enabled
   const currentSettings = formValues.settings
+  const currentCPRProfile = isCPR ? formValues.cpr?.profile.trim() : undefined
   const currentAdvancedCustom = formValues.advanced_custom
   const currentHeaderOverride = formValues.header_override
   const currentProxy = formValues.proxy
@@ -790,8 +799,11 @@ export function ChannelMutateDrawer({
 
   // Get all models list
   const allModelsList = useMemo(
-    () => allModelsData?.data?.map((model) => model.id).filter(Boolean) || [],
-    [allModelsData]
+    () => {
+      if (isCPR) return []
+      return allModelsData?.data?.map((model) => model.id).filter(Boolean) || []
+    },
+    [allModelsData, isCPR]
   )
 
   // Get basic models for the current channel type
@@ -907,6 +919,26 @@ export function ChannelMutateDrawer({
       ) {
         setChoosingProvider(false)
         return
+      }
+      const leavingCPR = form.getValues('type') === CHANNEL_TYPE_CPR
+      const enteringCPR =
+        target.kind === 'builtin' && target.type === CHANNEL_TYPE_CPR
+      if (enteringCPR || leavingCPR) {
+        form.setValue('key', '', { shouldDirty: true })
+        form.setValue('base_url', '', { shouldDirty: true })
+        form.setValue('cpr', { ...CPR_DEFAULTS }, { shouldDirty: true })
+        form.clearErrors(['base_url', 'key', 'cpr'])
+      }
+      if (enteringCPR) {
+        form.setValue('openai_organization', '')
+        form.setValue('other', '')
+        form.setValue('header_override', '')
+        form.setValue('advanced_custom', '')
+        form.setValue('proxy', '')
+        form.setValue('tls_insecure_skip_verify', false)
+        form.setValue('http_protocol', 'auto')
+        form.setValue('http2_connection_shards', 1)
+        form.clearErrors(['header_override', 'proxy', 'advanced_custom'])
       }
       if (target.kind === 'plugin') {
         if (!canBindTaskPlugin) return
@@ -1320,33 +1352,35 @@ export function ChannelMutateDrawer({
     [currentModelsArray, form]
   )
 
-  // Ordinary edits use the saved channel. Advanced Custom retains its existing
-  // preview path, which reuses the saved credential on the server.
+  // Only the server may reuse a saved key, after checking the target.
   const previewModels =
     !isEditing ||
-    (currentType === CHANNEL_TYPE_ADVANCED_CUSTOM && canEditSensitive)
+    ((currentType === CHANNEL_TYPE_ADVANCED_CUSTOM || isCPR) && canEditSensitive)
   const canDiscoverModels = previewModels ? canEditSensitive : canOperateChannel
   // A plugin channel lists models when its plugin has relay routes. A plugin
   // that logs in has no credential before the channel is saved.
   const modelFetchable =
     MODEL_FETCHABLE_TYPES.has(currentType) ||
     (boundTaskPlugin?.provider === true && (isEditing || !pluginLogin))
-  const previewKey = isEditing ? undefined : currentKey
+  const previewKey = isEditing && !isCPR ? undefined : currentKey
   const previewRequest = useMemo<ChannelModelDiscoveryRequest>(
     () => ({
       kind: 'preview',
       data: {
         type: currentType,
         key: previewKey,
-        channel_id: isEditing ? channelId || undefined : undefined,
+        channel_id: isEditing && !previewKey?.trim() ? channelId || undefined : undefined,
+        cpr_profile: currentCPRProfile,
         task_plugin_key:
           currentType === CHANNEL_TYPE_TASK_PLUGIN
             ? currentTaskPluginKey
             : undefined,
-        base_url: currentBaseUrl || '',
-        advanced_custom: currentAdvancedCustom,
-        header_override: currentHeaderOverride,
-        proxy: currentProxy,
+        base_url: isCPR
+          ? (currentBaseUrl ?? '').trim().replace(/\/+$/, '')
+          : currentBaseUrl || '',
+        advanced_custom: isCPR ? undefined : currentAdvancedCustom,
+        header_override: isCPR ? undefined : currentHeaderOverride,
+        proxy: isCPR ? undefined : currentProxy,
       },
     }),
     [
@@ -1357,6 +1391,8 @@ export function ChannelMutateDrawer({
       currentTaskPluginKey,
       currentBaseUrl,
       currentAdvancedCustom,
+      currentCPRProfile,
+      isCPR,
       currentHeaderOverride,
       currentProxy,
     ]
@@ -1403,6 +1439,15 @@ export function ChannelMutateDrawer({
       setPendingErrorFocus('key')
       return
     }
+    if (
+      type === CHANNEL_TYPE_CPR &&
+      previewModels &&
+      !(await form.trigger(['base_url', 'cpr.profile']))
+    ) {
+      setConfigurationSection('connection')
+      setPendingErrorFocus('cpr')
+      return
+    }
     await fetchDiscoveredModels()
   }, [
     isEditing,
@@ -1411,6 +1456,7 @@ export function ChannelMutateDrawer({
     form,
     t,
     fetchDiscoveredModels,
+    previewModels,
   ])
 
   // Handle model operations
@@ -1746,6 +1792,27 @@ export function ChannelMutateDrawer({
     async (data: ChannelFormValues) => {
       if (isEditing && !channelData?.data) return
       if (!isEditing && (!providerTarget || !canEditSensitive)) return
+      const saved = channelData?.data
+      if (saved && !sensitiveLocked && !data.key?.trim()) {
+        const savedCPR = saved.type === CHANNEL_TYPE_CPR
+        const nextCPR = data.type === CHANNEL_TYPE_CPR
+        const needsNewKey =
+          savedCPR !== nextCPR ||
+          (nextCPR &&
+            (saved.base_url !== data.base_url?.trim().replace(/\/+$/, '') ||
+              parseChannelOtherSettings(saved.settings).cpr?.profile !==
+                data.cpr?.profile.trim()))
+        if (needsNewKey) {
+          form.setError('key', {
+            type: 'manual',
+            message: 'Changing the CPR target requires a new key',
+          })
+          setConfigurationSection('connection')
+          setPendingErrorFocus('key')
+          return
+        }
+      }
+
       // Validate key is required when creating
       if (!isEditing && !pluginLogin && !data.key?.trim()) {
         form.setError('key', {
@@ -2993,92 +3060,94 @@ export function ChannelMutateDrawer({
           />
         )}
 
-        <FormField
-          control={form.control}
-          name='header_override'
-          render={({ field }) => (
-            <FormItem className='space-y-3 border-t pt-4'>
-              <div className='flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between'>
-                <div className='space-y-1'>
-                  <FormLabel>{t('Request Header Override')}</FormLabel>
-                  <FormDescription>
-                    {t('Override request headers')}
-                  </FormDescription>
-                </div>
-                <div className='flex flex-wrap gap-2'>
-                  <Button
-                    type='button'
-                    variant='outline'
-                    size='sm'
-                    onClick={() =>
-                      field.onChange(
-                        JSON.stringify(
-                          {
-                            '*': true,
-                            're:^X-Trace-.*$': true,
-                            'X-Foo': '{client_header:X-Foo}',
-                            Authorization: 'Bearer {api_key}',
-                          },
-                          null,
-                          2
+        {!isCPR && (
+          <FormField
+            control={form.control}
+            name='header_override'
+            render={({ field }) => (
+              <FormItem className='space-y-3 border-t pt-4'>
+                <div className='flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between'>
+                  <div className='space-y-1'>
+                    <FormLabel>{t('Request Header Override')}</FormLabel>
+                    <FormDescription>
+                      {t('Override request headers')}
+                    </FormDescription>
+                  </div>
+                  <div className='flex flex-wrap gap-2'>
+                    <Button
+                      type='button'
+                      variant='outline'
+                      size='sm'
+                      onClick={() =>
+                        field.onChange(
+                          JSON.stringify(
+                            {
+                              '*': true,
+                              're:^X-Trace-.*$': true,
+                              'X-Foo': '{client_header:X-Foo}',
+                              Authorization: 'Bearer {api_key}',
+                            },
+                            null,
+                            2
+                          )
                         )
-                      )
-                    }
-                  >
-                    {t('Fill Template')}
-                  </Button>
-                  <Button
-                    type='button'
-                    variant='outline'
-                    size='sm'
-                    onClick={() => {
-                      void confirmEnablePassthrough('headers').then(
-                        (confirmed) => {
-                          if (!confirmed) return
-                          field.onChange(JSON.stringify({ '*': true }, null, 2))
-                        }
-                      )
-                    }}
-                  >
-                    {t('Passthrough Template')}
-                  </Button>
-                  <Button
-                    type='button'
-                    variant='ghost'
-                    size='sm'
-                    onClick={() => field.onChange('')}
-                  >
-                    {t('Clear')}
-                  </Button>
+                      }
+                    >
+                      {t('Fill Template')}
+                    </Button>
+                    <Button
+                      type='button'
+                      variant='outline'
+                      size='sm'
+                      onClick={() => {
+                        void confirmEnablePassthrough('headers').then(
+                          (confirmed) => {
+                            if (!confirmed) return
+                            field.onChange(JSON.stringify({ '*': true }, null, 2))
+                          }
+                        )
+                      }}
+                    >
+                      {t('Passthrough Template')}
+                    </Button>
+                    <Button
+                      type='button'
+                      variant='ghost'
+                      size='sm'
+                      onClick={() => field.onChange('')}
+                    >
+                      {t('Clear')}
+                    </Button>
+                  </div>
                 </div>
-              </div>
-              <FormControl>
-                <JsonCodeEditor
-                  value={field.value || ''}
-                  onChange={field.onChange}
-                  name={field.name}
-                  onBlur={field.onBlur}
-                  textareaRef={field.ref}
-                  disabled={sensitiveLocked || isSubmitting}
-                  placeholder={t('Enter JSON to override request headers')}
-                  heightClassName='h-40 min-h-40 max-h-40'
-                />
-              </FormControl>
-              <FormDescription className='text-xs'>
-                {t('Supported variables')}:{' '}
-                <code className='bg-muted rounded px-1 py-0.5'>
-                  {'{api_key}'}
-                </code>{' '}
-                — {t('Channel key')},{' '}
-                <code className='bg-muted rounded px-1 py-0.5'>
-                  {'{client_header:NAME}'}
-                </code>{' '}
-                — {t('Client header value')}
-              </FormDescription>
-              <FormMessage />
-            </FormItem>
-          )}
-        />
+                <FormControl>
+                  <JsonCodeEditor
+                    value={field.value || ''}
+                    onChange={field.onChange}
+                    name={field.name}
+                    onBlur={field.onBlur}
+                    textareaRef={field.ref}
+                    disabled={sensitiveLocked || isSubmitting}
+                    placeholder={t('Enter JSON to override request headers')}
+                    heightClassName='h-40 min-h-40 max-h-40'
+                  />
+                </FormControl>
+                <FormDescription className='text-xs'>
+                  {t('Supported variables')}:{' '}
+                  <code className='bg-muted rounded px-1 py-0.5'>
+                    {'{api_key}'}
+                  </code>{' '}
+                  — {t('Channel key')},{' '}
+                  <code className='bg-muted rounded px-1 py-0.5'>
+                    {'{client_header:NAME}'}
+                  </code>{' '}
+                  — {t('Client header value')}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+        )}
       </fieldset>
     </div>
   )
@@ -3698,7 +3767,7 @@ export function ChannelMutateDrawer({
                   {t('Clear All')}
                 </Button>
               </div>
-              {prefillGroups.length > 0 && (
+              {!isCPR && prefillGroups.length > 0 && (
                 <div className='flex flex-wrap items-center gap-2'>
                   <span className='text-muted-foreground text-xs'>
                     {t('Preset groups')}:
@@ -4429,6 +4498,7 @@ export function ChannelMutateDrawer({
                   <FormItem>
                     <FormLabel
                       required={
+                        isCPR ||
                         currentType === CHANNEL_TYPE_TASK_PLUGIN ||
                         currentType === CHANNEL_TYPE_VLLM ||
                         currentType === CHANNEL_TYPE_SGLANG
@@ -4439,7 +4509,12 @@ export function ChannelMutateDrawer({
                     <FormControl>
                       <Input placeholder={baseUrlPlaceholder} {...field} />
                     </FormControl>
-                    {currentType !== CHANNEL_TYPE_TASK_PLUGIN && (
+                    {isCPR && (
+                      <FormDescription>
+                        {t('Enter the exact HTTPS origin approved for this profile. Changing the origin or profile requires a new key.')}
+                      </FormDescription>
+                    )}
+                    {!isCPR && currentType !== CHANNEL_TYPE_TASK_PLUGIN && (
                       <FormDescription>
                         {t(
                           'Custom API base URL. For official channels, New API has built-in addresses. Only fill this for third-party proxy sites or special endpoints. Do not add /v1 or trailing slash.'
@@ -4507,6 +4582,10 @@ export function ChannelMutateDrawer({
                   </FormItem>
                 )}
               />
+            )}
+
+            {isCPR && (
+              <CPRChannelSettings disabled={sensitiveLocked || isSubmitting} />
             )}
 
             {currentType === CHANNEL_TYPE_ADVANCED_CUSTOM && (
@@ -5115,10 +5194,14 @@ export function ChannelMutateDrawer({
                 className='space-y-4 disabled:opacity-60'
               >
                 {taskPollingFields}
-                {proxyFields}
-                {httpProtocolFields}
-                {httpShardsFields}
-                {tlsInsecureSkipVerifyFields}
+                {!isCPR && (
+                  <>
+                    {proxyFields}
+                    {httpProtocolFields}
+                    {httpShardsFields}
+                    {tlsInsecureSkipVerifyFields}
+                  </>
+                )}
               </fieldset>
             </div>
             {upstreamModelDetectionFields}

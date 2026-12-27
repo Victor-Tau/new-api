@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import {
   CHANNEL_TYPES,
+  CHANNEL_TYPE_CPR,
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
   CHANNEL_TYPE_OPENCODE,
@@ -50,6 +51,16 @@ export interface ChannelTypeConfig {
  * Configuration for each channel type
  */
 export const CHANNEL_TYPE_CONFIGS: Record<number, ChannelTypeConfig> = {
+  [CHANNEL_TYPE_CPR]: {
+    id: CHANNEL_TYPE_CPR,
+    name: CHANNEL_TYPES[CHANNEL_TYPE_CPR],
+    icon: 'OpenAI',
+    hints: {
+      key: 'CPR Client Key',
+      baseUrl: 'Approved HTTPS origin without a path',
+      models: 'Models fetched from upstream /v1/models',
+    },
+  },
   [CHANNEL_TYPE_OPENCODE]: {
     id: CHANNEL_TYPE_OPENCODE,
     name: CHANNEL_TYPES[CHANNEL_TYPE_OPENCODE],
