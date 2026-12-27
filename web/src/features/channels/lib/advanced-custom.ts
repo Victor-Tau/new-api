@@ -577,8 +577,9 @@ export function parseAdvancedCustomConfig(
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return null
     }
-    if (parsed.cpr_zstd != null && typeof parsed.cpr_zstd !== 'boolean')
+    if (parsed.cpr_zstd != null && typeof parsed.cpr_zstd !== 'boolean') {
       return null
+    }
     return normalizeAdvancedCustomConfig(parsed as AdvancedCustomConfig)
   } catch {
     return null
