@@ -1,0 +1,28 @@
+name: CPR verification
+on:
+  push:
+    branches: [codex/cpr-transfer]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: taskset -c 0,1 bash --noprofile --norc -eo pipefail {0}
+env:
+  GOMAXPROCS: 2
+  GOWORK: 'off'
+  CARGO_BUILD_JOBS: 2
+  RAYON_NUM_THREADS: 2
+jobs:
+  standalone:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - name: Resolve standalone dependencies
+        run: |
+          grep -Ex 'Cpus_allowed_list:[[:space:]]*0-1' /proc/self/status
+          cd cpr-transfer
+          cargo generate-lockfile
+          sha256sum Cargo.lock
+          gzip -c Cargo.lock | base64 | sed 's/^/LOCK:/'
