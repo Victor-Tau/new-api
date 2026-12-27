@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -41,9 +40,10 @@ type RelayStages struct {
 // UpstreamUpload describes the final body after relay rewrites. An absent
 // length means the size was unknown. It does not imply delivery to the peer.
 type UpstreamUpload struct {
-	OriginalBytes *int64 `json:"original_bytes,omitempty"`
-	EncodedBytes  *int64 `json:"encoded_bytes,omitempty"`
-	Encoding      string `json:"encoding"`
+	EncodeMS      *float64 `json:"encode_ms,omitempty"`
+	OriginalBytes *int64   `json:"original_bytes,omitempty"`
+	EncodedBytes  *int64   `json:"encoded_bytes,omitempty"`
+	Encoding      string   `json:"encoding"`
 }
 
 type UpstreamTiming struct {
@@ -202,24 +202,12 @@ func DiagnosticToken(id string) string {
 // DoUpstream records one gateway HTTP attempt through response headers. The
 // transport can invoke trace hooks concurrently, even after Do returns.
 // Keep the callbacks isolated from the request and the frozen log entries.
-func (t *RelayTiming) DoUpstream(client *http.Client, req *http.Request, channelID int, cpr bool) (*http.Response, error) {
+func (t *RelayTiming) DoUpstream(client *http.Client, req *http.Request, channelID int, upload *UpstreamUpload) (*http.Response, error) {
 	if t == nil {
 		return client.Do(req)
 	}
 	start := time.Now()
-	attempt := UpstreamTiming{ChannelID: channelID, StartMS: milliseconds(start.Sub(t.start))}
-	if cpr {
-		upload := &UpstreamUpload{Encoding: "identity"}
-		if req.ContentLength > 0 || req.Body == nil || req.Body == http.NoBody {
-			upload.EncodedBytes = GetPointer(req.ContentLength)
-		}
-		if req.Header.Get("Content-Encoding") == "" || strings.EqualFold(req.Header.Get("Content-Encoding"), "identity") {
-			upload.OriginalBytes = upload.EncodedBytes
-		} else {
-			upload.Encoding = "preencoded"
-		}
-		attempt.Upload = upload
-	}
+	attempt := UpstreamTiming{ChannelID: channelID, StartMS: milliseconds(start.Sub(t.start)), Upload: upload}
 	var mu sync.Mutex
 	var connected time.Time
 	trace := &httptrace.ClientTrace{
@@ -253,7 +241,7 @@ func (t *RelayTiming) DoUpstream(client *http.Client, req *http.Request, channel
 	if resp != nil {
 		attempt.Status = resp.StatusCode
 		attempt.Protocol = resp.Proto
-		if cpr {
+		if upload != nil {
 			if ids := resp.Header.Values("X-Gateway-Request-Id"); len(ids) == 1 {
 				attempt.GatewayRequestID = DiagnosticToken(ids[0])
 			}

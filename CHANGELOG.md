@@ -6,6 +6,10 @@
 
 ## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.3.0...main)
 
+- **升级与回退** 本版通过 Docker 镜像升级，无需迁移数据库。请先备份数据库和数据卷。回退至 v0.3.0 前，请关闭 Zstd 请求压缩及 Alpha Search 的 CPR 保护并保存渠道，否则旧版会拒绝该渠道的整组路由。
+- **搜索保护** 高级自定义渠道的原生 `/v1/alpha/search` 路由可开启 [CPR 保护](./docs/guides/channel-settings.md#cpr-保护)。填写匹配的完整 HTTPS 地址后，可追踪请求 ID、保留有效限流提示并阻止重复转发。
+- **按渠道压缩** 新增 [Zstd 请求压缩](./docs/guides/channel-settings.md#zstd-请求压缩)，默认关闭。仅对已开启 CPR 保护的原生 Responses 和 Chat Completions 路由尝试压缩 32 KiB 至 64 MiB 的 JSON 请求。搜索和 WebSocket 维持原样。管理员可查看压缩前后字节数和耗时。
+
 ## [v0.3.0](https://github.com/Victor-Tau/new-api/compare/v0.2.5...v0.3.0) - 2026-12-27
 
 - **升级与回退** 单实例 Docker 部署可从 v0.2.5 在线升级。新增配置和计时沿用已有 JSON 字段，无需迁移。升级前请备份数据库和数据卷。旧版不识别 CPR 保护，回退前请先停用依赖该保护的路由，核对交付不明的请求。

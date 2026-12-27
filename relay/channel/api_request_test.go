@@ -383,7 +383,7 @@ type signingFixture struct {
 func (a signingFixture) CPRRoute() dto.AdvancedCustomRoute { return a.route }
 func (a signingFixture) SignUpstreamRequest(_ *gin.Context, _ *relaycommon.RelayInfo, _ string, _ *url.URL, h http.Header) error {
 	a.signed.Add(1)
-	if h.Get("Content-Encoding") != "" {
+	if h.Get("Content-Encoding") != "zstd" {
 		return errors.New("unexpected content encoding")
 	}
 	h.Set("X-Fixture-Signature", "signed")
@@ -395,7 +395,7 @@ func TestCPRSigningAndTarget(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		assert.Equal(t, "signed", r.Header.Get("X-Fixture-Signature"))
-		assert.Empty(t, r.Header.Get("Content-Encoding"))
+		assert.Equal(t, "zstd", r.Header.Get("Content-Encoding"))
 		n, err := io.Copy(io.Discard, r.Body)
 		assert.NoError(t, err)
 		assert.Positive(t, n)
@@ -414,7 +414,7 @@ func TestCPRSigningAndTarget(t *testing.T) {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/responses", nil)
 		c.Request.Header.Set("Content-Type", "application/json")
-		meta := &relaycommon.ChannelMeta{ChannelType: appconstant.ChannelTypeAdvancedCustom}
+		meta := &relaycommon.ChannelMeta{ChannelType: appconstant.ChannelTypeAdvancedCustom, ChannelOtherSettings: dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{CPRZstd: true}}}
 		info := &relaycommon.RelayInfo{ChannelMeta: meta, RelayMode: constant.RelayModeResponses}
 		if wrongHost {
 			info.HeadersOverride = map[string]any{"Host": "other.invalid"}

@@ -1007,6 +1007,7 @@
     "Blend": "Blend",
     "Block email aliases (e.g., user+alias@domain.com)": "Block email aliases (e.g., user+alias@domain.com)",
     "Blocked (code: {{code}})": "Blocked (code: {{code}})",
+    "Body before compression (bytes)": "Body before compression (bytes)",
     "Body param": "Body param",
     "Body passthrough is available only on native routes. Model mapping and forced service tiers still apply.": "Body passthrough is available only on native routes. Model mapping and forced service tiers still apply.",
     "Body passthrough preserves client fields with these exceptions.": "Body passthrough preserves client fields with these exceptions.",
@@ -1756,6 +1757,7 @@
     "CPR requires the matching absolute HTTPS URL and native forwarding": "CPR requires the matching absolute HTTPS URL and native forwarding",
     "CPU": "CPU",
     "CPU Threshold (%)": "CPU Threshold (%)",
+    "CPR Zstd requires a protected Responses or Chat route": "CPR Zstd requires a protected Responses or Chat route",
     "Create": "Create",
     "Create a copy of:": "Create a copy of:",
     "Create a key for your app or service": "Create a key for your app or service",
@@ -2364,6 +2366,7 @@
     "Empty": "Empty",
     "Empty value will be saved as {}.": "Empty value will be saved as {}.",
     "Enable": "Enable",
+    "Enable CPR protection on Responses or Chat first. This channel compresses eligible JSON requests from 32 KiB to 64 MiB. Alpha Search stays uncompressed.": "Enable CPR protection on Responses or Chat first. This channel compresses eligible JSON requests from 32 KiB to 64 MiB. Alpha Search stays uncompressed.",
     "Enable {{name}}": "Enable {{name}}",
     "Enable {{parameter}}": "Enable {{parameter}}",
     "Enable 2FA": "Enable 2FA",
@@ -2537,6 +2540,7 @@
     "Enter the Coze agent ID": "Enter the Coze agent ID",
     "Enter the Discovery URL or Issuer URL first": "Enter the Discovery URL or Issuer URL first",
     "Enter the fee in the Stripe Price currency. Set it to 0 to disable it.": "Enter the fee in the Stripe Price currency. Set it to 0 to disable it.",
+    "Enter the full HTTPS URL ending in /v1/alpha/search. CPR handles retries. Administrators can trace search requests.": "Enter the full HTTPS URL ending in /v1/alpha/search. CPR handles retries. Administrators can trace search requests.",
     "Enter the full URL of your Gotify server": "Enter the full URL of your Gotify server",
     "Enter the knowledge base ID": "Enter the knowledge base ID",
     "Enter the path before /suno, usually just the domain": "Enter the path before /suno, usually just the domain",
@@ -5652,6 +5656,7 @@
     "Request body must be a JSON object.": "Request body must be a JSON object.",
     "Request body pass-through is enabled. The request body will be sent directly to the upstream without any conversion.": "Request body pass-through is enabled. The request body will be sent directly to the upstream without any conversion.",
     "Request completed": "Request completed",
+    "Request compression": "Request compression",
     "Request conversion": "Request conversion",
     "Request Conversion": "Request Conversion",
     "Request Count": "Request Count",
@@ -7994,6 +7999,7 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
+    "Zstd request compression": "Zstd request compression",
     "Zoom": "Zoom"
   }
 }

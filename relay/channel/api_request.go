@@ -410,13 +410,27 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if err = ApplyHeaderOverride(info, c, req); err != nil {
 		return nil, err
 	}
-	cpr, err := checkCPRTarget(a, info, req.URL, req.Host, "https")
+	route, err := checkCPRTarget(a, info, req.URL, req.Host, "https")
 	if err != nil {
 		return nil, err
 	}
-	cpr = cpr && req.Method == http.MethodPost
-	if cpr && info.IsStream {
-		req.Header.Set("Accept-Encoding", "identity")
+	var upload *common2.UpstreamUpload
+	if route.CPRTransport && req.Method == http.MethodPost {
+		if info.IsStream {
+			req.Header.Set("Accept-Encoding", "identity")
+		}
+		var limit int64
+		if cfg := info.ChannelOtherSettings.AdvancedCustom; cfg != nil && cfg.CPRZstd && route.SupportsCPRZstd() {
+			limit = cprDecodedLimit
+		}
+		var storage common2.BodyStorage
+		upload, storage, err = prepareCPRUpload(c.Request.Context(), req, limit)
+		if err != nil {
+			return nil, err
+		}
+		if storage != nil {
+			defer storage.Close()
+		}
 	}
 	if err = signUpstreamRequest(a, c, info, req.Method, req.URL, req.Header); err != nil {
 		return nil, err
@@ -447,7 +461,7 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		}
 	}
 	dispatched = true
-	resp, err := doRequest(c, req, info, cpr)
+	resp, err := doRequest(c, req, info, upload)
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)
 	}
@@ -480,7 +494,7 @@ func DoFormRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBod
 	if err = signUpstreamRequest(a, c, info, req.Method, req.URL, req.Header); err != nil {
 		return nil, err
 	}
-	resp, err := doRequest(c, req, info, false)
+	resp, err := doRequest(c, req, info, nil)
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)
 	}
@@ -576,7 +590,7 @@ func toWebSocketURL(raw string) string {
 }
 
 func DoRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http.Response, error) {
-	return doRequest(c, req, info, false)
+	return doRequest(c, req, info, nil)
 }
 
 // keepUpstreamRedirectResponse stops net/http from following redirects while
@@ -585,7 +599,8 @@ func keepUpstreamRedirectResponse(_ *http.Request, _ []*http.Request) error {
 	return http.ErrUseLastResponse
 }
 
-func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo, cpr bool) (*http.Response, error) {
+func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo, upload *common2.UpstreamUpload) (*http.Response, error) {
+	cpr := upload != nil
 	client, err := service.GetHttpClientWithProxySettings(info.ChannelSetting.Proxy, info.ChannelSetting)
 	if err != nil {
 		if req.Body != nil {
@@ -635,7 +650,7 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo, cpr bo
 			req.GetBody = nil
 		}
 	}
-	resp, err := common2.GetRelayTiming(c).DoUpstream(&relayClient, req, info.ChannelId, cpr)
+	resp, err := common2.GetRelayTiming(c).DoUpstream(&relayClient, req, info.ChannelId, upload)
 	if err != nil {
 		if cause := c.Request.Context().Err(); info.IsStream && cause != nil && errors.Is(err, cause) {
 			return nil, types.NewErrorWithStatusCode(cause, "request_cancelled", http.StatusRequestTimeout, types.ErrOptionWithSkipRetry())
@@ -710,7 +725,7 @@ func DoTaskApiRequest(a TaskAdaptor, c *gin.Context, info *common.RelayInfo, req
 	if err = signUpstreamRequest(a, c, info, req.Method, req.URL, req.Header); err != nil {
 		return nil, err
 	}
-	resp, err := doRequest(c, req, info, false)
+	resp, err := doRequest(c, req, info, nil)
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)
 	}

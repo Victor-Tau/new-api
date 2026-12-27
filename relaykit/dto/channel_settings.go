@@ -235,7 +235,8 @@ const (
 )
 
 type AdvancedCustomConfig struct {
-	Routes []AdvancedCustomRoute `json:"advanced_routes,omitempty"`
+	CPRZstd bool                  `json:"cpr_zstd,omitempty"`
+	Routes  []AdvancedCustomRoute `json:"advanced_routes,omitempty"`
 }
 
 type AdvancedCustomRoute struct {
@@ -248,15 +249,23 @@ type AdvancedCustomRoute struct {
 	PassThroughBodyEnabled bool                     `json:"pass_through_body_enabled,omitempty"`
 }
 
+// CPR accepts compressed JSON on the two generation endpoints only.
+// Alpha Search uses the same delivery protections but takes raw JSON.
+func (r AdvancedCustomRoute) SupportsCPRZstd() bool {
+	path := strings.TrimSpace(r.IncomingPath)
+	return r.CPRTransport && r.IsNative() && (path == advancedCustomEndpointPathOpenAIResponses || path == advancedCustomEndpointPathOpenAIChat)
+}
+
 func (r AdvancedCustomRoute) validateCPRTransport() error {
 	if !r.CPRTransport {
 		return nil
 	}
 	u, err := url.Parse(strings.TrimSpace(r.UpstreamPath))
-	if !r.IsNative() || (r.IncomingPath != "/v1/responses" && r.IncomingPath != "/v1/chat/completions") ||
+	if !r.IsNative() || (r.IncomingPath != advancedCustomEndpointPathOpenAIResponses &&
+		r.IncomingPath != advancedCustomEndpointPathOpenAIChat && r.IncomingPath != advancedCustomEndpointPathOpenAIAlphaSearch) ||
 		err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.EscapedPath() != r.IncomingPath ||
 		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(r.UpstreamPath, "{}#") {
-		return fmt.Errorf("CPR transport requires the matching absolute HTTPS URL on a native Responses or Chat route")
+		return fmt.Errorf("CPR transport requires the matching absolute HTTPS URL on a native Responses, Chat or Alpha Search route")
 	}
 	return nil
 }
@@ -550,6 +559,7 @@ func (c *AdvancedCustomConfig) Validate() error {
 		return fmt.Errorf("advanced_custom requires at least one route")
 	}
 
+	hasZstdRoute := false
 	paths := make(map[string]*advancedCustomPathModelState, len(c.Routes))
 	managementRouteIndexes := make(map[string]int)
 	for i := range c.Routes {
@@ -600,6 +610,7 @@ func (c *AdvancedCustomConfig) Validate() error {
 		if err := route.validateCPRTransport(); err != nil {
 			return fmt.Errorf("advanced_custom.advanced_routes[%d]: %w", i, err)
 		}
+		hasZstdRoute = hasZstdRoute || route.SupportsCPRZstd()
 		if err := validateAdvancedCustomUpstreamTarget(i, upstreamPath); err != nil {
 			return err
 		}
@@ -618,6 +629,9 @@ func (c *AdvancedCustomConfig) Validate() error {
 		}
 	}
 
+	if c.CPRZstd && !hasZstdRoute {
+		return fmt.Errorf("CPR Zstd requires a protected Responses or Chat route")
+	}
 	return nil
 }
 

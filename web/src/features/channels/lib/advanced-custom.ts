@@ -390,7 +390,7 @@ export function replaceAdvancedCustomManagementRoute(
     if (index >= 0) routes[index] = managementRoute
     else routes.push(managementRoute)
   }
-  return { advanced_routes: routes }
+  return { ...normalized, advanced_routes: routes }
 }
 
 export function replaceAdvancedCustomForwardingRoutes(
@@ -577,6 +577,8 @@ export function parseAdvancedCustomConfig(
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return null
     }
+    if (parsed.cpr_zstd != null && typeof parsed.cpr_zstd !== 'boolean')
+      return null
     return normalizeAdvancedCustomConfig(parsed as AdvancedCustomConfig)
   } catch {
     return null
@@ -598,6 +600,7 @@ export function normalizeAdvancedCustomConfig(
 
   return {
     advanced_routes: routes,
+    ...(config.cpr_zstd === true ? { cpr_zstd: true } : {}),
   }
 }
 
@@ -749,6 +752,10 @@ export function validateAdvancedCustomConfig(
     }
   }
 
+  if (normalized.cpr_zstd && !routes.some(supportsCprZstd)) {
+    return { message: 'CPR Zstd requires a protected Responses or Chat route' }
+  }
+
   return null
 }
 
@@ -826,12 +833,29 @@ export function buildAdvancedCustomAuth(
   }
 }
 
+export function isCprPath(path?: string): boolean {
+  return (
+    path === '/v1/responses' ||
+    path === '/v1/chat/completions' ||
+    path === '/v1/alpha/search'
+  )
+}
+
+export function supportsCprZstd(route: AdvancedCustomRoute): boolean {
+  const path = route.incoming_path?.trim()
+  return (
+    route.cpr_transport === true &&
+    (path === '/v1/responses' || path === '/v1/chat/completions') &&
+    supportsCprTransport(route)
+  )
+}
+
 export function supportsCprTransport(route: AdvancedCustomRoute): boolean {
   const path = route.incoming_path?.trim()
   const target = getAdvancedCustomRouteUpstreamPath(route)
   if (
     (route.converter && route.converter !== 'none') ||
-    (path !== '/v1/responses' && path !== '/v1/chat/completions') ||
+    !isCprPath(path) ||
     !/^https:\/\/[^/?#@{}\\\s]+\/v1\//i.test(target)
   ) {
     return false

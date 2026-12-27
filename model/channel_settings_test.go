@@ -148,12 +148,14 @@ func TestInferencePresetSettingsAndDatabaseRoundTrip(t *testing.T) {
 				route := dto.AdvancedCustomRoute{IncomingPath: "/v1/responses", UpstreamPath: "https://example.invalid/v1/responses", PassThroughBodyEnabled: true}
 				for _, enabled := range []bool{true, false} {
 					route.CPRTransport = enabled
-					ch.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{route}}})
+					search := dto.AdvancedCustomRoute{IncomingPath: "/v1/alpha/search", UpstreamPath: "https://example.invalid/v1/alpha/search", CPRTransport: enabled}
+					cfg := &dto.AdvancedCustomConfig{CPRZstd: enabled, Routes: []dto.AdvancedCustomRoute{route, search}}
+					ch.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: cfg})
 					require.NoError(t, ch.ValidateSettings())
 					require.NoError(t, table.Save(ch).Error)
 					var loaded Channel
 					require.NoError(t, table.First(&loaded, ch.Id).Error)
-					require.Equal(t, route, loaded.GetOtherSettings().AdvancedCustom.Routes[0])
+					require.Equal(t, cfg, loaded.GetOtherSettings().AdvancedCustom)
 					// Read the stored JSON with the pre-v0.3.0 route fields
 					// used by v0.2.5. A rollback must keep HTTPS and passthrough.
 					var legacy struct {
@@ -166,7 +168,7 @@ func TestInferencePresetSettingsAndDatabaseRoundTrip(t *testing.T) {
 						} `json:"advanced_custom"`
 					}
 					require.NoError(t, common.UnmarshalJsonStr(loaded.OtherSettings, &legacy))
-					require.Len(t, legacy.AdvancedCustom.Routes, 1)
+					require.Len(t, legacy.AdvancedCustom.Routes, 2)
 					previous := legacy.AdvancedCustom.Routes[0]
 					assert.Equal(t, route.IncomingPath, previous.IncomingPath)
 					assert.Equal(t, route.UpstreamPath, previous.UpstreamPath)

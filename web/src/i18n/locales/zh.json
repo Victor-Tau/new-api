@@ -1007,6 +1007,7 @@
     "Blend": "混合",
     "Block email aliases (e.g., user+alias@domain.com)": "阻止电子邮件别名（例如，user+alias@domain.com）",
     "Blocked (code: {{code}})": "已拦截（代码：{{code}}）",
+    "Body before compression (bytes)": "压缩前正文（字节）",
     "Body param": "请求体参数",
     "Body passthrough is available only on native routes. Model mapping and forced service tiers still apply.": "仅原生转发路由支持透传请求体。模型映射和强制服务等级仍然生效。",
     "Body passthrough preserves client fields with these exceptions.": "透传时会保留客户端请求体中的字段，以下规则仍需注意。",
@@ -1756,6 +1757,7 @@
     "CPR requires the matching absolute HTTPS URL and native forwarding": "CPR 需要路径匹配的完整 HTTPS 地址和原生转发",
     "CPU": "CPU",
     "CPU Threshold (%)": "CPU 阈值 (%)",
+    "CPR Zstd requires a protected Responses or Chat route": "请先为 Responses 或 Chat 路由开启 CPR 保护，再启用 Zstd 请求压缩。",
     "Create": "新建",
     "Create a copy of:": "创建副本：",
     "Create a key for your app or service": "为你的应用或服务创建密钥",
@@ -2364,6 +2366,7 @@
     "Empty": "空",
     "Empty value will be saved as {}.": "空值将保存为 {}。",
     "Enable": "启用",
+    "Enable CPR protection on Responses or Chat first. This channel compresses eligible JSON requests from 32 KiB to 64 MiB. Alpha Search stays uncompressed.": "请先为 Responses 或 Chat 开启 CPR 保护。此渠道仅压缩受保护路由中 32 KiB 至 64 MiB 的合适 JSON 请求。Alpha Search 保持原文。",
     "Enable {{name}}": "启用 {{name}}",
     "Enable {{parameter}}": "启用 {{parameter}}",
     "Enable 2FA": "启用 2FA",
@@ -2537,6 +2540,7 @@
     "Enter the Coze agent ID": "输入 Coze 代理 ID",
     "Enter the Discovery URL or Issuer URL first": "请先填写 Discovery URL 或 Issuer URL",
     "Enter the fee in the Stripe Price currency. Set it to 0 to disable it.": "按 Stripe Price 的收款币种填写，设为 0 时关闭。",
+    "Enter the full HTTPS URL ending in /v1/alpha/search. CPR handles retries. Administrators can trace search requests.": "请填写以 /v1/alpha/search 结尾的完整 HTTPS 地址。重试交由 CPR 处理，管理员可追踪搜索请求。",
     "Enter the full URL of your Gotify server": "输入您的 Gotify 服务器的完整 URL",
     "Enter the knowledge base ID": "输入知识库 ID",
     "Enter the path before /suno, usually just the domain": "输入 /suno 之前的路径，通常只是域名",
@@ -5652,6 +5656,7 @@
     "Request body must be a JSON object.": "请求体必须是 JSON 对象。",
     "Request body pass-through is enabled. The request body will be sent directly to the upstream without any conversion.": "请求体透传已启用。请求体将直接发送到上游，不进行任何转换。",
     "Request completed": "请求已完成",
+    "Request compression": "请求压缩耗时",
     "Request conversion": "请求转换",
     "Request Conversion": "请求转换",
     "Request Count": "请求计数",
@@ -7994,6 +7999,7 @@
     "Zhipu": "智谱",
     "Zhipu GLM": "智谱GLM",
     "Zhipu V4": "智谱 V4",
+    "Zstd request compression": "Zstd 请求压缩",
     "Zoom": "缩放"
   }
 }

@@ -754,10 +754,17 @@ func TestChannelOtherSettingsValidateToolLossPolicy(t *testing.T) {
 }
 
 func TestCPRRouteValidation(t *testing.T) {
-	for _, path := range []string{"/v1/chat/completions", "/v1/responses"} {
+	for _, path := range []string{"/v1/chat/completions", "/v1/responses", "/v1/alpha/search"} {
 		route := AdvancedCustomRoute{IncomingPath: path, UpstreamPath: "https://example.invalid" + path, CPRTransport: true}
 		cfg := AdvancedCustomConfig{Routes: []AdvancedCustomRoute{route}}
 		require.NoError(t, cfg.Validate())
+		cfg.CPRZstd = true
+		if path == "/v1/alpha/search" {
+			require.ErrorContains(t, cfg.Validate(), "Zstd")
+		} else {
+			require.NoError(t, cfg.Validate())
+		}
+		cfg.CPRZstd = false
 		for _, target := range []string{path, "http://example.invalid" + path, "https://example.invalid/v1/models", "https://{model}.invalid" + path, "https://user@example.invalid" + path, "https://example.invalid" + path + "?x=1", "https://example.invalid/%761/responses"} {
 			cfg.Routes[0].UpstreamPath = target
 			assert.Error(t, cfg.Validate(), target)
@@ -769,5 +776,7 @@ func TestCPRRouteValidation(t *testing.T) {
 		cfg.Routes[0].CPRTransport = false
 		cfg.Routes[0].UpstreamPath = path
 		require.NoError(t, cfg.Validate())
+		cfg.CPRZstd = true
+		require.ErrorContains(t, cfg.Validate(), "Zstd")
 	}
 }

@@ -230,6 +230,7 @@ export interface RelayStages {
     gateway_request_id?: string
     upstream_request_id?: string
     upload?: {
+      encode_ms?: number
       original_bytes?: number
       encoded_bytes?: number
       encoding: string

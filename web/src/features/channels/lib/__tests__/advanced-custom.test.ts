@@ -30,6 +30,8 @@ import {
   getAdvancedCustomIncomingPathOptions,
   isAdvancedCustomIncomingPathAllowed,
   replaceAdvancedCustomForwardingRoutes,
+  replaceAdvancedCustomManagementRoute,
+  parseAdvancedCustomConfig,
   validateAdvancedCustomConfig,
 } from '../advanced-custom'
 import {
@@ -217,8 +219,36 @@ describe('CPR protection', () => {
     ).toMatchObject({ routeIndex: 0 })
   })
 
-  test('accepts native HTTPS routes for both generation endpoints', () => {
-    for (const path of ['/v1/responses', '/v1/chat/completions']) {
+  test('channel compression survives management edits and requires a protected generation route', () => {
+    const config = { advanced_routes: [route], cpr_zstd: true }
+    const edited = replaceAdvancedCustomManagementRoute(
+      config,
+      '/v1/models',
+      createAdvancedCustomManagementRoute('/v1/models')
+    )
+    expect(edited.cpr_zstd).toBe(true)
+    expect(validateAdvancedCustomConfig(edited)).toBeNull()
+    expect(
+      validateAdvancedCustomConfig({
+        ...config,
+        advanced_routes: [{ ...route, cpr_transport: false }],
+      })
+    ).toMatchObject({
+      message: 'CPR Zstd requires a protected Responses or Chat route',
+    })
+    expect(
+      parseAdvancedCustomConfig(
+        JSON.stringify({ ...config, cpr_zstd: 'false' })
+      )
+    ).toBeNull()
+  })
+
+  test('accepts native HTTPS routes for generation and Alpha Search', () => {
+    for (const path of [
+      '/v1/responses',
+      '/v1/chat/completions',
+      '/v1/alpha/search',
+    ]) {
       expect(
         validateAdvancedCustomConfig({
           advanced_routes: [

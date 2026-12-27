@@ -162,6 +162,7 @@ export interface ChannelOtherSettings {
 }
 
 export interface AdvancedCustomConfig {
+  cpr_zstd?: boolean
   advanced_routes?: AdvancedCustomRoute[]
 }
 

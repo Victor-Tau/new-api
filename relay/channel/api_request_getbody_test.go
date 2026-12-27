@@ -6,9 +6,11 @@ import (
 	"crypto/tls"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/net/http2"
@@ -586,6 +589,151 @@ func TestUpstreamGetBody_HTTP2CannotRetryWithoutGetBody(t *testing.T) {
 	assert.Equal(t, payload, srv.attemptBodies[0])
 }
 
+func TestCPRRequestCompression(t *testing.T) {
+	prev := common.GetDiskCacheConfig()
+	t.Cleanup(func() { common.SetDiskCacheConfig(prev) })
+	for _, tc := range []struct {
+		name             string
+		size             int
+		limit            int64
+		media, encoding  string
+		compressed, disk bool
+	}{
+		{"disabled", 65536, 0, "application/json", "", false, false},
+		{"below", 32767, cprDecodedLimit, "application/json", "", false, false},
+		{"threshold", 32768, cprDecodedLimit, "application/json; charset=utf-8", "", true, false},
+		{"limit", 131072, 131072, "application/json", "", true, true},
+		{"too large", 131073, 131072, "application/json", "", false, false},
+		{"encoded", 65536, cprDecodedLimit, "application/json", "gzip", false, false},
+		{"explicit identity", 65536, cprDecodedLimit, "application/json", "identity", false, false},
+		{"multipart", 65536, cprDecodedLimit, "multipart/form-data", "", false, false},
+		{"other", 65536, cprDecodedLimit, "text/plain", "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			common.SetDiskCacheConfig(common.DiskCacheConfig{Enabled: tc.disk, ThresholdMB: 0, MaxSizeMB: 64, Path: dir})
+			const end = `","unknown":null,"temperature":0,"store":false}`
+			const prefix = `{"input":"`
+			payload := prefix + strings.Repeat("a", tc.size-len(prefix)-len(end)) + end
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			req, err := http.NewRequest(http.MethodPost, "https://fixture.invalid/v1/responses", strings.NewReader(payload))
+			require.NoError(t, err)
+			req.Header.Set("Content-Type", tc.media)
+			if tc.encoding != "" {
+				req.Header.Set("Content-Encoding", tc.encoding)
+			}
+			upload, storage, err := prepareCPRUpload(c.Request.Context(), req, tc.limit)
+			require.NoError(t, err)
+			require.NotNil(t, upload)
+			if tc.encoding == "" || tc.encoding == "identity" {
+				require.NotNil(t, upload.OriginalBytes)
+				assert.EqualValues(t, len(payload), *upload.OriginalBytes)
+			} else {
+				assert.Nil(t, upload.OriginalBytes)
+			}
+			require.NotNil(t, upload.EncodedBytes)
+			assert.Equal(t, req.ContentLength, *upload.EncodedBytes)
+			if !tc.compressed {
+				assert.Nil(t, storage)
+				assert.Equal(t, tc.encoding, req.Header.Get("Content-Encoding"))
+				if tc.encoding != "" && tc.encoding != "identity" {
+					assert.Equal(t, "preencoded", upload.Encoding)
+				} else {
+					assert.Equal(t, "identity", upload.Encoding)
+				}
+				data, err := io.ReadAll(req.Body)
+				require.NoError(t, err)
+				assert.Equal(t, payload, string(data))
+				require.NoError(t, req.Body.Close())
+				return
+			}
+			require.NotNil(t, storage)
+			assert.Equal(t, tc.disk, storage.IsDisk())
+			assert.Equal(t, "zstd", req.Header.Get("Content-Encoding"))
+			require.NotNil(t, upload.EncodeMS)
+			first, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+			require.NoError(t, req.Body.Close())
+			assert.EqualValues(t, len(first), req.ContentLength)
+			assert.Less(t, len(first), len(payload))
+			for range 2 {
+				replay, err := req.GetBody()
+				require.NoError(t, err)
+				wire, err := io.ReadAll(replay)
+				require.NoError(t, err)
+				require.NoError(t, replay.Close())
+				assert.Equal(t, first, wire)
+			}
+			dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
+			require.NoError(t, err)
+			defer dec.Close()
+			data, err := dec.DecodeAll(first, nil)
+			require.NoError(t, err)
+			assert.Equal(t, payload, string(data))
+			require.NoError(t, storage.Close())
+			_, err = req.GetBody()
+			require.ErrorIs(t, err, common.ErrStorageClosed)
+			if !tc.disk {
+				return
+			}
+			entries, err := os.ReadDir(common.GetDiskCacheDir())
+			require.NoError(t, err)
+			assert.Empty(t, entries)
+		})
+	}
+}
+
+type cancelOnRead struct {
+	io.Reader
+	cancel context.CancelFunc
+}
+
+func (r cancelOnRead) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	r.cancel()
+	return n, err
+}
+
+func TestCPRUploadAbortClosesDiskAndOriginalStaysReadable(t *testing.T) {
+	prev := common.GetDiskCacheConfig()
+	common.SetDiskCacheConfig(common.DiskCacheConfig{Enabled: true, ThresholdMB: 0, MaxSizeMB: 64, Path: t.TempDir()})
+	t.Cleanup(func() { common.SetDiskCacheConfig(prev) })
+	data := strings.Repeat("fixture", 65536)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req, err := http.NewRequest(http.MethodPost, "https://example.invalid/v1/responses", strings.NewReader(data))
+	require.NoError(t, err)
+	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(cancelOnRead{strings.NewReader(data), cancel}), nil }
+	storage, err := encodeCPRBody(ctx, req)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Nil(t, storage)
+	entries, err := os.ReadDir(common.GetDiskCacheDir())
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+	original, err := io.ReadAll(req.Body)
+	require.NoError(t, err)
+	assert.Equal(t, data, string(original))
+	require.NoError(t, req.Body.Close())
+}
+
+func TestCPRNoSavingsDiscardsEncodedCopy(t *testing.T) {
+	// An already dense block exercises the speculative output limit without
+	// depending on the encoder's ratio for any particular JSON text.
+	payload := make([]byte, 65536)
+	_, err := rand.NewChaCha8([32]byte{1}).Read(payload)
+	require.NoError(t, err)
+	req, err := http.NewRequest(http.MethodPost, "https://example.invalid/v1/responses", bytes.NewReader(payload))
+	require.NoError(t, err)
+	storage, err := encodeCPRBody(t.Context(), req)
+	require.NoError(t, err)
+	assert.Nil(t, storage)
+	unchanged, err := io.ReadAll(req.Body)
+	require.NoError(t, err)
+	assert.Equal(t, payload, unchanged)
+	require.NoError(t, req.Body.Close())
+}
+
 func TestCPRUnknownDeliveryOnReusedConnection(t *testing.T) {
 	for _, key := range []string{"Idempotency-Key", "X-Idempotency-Key"} {
 		t.Run(key, func(t *testing.T) {
@@ -601,7 +749,7 @@ func TestCPRUnknownDeliveryOnReusedConnection(t *testing.T) {
 				_, err := io.Copy(io.Discard, r.Body)
 				assert.NoError(t, err)
 				assert.Equal(t, "provided", r.Header.Get(key))
-				assert.Empty(t, r.Header.Get("Content-Encoding"))
+				assert.Equal(t, "zstd", r.Header.Get("Content-Encoding"))
 				if n == 1 {
 					assert.Equal(t, <-firstPeer, r.RemoteAddr)
 					// The entire generation body was received, but the server failed
@@ -626,7 +774,11 @@ func TestCPRUnknownDeliveryOnReusedConnection(t *testing.T) {
 			require.NoError(t, err)
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set(key, "provided")
-			resp, err := doRequest(c, req, &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}}, true)
+			upload, storage, err := prepareCPRUpload(c.Request.Context(), req, cprDecodedLimit)
+			require.NoError(t, err)
+			require.NotNil(t, storage)
+			defer storage.Close()
+			resp, err := doRequest(c, req, &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}}, upload)
 			if resp != nil {
 				resp.Body.Close()
 			}

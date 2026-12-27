@@ -1092,7 +1092,7 @@ func TestRelayLogKeepsAttemptSnapshotsAndOmitsRequestData(t *testing.T) {
 	do := func(path string, id int) {
 		req, err := http.NewRequest(http.MethodPost, server.URL+path+"?key=private", nil)
 		require.NoError(t, err)
-		resp, err := timing.DoUpstream(server.Client(), req, id, true)
+		resp, err := timing.DoUpstream(server.Client(), req, id, &common.UpstreamUpload{Encoding: "identity"})
 		require.NoError(t, err)
 		_, err = io.Copy(io.Discard, resp.Body)
 		require.NoError(t, err)

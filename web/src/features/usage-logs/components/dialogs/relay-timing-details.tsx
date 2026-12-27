@@ -135,6 +135,15 @@ export function RelayTimingDetails(props: {
                   mono
                 />
               )}
+              {duration(t('Request compression'), attempt.upload?.encode_ms)}
+              {attempt.upload?.encode_ms != null &&
+                attempt.upload.original_bytes != null && (
+                  <DetailRow
+                    label={t('Body before compression (bytes)')}
+                    value={formatNumber(attempt.upload.original_bytes, locale)}
+                    mono
+                  />
+                )}
               {attempt.upload?.encoded_bytes != null && (
                 <DetailRow
                   label={t('Outbound body (bytes)')}

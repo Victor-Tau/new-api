@@ -27,6 +27,7 @@ import (
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -582,6 +583,7 @@ func TestCPRNativeRelay(t *testing.T) {
 					h := newRelayHarness(t, middleware.RequestId())
 					var calls atomic.Int32
 					bodies := make(chan []byte, 4)
+					var encodedSize atomic.Int64
 					upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 						call := calls.Add(1)
 						assert.Equal(t, path, r.URL.Path)
@@ -591,8 +593,22 @@ func TestCPRNativeRelay(t *testing.T) {
 							return
 						}
 						assert.EqualValues(t, len(wire), r.ContentLength)
-						assert.Empty(t, r.Header.Get("Content-Encoding"))
-						if stream && call == 2 {
+						if call == 3 {
+							assert.Equal(t, "zstd", r.Header.Get("Content-Encoding"))
+							encodedSize.Store(int64(len(wire)))
+							decoder, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
+							if !assert.NoError(t, err) {
+								return
+							}
+							defer decoder.Close()
+							wire, err = decoder.DecodeAll(wire, nil)
+							if !assert.NoError(t, err) {
+								return
+							}
+						} else {
+							assert.Empty(t, r.Header.Get("Content-Encoding"))
+						}
+						if stream && call >= 2 {
 							assert.Equal(t, "identity", r.Header.Get("Accept-Encoding"))
 						}
 						bodies <- wire
@@ -633,9 +649,11 @@ func TestCPRNativeRelay(t *testing.T) {
 					var plain []byte
 					var plainReply string
 					var charged int
-					for _, enabled := range []bool{false, true} {
+					for _, mode := range []string{"off", "protected", "compressed"} {
+						enabled := mode != "off"
+						compressed := mode == "compressed"
 						ch := h.newChannel(constant.ChannelTypeAdvancedCustom, "synthetic")
-						ch.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
+						ch.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{CPRZstd: compressed, Routes: []dto.AdvancedCustomRoute{{
 							IncomingPath: path, UpstreamPath: upstream.URL + path, PassThroughBodyEnabled: pass, CPRTransport: enabled,
 						}}}})
 						require.NoError(t, ch.ValidateSettings())
@@ -672,9 +690,17 @@ func TestCPRNativeRelay(t *testing.T) {
 							}
 							assert.Contains(t, out.log.Other, "gateway-fixture")
 							assert.Contains(t, out.log.Other, "upstream-fixture")
-							assert.Contains(t, out.log.Other, `"encoding":"identity"`)
 							assert.Contains(t, out.log.Other, fmt.Sprintf(`"original_bytes":%d`, len(final)))
-							assert.Contains(t, out.log.Other, fmt.Sprintf(`"encoded_bytes":%d`, len(final)))
+							if compressed {
+								assert.Less(t, encodedSize.Load(), int64(len(final)))
+								assert.Contains(t, out.log.Other, `"encoding":"zstd"`)
+								assert.Contains(t, out.log.Other, `"encode_ms":`)
+								assert.Contains(t, out.log.Other, fmt.Sprintf(`"encoded_bytes":%d`, encodedSize.Load()))
+							} else {
+								assert.Contains(t, out.log.Other, `"encoding":"identity"`)
+								assert.NotContains(t, out.log.Other, `"encode_ms":`)
+								assert.Contains(t, out.log.Other, fmt.Sprintf(`"encoded_bytes":%d`, len(final)))
+							}
 							assert.Empty(t, out.header.Get("X-Gateway-Request-Id"))
 						} else {
 							assert.NotContains(t, out.log.Other, `"gateway_request_id"`)
@@ -682,23 +708,88 @@ func TestCPRNativeRelay(t *testing.T) {
 							plain, plainReply, charged = final, out.body, out.quota
 						}
 					}
-					assert.EqualValues(t, 2, calls.Load())
+					assert.EqualValues(t, 3, calls.Load())
 					var logs int64
 					require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("type = ?", model.LogTypeConsume).Count(&logs).Error)
-					assert.EqualValues(t, 2, logs)
+					assert.EqualValues(t, 3, logs)
 					var user model.User
 					var token model.Token
 					require.NoError(t, model.DB.First(&user, h.userID).Error)
 					require.NoError(t, model.DB.First(&token, h.tokenID).Error)
-					assert.Equal(t, 2, user.RequestCount)
-					assert.Equal(t, 2*charged, user.UsedQuota)
-					assert.Equal(t, 100_000_000-2*charged, user.Quota)
+					assert.Equal(t, 3, user.RequestCount)
+					assert.Equal(t, 3*charged, user.UsedQuota)
+					assert.Equal(t, 100_000_000-3*charged, user.Quota)
 					assert.Equal(t, user.Quota, token.RemainQuota)
 					assert.Equal(t, user.UsedQuota, token.UsedQuota)
 				})
 			}
 		}
 	}
+}
+
+func TestCPRAlphaSearch(t *testing.T) {
+	oldRetries := common.RetryTimes
+	common.RetryTimes = 2
+	t.Cleanup(func() { common.RetryTimes = oldRetries })
+	h := newRelayHarness(t, middleware.RequestId())
+	const path = "/v1/alpha/search"
+	const reply = `{"results":[{"title":"fixture","extra":null}],"more":false}`
+	body := `{"model":"` + relayTestModel + `","query":"test","future":{"zero":0,"data":"` + strings.Repeat("search", 8192) + `"}}`
+	var calls atomic.Int32
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		assert.Equal(t, path, r.URL.Path)
+		assert.Empty(t, r.Header.Get("Content-Encoding"))
+		data, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		assert.Equal(t, body, string(data))
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Gateway-Request-Id", "search-fixture")
+		if n > 2 {
+			w.Header().Set("Retry-After", "7")
+			w.WriteHeader(http.StatusTooManyRequests)
+			io.WriteString(w, `{"error":{"code":"tool_rate_limit_exceeded","message":"search limited","type":"rate_limit_error"}}`)
+			return
+		}
+		io.WriteString(w, reply)
+	}))
+	defer upstream.Close()
+	client := service.GetHttpClient()
+	prev := client.Transport
+	client.Transport = upstream.Client().Transport
+	defer func() { client.Transport = prev }()
+	var charge int
+	for _, protected := range []bool{false, true} {
+		ch := h.newChannel(constant.ChannelTypeAdvancedCustom, "synthetic")
+		ch.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{CPRZstd: true, Routes: []dto.AdvancedCustomRoute{
+			{IncomingPath: path, UpstreamPath: upstream.URL + path, CPRTransport: protected},
+			{IncomingPath: "/v1/responses", UpstreamPath: upstream.URL + "/v1/responses", CPRTransport: true},
+		}}})
+		require.NoError(t, ch.ValidateSettings())
+		h.install(t, ch)
+		out := h.post(t, path, body)
+		require.Equal(t, http.StatusOK, out.status)
+		assert.Equal(t, reply, out.body)
+		assert.Empty(t, out.header.Get("X-Gateway-Request-Id"))
+		require.Positive(t, out.quota)
+		assert.Equal(t, out.quota, out.log.Quota)
+		if !protected {
+			charge = out.quota
+			assert.NotContains(t, out.log.Other, `"upload"`)
+			continue
+		}
+		assert.Equal(t, charge, out.quota)
+		assert.Contains(t, out.log.Other, "search-fixture")
+		assert.Contains(t, out.log.Other, `"encoding":"identity"`)
+		assert.NotContains(t, out.log.Other, `"encode_ms":`)
+	}
+	failed := h.post(t, path, body)
+	assert.Equal(t, http.StatusTooManyRequests, failed.status)
+	assert.Equal(t, "7", failed.header.Get("Retry-After"))
+	assert.Contains(t, failed.body, "tool_rate_limit_exceeded")
+	assert.Zero(t, failed.quota)
+	assert.Zero(t, failed.log.Id)
+	assert.EqualValues(t, 3, calls.Load())
 }
 
 func TestCPRRejectAndUnknownDeliveryRefundOnce(t *testing.T) {
@@ -713,6 +804,7 @@ func TestCPRRejectAndUnknownDeliveryRefundOnce(t *testing.T) {
 			var calls atomic.Int32
 			upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
+				assert.Equal(t, "zstd", r.Header.Get("Content-Encoding"))
 				_, _ = io.Copy(io.Discard, r.Body)
 				if status == 0 {
 					panic(http.ErrAbortHandler)
@@ -730,7 +822,7 @@ func TestCPRRejectAndUnknownDeliveryRefundOnce(t *testing.T) {
 			client.Transport = upstream.Client().Transport
 			defer func() { client.Transport = prev }()
 			ch := h.newChannel(constant.ChannelTypeAdvancedCustom, "synthetic")
-			ch.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
+			ch.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{CPRZstd: true, Routes: []dto.AdvancedCustomRoute{{
 				IncomingPath: "/v1/responses", UpstreamPath: upstream.URL + "/v1/responses", CPRTransport: true,
 			}}}})
 			h.install(t, ch)

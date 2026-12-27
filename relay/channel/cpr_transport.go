@@ -1,11 +1,15 @@
 package channel
 
 import (
+	"context"
 	"errors"
+	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -13,20 +17,21 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
+	"github.com/klauspost/compress/zstd"
 )
 
 // A capability belongs to the route selected by the adaptor, never to a
 // hostname inferred from a client header or another route on the channel.
-func checkCPRTarget(a Adaptor, info *relaycommon.RelayInfo, target *url.URL, host, scheme string) (bool, error) {
+func checkCPRTarget(a Adaptor, info *relaycommon.RelayInfo, target *url.URL, host, scheme string) (dto.AdvancedCustomRoute, error) {
 	provider, ok := a.(interface {
 		CPRRoute() dto.AdvancedCustomRoute
 	})
 	if !ok || info.ChannelMeta == nil || info.ChannelType != constant.ChannelTypeAdvancedCustom {
-		return false, nil
+		return dto.AdvancedCustomRoute{}, nil
 	}
 	route := provider.CPRRoute()
 	if !route.CPRTransport {
-		return false, nil
+		return dto.AdvancedCustomRoute{}, nil
 	}
 	// The adaptor validates the saved route. Check again after resolving
 	// the URL and applying header overrides, before signing or dialing.
@@ -34,9 +39,123 @@ func checkCPRTarget(a Adaptor, info *relaycommon.RelayInfo, target *url.URL, hos
 	if err != nil || saved.Scheme != "https" || target.Scheme != scheme || target.User != nil ||
 		target.Host != saved.Host || (host != "" && host != saved.Host) || target.EscapedPath() != strings.TrimSpace(route.IncomingPath) ||
 		info.ChannelSetting.TLSInsecureSkipVerify || common.TLSInsecureSkipVerify {
-		return false, types.NewError(errors.New("invalid CPR transport target"), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+		return dto.AdvancedCustomRoute{}, types.NewError(errors.New("invalid CPR transport target"), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 	}
-	return true, nil
+	return route, nil
+}
+
+const (
+	cprZstdThreshold = 32 << 10
+	cprDecodedLimit  = 64 << 20 // CPR default responsesMaxDecompressedBodyBytes
+	// Bound speculative output even when the disk cache is disabled. If it
+	// overflows we still have the untouched original for the first send.
+	cprMaxEncodedBytes = 4 << 20
+)
+
+type cancellableBody struct {
+	ctx context.Context
+	src io.Reader
+}
+
+func (r cancellableBody) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.src.Read(p)
+}
+
+// Encode from a separate cursor. Joining the writer before returning is
+// essential: an overflow, disk error or cancellation may stop the reader early.
+func encodeCPRBody(ctx context.Context, req *http.Request) (common.BodyStorage, error) {
+	src, err := req.GetBody()
+	if err != nil {
+		return nil, err
+	}
+	defer src.Close()
+	reader, writer := io.Pipe()
+	encoder, err := zstd.NewWriter(writer, zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithEncoderConcurrency(1), zstd.WithLowerEncoderMem(true))
+	if err != nil {
+		reader.Close()
+		writer.Close()
+		return nil, err
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		n, err := io.Copy(encoder, cancellableBody{ctx, io.LimitReader(src, req.ContentLength+1)})
+		if err == nil && n != req.ContentLength {
+			err = io.ErrUnexpectedEOF
+		}
+		if closeErr := encoder.Close(); err == nil {
+			err = closeErr
+		}
+		writer.CloseWithError(err)
+	}()
+	storage, err := common.CreateBodyStorageFromReader(reader, req.ContentLength, min(req.ContentLength-1, cprMaxEncodedBytes))
+	reader.Close()
+	<-done
+	if ctx.Err() != nil {
+		if storage != nil {
+			storage.Close()
+		}
+		return nil, ctx.Err()
+	}
+	if errors.Is(err, common.ErrRequestBodyTooLarge) {
+		return nil, nil
+	}
+	return storage, err
+}
+
+// Prepare a single attempt after all JSON edits, before signing. A zero
+// limit disables compression without disabling delivery protection.
+func prepareCPRUpload(ctx context.Context, req *http.Request, limit int64) (*common.UpstreamUpload, common.BodyStorage, error) {
+	upload := &common.UpstreamUpload{Encoding: "identity"}
+	if req.ContentLength > 0 || req.Body == nil || req.Body == http.NoBody {
+		upload.EncodedBytes = common.GetPointer(req.ContentLength)
+	}
+	if values := req.Header.Values("Content-Encoding"); len(values) != 0 {
+		if len(values) != 1 || (values[0] != "" && !strings.EqualFold(values[0], "identity")) {
+			upload.Encoding = "preencoded"
+		} else {
+			upload.OriginalBytes = upload.EncodedBytes
+		}
+		return upload, nil, nil
+	}
+	upload.OriginalBytes = upload.EncodedBytes
+	if req.GetBody == nil || req.ContentLength < cprZstdThreshold || req.ContentLength > limit {
+		return upload, nil, nil
+	}
+	mediaType, _, err := mime.ParseMediaType(req.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" || len(req.Header.Values("Content-Type")) != 1 ||
+		req.Header.Get("Content-MD5") != "" || req.Header.Get("Content-Digest") != "" || req.Header.Get("Digest") != "" {
+		return upload, nil, nil
+	}
+	start := time.Now()
+	storage, err := encodeCPRBody(ctx, req)
+	upload.EncodeMS = common.GetPointer(float64(time.Since(start).Microseconds()) / 1000)
+	if err != nil {
+		if cause := ctx.Err(); cause != nil {
+			return nil, nil, types.NewErrorWithStatusCode(cause, "request_cancelled", http.StatusRequestTimeout, types.ErrOptionWithSkipRetry())
+		}
+		return nil, nil, types.NewError(err, types.ErrorCodeDoRequestFailed, types.ErrOptionWithSkipRetry(), types.ErrOptionWithHideErrMsg("request encoding failed"))
+	}
+	if storage == nil {
+		return upload, nil, nil
+	}
+	body, err := storage.NewReader()
+	if err != nil {
+		storage.Close()
+		return nil, nil, err
+	}
+	req.Body.Close()
+	req.Body = body
+	req.GetBody = storage.NewReader
+	req.ContentLength = storage.Size()
+	req.Header.Del("Content-Length")
+	req.Header.Set("Content-Encoding", "zstd")
+	upload.EncodedBytes = common.GetPointer(storage.Size())
+	upload.Encoding = "zstd"
+	return upload, storage, nil
 }
 
 // Only the two retry fields defined by the peer are eligible. Keep zero,

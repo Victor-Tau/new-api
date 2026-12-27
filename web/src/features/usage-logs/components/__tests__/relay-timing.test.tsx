@@ -59,7 +59,7 @@ test('shows measured zeros, omits missing text and follows the selected language
     <RelayTimingDetails
       timing={timing}
       stages={{
-        request_encoding: 'zstd',
+        request_encoding: 'gzip',
         attempt_count: 2,
         attempts: [
           {
@@ -70,7 +70,12 @@ test('shows measured zeros, omits missing text and follows the selected language
             status: 503,
             gateway_request_id: 'cpr-2',
             upstream_request_id: 'upstream-2',
-            upload: { encoding: 'identity', encoded_bytes: 128 },
+            upload: {
+              encoding: 'zstd',
+              original_bytes: 32768,
+              encoded_bytes: 128,
+              encode_ms: 2,
+            },
           },
         ],
       }}
@@ -81,7 +86,9 @@ test('shows measured zeros, omits missing text and follows the selected language
   expect(screen.getByText('cpr-2')).toBeVisible()
   expect(screen.getByText('upstream-2')).toBeVisible()
   expect(screen.getByText('128')).toBeVisible()
-  expect(screen.getByText('identity')).toBeVisible()
+  expect(screen.getByText('32,768')).toBeVisible()
+  expect(screen.getByText('2 ms')).toBeVisible()
+  expect(screen.getByText('zstd')).toBeVisible()
   expect(screen.getByText('No')).toBeVisible()
   try {
     await act(async () => {
@@ -89,6 +96,7 @@ test('shows measured zeros, omits missing text and follows the selected language
     })
     expect(screen.getByText('首次工具调用')).toBeVisible()
     expect(screen.getByText('CPR 请求 ID')).toBeVisible()
+    expect(screen.getByText('请求压缩耗时')).toBeVisible()
     await act(async () => {
       await i18next.changeLanguage('invalid_locale')
     })

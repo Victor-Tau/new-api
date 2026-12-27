@@ -4074,18 +4074,30 @@ test('native HTTPS routes save, reload and disable CPR protection', async () => 
   })
   const first = render(editor(initial))
   const toggle = () => screen.getByRole('switch', { name: 'CPR protection' })
+  const zstd = () =>
+    screen.getByRole('switch', { name: 'Zstd request compression' })
+  expect(zstd()).toHaveAttribute('aria-disabled', 'true')
   expect(toggle()).not.toBeChecked()
   toggle().focus()
   await user.keyboard(' ')
+  expect(zstd()).not.toBeChecked()
+  await user.click(zstd())
   await user.click(screen.getByRole('button', { name: 'Save changes' }))
   const saved = save.mock.calls[0][0]
+  expect(JSON.parse(saved).cpr_zstd).toBe(true)
   expect(JSON.parse(saved).advanced_routes[0]).toMatchObject({
     cpr_transport: true,
   })
   first.unmount()
   render(editor(saved))
   expect(toggle()).toBeChecked()
+  expect(zstd()).toBeChecked()
+  await user.click(zstd())
+  expect(toggle()).toBeChecked()
+  await user.click(zstd())
   await user.click(toggle())
+  expect(zstd()).not.toBeChecked()
+  expect(zstd()).toHaveAttribute('aria-disabled', 'true')
   await user.click(screen.getByRole('button', { name: 'Save changes' }))
   expect(JSON.parse(save.mock.calls[1][0])).toEqual(JSON.parse(initial))
   await user.click(toggle())
@@ -4096,4 +4108,30 @@ test('native HTTPS routes save, reload and disable CPR protection', async () => 
   expect(toggle()).toHaveAttribute('aria-disabled', 'true')
   await user.click(toggle())
   expect(toggle()).not.toBeChecked()
+})
+
+test('Alpha Search protection saves independently and never enables Zstd', async () => {
+  const save = vi.fn()
+  const user = userEvent.setup()
+  const route = {
+    incoming_path: '/v1/alpha/search',
+    upstream_path: 'https://example.invalid/v1/alpha/search',
+    converter: 'none',
+  }
+  render(
+    <AdvancedCustomEditorDialog
+      open
+      value={JSON.stringify({ advanced_routes: [route] })}
+      onOpenChange={vi.fn()}
+      onSave={save}
+    />
+  )
+  await user.click(screen.getByRole('switch', { name: 'CPR protection' }))
+  expect(
+    screen.getByRole('switch', { name: 'Zstd request compression' })
+  ).toHaveAttribute('aria-disabled', 'true')
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  expect(JSON.parse(save.mock.calls[0][0])).toEqual({
+    advanced_routes: [{ ...route, cpr_transport: true }],
+  })
 })

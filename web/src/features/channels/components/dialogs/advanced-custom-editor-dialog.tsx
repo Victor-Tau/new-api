@@ -111,7 +111,9 @@ import {
   parseAdvancedCustomRouteModels,
   parseAdvancedCustomConfig,
   stringifyAdvancedCustomConfig,
+  isCprPath,
   supportsCprTransport,
+  supportsCprZstd,
   validateAdvancedCustomConfig,
   replaceAdvancedCustomForwardingRoutes,
   replaceAdvancedCustomManagementRoute,
@@ -388,12 +390,21 @@ export function AdvancedCustomEditorDialog({
   const createRouteKeys = (count: number) =>
     Array.from({ length: count }, () => createRouteKey())
 
+  const withRoutes = (
+    config: AdvancedCustomConfig,
+    routes: AdvancedCustomRoute[]
+  ): AdvancedCustomConfig => ({
+    ...config,
+    advanced_routes: routes,
+    cpr_zstd: config.cpr_zstd && routes.some(supportsCprZstd),
+  })
+
   const updateRoute = (index: number, patch: Partial<AdvancedCustomRoute>) => {
     setConfig((current) => {
       const next = normalizeAdvancedCustomConfig(current)
       const nextRoutes = [...(next.advanced_routes || [])]
       nextRoutes[index] = { ...nextRoutes[index], ...patch }
-      return { ...next, advanced_routes: nextRoutes }
+      return withRoutes(next, nextRoutes)
     })
   }
 
@@ -403,7 +414,7 @@ export function AdvancedCustomEditorDialog({
   ) => {
     setConfig((current) => {
       const next = normalizeAdvancedCustomConfig(current)
-      return { ...next, advanced_routes: nextRoutes }
+      return withRoutes(next, nextRoutes)
     })
     setRouteKeys(nextRouteKeys)
   }
@@ -453,12 +464,12 @@ export function AdvancedCustomEditorDialog({
   const removeRoute = (index: number) => {
     setConfig((current) => {
       const next = normalizeAdvancedCustomConfig(current)
-      return {
-        ...next,
-        advanced_routes: (next.advanced_routes || []).filter(
+      return withRoutes(
+        next,
+        (next.advanced_routes || []).filter(
           (_, routeIndex) => routeIndex !== index
-        ),
-      }
+        )
+      )
     })
     setRouteKeys((current) =>
       current.filter((_, routeIndex) => routeIndex !== index)
@@ -479,6 +490,7 @@ export function AdvancedCustomEditorDialog({
         return {
           ...route,
           incoming_path: resolvedIncomingPath,
+          cpr_transport: undefined,
           upstream_path: ADVANCED_CUSTOM_MODEL_LIST_PATH,
           converter: 'none' as const,
           models: [],
@@ -488,6 +500,7 @@ export function AdvancedCustomEditorDialog({
       return {
         ...route,
         incoming_path: resolvedIncomingPath,
+        cpr_transport: undefined,
         converter: isAdvancedCustomIncomingPathAllowed(
           resolvedIncomingPath,
           converter
@@ -801,6 +814,33 @@ export function AdvancedCustomEditorDialog({
                 {t('Expand all')}
               </Button>
             </div>
+          </div>
+
+          <div className='flex flex-wrap items-center gap-3 rounded-lg border p-3'>
+            <FieldBlock
+              label={t('Zstd request compression')}
+              labelClassName='text-xs'
+            >
+              <Switch
+                aria-label={t('Zstd request compression')}
+                aria-describedby='cpr-zstd-hint'
+                checked={normalizedConfig.cpr_zstd === true}
+                disabled={
+                  !normalizedConfig.cpr_zstd && !routes.some(supportsCprZstd)
+                }
+                onCheckedChange={(checked) =>
+                  setConfig((current) => ({ ...current, cpr_zstd: checked }))
+                }
+              />
+            </FieldBlock>
+            <p
+              id='cpr-zstd-hint'
+              className='text-muted-foreground min-w-48 flex-1 text-xs'
+            >
+              {t(
+                'Enable CPR protection on Responses or Chat first. This channel compresses eligible JSON requests from 32 KiB to 64 MiB. Alpha Search stays uncompressed.'
+              )}
+            </p>
           </div>
 
           {validationError ? (
@@ -1693,9 +1733,7 @@ function RouteEditor({
         <p className='text-destructive text-xs'>{t(errorMessage)}</p>
       ) : null}
 
-      {converter === 'none' &&
-      (incomingPath === '/v1/responses' ||
-        incomingPath === '/v1/chat/completions') ? (
+      {converter === 'none' && isCprPath(incomingPath) ? (
         <div className='flex flex-wrap items-center gap-3 border-t pt-2'>
           <FieldBlock label={t('CPR protection')} labelClassName='text-xs'>
             <Switch
@@ -1708,9 +1746,13 @@ function RouteEditor({
             />
           </FieldBlock>
           <p className='text-muted-foreground min-w-48 flex-1 text-xs'>
-            {t(
-              'Use a verified HTTPS URL with the same path. CPR handles retries. Administrators can trace requests and detect incomplete streams.'
-            )}
+            {incomingPath === '/v1/alpha/search'
+              ? t(
+                  'Enter the full HTTPS URL ending in /v1/alpha/search. CPR handles retries. Administrators can trace search requests.'
+                )
+              : t(
+                  'Use a verified HTTPS URL with the same path. CPR handles retries. Administrators can trace requests and detect incomplete streams.'
+                )}
           </p>
         </div>
       ) : null}
