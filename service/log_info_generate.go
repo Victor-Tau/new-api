@@ -118,9 +118,6 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	other.SetPublic("model_price", modelPrice)
 	other.SetPublic("user_group_ratio", userGroupRatio)
 	other.SetPublic("frt", float64(relayInfo.FirstResponseTime.UnixMilli()-relayInfo.StartTime.UnixMilli()))
-	if relayInfo.ReasoningEffort != "" {
-		other.SetPublic("reasoning_effort", relayInfo.ReasoningEffort)
-	}
 	appendRequestMetadataLogInfo(relayInfo, other)
 	if upstream, mapped := relayInfo.UpstreamModelForLog(); mapped {
 		other.SetPublic("is_model_mapped", true)
@@ -146,6 +143,9 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 func appendRequestMetadataLogInfo(relayInfo *relaycommon.RelayInfo, other *model.LogOther) {
 	if relayInfo == nil {
 		return
+	}
+	if relayInfo.ReasoningEffort != "" {
+		other.SetPublic("reasoning_effort", relayInfo.ReasoningEffort)
 	}
 	if relayInfo.Compact {
 		other.SetPublic("compact", true)

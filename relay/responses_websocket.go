@@ -74,9 +74,10 @@ type responsesWSErrorEvent struct {
 }
 
 type responsesWSMessage struct {
-	kind int
-	body []byte
-	err  error
+	received time.Time
+	kind     int
+	body     []byte
+	err      error
 }
 
 // responsesWSControl is a client control event whose envelope the read loop parsed.
@@ -89,6 +90,7 @@ type responsesWSControl struct {
 // Only the request worker reads or changes billing state. Socket readers pass
 // bounded messages to it; cancellation never performs an independent refund.
 type responsesWSCallState struct {
+	turn     int
 	inbox    chan responsesWSMessage
 	controls chan responsesWSControl
 	done     chan struct{}
@@ -128,6 +130,7 @@ type responsesWSSession struct {
 	// These fields belong to the serial request worker and describe the actual
 	// established connection. Client authorization is refreshed on each request.
 	lastResponseID       string
+	compression          string
 	initialModel         string
 	lockedUpstreamModel  string
 	lockedChannelID      int
@@ -210,6 +213,7 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 			continue
 		}
 		state := &responsesWSCallState{
+			turn:     s.nextEventIndex + 1,
 			inbox:    make(chan responsesWSMessage),
 			controls: make(chan responsesWSControl, 1),
 			done:     make(chan struct{}),
@@ -341,9 +345,14 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	}
 	service.GetChannelConstraints(c).AddFilter(appdto.ChannelFilter{Kind: appdto.FilterRequestPath, RequestPath: c.Request.URL.Path})
 
+	timing := common.GetRelayTiming(c)
+	var attempt *common.WSAttempt
 	var payload []byte
 	if s.lockedChannelID != 0 {
-		if apiErr = s.restoreConnectionContext(c, modelName); apiErr != nil {
+		selection := time.Now()
+		apiErr = s.restoreConnectionContext(c, modelName)
+		timing.RecordSelection(selection)
+		if apiErr != nil {
 			return apiErr
 		}
 		channelID = s.lockedChannelID
@@ -366,7 +375,8 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		if modelName != s.initialModel && !reflect.DeepEqual(relaycommon.GetEffectiveHeaderOverride(info), s.lockedHeaderOverride) {
 			return newResponsesWSInvalidRequestError(fmt.Errorf("model %q requires different upstream headers; reconnect required", modelName))
 		}
-		if err := s.writeTarget(websocket.TextMessage, payload); err != nil {
+		attempt = timing.BeginWSAttempt(channelID, state.turn, true, s.compression)
+		if err := s.writeCreate(payload, attempt); err != nil {
 			state.closeCode = websocket.CloseInternalServerErr
 			return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 		}
@@ -376,7 +386,9 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			channelID = 0
 			errorLogged = false
 			var channel *appmodel.Channel
+			selection := time.Now()
 			channel, apiErr = selectResponsesWSChannel(c, modelName, retry)
+			timing.RecordSelection(selection)
 			if channel != nil {
 				channelID = channel.Id
 			}
@@ -406,8 +418,10 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			}
 			adaptor := GetAdaptor(info.ApiType)
 			adaptor.Init(info)
-			target, dialErr := relaychannel.DoWssRequest(adaptor, c, info, nil)
+			attempt = timing.BeginWSAttempt(channelID, state.turn, false, "")
+			target, dialErr := relaychannel.DialWebSocket(adaptor, c, info, attempt)
 			if dialErr != nil {
+				attempt.Failed()
 				apiErr = service.NormalizeViolationFeeError(types.NewError(dialErr, types.ErrorCodeDoRequestFailed))
 				service.ResetStatusCode(apiErr, c.GetString("status_code_mapping"))
 				info.LastError = apiErr
@@ -420,10 +434,14 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				}
 				return apiErr
 			}
+			if attempt != nil {
+				s.compression = attempt.WSCompression
+			}
 			if !s.setTarget(target) {
+				attempt.Failed()
 				return types.NewError(context.Canceled, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 			}
-			if err := s.writeTarget(websocket.TextMessage, payload); err != nil {
+			if err := s.writeCreate(payload, attempt); err != nil {
 				state.closeCode = websocket.CloseInternalServerErr
 				return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 			}
@@ -464,6 +482,12 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	socket := requestplugin.ResponsesSocket(c, info, func(message []byte) {
 		if err := s.writeClient(websocket.TextMessage, message); err != nil {
 			s.shutdown(websocket.CloseInternalServerErr, "")
+			return
+		}
+		// Reply plugins may buffer, mask or discard the original delta.
+		var delivered dto.ResponsesStreamResponse
+		if common.Unmarshal(message, &delivered) == nil {
+			helper.RecordResponsesOutput(c, &delivered)
 		}
 	})
 	// terminalOf is the event that ends the response for the client: the
@@ -514,6 +538,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		case incoming := <-state.inbox:
 			idle.Reset(timeout)
 			if incoming.err != nil {
+				attempt.Failed()
 				finishSocket()
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonScannerErr, incoming.err)
 				state.closeCode, state.closeReason = websocket.CloseInternalServerErr, "upstream connection closed"
@@ -526,6 +551,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				StreamID   string `json:"stream_id"`
 				ResponseID string `json:"response_id"`
 			}
+			currentEvent := false
 			if err := common.Unmarshal(incoming.body, &event); err != nil {
 				info.StreamStatus.RecordError("invalid upstream websocket event")
 			} else {
@@ -570,6 +596,10 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 						}
 						continue
 					}
+					attempt.FirstFrame(incoming.received)
+					if attempt != nil && s.lockedRoute.CPRTransport {
+						observeCPRWSHeaders(attempt, incoming.body, true)
+					}
 					if accepted {
 						if rejection.Error != nil {
 							code := ""
@@ -598,6 +628,27 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 						rejected.StatusCode = http.StatusBadRequest
 					}
 					return rejected
+				}
+				currentEvent = !interruptAck && event.Type != "" && (event.ResponseID == "" ||
+					event.ResponseID != s.lastResponseID && (responseID == "" || event.ResponseID == responseID))
+				if currentEvent {
+					attempt.FirstFrame(incoming.received)
+					if timing != nil && common.IsRelayEvent(event.Type) {
+						timing.RecordEventAt(incoming.received)
+					}
+					var currentID string
+					if event.Response != nil {
+						currentID = event.Response.ID
+					}
+					timing.ObserveResponse(event.Type, currentID, incoming.body)
+					if attempt != nil {
+						if currentID != "" && (event.Type == "response.created" || event.Type == "response.completed" || event.Type == "response.done") {
+							attempt.ResponseID = common.DiagnosticToken(currentID)
+						}
+						if s.lockedRoute.CPRTransport && event.Type == "response.metadata" {
+							observeCPRWSHeaders(attempt, incoming.body, false)
+						}
+					}
 				}
 				if !interruptAck && strings.HasPrefix(event.Type, "response.") {
 					if !accepted {
@@ -632,6 +683,8 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 					stopErr = socket.Stopped()
 				} else if err := s.writeClient(incoming.kind, incoming.body); err != nil {
 					s.shutdown(websocket.CloseInternalServerErr, "")
+				} else if currentEvent {
+					helper.RecordResponsesOutput(c, &event.ResponsesStreamResponse)
 				}
 			}
 			if accepted && pendingControl != nil {
@@ -682,12 +735,14 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			sentControl = control.body
 			awaitingInterruptAck = control.interruptResponseID != ""
 		case <-idle.C:
+			attempt.Failed()
 			finishSocket()
 			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, context.DeadlineExceeded)
 			state.closeCode, state.closeReason = websocket.CloseInternalServerErr, "upstream response timed out"
 			ConsumeResponsesQuota(c, info, accumulator.Finish())
 			return nil
 		case <-s.ctx.Done():
+			attempt.Failed()
 			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, s.ctx.Err())
 			ConsumeResponsesQuota(c, info, accumulator.Finish())
 			return nil
@@ -871,7 +926,7 @@ func (s *responsesWSSession) startTargetReader(target *websocket.Conn) {
 	s.workers.Go(func() {
 		for {
 			kind, body, err := target.ReadMessage()
-			incoming := responsesWSMessage{kind: kind, body: body, err: err}
+			incoming := responsesWSMessage{kind: kind, body: body, err: err, received: time.Now()}
 			if state := s.getCurrent(); state != nil {
 				select {
 				case state.inbox <- incoming:
@@ -934,6 +989,39 @@ func (s *responsesWSSession) setTarget(target *websocket.Conn) bool {
 	}
 	s.target = target
 	return true
+}
+
+// The WS handshake belongs to the connection. Only the current turn's
+// metadata may supply an ID, and a correlation ID can belong to either hop.
+func observeCPRWSHeaders(attempt *common.WSAttempt, raw []byte, failure bool) {
+	var event struct {
+		Headers struct {
+			Correlation string `json:"x-request-id"`
+			Gateway     string `json:"x-gateway-request-id"`
+		} `json:"headers"`
+	}
+	if common.Unmarshal(raw, &event) != nil {
+		return
+	}
+	if failure {
+		// CPR-generated errors explicitly distinguish the gateway ID. Clear
+		// any opening ID from metadata even if this error has no usable ID.
+		attempt.GatewayRequestID = common.DiagnosticToken(event.Headers.Gateway)
+		attempt.UpstreamRequestID = common.DiagnosticToken(event.Headers.Correlation)
+	} else if attempt.UpstreamRequestID == "" {
+		attempt.UpstreamRequestID = common.DiagnosticToken(event.Headers.Correlation)
+	}
+}
+
+func (s *responsesWSSession) writeCreate(payload []byte, attempt *common.WSAttempt) error {
+	previous := ojson.GetBytesNoCopy(payload, "previous_response_id")
+	started := time.Now()
+	if err := s.writeTarget(websocket.TextMessage, payload); err != nil {
+		attempt.Failed()
+		return err
+	}
+	attempt.Written(started, int64(len(payload)), previous.Type == ojson.String && strings.TrimSpace(previous.Str) != "")
+	return nil
 }
 
 func (s *responsesWSSession) writeTarget(kind int, message []byte) error {

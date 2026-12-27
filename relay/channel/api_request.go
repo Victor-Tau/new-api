@@ -511,7 +511,12 @@ type WebSocketPreparer interface {
 // and Responses WebSocket relays. It honors the channel proxy, is bound to the
 // request context, and reports a rejected handshake as a *types.NewAPIError
 // carrying the upstream status code (types.NewError preserves it).
-func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*websocket.Conn, error) {
+func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, _ io.Reader) (*websocket.Conn, error) {
+	return DialWebSocket(a, c, info, nil)
+}
+
+// DialWebSocket reports the actual handshake separately from per-turn events.
+func DialWebSocket(a Adaptor, c *gin.Context, info *common.RelayInfo, attempt *common2.WSAttempt) (*websocket.Conn, error) {
 	if preparer, ok := a.(WebSocketPreparer); ok {
 		if err := preparer.PrepareWebSocket(c, info); err != nil {
 			return nil, err
@@ -562,7 +567,9 @@ func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if info.ChannelSetting.TLSInsecureSkipVerify {
 		dialer.TLSClientConfig = common2.InsecureTLSConfig
 	}
+	started := time.Now()
 	targetConn, resp, err := dialer.DialContext(c.Request.Context(), fullRequestURL, targetHeader)
+	attempt.Handshake(started, resp, err == nil)
 	if err != nil {
 		statusCode := http.StatusInternalServerError
 		if resp != nil {

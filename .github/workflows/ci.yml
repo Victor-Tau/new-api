@@ -191,4 +191,4 @@ jobs:
           go test -count=1 -p 1 -v -run 'TestCPR|TestStreamCancelBeforeHeaders|TestChatBusyRetryRefundsReservation|TestOaiResponsesStreamHandlerCompletionLifecycle|TestResponsesCancelDuringUpload|TestRelayLogKeepsAttempt|TestUpstreamGetBody|TestResponsesStreamOutcomesPreserveAccounting' ./relay/channel ./relay/channel/openai ./relay/channel/advancedcustom ./relay/helper ./router ./controller
       - name: Race check cancellation, delivery and terminal handling
         run: |
-          go test -race -count=1 -p 1 -v -run 'TestCPR|TestRelayLogKeepsAttempt|TestOaiResponsesStreamHandlerCompletionLifecycle|TestResponsesCancelDuringUpload' ./relay/helper ./relay/channel ./relay/channel/openai
+          go test -race -count=1 -p 1 -v -run 'TestCPR|TestRelayLogKeepsAttempt|TestRelayWebSocketEventTiming|TestRelayOutputTiming|TestOaiResponsesStreamHandler(CompletionLifecycle|UpstreamTiming)|TestResponsesCancelDuringUpload' ./relay/helper ./relay/channel ./relay/channel/openai ./relay ./controller

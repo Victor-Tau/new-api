@@ -777,3 +777,40 @@ func TestResponsesWSErrorAttribution(t *testing.T) {
 		})
 	}
 }
+
+func TestCPRWSAttemptIdentityAndNegotiation(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+	common.StartRelayTiming(c)
+	timer := common.GetRelayTiming(c)
+	a := timer.BeginWSAttempt(7, 1, false, "")
+	response := &http.Response{StatusCode: 101, Header: http.Header{
+		"Sec-Websocket-Extensions": {"permessage-deflate; server_no_context_takeover; client_no_context_takeover"},
+		"X-Gateway-Request-Id":     {"connection-only"},
+	}}
+	a.Handshake(time.Now(), response, true)
+	a.Written(time.Now(), 2050, false)
+	observeCPRWSHeaders(a, []byte(`{"type":"response.metadata","headers":{"x-request-id":"opening"}}`), false)
+	assert.Empty(t, a.GatewayRequestID)
+	assert.Equal(t, "opening", a.UpstreamRequestID)
+	observeCPRWSHeaders(a, []byte(`{"type":"error","headers":{"x-request-id":"upstream-1","x-gateway-request-id":"gateway-1","other":"ignored"}}`), true)
+	_, stages := timer.Snapshot()
+	require.Len(t, stages.Attempts, 1)
+	entry := stages.Attempts[0]
+	assert.Equal(t, "permessage-deflate", entry.WSCompression)
+	assert.Equal(t, "gateway-1", entry.GatewayRequestID)
+	assert.Equal(t, "upstream-1", entry.UpstreamRequestID)
+	require.NotNil(t, entry.Upload)
+	assert.Nil(t, entry.Upload.EncodedBytes)
+	assert.EqualValues(t, 2050, *entry.Upload.OriginalBytes)
+	failed := timer.BeginWSAttempt(8, 1, false, "")
+	failed.Handshake(time.Now(), &http.Response{StatusCode: 403, Header: response.Header}, false)
+	failed.Failed()
+	assert.Equal(t, 403, failed.Status)
+	assert.Empty(t, failed.WSCompression)
+	assert.Empty(t, failed.GatewayRequestID)
+	assert.Nil(t, failed.WSFirstFrameMS)
+	observeCPRWSHeaders(failed, []byte(`{"type":"error","headers":{"x-request-id":"bad id","x-gateway-request-id":"bad/id"}}`), true)
+	assert.Empty(t, failed.GatewayRequestID)
+	assert.Empty(t, failed.UpstreamRequestID)
+}

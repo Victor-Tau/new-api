@@ -77,6 +77,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	accumulator := service.NewResponsesUsageAccumulator(info)
 	cpr := common.GetContextKeyBool(c, constant.ContextKeyCPRAttempt)
+	timing := common.GetRelayTiming(c)
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 
@@ -92,6 +93,11 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			sr.Stop(nil)
 			return
 		}
+		responseID := ""
+		if streamResponse.Response != nil {
+			responseID = streamResponse.Response.ID
+		}
+		timing.ObserveResponse(streamResponse.Type, responseID, common.StringToByteSlice(data))
 		if streamResponse.Response != nil {
 			data = string(rewriteSGLangResponsesCreatedAt(info, []byte(data), "response.created_at", streamResponse.Response.CreatedAt))
 		}

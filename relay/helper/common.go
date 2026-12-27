@@ -240,14 +240,25 @@ func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) error
 }
 
 func recordClaudeOutput(c *gin.Context, resp dto.ClaudeResponse) {
+	if c.IsAborted() {
+		return
+	}
 	switch resp.Type {
 	case "content_block_start":
 		if b := resp.ContentBlock; b != nil {
+			if b.Type == "thinking" && b.Thinking != nil && *b.Thinking != "" {
+				common.GetRelayTiming(c).RecordReasoning()
+				return
+			}
 			tool := (b.Type == "tool_use" || b.Type == "server_tool_use") && (b.Id != "" || b.Name != "")
 			common.GetRelayTiming(c).RecordOutput(b.Type == "text" && b.GetText() != "", tool)
 		}
 	case "content_block_delta":
 		if d := resp.Delta; d != nil {
+			if d.Type == "thinking_delta" && d.Thinking != nil && *d.Thinking != "" {
+				common.GetRelayTiming(c).RecordReasoning()
+				return
+			}
 			tool := d.Type == "input_json_delta" && d.PartialJson != nil && *d.PartialJson != ""
 			common.GetRelayTiming(c).RecordOutput(d.Type == "text_delta" && d.GetText() != "", tool)
 		}
@@ -258,7 +269,21 @@ func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data st
 	if err := writeStreamEvent(c, resp.Type, data); err != nil {
 		return err
 	}
+	RecordResponsesOutput(c, &resp)
+	return nil
+}
+
+// RecordResponsesOutput observes a Responses event only after a successful
+// downstream SSE flush or WebSocket write.
+func RecordResponsesOutput(c *gin.Context, resp *dto.ResponsesStreamResponse) {
+	if resp == nil || c.IsAborted() {
+		return
+	}
 	switch resp.Type {
+	case "response.reasoning_text.delta", "response.reasoning_summary_text.delta":
+		if resp.Delta != "" {
+			common.GetRelayTiming(c).RecordReasoning()
+		}
 	case "response.output_text.delta":
 		common.GetRelayTiming(c).RecordOutput(resp.Delta != "", false)
 	case "response.function_call_arguments.delta", "response.custom_tool_call_input.delta":
@@ -272,7 +297,6 @@ func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data st
 			}
 		}
 	}
-	return nil
 }
 
 func writeStreamEvent(c *gin.Context, eventType, data string) error {
@@ -348,14 +372,15 @@ func ObjectData(c *gin.Context, object any) error {
 }
 
 // RecordChatOutput observes an already parsed and flushed Chat chunk. Empty
-// role changes, reasoning, usage and tool indices alone are not output.
+// role changes, usage and tool indices alone are not output.
 func RecordChatOutput(c *gin.Context, chunk *dto.ChatCompletionsStreamResponse) {
 	if chunk == nil || c.IsAborted() {
 		return
 	}
-	var text, tool bool
+	var text, tool, reasoning bool
 	for i := range chunk.Choices {
 		delta := &chunk.Choices[i].Delta
+		reasoning = reasoning || delta.GetReasoningContent() != ""
 		text = text || delta.GetContentString() != ""
 		for _, call := range delta.ToolCalls {
 			if call.ID != "" || call.Function.Name != "" || call.Function.Arguments != "" ||
@@ -365,7 +390,11 @@ func RecordChatOutput(c *gin.Context, chunk *dto.ChatCompletionsStreamResponse) 
 			}
 		}
 	}
-	common.GetRelayTiming(c).RecordOutput(text, tool)
+	timing := common.GetRelayTiming(c)
+	if reasoning {
+		timing.RecordReasoning()
+	}
+	timing.RecordOutput(text, tool)
 }
 
 func Done(c *gin.Context) {

@@ -1006,8 +1006,13 @@ func TestRelayOutputTiming(t *testing.T) {
 		}
 		send(dto.ResponsesStreamResponse{Type: "response.created"})
 		send(dto.ResponsesStreamResponse{Type: "response.output_text.delta"})
+		send(dto.ResponsesStreamResponse{Type: "response.reasoning_text.delta"})
+		initial, _ := timing.Snapshot()
+		assert.Nil(t, initial.FirstReasoningMS)
+		assert.Nil(t, initial.FirstOutputWaitMS)
+		time.Sleep(time.Millisecond)
 		send(dto.ResponsesStreamResponse{Type: "response.reasoning_summary_text.delta", Delta: "thinking"})
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(9 * time.Millisecond)
 		send(dto.ResponsesStreamResponse{Type: "response.output_item.added", Item: &dto.ResponsesOutput{Type: "function_call", Name: "lookup"}})
 		first, _ := timing.Snapshot()
 		require.NotNil(t, first.FirstToolCallMS)
@@ -1016,6 +1021,7 @@ func TestRelayOutputTiming(t *testing.T) {
 		assert.Nil(t, first.StreamMaxGapMS)
 		time.Sleep(7 * time.Millisecond)
 		require.NoError(t, PingData(c))
+		send(dto.ResponsesStreamResponse{Type: "response.reasoning_text.delta", Delta: "more"})
 		time.Sleep(12 * time.Millisecond)
 		send(dto.ResponsesStreamResponse{Type: "response.output_text.delta", Delta: "hello"})
 		time.Sleep(2 * time.Millisecond)
@@ -1024,12 +1030,42 @@ func TestRelayOutputTiming(t *testing.T) {
 		service.AppendRelayLogAdminInfo(c, nil, other)
 		data, err := common.Marshal(other.Snapshot()["timing"])
 		require.NoError(t, err)
-		assert.JSONEq(t, `{"elapsed_ms":36,"first_event_ms":5,"first_tool_call_ms":15,"first_text_ms":34,"stream_max_gap_ms":19,"output_events":3}`, string(data))
+		assert.JSONEq(t, `{"elapsed_ms":36,"first_event_ms":5,"first_reasoning_ms":6,"first_output_wait_ms":10,"first_tool_call_ms":15,"first_text_ms":34,"stream_max_gap_ms":19,"output_events":3}`, string(data))
+	})
+}
+
+func TestRelayWebSocketEventTiming(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _, _ := setupStreamTest(t, nil)
+		common.StartRelayTiming(c)
+		timing := common.GetRelayTiming(c)
+		timing.StartWebSocket()
+		timing.RecordEventAt(time.Now().Add(-time.Millisecond))
+		time.Sleep(1500 * time.Microsecond)
+		received := time.Now()
+		time.Sleep(2 * time.Millisecond)
+		timing.RecordEventAt(received)
+		timing.RecordEvent()
+		RecordResponsesOutput(c, &dto.ResponsesStreamResponse{Type: "response.output_text.delta", Delta: "hello"})
+		output, _ := timing.Snapshot()
+		assert.Equal(t, "ws", output.Transport)
+		assert.Equal(t, common.GetPointer(1.5), output.FirstEventMS)
+		assert.Equal(t, common.GetPointer(2.0), output.FirstOutputWaitMS)
 	})
 }
 
 func TestRelayStreamTimingIgnoresPingAndFailedFlush(t *testing.T) {
-	c, resp, info := setupStreamTest(t, strings.NewReader(": ping\n\ndata: {\"type\":\"ping\"}\n\ndata: [DONE]\n\n"))
+	c, resp, info := setupStreamTest(t, strings.NewReader(`: ping
+
+data: {"type":"ping"}
+
+data: {"type":"response.metadata"}
+
+data: {"type":"responsesapi.websocket_timing"}
+
+data: [DONE]
+
+`))
 	common.StartRelayTiming(c)
 	StreamScannerHandler(c, resp, info, func(string, *StreamResult) {})
 	timing := common.GetRelayTiming(c)
@@ -1037,8 +1073,11 @@ func TestRelayStreamTimingIgnoresPingAndFailedFlush(t *testing.T) {
 	assert.Nil(t, first.FirstEventMS)
 	c.Writer = &failedFlushWriter{c.Writer}
 	require.ErrorIs(t, ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "response.output_text.delta", Delta: "x"}, `{"delta":"x"}`), io.ErrClosedPipe)
+	require.ErrorIs(t, ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "response.reasoning_text.delta", Delta: "reasoning"}, `{"delta":"reasoning"}`), io.ErrClosedPipe)
 	output, _ := timing.Snapshot()
 	assert.Nil(t, output.FirstTextMS)
+	assert.Nil(t, output.FirstReasoningMS)
+	assert.Nil(t, output.FirstOutputWaitMS)
 	assert.Zero(t, output.OutputEvents)
 }
 
@@ -1054,18 +1093,34 @@ func TestChatAndClaudeOutputTiming(t *testing.T) {
 	delta.Role = "assistant"
 	delta.ToolCalls = []dto.ToolCallResponse{{Index: common.GetPointer(0)}}
 	require.NoError(t, ObjectData(c, chunk))
+	delta.SetReasoningContent("reasoning")
+	require.NoError(t, ObjectData(c, &chunk))
+	delta.ReasoningContent = nil
 	delta.ToolCalls[0].Function.Name = "lookup"
 	require.NoError(t, ObjectData(c, &chunk))
 	first, _ := common.GetRelayTiming(c).Snapshot()
 	assert.Nil(t, first.FirstTextMS)
+	assert.Nil(t, first.FirstOutputWaitMS) // No upstream event was observed.
+	assert.NotNil(t, first.FirstReasoningMS)
 	assert.NotNil(t, first.FirstToolCallMS)
 	assert.Equal(t, 1, first.OutputEvents)
-	require.NoError(t, ClaudeData(c, dto.ClaudeResponse{Type: "content_block_delta", Delta: &dto.ClaudeMediaMessage{
-		Type: "text_delta", Text: common.GetPointer("hello"),
-	}}))
-	output, _ := common.GetRelayTiming(c).Snapshot()
+	common.StartRelayTiming(c)
+	timing := common.GetRelayTiming(c)
+	timing.RecordEvent()
+	sendClaude := func(delta dto.ClaudeMediaMessage) {
+		require.NoError(t, ClaudeData(c, dto.ClaudeResponse{Type: "content_block_delta", Delta: &delta}))
+	}
+	sendClaude(dto.ClaudeMediaMessage{Type: "thinking_delta", Thinking: common.GetPointer("")})
+	sendClaude(dto.ClaudeMediaMessage{Type: "signature_delta", Signature: "signature"})
+	hidden, _ := timing.Snapshot()
+	assert.Nil(t, hidden.FirstReasoningMS)
+	sendClaude(dto.ClaudeMediaMessage{Type: "thinking_delta", Thinking: common.GetPointer("reasoning")})
+	sendClaude(dto.ClaudeMediaMessage{Type: "text_delta", Text: common.GetPointer("hello")})
+	output, _ := timing.Snapshot()
+	assert.NotNil(t, output.FirstReasoningMS)
 	assert.NotNil(t, output.FirstTextMS)
-	assert.Equal(t, 2, output.OutputEvents)
+	assert.NotNil(t, output.FirstOutputWaitMS)
+	assert.Equal(t, 1, output.OutputEvents)
 }
 
 func TestRelayLogKeepsAttemptSnapshotsAndOmitsRequestData(t *testing.T) {
@@ -1099,11 +1154,15 @@ func TestRelayLogKeepsAttemptSnapshotsAndOmitsRequestData(t *testing.T) {
 		require.NoError(t, resp.Body.Close())
 	}
 	do("/first", 8)
+	timing.ObserveResponse("response.created", "resp_1", nil)
+	timing.ObserveResponse("responsesapi.websocket_timing", "", []byte(`{"timing_metrics":{"engine_service_total_ms":42.5}}`))
 	failed := model.NewLogOther()
 	service.AppendRelayLogAdminInfo(c, nil, failed)
 	do("/second", 9)
 	_, admin := timing.Snapshot()
 	require.Len(t, admin.Attempts, 2)
+	assert.Nil(t, admin.UpstreamEngineMS)
+	assert.Contains(t, failed.JSONString(), `"upstream_engine_ms":42.5`)
 	assert.Empty(t, admin.Attempts[0].GatewayRequestID)
 	assert.Empty(t, admin.Attempts[0].UpstreamRequestID)
 	assert.Equal(t, "gateway-2", admin.Attempts[1].GatewayRequestID)

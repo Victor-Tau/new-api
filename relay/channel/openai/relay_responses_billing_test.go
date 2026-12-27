@@ -582,6 +582,81 @@ func TestOaiResponsesStreamHandlerRewritesSGLangCreatedAtToInt(t *testing.T) {
 	assert.NotContains(t, w.Body.String(), `1786588600.0`)
 }
 
+func TestOaiResponsesStreamHandlerUpstreamTiming(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	for _, tc := range []struct {
+		name                       string
+		frames                     []string
+		completed                  string
+		engine, overhead, duration *float64
+	}{
+		{
+			name: "independent direct measurements including zero",
+			frames: []string{
+				`{"engine_service_total_ms":0,"responses_duration_excl_engine_and_client_tool_time_ms":1.25}`,
+				`{"response_id":"resp_other","engine_service_total_ms":999}`,
+				`{"timing_scope":"logical_turn","engine_service_total_ms":999}`,
+				`{"engine_service_total_ms":"200","responses_duration_excl_engine_and_client_tool_time_ms":-1}`,
+			},
+			completed: `"created_at":104,"completed_at":107.5`,
+			engine:    common.GetPointer(0.0), overhead: common.GetPointer(1.25), duration: common.GetPointer(3500.0),
+		},
+		{
+			name: "complete response path overrides cumulative turn metrics",
+			frames: []string{
+				`{"response_id":"resp_1","engine_service_total_ms":999,"critical_path":{"scope":"response","coverage":"complete","boundary_type":"actionable_output_item_done","engine_wall_ms":10.75,"responses_pre_inference_ms":2.25,"responses_other_ms":1.5}}`,
+			},
+			completed: `"completed_at":107`,
+			engine:    common.GetPointer(10.75), overhead: common.GetPointer(3.75),
+		},
+		{
+			name: "partial and unrelated frames do not fill gaps",
+			frames: []string{
+				`{"response_id":null,"engine_service_total_ms":999}`,
+				`{"engine_service_total_ms":999,"critical_path":{"scope":"response","coverage":"partial","boundary_type":"actionable_output_item_done","engine_wall_ms":888}}`,
+				`{"critical_path":{"scope":"response","coverage":"complete","boundary_type":"actionable_output_item_done","responses_pre_inference_ms":2.25}}`,
+			},
+			completed: `"created_at":105,"completed_at":104`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := []string{
+				`data: {"type":"responsesapi.websocket_timing","timing_metrics":{"engine_service_total_ms":999}}`,
+				`data: {"type":"response.created","response":{"id":"resp_1","created_at":100}}`,
+			}
+			for _, frame := range tc.frames {
+				events = append(events, `data: {"type":"responsesapi.websocket_timing","timing_metrics":`+frame+`}`)
+			}
+			events = append(events,
+				`data: {"type":"responsesapi.websocket_timing","response_id":"resp_other","timing_metrics":{"engine_service_total_ms":999}}`,
+				`data: {"type":"response.completed","response":{"id":"resp_1","status":"completed",`+tc.completed+`,"usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}}`,
+			)
+			c, recorder, resp, info := newResponsesChatTestContext(t, strings.Join(events, "\n\n")+"\n\n", true)
+			c.Request.URL.Path = "/v1/responses"
+			common.StartRelayTiming(c)
+			usage, apiErr := OaiResponsesStreamHandler(c, info, resp)
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			assert.Equal(t, 5, usage.TotalTokens)
+			assert.Contains(t, recorder.Body.String(), tc.frames[0])
+
+			timing := common.GetRelayTiming(c)
+			timing.ObserveResponse("responsesapi.websocket_timing", "", []byte(`{"timing_metrics":{"engine_service_total_ms":999}}`))
+			output, admin := timing.Snapshot()
+			assert.Equal(t, tc.engine, admin.UpstreamEngineMS)
+			assert.Equal(t, tc.overhead, admin.UpstreamAPIOverheadMS)
+			assert.Equal(t, tc.duration, admin.UpstreamResponseMS)
+			assert.Nil(t, output.FirstOutputWaitMS)
+			data, err := common.Marshal(output)
+			require.NoError(t, err)
+			assert.NotContains(t, string(data), "upstream_")
+		})
+	}
+}
+
 func TestOaiResponsesStreamHandlerKeepsNonSGLangCreatedAt(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	oldTimeout := constant.StreamingTimeout

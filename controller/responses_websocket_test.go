@@ -332,6 +332,11 @@ func waitPerfCounters(t *testing.T, wantRequests int64) (requests, successes int
 
 func newResponsesWSBillingTest(t *testing.T, expression string, handle func(*websocket.Conn, *http.Request), httpEvents ...string) *responsesWSBillingTest {
 	t.Helper()
+	return newResponsesWSFixture(t, false, expression, handle, httpEvents...)
+}
+
+func newResponsesWSFixture(t *testing.T, secure bool, expression string, handle func(*websocket.Conn, *http.Request), httpEvents ...string) *responsesWSBillingTest {
+	t.Helper()
 	user, token := setupResponsesWSRequestTest(t)
 	previousTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 30
@@ -369,7 +374,11 @@ func newResponsesWSBillingTest(t *testing.T, expression string, handle func(*web
 	common.RDB, common.RedisEnabled = redisClient, true
 	t.Cleanup(func() { require.NoError(t, redisClient.Close()) })
 	var upstreamClosed sync.Once
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	start := httptest.NewServer
+	if secure {
+		start = httptest.NewTLSServer
+	}
+	upstream := start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !websocket.IsWebSocketUpgrade(r) {
 			if fixture.httpUpstream != nil {
 				fixture.httpUpstream(w, r)
@@ -392,6 +401,14 @@ func newResponsesWSBillingTest(t *testing.T, expression string, handle func(*web
 		handle(ws, r)
 	}))
 	t.Cleanup(upstream.Close)
+	if secure {
+		// Trust only the local test server, with normal hostname verification.
+		previous := websocket.DefaultDialer
+		dialer := *previous
+		dialer.TLSClientConfig = upstream.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+		websocket.DefaultDialer = &dialer
+		t.Cleanup(func() { websocket.DefaultDialer = previous })
+	}
 	channel := &model.Channel{Name: "responses-ws-upstream", Key: "upstream-first\nupstream-second", Status: common.ChannelStatusEnabled, Type: constant.ChannelTypeOpenAI, Group: "default", Models: "ws-billing", BaseURL: &upstream.URL,
 		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2, MultiKeyMode: constant.MultiKeyModePolling}}
 	modelMapping := `{"ws-billing":"gpt-4o"}`
@@ -2075,4 +2092,108 @@ func TestCPRResponsesWSTransportBinding(t *testing.T) {
 	assert.EqualValues(t, 1, calls.Load())
 	assert.EqualValues(t, 1, fixture.connections.Load())
 	assertResponsesWSAccounting(t, fixture, []int{1000})
+}
+
+func TestCPRResponsesWSPerTurnTiming(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	events := [][]string{
+		{
+			`{"type":"response.metadata","headers":{"x-request-id":"req_first","x-private":"not-for-logs"}}`,
+			`{"type":"response.created","response":{"id":"resp_1"}}`,
+			`{"type":"response.reasoning_summary_text.delta","delta":"visible-summary"}`,
+			`{"type":"response.output_item.added","item":{"type":"function_call","name":"read","call_id":"call_1"}}`,
+			`{"type":"responsesapi.websocket_timing","timing_metrics":{"response_id":"resp_1","engine_service_total_ms":42.75}}`,
+			`{"type":"response.completed","response":{"id":"resp_1","created_at":100,"completed_at":102,"status":"completed","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`,
+		},
+		{
+			`{"type":"response.metadata","headers":{"x-request-id":"invalid id"}}`,
+			`{"type":"response.created","response":{"id":"resp_2"}}`,
+			`{"type":"responsesapi.websocket_timing","response_id":"resp_1","timing_metrics":{"engine_service_total_ms":999}}`,
+			`{"type":"response.output_text.delta","delta":"visible-answer"}`,
+			`{"type":"response.completed","response":{"id":"resp_2","status":"completed","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`,
+		},
+	}
+	sizes := make(chan int, 2)
+	fixture := newResponsesWSFixture(t, true, `tier("request", fixed(0.002))`, func(ws *websocket.Conn, r *http.Request) {
+		assert.Empty(t, r.Header.Get("Sec-WebSocket-Extensions"))
+		assert.Equal(t, "true", r.Header.Get("X-Responsesapi-Include-Timing-Metrics"))
+		for _, turn := range events {
+			_, message, err := ws.ReadMessage()
+			if !assert.NoError(t, err) {
+				return
+			}
+			sizes <- len(message)
+			for _, data := range turn {
+				if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(data))) {
+					return
+				}
+			}
+		}
+		_, _, _ = ws.ReadMessage()
+	})
+	fixture.channel.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{
+		CPRZstd: true, Routes: []dto.AdvancedCustomRoute{{IncomingPath: "/v1/responses", UpstreamPath: *fixture.channel.BaseURL + "/v1/responses", CPRTransport: true}},
+	}})
+	require.NoError(t, model.DB.Model(fixture.channel).Updates(map[string]any{
+		"type": constant.ChannelTypeAdvancedCustom, "settings": fixture.channel.OtherSettings, "header_override": `{"x-responsesapi-include-timing-metrics":"true"}`,
+	}).Error)
+	for i, payload := range []string{
+		`{"type":"response.create","model":"ws-billing","input":"private-input","reasoning":{"effort":"high"}}`,
+		`{"type":"response.create","model":"ws-billing","input":"next","previous_response_id":"resp_1"}`,
+	} {
+		require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(payload)))
+		for _, data := range events[i] {
+			require.Equal(t, gjson.Get(data, "type").String(), readResponsesWSTestEvent(t, fixture.client)["type"])
+		}
+	}
+	fixture.closeAndWait(t)
+	assert.EqualValues(t, 1, fixture.connections.Load())
+	assertResponsesWSAccounting(t, fixture, []int{1000, 1000})
+	var logs []model.Log
+	require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeConsume).Order("id").Find(&logs).Error)
+	require.Len(t, logs, 2)
+	for i, log := range logs {
+		record := gjson.Parse(log.Other)
+		output := record.Get("timing")
+		admin := record.Get("admin_info.timing")
+		require.Equal(t, "ws", output.Get("transport").Str)
+		assert.True(t, output.Get("first_event_ms").Exists())
+		assert.True(t, output.Get("first_output_wait_ms").Exists())
+		assert.EqualValues(t, 1, output.Get("output_events").Int())
+		assert.EqualValues(t, 1, admin.Get("attempt_count").Int())
+		require.Len(t, admin.Get("attempts").Array(), 1)
+		a := admin.Get("attempts.0")
+		assert.Equal(t, "WS", a.Get("protocol").Str)
+		assert.Equal(t, "none", a.Get("ws_compression").Str)
+		assert.EqualValues(t, i+1, a.Get("ws_turn").Int())
+		assert.True(t, a.Get("ws_first_frame_ms").Exists())
+		assert.True(t, a.Get("upstream_write_ms").Exists())
+		assert.Equal(t, i == 0, a.Get("upstream_connect_ms").Exists())
+		assert.Equal(t, i == 1, a.Get("upstream_conn_reused").Bool())
+		assert.True(t, a.Get("previous_response_id_present").Exists())
+		assert.Equal(t, i == 1, a.Get("previous_response_id_present").Bool())
+		assert.Equal(t, "identity", a.Get("upload.encoding").Str)
+		assert.EqualValues(t, <-sizes, a.Get("upload.encoded_bytes").Int())
+		assert.Equal(t, fmt.Sprintf("resp_%d", i+1), a.Get("response_id").Str)
+		assert.False(t, a.Get("gateway_request_id").Exists())
+		assert.Equal(t, i == 0, output.Get("first_reasoning_ms").Exists())
+		assert.Equal(t, i == 0, output.Get("first_tool_call_ms").Exists())
+		assert.Equal(t, i == 1, output.Get("first_text_ms").Exists())
+		if i == 0 {
+			assert.Equal(t, "req_first", a.Get("upstream_request_id").Str)
+			assert.Equal(t, "high", record.Get("reasoning_effort").Str)
+			assert.Equal(t, 42.75, admin.Get("upstream_engine_ms").Num)
+			assert.EqualValues(t, 2000, admin.Get("upstream_response_ms").Num)
+		} else {
+			assert.False(t, a.Get("upstream_request_id").Exists())
+			assert.False(t, admin.Get("upstream_engine_ms").Exists())
+			assert.False(t, admin.Get("upstream_response_ms").Exists())
+		}
+		assert.Equal(t, "/v1/responses", record.Get("request_path").Str)
+		for _, v := range []string{"not-for-logs", "invalid id", "private-input", "visible-summary", "visible-answer"} {
+			assert.NotContains(t, log.Other, v)
+		}
+		assert.NotContains(t, output.Raw, "req_first")
+		assert.NotContains(t, output.Raw, "resp_")
+	}
 }
