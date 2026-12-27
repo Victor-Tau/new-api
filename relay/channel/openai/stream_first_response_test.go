@@ -482,6 +482,7 @@ func TestCPRResponsesRequiresTerminal(t *testing.T) {
 		name, tail, outcome string
 	}{
 		{"bare EOF", "", "failed"},
+		{"empty completion", "data: " + `{"type":"response.completed"}` + "\n\n", "failed"},
 		{"done without response", "data: [DONE]\n\n", "failed"},
 		{"completed without done", "data: " + `{"type":"response.completed","response":{"status":"completed"}}` + "\n\n", "completed"},
 		{"upstream failed", "data: " + `{"type":"response.failed","response":{"status":"failed","error":{"code":"busy","message":"busy"}}}` + "\n\n", "failed"},
@@ -509,6 +510,32 @@ func TestCPRResponsesRequiresTerminal(t *testing.T) {
 					assert.Equal(t, "incomplete_stream", info.StreamStatus.OutcomeSnapshot().ErrorCode)
 				}
 			}
+		})
+	}
+}
+
+func TestCPRChatDetectsFailedDownstreamWrite(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 5
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	for _, write := range []int{1, 2} {
+		t.Run(fmt.Sprintf("write-%d", write), func(t *testing.T) {
+			out := &responsesLifecycleWriter{ResponseRecorder: httptest.NewRecorder(), failWrite: write, writeErr: io.ErrClosedPipe}
+			c, _ := gin.CreateTestContext(out)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			common.SetContextKey(c, constant.ContextKeyCPRAttempt, true)
+			info := &relaycommon.RelayInfo{
+				OriginModelName: "gpt-4o", IsStream: true, DisablePing: true, StartTime: time.Now(),
+				RelayFormat: types.RelayFormatOpenAI, RelayMode: relayconstant.RelayModeChatCompletions,
+				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"},
+			}
+			body := "data: " + `{"choices":[{"delta":{"content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":15,"completion_tokens":6,"total_tokens":21}}` + "\n\ndata: [DONE]\n\n"
+			usage, apiErr := OaiStreamHandler(c, info, &http.Response{Body: io.NopCloser(strings.NewReader(body))})
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			assert.Equal(t, 21, usage.TotalTokens)
+			assert.True(t, info.StreamStatus.HasErrors())
+			assert.NotContains(t, out.Body.String(), "[DONE]")
 		})
 	}
 }

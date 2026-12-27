@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -229,12 +230,23 @@ func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, lastStream
 
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
-		if info.ShouldIncludeUsage && !containStreamUsage {
+		cpr := common.GetContextKeyBool(c, constant.ContextKeyCPRAttempt)
+		if cpr && (info.StreamStatus.EndReason != relaycommon.StreamEndReasonDone || info.StreamStatus.HasErrors()) {
+			return
+		}
+		// A CPR error followed by [DONE] retains that marker, without
+		// adding a synthetic usage frame to the error envelope.
+		if info.ShouldIncludeUsage && !containStreamUsage && (!cpr || !info.StreamStatus.ResponseFailed()) {
 			response := helper.GenerateFinalUsageResponse(responseId, createAt, model, *usage)
 			response.SetSystemFingerprint(systemFingerprint)
-			helper.ObjectData(c, response)
+			if err := helper.ObjectData(c, response); cpr && err != nil {
+				info.StreamStatus.RecordError(err.Error())
+				return
+			}
 		}
-		helper.Done(c)
+		if err := helper.StringData(c, "[DONE]"); cpr && err != nil {
+			info.StreamStatus.RecordError(err.Error())
+		}
 
 	case types.RelayFormatClaude:
 		var streamResponse dto.ChatCompletionsStreamResponse

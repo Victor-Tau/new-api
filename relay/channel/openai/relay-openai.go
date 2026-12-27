@@ -246,14 +246,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
 	}
 
-	if !cpr || info.StreamStatus.EndReason == relaycommon.StreamEndReasonDone {
-		if cpr && info.StreamStatus.ResponseFailed() {
-			// Preserve the actual terminator, never synthesize successful usage.
-			helper.Done(c)
-		} else {
-			HandleFinalResponse(c, info, last.data, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
-		}
-	}
+	HandleFinalResponse(c, info, last.data, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
 
 	return usage, nil
 }

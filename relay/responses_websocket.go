@@ -768,6 +768,7 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 	if requiresRoute && !matched ||
 		strings.TrimSpace(route.UpstreamPath) != strings.TrimSpace(s.lockedRoute.UpstreamPath) ||
 		route.IsNative() != s.lockedRoute.IsNative() ||
+		route.CPRTransport != s.lockedRoute.CPRTransport ||
 		!reflect.DeepEqual(route.Auth, s.lockedRoute.Auth) {
 		if model != s.initialModel {
 			return newResponsesWSInvalidRequestError(fmt.Errorf("model %q requires a different upstream route; reconnect required", model))

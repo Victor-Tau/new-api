@@ -514,8 +514,12 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		status := info.StreamStatus
 		responses := common.NormalizeRelayPath(c.Request.URL.Path) == "/v1/responses"
 		end := status.EndReason
-		missing := !responses && end == relaycommon.StreamEndReasonEOF ||
-			responses && status.ResponseOutcome() == "" && (end == relaycommon.StreamEndReasonEOF || end == relaycommon.StreamEndReasonDone)
+		missing := end == relaycommon.StreamEndReasonEOF
+		if responses {
+			outcome := status.ResponseOutcome()
+			missing = (end == relaycommon.StreamEndReasonEOF || end == relaycommon.StreamEndReasonDone) &&
+				(outcome == "" || outcome == string(relaycommon.ResponseOutcomeCompleted) && !sr.done)
+		}
 		if !status.ResponseFailed() && (end == relaycommon.StreamEndReasonScannerErr || missing) {
 			status.MarkFailed("incomplete_stream", "upstream_error", http.StatusBadGateway)
 		}

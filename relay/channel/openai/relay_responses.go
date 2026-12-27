@@ -76,6 +76,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	defer service.CloseResponseBodyGracefully(resp)
 
 	accumulator := service.NewResponsesUsageAccumulator(info)
+	cpr := common.GetContextKeyBool(c, constant.ContextKeyCPRAttempt)
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 
@@ -84,6 +85,11 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
 			logger.LogError(c, common.LogText("failed to unmarshal stream response: %s", err.Error()))
 			sr.Error(err)
+			return
+		}
+		if cpr && streamResponse.Response == nil && (streamResponse.Type == "response.completed" || streamResponse.Type == "response.done") {
+			info.StreamStatus.MarkFailed("incomplete_stream", "upstream_error", http.StatusBadGateway)
+			sr.Stop(nil)
 			return
 		}
 		if streamResponse.Response != nil {

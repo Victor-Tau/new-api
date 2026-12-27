@@ -1071,6 +1071,9 @@ func TestChatAndClaudeOutputTiming(t *testing.T) {
 func TestRelayLogKeepsAttemptSnapshotsAndOmitsRequestData(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/first" {
+			w.Header().Set("X-Gateway-Request-Id", "private id")
+			w.Header().Add("X-Request-Id", "ambiguous")
+			w.Header().Add("X-Request-Id", "duplicate")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
@@ -1102,6 +1105,7 @@ func TestRelayLogKeepsAttemptSnapshotsAndOmitsRequestData(t *testing.T) {
 	_, admin := timing.Snapshot()
 	require.Len(t, admin.Attempts, 2)
 	assert.Empty(t, admin.Attempts[0].GatewayRequestID)
+	assert.Empty(t, admin.Attempts[0].UpstreamRequestID)
 	assert.Equal(t, "gateway-2", admin.Attempts[1].GatewayRequestID)
 	assert.Equal(t, "provider-2", admin.Attempts[1].UpstreamRequestID)
 	assert.NotContains(t, failed.JSONString(), "gateway-2")
