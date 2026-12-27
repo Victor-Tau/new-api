@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.2.5...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.3.0...main)
+
+## [v0.3.0](https://github.com/Victor-Tau/new-api/compare/v0.2.5...v0.3.0) - 2026-12-27
 
 - **升级与回退** 单实例 Docker 部署可从 v0.2.5 在线升级。新增配置和计时沿用已有 JSON 字段，无需迁移。升级前请备份数据库和数据卷。旧版不识别 CPR 保护，回退前请先停用依赖该保护的路由，核对交付不明的请求。
 - **HTTPS 与跨端诊断** 高级自定义渠道的原生 Responses 和 Chat Completions 路由可开启[CPR 保护](./docs/guides/channel-settings.md#cpr-保护)，默认关闭。要求完整 HTTPS 地址和有效证书，提供 Nginx 反代样例。管理员可按尝试核对 CPR 和上游请求 ID、出站字节与分段耗时。渠道 TLS 校验策略变化后，Responses WebSocket 需重连。
