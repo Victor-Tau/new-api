@@ -49,6 +49,8 @@ type endpoint struct {
 type Profile struct {
 	config
 	Generation                       string
+	name                             string
+	fingerprint                      digest
 	Direct                           *http.Client
 	private                          *http.Client
 	originEndpoint, transferEndpoint endpoint
@@ -86,9 +88,9 @@ func Resolve(name, origin string) (*Profile, error) {
 		return nil, ErrProfile
 	}
 	generation := scope(string(b), name, string(ca), string(cert), string(key))
-	id := hex.EncodeToString(generation[:])
+
 	old := profiles.current[name]
-	if old != nil && old.Generation == id {
+	if old != nil && old.fingerprint == generation {
 		return old, nil
 	}
 	pool := x509.NewCertPool()
@@ -96,7 +98,8 @@ func Resolve(name, origin string) (*Profile, error) {
 	if err != nil || !pool.AppendCertsFromPEM(ca) {
 		return nil, ErrProfile
 	}
-	p := &Profile{config: cfg, Generation: id}
+	instance := randomID()
+	p := &Profile{config: cfg, name: name, fingerprint: generation, Generation: hex.EncodeToString(instance[:])}
 	p.originEndpoint, err = target(cfg.Origin, cfg.OriginDial, pool, nil)
 	if err != nil {
 		return nil, err
@@ -121,7 +124,7 @@ func Resolve(name, origin string) (*Profile, error) {
 func target(raw, addr string, pool *x509.CertPool, certs []tls.Certificate) (endpoint, error) {
 	u, err := url.Parse(raw)
 	ip, e := netip.ParseAddrPort(addr)
-	if err != nil || e != nil || ip.Port() == 0 || ip.Addr().Zone() != "" || u.Scheme != "https" || u.Hostname() == "" || raw != "https://"+u.Host ||
+	if err != nil || e != nil || u.User != nil || u.ForceQuery || strings.ContainsAny(raw, "{}?#") || ip.Port() == 0 || ip.Addr().Zone() != "" || u.Scheme != "https" || u.Hostname() == "" || raw != "https://"+u.Host ||
 		!(ip.Addr().IsPrivate() || ip.Addr().IsLoopback() || netip.MustParsePrefix("100.64.0.0/10").Contains(ip.Addr())) {
 		return endpoint{}, ErrProfile
 	}
@@ -144,7 +147,11 @@ func (e endpoint) client(private bool) *http.Client {
 	protocols := new(http.Protocols)
 	protocols.SetHTTP2(true)
 	protocols.SetHTTP1(!private)
-	tr := &http.Transport{Protocols: protocols, DialContext: e.dial, TLSClientConfig: e.tls.Clone(), TLSHandshakeTimeout: 3 * time.Second, ResponseHeaderTimeout: 95 * time.Second, IdleConnTimeout: 60 * time.Second, DisableCompression: true, MaxConnsPerHost: 2}
+	tr := &http.Transport{
+		Protocols: protocols, DialContext: e.dial, TLSClientConfig: e.tls.Clone(),
+		TLSHandshakeTimeout: 3 * time.Second, ResponseHeaderTimeout: 95 * time.Second,
+		IdleConnTimeout: 60 * time.Second, DisableCompression: true, MaxConnsPerHost: 2,
+	}
 	return &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 

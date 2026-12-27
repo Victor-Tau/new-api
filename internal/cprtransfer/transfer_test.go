@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/binary"
 	"encoding/hex"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -231,4 +234,75 @@ func TestCPRObserveNoRetention(t *testing.T) {
 		a.Close()
 		o.Identity[i] = old
 	}
+}
+
+func TestCPRPrivateFailClosed(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		assert.Empty(t, r.Header.Get("Authorization"))
+		assert.Equal(t, 2, r.ProtoMajor)
+		http.Redirect(w, r, "https://unapproved.invalid/", 307)
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	for _, tc := range []struct {
+		name     string
+		pool     *x509.CertPool
+		arrivals int32
+	}{
+		{"wrong.test", roots, 0}, {"example.com", x509.NewCertPool(), 0}, {"example.com", roots, 1},
+	} {
+		raw := "https://" + tc.name
+		endpoint, err := target(raw, server.Listener.Addr().String(), tc.pool, nil)
+		require.NoError(t, err)
+		_, err = endpoint.dial(t.Context(), "tcp", "another.test:443")
+		require.ErrorIs(t, err, ErrProfile)
+		p := &Profile{config: config{Transfer: raw}, private: endpoint.client(true)}
+		require.ErrorIs(t, p.Health(t.Context()), ErrProtocol)
+		_, _, _, err = p.WebSocket(t.Context(), true, true)
+		require.ErrorIs(t, err, ErrProtocol)
+		o := Options{Stream: true, Session: "session", Config: &dto.CPRChannelConfig{Mode: "private", OnUnavailable: "direct_mesh", SamplePermyriad: 10000}}
+		req, err := http.NewRequest("POST", "https://origin.test/v1/responses", strings.NewReader(strings.Repeat("a", 1<<20)))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		_, err = p.Prepare(req, o)
+		require.ErrorIs(t, err, ErrProtocol)
+		assert.Equal(t, tc.arrivals, calls.Load())
+		p.private.CloseIdleConnections()
+	}
+}
+
+func TestCPRAdmissionCancellation(t *testing.T) {
+	req, err := http.NewRequest("POST", "https://origin.test/v1/responses", bytes.NewReader(bytes.Repeat([]byte("x"), 10<<20)))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	p := &Profile{config: config{AllowCache: true}, caps: capabilities{Routes: []string{"responses"}, MaxRaw: maxRaw, Cache: true}, checkAfter: time.Now().Add(time.Minute)}
+	o := Options{Channel: 81, Session: "only", Stream: true, Config: &dto.CPRChannelConfig{Mode: "private", CacheRequests: true, SamplePermyriad: 10000}}
+	defer Invalidate(o.Channel)
+	a, err := p.Prepare(req, o)
+	require.NoError(t, err)
+	require.NotNil(t, a.writer)
+	concurrent, err := p.Prepare(req, o)
+	require.NoError(t, err)
+	require.True(t, concurrent.Private())
+	require.Nil(t, concurrent.writer)
+	_, err = p.Prepare(req, o)
+	assert.ErrorIs(t, err, ErrOffline)
+	o.Config.OnUnavailable = "direct_mesh"
+	fallback, err := p.Prepare(req, o)
+	require.NoError(t, err)
+	assert.False(t, fallback.Private())
+	concurrent.Close()
+	a.Close()
+	a.Finish(false, 0)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = p.Prepare(req.WithContext(ctx), o)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, buffers)
+	assert.Empty(t, jobs)
 }

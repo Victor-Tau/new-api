@@ -433,6 +433,15 @@ func (r *replayableBodyReader) NewReader() (io.ReadCloser, error) {
 	return r.storage.NewReader()
 }
 
+// MemoryBytes lends immutable bytes without loading a disk-backed source.
+// A nil slice tells callers to use a separate cursor instead.
+func (r *replayableBodyReader) MemoryBytes() ([]byte, error) {
+	if r.storage.IsDisk() {
+		return nil, nil
+	}
+	return r.storage.Bytes()
+}
+
 func (r *replayableBodyReader) ReadJSONFields(paths ...string) ([]ojson.Result, error) {
 	return ReadBodyJSONFields(r.storage, paths...)
 }

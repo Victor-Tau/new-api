@@ -174,3 +174,43 @@ func (channel *Channel) UpdateCPR(previous *Channel, key string) error {
 	}
 	return err
 }
+
+// Discovery can take several seconds. A concurrent channel edit must not let
+// its old result restore a cache policy or recreate stale group permissions.
+func (channel *Channel) UpdateCPRModels(previousModels string, settings dto.ChannelOtherSettings) error {
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		lock := sqliteChannelKeyLock(channel.Id)
+		lock.Lock()
+		defer lock.Unlock()
+	}
+	return DB.Transaction(func(tx *gorm.DB) error {
+		var current Channel
+		if err := lockForUpdate(tx).First(&current, channel.Id).Error; err != nil {
+			return err
+		}
+		if current.Type != constant.ChannelTypeCPR || current.Key != channel.Key ||
+			current.GetBaseURL() != channel.GetBaseURL() || current.OtherSettings != channel.OtherSettings ||
+			current.Models != previousModels || !reflect.DeepEqual(current.ModelMapping, channel.ModelMapping) {
+			return ErrChannelKeyChanged
+		}
+		current.SetOtherSettings(settings)
+		if err := current.ValidateSettings(); err != nil {
+			return err
+		}
+		updates := map[string]any{"settings": current.OtherSettings}
+		if current.Models != channel.Models {
+			updates["models"] = channel.Models
+			current.Models = channel.Models
+		}
+		if err := tx.Model(&current).Updates(updates).Error; err != nil {
+			return err
+		}
+		if previousModels != channel.Models {
+			if err := current.UpdateAbilities(tx); err != nil {
+				return err
+			}
+		}
+		channel.OtherSettings = current.OtherSettings
+		return nil
+	})
+}

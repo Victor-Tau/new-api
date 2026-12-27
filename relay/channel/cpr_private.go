@@ -1,12 +1,13 @@
 package channel
 
 import (
-	"github.com/QuantumNous/new-api/internal/cprtransfer"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/gin-gonic/gin"
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/QuantumNous/new-api/internal/cprtransfer"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/gin-gonic/gin"
 )
 
 func protectedProfile(info *relaycommon.RelayInfo, h http.Header) (*cprtransfer.Profile, error) {

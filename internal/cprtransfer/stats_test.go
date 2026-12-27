@@ -32,6 +32,7 @@ func TestCPRObservedBytesCompareTheSameCompletedRequests(t *testing.T) {
 	body := append([]byte(start), bytes.Repeat([]byte("x"), raw-len(start)-2)...)
 	body = append(body, '"', '}')
 	// The relay supplies direct upload lengths after its single encode.
+	var late sample
 	for _, wire := range []int64{512 << 10, 514 << 10} {
 		req, err := http.NewRequest(http.MethodPost, "https://cpr.test/v1/responses", bytes.NewReader(body))
 		require.NoError(t, err)
@@ -41,6 +42,7 @@ func TestCPRObservedBytesCompareTheSameCompletedRequests(t *testing.T) {
 		require.False(t, a.Private())
 		a.DirectBytes(wire)
 		a.Finish(true, 600)
+		late = a.sample
 		a.Close()
 		require.NoError(t, req.Body.Close())
 	}
@@ -70,4 +72,9 @@ func TestCPRObservedBytesCompareTheSameCompletedRequests(t *testing.T) {
 	assert.Equal(t, int64(1026<<10+4500), stats["wire_bytes"])
 	assert.Equal(t, int64(3*raw), stats["raw_bytes"])
 	assert.Zero(t, Stats(channel + 1)["requests"])
+	Invalidate(channel)
+	late.record()
+	stats = Stats(channel)
+	assert.Zero(t, stats["sessions"])
+	assert.Equal(t, 6, stats["requests"])
 }

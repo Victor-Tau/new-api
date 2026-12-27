@@ -865,10 +865,11 @@ func TestCPRFinalBodyParity(t *testing.T) {
 		c.Request.Header.Set("Session-Id", "parity")
 		c.Next()
 	})
+	installOverrideOrderPlugin(t)
 	type arrival struct {
-		private             bool
-		raw                 []byte
-		contentType, accept string
+		private                         bool
+		raw                             []byte
+		contentType, accept, vendorFlag string
 	}
 	received := make(chan arrival, 3)
 	const path = "/v1/responses"
@@ -895,7 +896,7 @@ func TestCPRFinalBodyParity(t *testing.T) {
 				return
 			}
 		}
-		received <- arrival{r.TLS == nil, b, r.Header.Get("Content-Type"), r.Header.Get("Accept")}
+		received <- arrival{r.TLS == nil, b, r.Header.Get("Content-Type"), r.Header.Get("Accept"), r.Header.Get("X-Bar")}
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\ndata: {\"type\":\"response.completed\",\"response\":%s}\n\n", cprJSON)
 	})
@@ -930,7 +931,11 @@ func TestCPRFinalBodyParity(t *testing.T) {
 			for _, mode := range []string{"legacy", "direct", "private"} {
 				ch := h.newChannel(constant.ChannelTypeCPR, "synthetic")
 				ch.BaseURL = common.GetPointer(base)
-				ch.ModelMapping = common.GetPointer(`{"gpt-4o-mini":"gpt-4o"}`)
+				upstream := "gpt-4o"
+				if !pass {
+					upstream += "@effort:high"
+				}
+				ch.ModelMapping = common.GetPointer(fmt.Sprintf(`{"gpt-4o-mini":%q}`, upstream))
 				ch.ParamOverride = common.GetPointer(`{"temperature":0.5}`)
 				ch.SetSetting(dto.ChannelSettings{PassThroughBodyEnabled: pass})
 				other := dto.ChannelOtherSettings{ForceServiceTier: &dto.ForcedServiceTier{Value: "priority", Billing: "free"}}
@@ -954,9 +959,13 @@ func TestCPRFinalBodyParity(t *testing.T) {
 				assert.Equal(t, "保留", gjson.GetBytes(got.raw, "metadata.extra").String())
 				assert.Equal(t, "false", gjson.GetBytes(got.raw, "store").Raw)
 				if pass {
+					assert.Empty(t, got.vendorFlag)
 					assert.Equal(t, "null", gjson.GetBytes(got.raw, "unknown").Raw)
 					assert.Equal(t, "0", gjson.GetBytes(got.raw, "temperature").Raw)
 				} else {
+					assert.Equal(t, "high", gjson.GetBytes(got.raw, "reasoning.effort").String())
+					assert.Equal(t, "kept", got.vendorFlag)
+					assert.Equal(t, 0.9, gjson.GetBytes(got.raw, "top_p").Float())
 					assert.Equal(t, 0.5, gjson.GetBytes(got.raw, "temperature").Float())
 				}
 				if mode == "legacy" {

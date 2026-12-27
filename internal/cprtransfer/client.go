@@ -1,6 +1,7 @@
 package cprtransfer
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -66,7 +67,7 @@ func (a *Attempt) Private() bool       { return a.rawBody != nil }
 func (a *Attempt) DirectBytes(n int64) { a.wire = n }
 
 func eligible(req *http.Request, o Options) bool {
-	if req.Method != http.MethodPost || (req.URL.Path != "/v1/responses" && req.URL.Path != "/v1/chat/completions") || req.GetBody == nil || req.ContentLength <= 0 || req.ContentLength > maxRaw || (!o.Manual && req.ContentLength < 1<<20) {
+	if req.Method != http.MethodPost || req.URL.RawQuery != "" || req.URL.ForceQuery || (req.URL.Path != "/v1/responses" && req.URL.Path != "/v1/chat/completions") || req.GetBody == nil || req.ContentLength <= 0 || req.ContentLength > maxRaw || (!o.Manual && req.ContentLength < 1<<20) {
 		return false
 	}
 	if !o.Manual {
@@ -86,7 +87,7 @@ func eligible(req *http.Request, o Options) bool {
 		}
 	}
 	media, params, err := mime.ParseMediaType(req.Header.Get("Content-Type"))
-	if err != nil || media != "application/json" || len(req.Header.Values("Content-Type")) != 1 {
+	if err != nil || media != "application/json" || len(req.Header.Values("Content-Type")) != 1 || !slices.Contains([]string{"application/json", "application/json; charset=utf-8", "application/json;charset=utf-8"}, strings.ToLower(req.Header.Get("Content-Type"))) {
 		return false
 	}
 	for k, v := range params {
@@ -105,6 +106,21 @@ func eligible(req *http.Request, o Options) bool {
 }
 
 func readSource(ctx context.Context, req *http.Request) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if source, ok := req.Body.(interface{ MemoryBytes() ([]byte, error) }); ok {
+		b, err := source.MemoryBytes()
+		if err != nil {
+			return nil, err
+		}
+		if b != nil {
+			if int64(len(b)) != req.ContentLength {
+				return nil, ErrProtocol
+			}
+			return b, nil
+		}
+	}
 	r, err := req.GetBody()
 	if err != nil {
 		return nil, err
@@ -175,7 +191,7 @@ func (p *Profile) Prepare(req *http.Request, o Options) (*Attempt, error) {
 		a.Close()
 		return nil, err
 	}
-	if req.URL.Path == "/v1/responses" && (ojson.GetBytesNoCopy(b, "previous_response_id").Exists() || ojson.GetBytesNoCopy(b, "background").Bool()) {
+	if req.URL.Path == "/v1/responses" && (bytes.Contains(b, []byte(`"previous_response_id"`)) || bytes.Contains(b, []byte(`"background"`)) || bytes.Contains(b, []byte(`\u`))) && (ojson.GetBytesNoCopy(b, "previous_response_id").Exists() || ojson.GetBytesNoCopy(b, "background").Bool()) {
 		a.Close()
 		return a, nil
 	}
@@ -296,6 +312,19 @@ func (a *Attempt) exchange(req *http.Request, timing *common.RelayTiming, tx tra
 	return resp, nil
 }
 
+// A channel edit can revoke a still active lease while the first exchange
+// is in flight. Re-read the profile as well, so a credential rotation or a
+// manifest revocation cannot send an extra body on the previous pool.
+func (a *Attempt) mayRefill() bool {
+	current, err := Resolve(a.profile.name, a.profile.Origin)
+	if err != nil || current != a.profile || !current.AllowCache {
+		return false
+	}
+	cache.Lock()
+	defer cache.Unlock()
+	return a.writer != nil && cache.entries[a.key] == a.writer && a.writer.writing
+}
+
 func (a *Attempt) Send(req *http.Request, timing *common.RelayTiming) (*http.Response, error) {
 	defer req.Body.Close()
 	tx := newTransaction(a.caps.Epoch, a.key, a.rawBody)
@@ -311,7 +340,7 @@ func (a *Attempt) Send(req *http.Request, timing *common.RelayTiming) (*http.Res
 		if !single(h, "Result", "origin") {
 			refill := n == 0 && len(a.spans) > 0 && trustedMiss(resp, a.old.base) && req.Context().Err() == nil && time.Now().UnixMilli() < tx.expires
 			resp.Body.Close()
-			if !refill {
+			if !refill || !a.mayRefill() {
 				a.profile.trip(ErrProtocol)
 				return nil, ErrProtocol
 			}

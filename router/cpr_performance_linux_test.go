@@ -178,7 +178,7 @@ func TestCPRPerformance(t *testing.T) {
 	}
 	pic := img(2026, 6<<20)
 	other := img(2027, 6<<20)
-	addition := img(2028, 1<<20)
+	additions := []string{img(2028, 1<<20), img(2029, 1<<20), img(2031, 1<<20)}
 	expected := map[string][32]byte{}
 	for _, mode := range []string{"direct", "full", "delta"} {
 		ch := h.newChannel(constant.ChannelTypeCPR, "fixture")
@@ -196,8 +196,7 @@ func TestCPRPerformance(t *testing.T) {
 			if scenario == "repeat" {
 				rounds = 21
 			}
-			text := strings.Repeat("source line\n", 390000)
-			text = strings.ReplaceAll(text, "\n", " ")
+			text := strings.Repeat("source line ", 390000)
 			picture := pic
 			if scenario == "20MiB" {
 				picture = img(2030, 10<<20)
@@ -223,7 +222,9 @@ func TestCPRPerformance(t *testing.T) {
 				}
 				extra := ""
 				if scenario == "new_image" && i > 0 {
-					extra = strings.Repeat(`,{"type":"input_image","image_url":"`+addition+`"}`, i)
+					for _, addition := range additions[:i] {
+						extra += `,{"type":"input_image","image_url":"` + addition + `"}`
+					}
 				}
 				payload := fmt.Sprintf(`{"model":"%s","input":[{"role":"user","content":[{"type":"input_text","text":"%s"},{"type":"input_image","image_url":"%s"}%s,{"type":"input_text","text":"turn %d"}]}],"stream":true}`, relayTestModel, text, picture, extra, i)
 				req, err := http.NewRequestWithContext(t.Context(), "POST", h.gateway.URL+"/v1/responses", strings.NewReader(payload))

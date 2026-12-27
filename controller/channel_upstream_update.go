@@ -62,6 +62,7 @@ var channelUpstreamModelUpdateSelectFields = []string{
 	"weight",
 	"tag",
 	"channel_info",
+	"param_override",
 	"header_override",
 }
 
@@ -583,8 +584,11 @@ func sendChannelRequest(channel *model.Channel, request *http.Request) (*http.Re
 	return client.Do(request)
 }
 
-func updateChannelUpstreamModelSettings(channel *model.Channel, settings dto.ChannelOtherSettings, updateModels bool) error {
-	before := channel.OtherSettings
+func updateChannelUpstreamModelSettings(channel *model.Channel, settings dto.ChannelOtherSettings, previousModels string) error {
+	updateModels := channel.Models != previousModels
+	if channel.Type == constant.ChannelTypeCPR {
+		return channel.UpdateCPRModels(previousModels, settings)
+	}
 	channel.SetOtherSettings(settings)
 	updates := map[string]any{
 		"settings": channel.OtherSettings,
@@ -593,13 +597,6 @@ func updateChannelUpstreamModelSettings(channel *model.Channel, settings dto.Cha
 		updates["models"] = channel.Models
 	}
 	db := model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id)
-	if channel.Type == constant.ChannelTypeCPR {
-		if err := channel.ValidateSettings(); err != nil {
-			return err
-		}
-		// Never resurrect an old cache policy after concurrent revocation.
-		db = db.Where("type = ? AND settings = ?", channel.Type, before)
-	}
 	return db.Updates(updates).Error
 }
 
@@ -621,12 +618,13 @@ func checkAndPersistChannelUpstreamModelUpdates(
 	pendingAddModels, pendingRemoveModels, fetchErr := collectPendingUpstreamModelChanges(channel, *settings)
 	settings.UpstreamModelUpdateLastCheckTime = now
 	if fetchErr != nil {
-		if err = updateChannelUpstreamModelSettings(channel, *settings, false); err != nil {
+		if err = updateChannelUpstreamModelSettings(channel, *settings, channel.Models); err != nil {
 			return false, 0, err
 		}
 		return false, 0, fetchErr
 	}
 
+	previousModels := channel.Models
 	if allowAutoApply && settings.UpstreamModelUpdateAutoSyncEnabled && len(pendingAddModels) > 0 {
 		originModels := normalizeModelNames(channel.GetModels())
 		mergedModels := mergeModelNames(originModels, pendingAddModels)
@@ -641,10 +639,10 @@ func checkAndPersistChannelUpstreamModelUpdates(
 	}
 	settings.UpstreamModelUpdateLastRemovedModels = pendingRemoveModels
 
-	if err = updateChannelUpstreamModelSettings(channel, *settings, modelsChanged); err != nil {
+	if err = updateChannelUpstreamModelSettings(channel, *settings, previousModels); err != nil {
 		return false, autoAdded, err
 	}
-	if modelsChanged {
+	if modelsChanged && channel.Type != constant.ChannelTypeCPR {
 		err = channel.UpdateAbilities(nil)
 		if err != nil {
 			return true, autoAdded, err
@@ -1090,6 +1088,7 @@ func applyChannelUpstreamModelUpdates(
 	removeModels := intersectModelNames(removeModelsInput, pendingRemoveModels)
 	removeModels = subtractModelNames(removeModels, addModels)
 
+	previousModels := channel.Models
 	originModels := normalizeModelNames(channel.GetModels())
 	nextModels := applySelectedModelChanges(originModels, addModels, removeModels)
 	modelsChanged = !slices.Equal(originModels, nextModels)
@@ -1107,11 +1106,11 @@ func applyChannelUpstreamModelUpdates(
 	settings.UpstreamModelUpdateLastRemovedModels = remainingRemoveModels
 	settings.UpstreamModelUpdateLastCheckTime = common.GetTimestamp()
 
-	if err := updateChannelUpstreamModelSettings(channel, settings, modelsChanged); err != nil {
+	if err := updateChannelUpstreamModelSettings(channel, settings, previousModels); err != nil {
 		return nil, nil, nil, nil, false, err
 	}
 
-	if modelsChanged {
+	if modelsChanged && channel.Type != constant.ChannelTypeCPR {
 		err := channel.UpdateAbilities(nil)
 		if err != nil {
 			return addModels, removeModels, remainingModels, remainingRemoveModels, true, err

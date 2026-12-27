@@ -18,6 +18,7 @@ cp deploy/.env.example .env
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
+| `CPR_TRANSFER_PROFILES_FILE` | 空 | [独立 CPR 渠道](../guides/channel-settings.md#独立-cpr-渠道)的只读 JSON 配置清单。设置后同时启用 Chat 和 Responses 的大请求准入限制 |
 | `HOST` | 空 | 监听地址，空表示所有网卡 |
 | `PORT` | `3000` | 监听端口，优先于 `--port` |
 | `SHUTDOWN_TIMEOUT_SECONDS` | `120` | 收到停止信号后等待 HTTP 请求结束的秒数。容器停止宽限期还需为后台任务、退款和记账额外预留至少 50 秒 |

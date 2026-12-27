@@ -153,6 +153,7 @@ func plan(old, now index, size int, multi bool) ([]span, int) {
 // another generation's SSE completion.
 type entry struct {
 	index
+	expiry  *time.Timer
 	writing bool
 	channel int
 	size    int
@@ -162,6 +163,15 @@ var cache = struct {
 	sync.Mutex
 	entries map[digest]*entry
 }{entries: make(map[digest]*entry)}
+
+// Called with cache locked. Stop the old deadline on renewal, eviction
+// or revocation rather than accumulating timers for high-turn sessions.
+func discard(k digest) {
+	if e := cache.entries[k]; e != nil && e.expiry != nil {
+		e.expiry.Stop()
+	}
+	delete(cache.entries, k)
+}
 
 func lease(k digest, id int) (*entry, index) {
 	cache.Lock()
@@ -174,7 +184,7 @@ func lease(k digest, id int) (*entry, index) {
 			continue
 		}
 		if !now.Before(v.until) {
-			delete(cache.entries, key)
+			discard(key)
 			continue
 		}
 		if earliest.IsZero() || v.until.Before(earliest) {
@@ -187,7 +197,7 @@ func lease(k digest, id int) (*entry, index) {
 			if earliest.IsZero() {
 				return nil, index{}
 			}
-			delete(cache.entries, victim)
+			discard(victim)
 		}
 		e = &entry{channel: id}
 		cache.entries[k] = e
@@ -202,9 +212,10 @@ func lease(k digest, id int) (*entry, index) {
 func Invalidate(channel int) {
 	cache.Lock()
 	defer cache.Unlock()
+	forgetCPRSessions(channel)
 	for k, v := range cache.entries {
 		if v.channel == channel {
-			delete(cache.entries, k)
+			discard(k)
 		}
 	}
 }
@@ -224,7 +235,10 @@ func release(k digest, e *entry, x index, size int, miss bool) {
 		// Drop idle indexes even if there is no subsequent traffic. A
 		// renewed lease has its own deadline and must survive this callback.
 		deadline := x.until
-		time.AfterFunc(time.Until(deadline), func() {
+		if e.expiry != nil {
+			e.expiry.Stop()
+		}
+		e.expiry = time.AfterFunc(time.Until(deadline), func() {
 			cache.Lock()
 			defer cache.Unlock()
 			if current := cache.entries[k]; current != nil && current.until.Equal(deadline) {
@@ -232,7 +246,7 @@ func release(k digest, e *entry, x index, size int, miss bool) {
 					current.index = index{}
 					current.size = 0
 				} else {
-					delete(cache.entries, k)
+					discard(k)
 				}
 			}
 		})
@@ -250,9 +264,9 @@ func release(k digest, e *entry, x index, size int, miss bool) {
 			if total <= 128<<20 || earliest.IsZero() {
 				break
 			}
-			delete(cache.entries, victim)
+			discard(victim)
 		}
 	} else if miss || !time.Now().Before(e.until) {
-		delete(cache.entries, k)
+		discard(k)
 	}
 }

@@ -15,18 +15,65 @@ type sample struct {
 	session             digest
 }
 
+const statsWindow = 15 * time.Minute
+
 var recent struct {
 	sync.Mutex
-	samples [8192]sample
-	pos     int
+	samples    [8192]sample
+	pos, count int
+	timer      *time.Timer
 }
 
 func (s sample) record() {
-	s.at = time.Now()
+	// Serialize session labels with Invalidate. A late reply may still
+	// contribute its byte counts after revocation, never a retired digest.
+	if s.session != (digest{}) {
+		cache.Lock()
+		defer cache.Unlock()
+		if e := cache.entries[s.session]; e == nil || e.channel != s.id {
+			s.session = digest{}
+		}
+	}
 	recent.Lock()
 	defer recent.Unlock()
+	s.at = time.Now()
 	recent.samples[recent.pos] = s
 	recent.pos = (recent.pos + 1) % len(recent.samples)
+	recent.count = min(recent.count+1, len(recent.samples))
+	if recent.timer == nil {
+		recent.timer = time.AfterFunc(statsWindow, expireSamples)
+	}
+}
+
+// One timer follows the oldest remaining sample, so an idle channel never
+// keeps a session digest indefinitely, even if nobody opens the dashboard.
+func expireSamples() {
+	recent.Lock()
+	defer recent.Unlock()
+	now := time.Now()
+	for recent.count > 0 {
+		i := (recent.pos + len(recent.samples) - recent.count) % len(recent.samples)
+		deadline := recent.samples[i].at.Add(statsWindow)
+		if deadline.After(now) {
+			recent.timer.Reset(deadline.Sub(now))
+			return
+		}
+		recent.samples[i] = sample{}
+		recent.count--
+	}
+	recent.timer = nil
+}
+
+// Revocation removes session identifiers immediately. Counts, sizes and
+// timing remain available for operational diagnosis until normal expiry.
+func forgetCPRSessions(channel int) {
+	recent.Lock()
+	defer recent.Unlock()
+	for i := range recent.samples {
+		if recent.samples[i].id == channel {
+			recent.samples[i].session = digest{}
+		}
+	}
 }
 
 // Estimate literal bytes from the actual direct encoding ratio, without
@@ -51,13 +98,9 @@ func Stats(id int) map[string]any {
 	var output float64
 	var n, eligible, measured, hits, failures, refills, outputs int
 	var observed, observedHits int
-	cutoff := time.Now().Add(-15 * time.Minute)
-	for i, s := range recent.samples {
-		if s.at.Before(cutoff) {
-			recent.samples[i] = sample{}
-			continue
-		}
-		if s.id != id {
+	cutoff := time.Now().Add(-statsWindow)
+	for _, s := range recent.samples {
+		if s.id != id || !s.at.After(cutoff) {
 			continue
 		}
 		n++

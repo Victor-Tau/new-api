@@ -2067,12 +2067,8 @@ export function outbound(ctx, req) {
 	assert.Equal(t, "door", gjson.Get(errorLog.Other, `admin_info.request_plugins.0.instance`).Str)
 }
 
-// The channel's own settings win over request plugins: its param override
-// runs after the outbound stage and its header override after the plugin
-// headers. Egress checks the body the upstream receives, and the record marks
-// the plugin changes the channel replaced.
-func TestRequestPluginsYieldToTheChannel(t *testing.T) {
-	harness := newRelayHarness(t)
+func installOverrideOrderPlugin(t *testing.T) {
+	t.Helper()
 	registerRelayPlugin(t, `export const meta = {apiVersion: 1, key: "rp-order", name: "Order", version: "1.0.0", author: {name: "Test"}};
 export function outbound(ctx, req) {
   return {action: "continue", effects: [
@@ -2089,6 +2085,15 @@ export function egress(ctx, req) {
 	t.Cleanup(func() {
 		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: "[]"}))
 	})
+}
+
+// The channel's own settings win over request plugins: its param override
+// runs after the outbound stage and its header override after the plugin
+// headers. Egress checks the body the upstream receives, and the record marks
+// the plugin changes the channel replaced.
+func TestRequestPluginsYieldToTheChannel(t *testing.T) {
+	harness := newRelayHarness(t)
+	installOverrideOrderPlugin(t)
 	channel := harness.newChannel(constant.ChannelTypeOpenAI, "sk-upstream")
 	paramOverride, headerOverride := `{"temperature":0.2}`, `{"X-Foo":"b"}`
 	channel.ParamOverride, channel.HeaderOverride = &paramOverride, &headerOverride

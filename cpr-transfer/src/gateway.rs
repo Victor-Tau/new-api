@@ -436,7 +436,12 @@ impl Gateway {
         if !(HEADER..=HEADER + MAX_RAW).contains(&size) {
             return Err("too_large");
         }
-        let slot = Arc::new(self.uploads.clone().try_acquire_owned().map_err(|_| "busy")?);
+        let slot = Arc::new(
+            self.uploads
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| "busy")?,
+        );
         self.exchanges.fetch_add(1, Relaxed);
         let generation = self.store.lock().unwrap().generation;
         let packet = timeout(Duration::from_secs(60), read_packet(source, size))
@@ -536,7 +541,12 @@ impl Gateway {
     }
 
     pub async fn create_message(&self, packet: Bytes, headers: &HeaderMap) -> Checked<Bytes> {
-        let slot = Arc::new(self.uploads.clone().try_acquire_owned().map_err(|_| "busy")?);
+        let slot = Arc::new(
+            self.uploads
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| "busy")?,
+        );
         let head = packet.get(..HEADER).ok_or("bad_frame")?;
         let frame = Frame::parse(head, packet.len(), self.epoch, now_ms(), None)?;
         let binding = Binding::new(&frame, "ws", headers, self.secret);

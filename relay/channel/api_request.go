@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"github.com/QuantumNous/new-api/internal/cprtransfer"
 	"io"
 	"net/http"
 	"net/url"
@@ -17,6 +16,7 @@ import (
 	"github.com/MoeForge/moego/regexp"
 	common2 "github.com/QuantumNous/new-api/common"
 	appconstant "github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/cprtransfer"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/constant"
@@ -24,7 +24,6 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
-
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 )
@@ -420,7 +419,7 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	var attempt *cprtransfer.Attempt
 	if info.ChannelMeta != nil && info.ChannelType == appconstant.ChannelTypeCPR {
 		common2.SetContextKey(c, appconstant.ContextKeyCPRAttempt, true)
-		if !route.CPRTransport || req.Method != http.MethodPost {
+		if _, signs := a.(RequestSigner); signs || !route.CPRTransport || req.Method != http.MethodPost {
 			return nil, cprtransfer.ErrProfile
 		}
 		profile, err = protectedProfile(info, req.Header)

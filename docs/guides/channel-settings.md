@@ -67,6 +67,42 @@
 
 其余键是特定上游的专用参数，含义见结构体注释。
 
+### 独立 CPR 渠道
+
+类型 65 提供原生 Responses、Chat Completions、Responses WebSocket 和模型发现。原来的类型 58 及其 CPR 保护继续可用。新增类型无需建表。回退到不认识类型 65 的旧版本之前，先停用并移除新渠道的路由、自动测试和模型更新任务，排空连接，保留可恢复的配置备份。
+
+1. 在隔离验证环境中准备两个不同的 HTTPS 域名、对应的私网地址和可信 TLS 1.3 证书。参考[服务端配置清单](../../deploy/cpr-profiles.example.json)设置 `CPR_TRANSFER_PROFILES_FILE`。示例的回环 IP 只用于同机验证。拨号地址必须是回环、私网或 CGNAT IP 加端口。证书按域名验证，服务不查询公网 DNS，不使用环境代理，也不跟随重定向。管理端不接收证书路径。用只读文件提供独立的信任链、客户端证书与私钥。每次请求重新匹配清单，内容变更后建立新连接池。文件缺失或更新不完整会拒绝请求。
+2. 在渠道管理中新增 **Codex Proxy RS (CPR)**，填写清单键名（示例为 `lab`）、匹配的 `origin`、分组、模型及 CPR 客户端密钥。保留默认直连和关闭缓存。模型发现只请求该源的 `GET /v1/models`。渠道禁止自定义目标、代理、请求头覆盖和跳过证书校验。变更受信目标时需提供替换密钥。
+3. 可独立导出 [cpr-transfer](../../cpr-transfer/README.md) 在隔离运行器启动。双方的 `transfer_host`、客户端叶证书和 CA 必须配对。服务终点固定为同一隔离网络命名空间的回环 HTTP 或 WS 模拟 CPR。每个 profile 只绑定一个实例。传输健康检查通过管理接口 `GET /api/channel/:id/cpr/health` 验证 mTLS 和能力，不调用模型。生成测试会实际回源，私有模式使用单次 FULL + NO_STORE 并报告路径，只能使用获准的合成目标。
+4. 管理 API 的 `settings` 是 JSON 字符串，解码后可使用下面的配置。WS 入口另受 `setting.responses_websocket_enabled` 和 `responses_websocket_required` 控制。
+
+```json
+{
+  "cpr": {
+    "profile": "lab",
+    "mode": "direct",
+    "direct_zstd": true,
+    "sample_permyriad": 0,
+    "cache_requests": false,
+    "on_unavailable": "reject",
+    "sync_responses": false,
+    "chat_json": false,
+    "chat_sse": false,
+    "multi_copy": false,
+    "moved_images": false,
+    "private_ws": false
+  }
+}
+```
+
+- **直连** 使用受保护的 HTTPS 或 WSS。类型 65 的直连 Zstd 默认启用，压后上限 16 MiB，无收益或编码槽繁忙时保持原文。
+- **仅统计** 将模式设为 `observe`。启用授权后只保留短期摘要，业务仍直连一次。按会话设置万分比，0 不抽样，100 为 1%，10000 为全量。健康面板展示当前进程最近 15 分钟、全进程最多 8192 个样本中的该渠道数据。估算值按本轮直连编码比折算可压缩字面量，小于 32 KiB 按原文计，再加 148 字节。实际压缩比可能不同。字节对照仅计已完成且长度已知的请求，私有实发正文含补全帧，不含 TLS 和 HTTP 头。首输出为有首文字或首工具计时的样本均值。
+- **私有传输** 将模式设为 `private`。默认仅处理抽样命中的原生流式 Responses，需 1–24 MiB、可回读的最终 JSON 和唯一的 Session-Id 或 Conversation-Id。重复或冲突标识、已携带上轮响应 ID、后台任务及不支持的编码等走直连。小写和下划线别名同样纳入冲突检查。按用户、令牌、有效组、实际密钥、渠道、模型、路由、会话和实例代次隔离索引。共享令牌无法确认子租户身份时，禁用缓存。
+- **留存授权** 渠道 `cache_requests` 和清单 `allow_cache` 必须同时开启。接收端还需显式设置 `snapshot_bytes`。未授权时私有请求使用 FULL + NO_STORE。授权后美国端可短暂保留完整请求，包括图片、工具输出和代码。模型参数 `store=false` 不代表授予缓存许可。建议禁用调试输出、核心转储和交换分区，并检查日志和临时存储。撤权时关闭缓存并保存，按接收器说明清理快照。索引与快照不会持久化，释放内存不能保证物理擦除。
+- **扩展选项** 同步 Responses、Chat JSON、Chat SSE 分别由 `sync_responses`、`chat_json`、`chat_sse` 控制，Chat 还需接收器支持。`multi_copy` 最多引用四段，需两端开启。`moved_images` 比对同一快照内的原始图片数据字符串，不解码重写。两项均需缓存。`private_ws` 需要接收器开启同名能力，使用独占 WSS 会话和 FULL + NO_STORE 二进制 create，保持逐轮鉴权及原生控制事件，不共享 HTTP 缓存。
+- **故障处理** 仅事前确认目标离线或本地准入不足时，`direct_mesh` 可回到同一批准的直连端点。证书、身份或协议错误会拒绝交付。开始发送后，只有匹配当前事务的受信未回源 MISS 才能补全一次。普通 409、超时和交付不明不会重放。将比例改为 0 或切回 direct 可停止新业务的私有投递，已发 HTTP 流继续处理，WS 连接级设置变更需重新连接。
+- **资源限制** 设置清单后，HTTP Chat 与 Responses 在选择渠道前共用两个大请求槽。达到 10 MiB、未知长度或含编码头的请求会保守预留至处理结束，满载时返回 503 和 Retry-After。此限制同样影响该站点的其他渠道。传输层额外允许两个 24 MiB 内的请求副本和一个编码任务，摘要索引上限 192 项。上线前应另行评估内存和用户并发配置。
+
 ### CPR 保护
 
 在高级自定义渠道中，给原生 Responses、Chat Completions 或 Alpha Search 路由填写与入口路径相同的完整 HTTPS 地址，再按路由开启「CPR 保护」。开关默认关闭。仅在对端确实是 CPR 且能自行管理重试时启用。启用后禁止跳过全局或渠道证书校验、覆盖目标主机和动态改写上游路径。编辑器更换地址或转换器后会清除开关，保存前请确认新目的端。

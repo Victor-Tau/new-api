@@ -25,8 +25,7 @@ jobs:
           mkdir "$RUNNER_TEMP/standalone"
           git archive HEAD:cpr-transfer | tar x -C "$RUNNER_TEMP/standalone"
           cd "$RUNNER_TEMP/standalone"
-          cargo fmt
-          tar czf - src tests/isolated.rs | base64 | sed 's/^/FMT:/'
+          cargo fmt --check
           cargo test --locked
   web:
     runs-on: ubuntu-latest
@@ -81,6 +80,8 @@ jobs:
           for db in sqlite mysql postgres; do
             grep -F -- "--- PASS: TestInferencePresetSettingsAndDatabaseRoundTrip/$db/CPR65 " "$RUNNER_TEMP/db.log"
           done
+          TEST_CHANNEL_SQL_DSN="$TEST_MYSQL_DSN" go test -v -count=1 -run '^TestCPRChannelManagement$' ./controller
+          TEST_CHANNEL_SQL_DSN="postgres://postgres@$pg_ip:5432/transport_test?sslmode=disable" go test -v -count=1 -run '^TestCPRChannelManagement$' ./controller
       - name: Exercise standalone gateway through actual relay handlers
         if: always() && !cancelled()
         run: |
@@ -102,4 +103,17 @@ jobs:
           export CPR_TEST_GATEWAY="$PWD/cpr-transfer/target/release/cpr-transfer"
           export CPR_TEST_PERFORMANCE=1
           getconf CLK_TCK
-          go test -count=1 -v -p 1 -run 'TestCPR|TestResponsesWebSocket|TestStreamCancelBeforeHeaders|TestChatBusyRetryRefundsReservation|TestOaiResponsesStreamHandlerCompletionLifecycle|TestResponsesCancelDuringUpload|TestRelayLogKeepsAttempt|TestUpstreamGetBody|TestResponsesStreamOutcomesPreserveAccounting' ./middleware ./model ./relay/channel ./relay/channel/openai ./relay/channel/advancedcustom ./relay/helper ./controller ./router
+          go test -count=1 -v -p 1 -run 'TestCPR|TestRequestPluginsYieldToTheChannel|TestStreamScannerHandler|TestResponsesWebSocket|TestResponsesWSRequestRunner|TestSGLangChannelProtocols|TestApplyUpstreamBodyMetadata|TestStreamCancelBeforeHeaders|TestChatBusyRetryRefundsReservation|TestOaiResponsesStreamHandler|TestResponsesCancelDuringUpload|TestRelayLogKeepsAttempt|TestUpstreamGetBody|TestResponsesStreamOutcomesPreserveAccounting' ./middleware ./model ./relay/channel ./relay/channel/openai ./relay/channel/advancedcustom ./relay/helper ./controller ./router
+  race:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: go.mod
+      - name: Check concurrent admission, cancellation and retention
+        run: |
+          grep -Ex 'Cpus_allowed_list:[[:space:]]*0-1' /proc/self/status
+          go test -race -count=1 -v ./internal/cprtransfer

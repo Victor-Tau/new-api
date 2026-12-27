@@ -6,6 +6,8 @@
 
 ## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.3.2...main)
 
+- **独立 CPR 渠道** 新增[类型 65](./docs/guides/channel-settings.md#独立-cpr-渠道)，支持固定私网直连、仅统计和独立 Rust 网关传输，默认直连、缓存关闭。使用前设置只读清单 `CPR_TRANSFER_PROFILES_FILE`，设置后 Chat 和 Responses 全站共用两个大请求槽。回退旧版前需撤下新类型。
+
 ## [v0.3.2](https://github.com/Victor-Tau/new-api/compare/v0.3.1...v0.3.2) - 2026-12-27
 
 - **使用日志** 在「查看」中可独立显示「推理强度」和「端点」。点击耗时打开[分段计时卡片](./docs/architecture/relay-performance.md#v032-耗时明细)，历史日志的首帧标为「首响应」。CSV 增加协议、首输出等待、首次可见推理和端点等字段，「首个 SSE 事件」列改为「首个事件」，保留原始数值。

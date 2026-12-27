@@ -4,9 +4,6 @@ package testprofile
 import (
 	"crypto/x509"
 	"encoding/pem"
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/internal/cprtransfer"
-	"github.com/stretchr/testify/require"
 	"net"
 	"net/http/httptest"
 	"os"
@@ -14,6 +11,10 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/cprtransfer"
+	"github.com/stretchr/testify/require"
 )
 
 func Write(t *testing.T) {

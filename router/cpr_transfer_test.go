@@ -51,6 +51,7 @@ func TestCPRTransferRelay(t *testing.T) {
 	require.NoError(t, model.DB.AutoMigrate(&model.AuditLog{}))
 	arrivals := make(chan cprArrival, 8)
 	var reject atomic.Int32
+	var responseOverride atomic.Pointer[string]
 	var hold atomic.Bool
 	release := make(chan struct{})
 	drain := sync.OnceFunc(func() { close(release) })
@@ -100,6 +101,10 @@ func TestCPRTransferRelay(t *testing.T) {
 		stream := gjson.GetBytes(raw, "stream").Bool()
 		if stream {
 			w.Header().Set("Content-Type", "text/event-stream")
+		}
+		if custom := responseOverride.Load(); custom != nil {
+			io.WriteString(w, *custom)
+			return
 		}
 		if r.URL.Path == "/v1/chat/completions" {
 			if stream {
@@ -274,6 +279,62 @@ func TestCPRTransferRelay(t *testing.T) {
 		assert.Equal(t, baseline.quota, private.quota)
 		assert.Equal(t, normalizedReply(baseline.body), normalizedReply(private.body))
 	}
+	// The same downstream scanner and accounting policy must see every
+	// application event. Exercise errors after output as well as empty streams.
+	for _, scenario := range []struct{ name, events string }{
+		{"tool", `data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"item","call_id":"fn","name":"lookup","arguments":""}}
+
+data: {"type":"response.function_call_arguments.delta","item_id":"item","output_index":0,"delta":"{}"}
+
+data: {"type":"response.completed","response":{"status":"completed","id":"r","output":[{"type":"function_call","id":"item","call_id":"fn","name":"lookup","arguments":"{}"}],"usage":{"input_tokens":1000,"output_tokens":20,"total_tokens":1020}}}
+
+`},
+		{"heartbeat_failure", `: heartbeat
+
+data: {"type":"response.failed","response":{"status":"failed","id":"r","usage":null,"error":{"code":"server_error","message":"synthetic error"}}}
+
+`},
+		{"truncated", `data: {"type":"response.output_text.delta","delta":"partial"}
+
+`},
+		{"image", `data: {"type":"response.output_item.done","output_index":0,"item":{"type":"image_generation_call","id":"img","status":"completed","result":"QUJD"}}
+
+data: {"type":"response.completed","response":{"id":"r","status":"completed","output":[{"type":"image_generation_call","id":"img","status":"completed","result":"QUJD"}],"usage":{"input_tokens":100,"output_tokens":20,"total_tokens":120}}}
+
+`},
+		{"missing_usage", `data: {"type":"response.output_text.delta","delta":"hi"}
+
+data: {"type":"response.completed","response":{"status":"completed","id":"r","output":[]}}
+
+`},
+		{"empty", ""},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			responseOverride.Store(&scenario.events)
+			defer responseOverride.Store(nil)
+			var baseline relayOutcome
+			for _, mode := range []string{"direct", "private"} {
+				opts.Mode = mode
+				save()
+				outcome := h.post(t, responses, body(0))
+				require.Len(t, arrivals, 1)
+				require.Equal(t, mode == "direct", (<-arrivals).direct)
+				if mode == "direct" {
+					baseline = outcome
+					continue
+				}
+				assert.Equal(t, baseline.status, outcome.status)
+				assert.Equal(t, baseline.quota, outcome.quota)
+				assert.Equal(t, baseline.log.PromptTokens, outcome.log.PromptTokens)
+				assert.Equal(t, baseline.log.CompletionTokens, outcome.log.CompletionTokens)
+				assert.Equal(t, gjson.Get(baseline.log.Other, "stream_status.response_status").Str, gjson.Get(outcome.log.Other, "stream_status.response_status").Str)
+				if scenario.events != "" {
+					assert.Equal(t, normalizedReply(baseline.body), normalizedReply(outcome.body))
+				}
+			}
+		})
+	}
+
 	// Verify bounded sampling on a fixed session. A new configuration affects
 	// the next request only, even while the old private stream is blocked.
 	opts.SamplePermyriad = 0

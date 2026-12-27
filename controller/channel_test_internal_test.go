@@ -610,6 +610,17 @@ func TestCPRChannelManagement(t *testing.T) {
 			assert.NotContains(t, recorder.Body.String(), "synthetic-secret")
 			stale := model.Channel{Id: id, OtherSettings: ch.OtherSettings}
 			assert.ErrorIs(t, stale.UpdateCPR(ch, ch.Key), model.ErrChannelKeyChanged)
+			oldDiscovery := *ch
+			oldDiscovery.Models = "obsolete"
+			assert.ErrorIs(t, updateChannelUpstreamModelSettings(&oldDiscovery, ch.GetOtherSettings(), ch.Models), model.ErrChannelKeyChanged)
+			discovery := *current
+			discovery.Models = "served-model,new-model"
+			require.NoError(t, updateChannelUpstreamModelSettings(&discovery, cfg, current.Models))
+			stored, err := model.GetChannelById(id, true)
+			require.NoError(t, err)
+			assert.Equal(t, discovery.Models, stored.Models)
+			assert.Equal(t, "observe", stored.GetOtherSettings().CPR.Mode)
+			assert.NotContains(t, stored.OtherSettings, "advanced_custom")
 		})
 	}
 }
