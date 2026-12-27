@@ -70,7 +70,7 @@ import { pluginUsageSchema } from '@/features/pricing/lib/plugin-pricing'
 import { PolicyDecisionRecord } from '@/features/system-settings/request-policies/decision-record'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
-import { formatLogQuota, formatTokens, formatUseTime } from '@/lib/format'
+import { formatLogQuota } from '@/lib/format'
 import { translateServerText } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
@@ -78,15 +78,13 @@ import { AuditDetailFields } from '../../audit/components/audit-detail-fields'
 import type { UsageLog } from '../../data/schema'
 import {
   parseLogOther,
-  logDurationSeconds,
+  usageTokenCounts,
   getParamOverrideActionLabel,
   parseAuditLine,
   decodeBillingExprB64,
   getTieredBillingSummary,
   hasAnyCacheTokens,
   isViolationFeeLog,
-  getFirstResponseTimeColor,
-  getResponseTimeColor,
   getReasoningEffortVariant,
   getLogErrorDetail,
   logTokenName,
@@ -107,8 +105,8 @@ import {
   RequestPluginAdminSteps,
   RequestPluginRecord,
 } from '../request-plugin-record'
+import { UsageCount } from '../token-metrics-cell'
 import { DetailRow, DetailSection } from './log-detail-layout'
-import { RelayTimingDetails } from './relay-timing-details'
 
 // Maps a channel-update changed-field token (as recorded by the backend audit)
 // to its i18n label key for display in the audit details.
@@ -119,14 +117,6 @@ const CHANNEL_FIELD_LABELS: Record<string, string> = {
   type: 'Type',
   base_url: 'Base URL',
   key: 'Key',
-}
-
-function timingTextColorClass(
-  variant: 'success' | 'warning' | 'danger'
-): string {
-  if (variant === 'success') return 'text-emerald-600'
-  if (variant === 'warning') return 'text-amber-600'
-  return 'text-rose-600'
 }
 
 function formatRatio(ratio: number | undefined): string {
@@ -407,17 +397,16 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
   const { t } = useTranslation()
   const { log, other } = props
 
-  const promptTokens = log.prompt_tokens || 0
-  const completionTokens = log.completion_tokens || 0
-  const cacheRead = other.cache_tokens || 0
-  const cacheWrite = other.cache_creation_tokens || 0
+  const counts = usageTokenCounts(log, other)
+  const cacheRead = counts.cacheRead
+  const cacheWrite = counts.cacheWrite
   const cacheWrite5m = other.cache_creation_tokens_5m || 0
   const cacheWrite1h = other.cache_creation_tokens_1h || 0
   const cacheWrite12h = other.cache_creation_tokens_12h || 0
   // cache_creation_tokens counts OpenAI 30-minute and 12-hour writes together.
   const cacheWrite30m =
     cacheWrite12h > 0 ? Math.max(cacheWrite - cacheWrite12h, 0) : 0
-  const hasTokens = promptTokens > 0 || completionTokens > 0
+  const hasTokens = counts.total > 0 || cacheRead > 0 || cacheWrite > 0
 
   if (!hasTokens) return null
 
@@ -429,25 +418,25 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
     log.model_name
   )
 
-  const rows: Array<{ label: string; value: string }> = []
+  const rows: Array<{ label: string; value: number }> = []
 
-  rows.push({ label: t('Input Tokens'), value: promptTokens.toLocaleString() })
+  rows.push({ label: t('Reported input tokens'), value: log.prompt_tokens })
   rows.push({
     label: t('Output Tokens'),
-    value: completionTokens.toLocaleString(),
+    value: counts.output,
   })
 
   if (cacheRead > 0) {
     rows.push({
       label: t('Cache Read'),
-      value: cacheRead.toLocaleString(),
+      value: cacheRead,
     })
   }
 
   if (other.image_cache_tokens !== undefined) {
     rows.push({
       label: t('Image Cache'),
-      value: other.image_cache_tokens.toLocaleString(),
+      value: other.image_cache_tokens,
     })
   }
 
@@ -459,49 +448,54 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
   ) {
     rows.push({
       label: t('Cache Write'),
-      value: cacheWrite.toLocaleString(),
+      value: cacheWrite,
     })
   }
 
   if (cacheWrite5m > 0) {
     rows.push({
       label: t('Cache Write (5m)'),
-      value: cacheWrite5m.toLocaleString(),
+      value: cacheWrite5m,
     })
   }
 
   if (cacheWrite1h > 0) {
     rows.push({
       label: t('Cache Write (1h)'),
-      value: cacheWrite1h.toLocaleString(),
+      value: cacheWrite1h,
     })
   }
 
   if (cacheWrite30m > 0) {
     rows.push({
       label: t('Cache Write (30m)'),
-      value: cacheWrite30m.toLocaleString(),
+      value: cacheWrite30m,
     })
   }
 
   if (cacheWrite12h > 0) {
     rows.push({
       label: t('Cache Write (12h)'),
-      value: cacheWrite12h.toLocaleString(),
+      value: cacheWrite12h,
     })
   }
 
   if (other.image && other.image_output) {
     rows.push({
       label: t('Image Tokens'),
-      value: other.image_output.toLocaleString(),
+      value: other.image_output,
     })
   }
 
   return (
     <DetailSection label={t('Token Breakdown')}>
       {rows.map((row) => (
-        <DetailRow key={row.label} label={row.label} value={row.value} mono />
+        <DetailRow
+          key={row.label}
+          label={row.label}
+          value={<UsageCount value={row.value} />}
+          mono
+        />
       ))}
       {other.billing_tokens && (
         <div
@@ -519,7 +513,7 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
               <DetailRow
                 key={variable.key}
                 label={t(getCachePriceLabels(variable, cacheMode).shortLabel)}
-                value={count.toLocaleString()}
+                value={<UsageCount value={count} />}
                 mono
               />
             )
@@ -566,7 +560,6 @@ export function DetailsDialog(props: DetailsDialogProps) {
   )
   const hasAudioTokens = other?.ws || other?.audio
   const showTiming = isTimingLogType(props.log.type)
-  const useTime = logDurationSeconds(props.log, other)
   const showAdminIp =
     !!props.log.ip && (showTiming || (props.isAdmin && isTopup))
   const adminInfo = other?.admin_info
@@ -782,47 +775,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
               mono
             />
           )}
-
-          {showTiming && useTime > 0 && (
-            <DetailRow
-              label={t('Response Time')}
-              value={
-                <span
-                  className={cn(
-                    'font-medium',
-                    timingTextColorClass(
-                      getResponseTimeColor(useTime, props.log.completion_tokens)
-                    )
-                  )}
-                >
-                  {formatUseTime(useTime)}
-                  {props.log.is_stream &&
-                    other?.frt != null &&
-                    other.frt > 0 && (
-                      <span
-                        className={cn(
-                          'font-normal',
-                          timingTextColorClass(
-                            getFirstResponseTimeColor(other.frt / 1000)
-                          )
-                        )}
-                      >
-                        {' '}
-                        (FRT: {formatUseTime(other.frt / 1000)})
-                      </span>
-                    )}
-                </span>
-              }
-            />
-          )}
         </div>
-
-        {showTiming && other?.timing && (
-          <RelayTimingDetails
-            timing={other.timing}
-            stages={props.isAdmin ? adminInfo?.timing : undefined}
-          />
-        )}
 
         {error &&
         (error.status_code ||
@@ -1253,28 +1206,28 @@ export function DetailsDialog(props: DetailsDialogProps) {
             {other.audio_input != null && other.audio_input > 0 && (
               <DetailRow
                 label={t('Audio Input')}
-                value={formatTokens(other.audio_input)}
+                value={<UsageCount value={other.audio_input} />}
                 mono
               />
             )}
             {other.audio_output != null && other.audio_output > 0 && (
               <DetailRow
                 label={t('Audio Output')}
-                value={formatTokens(other.audio_output)}
+                value={<UsageCount value={other.audio_output} />}
                 mono
               />
             )}
             {other.text_input != null && other.text_input > 0 && (
               <DetailRow
                 label={t('Text Input')}
-                value={formatTokens(other.text_input)}
+                value={<UsageCount value={other.text_input} />}
                 mono
               />
             )}
             {other.text_output != null && other.text_output > 0 && (
               <DetailRow
                 label={t('Text Output')}
-                value={formatTokens(other.text_output)}
+                value={<UsageCount value={other.text_output} />}
                 mono
               />
             )}

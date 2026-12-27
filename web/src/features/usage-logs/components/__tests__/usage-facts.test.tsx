@@ -153,7 +153,7 @@ test('keeps one cache write row and no cache prices for OpenAI logs without 12-h
     },
     4000
   )
-  expect(rowValue('Cache Write')).toBe('1,500')
+  expect(rowValue('Cache Write')).toBe('1.5k')
   expect(screen.queryByText('Cache Write (30m)')).toBeNull()
   expect(screen.queryByText('Cache Creation (30m)')).toBeNull()
   expect(screen.queryByText('Cache Creation')).toBeNull()
@@ -192,7 +192,7 @@ test('shows matching GPT cache duration labels in billing details and the tier t
   )
   expect(
     billable.getByText('Cache Write (30m)').nextElementSibling
-  ).toHaveTextContent('2,133')
+  ).toHaveTextContent('2.1k')
   expect(billable.queryByText('Cache Write')).not.toBeInTheDocument()
   queryClient.clear()
 })
@@ -268,7 +268,7 @@ describe('usage facts billing details', () => {
       '400'
     )
     expect(
-      screen.getByText('Input Tokens').nextElementSibling
+      screen.getByText('Reported input tokens').nextElementSibling
     ).toHaveTextContent('1,000')
     expect(
       screen
@@ -343,4 +343,18 @@ describe('usage facts billing details', () => {
     expect(screen.queryByText('seconds')).toBeNull()
     expect(screen.getByText('Total Cost')).toBeInTheDocument()
   })
+})
+
+test('keeps timing out of log details and abbreviates token quantities while retaining the exact count', () => {
+  const queryClient = renderDetails(
+    {
+      timing: { elapsed_ms: 3456, first_event_ms: 150 },
+      model_ratio: 1,
+    },
+    96736
+  )
+  expect(screen.queryByText('Response Time')).not.toBeInTheDocument()
+  expect(screen.queryByText('Gateway timing')).not.toBeInTheDocument()
+  expect(screen.getByText('96.7k')).toHaveAttribute('title', '96,736')
+  queryClient.clear()
 })

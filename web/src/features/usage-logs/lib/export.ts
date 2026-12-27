@@ -26,6 +26,7 @@ import {
   logTokenName,
   parseLogOther,
   renderLogContent,
+  usageTokenCounts,
 } from './format'
 import {
   getLogTypeConfig,
@@ -58,17 +59,23 @@ export function getLogCsvHeader(isAdmin: boolean, t: Translate): string[] {
     t('IP'),
     t('Request ID'),
     t('Elapsed at log time (ms)'),
-    t('First SSE event (ms)'),
+    t('First event (ms)'),
+    t('First visible reasoning (ms)'),
+    t('First output wait (ms)'),
     t('First text (ms)'),
     t('First tool call (ms)'),
     t('Longest output gap (ms)'),
     t('Output events'),
     t('Stream end reason'),
     t('Response status'),
+    t('Protocol'),
+    t('Reasoning Effort'),
+    t('Endpoint'),
     ...(isAdmin
       ? [
           t('Upstream attempts'),
           t('Last upstream TTFB (ms)'),
+          t('Last WS first frame (ms)'),
           t('Read request body (ms)'),
           t('Channel selection (ms)'),
           t('Token estimation (ms)'),
@@ -91,11 +98,10 @@ export function getLogCsvRow(
   const stages = isAdmin ? other?.admin_info?.timing : undefined
   const stream = error?.stream_status ?? other?.stream_status
   const usage = isDisplayableLogType(log.type)
-  const cacheWrite =
-    (other?.cache_creation_tokens_5m ?? 0) +
-      (other?.cache_creation_tokens_1h ?? 0) ||
-    other?.cache_creation_tokens ||
-    0
+  const { cacheWrite } = usageTokenCounts(log, other)
+  let protocol = ''
+  if (timing?.transport === 'ws') protocol = 'WS'
+  else if (timing?.first_event_ms != null) protocol = 'SSE'
   let channel = ''
   if (log.channel) {
     channel = log.channel_name
@@ -121,16 +127,22 @@ export function getLogCsvRow(
     log.request_id ?? '',
     String(timing?.elapsed_ms ?? ''),
     String(timing?.first_event_ms ?? ''),
+    String(timing?.first_reasoning_ms ?? ''),
+    String(timing?.first_output_wait_ms ?? ''),
     String(timing?.first_text_ms ?? ''),
     String(timing?.first_tool_call_ms ?? ''),
     String(timing?.stream_max_gap_ms ?? ''),
     String(timing?.output_events ?? ''),
     stream?.end_reason ?? '',
     stream?.response_status ?? '',
+    protocol,
+    other?.reasoning_effort ?? '',
+    other?.request_path ?? '',
     ...(isAdmin
       ? [
           String(stages?.attempt_count ?? ''),
           String(stages?.attempts?.at(-1)?.upstream_ttfb_ms ?? ''),
+          String(stages?.attempts?.at(-1)?.ws_first_frame_ms ?? ''),
           String(stages?.request_body_read_ms ?? ''),
           String(stages?.channel_select_ms ?? ''),
           String(stages?.token_count_ms ?? ''),

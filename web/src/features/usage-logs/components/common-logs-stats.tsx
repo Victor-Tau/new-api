@@ -29,7 +29,7 @@ import { cn } from '@/lib/utils'
 
 import { getLogStats, getUserLogStats } from '../api'
 import { DEFAULT_LOG_STATS } from '../constants'
-import { pageTimingStats } from '../lib/format'
+import { formatUsageCount, pageTimingStats } from '../lib/format'
 import { buildApiParams } from '../lib/utils'
 import { useLogsViewScope, useUsageLogsContext } from './usage-logs-provider'
 
@@ -59,7 +59,7 @@ export function CommonLogsStats(props: { rows?: readonly unknown[] }) {
     t('P50 {{median}} · P95 {{tail}} ms (n={{samples}})', {
       median: formatNumber(stats.p50, locale),
       tail: formatNumber(stats.p95, locale),
-      samples: formatNumber(stats.count, locale),
+      samples: formatUsageCount(stats.count, locale),
     })
   const { isAdminView: isAdmin } = useLogsViewScope()
   const searchParams = route.useSearch()
@@ -106,12 +106,12 @@ export function CommonLogsStats(props: { rows?: readonly unknown[] }) {
       />
       <StatBadge
         label={t('RPM')}
-        value={stats?.rpm || 0}
+        value={formatUsageCount(stats?.rpm || 0, locale)}
         accent='bg-rose-500/65'
       />
       <StatBadge
         label={t('TPM')}
-        value={stats?.tpm || 0}
+        value={formatUsageCount(stats?.tpm || 0, locale)}
         accent='bg-slate-400/70'
       />
       {page.text && (

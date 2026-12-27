@@ -46,10 +46,13 @@ import {
 import { ModelBadge, ResponseModelDetails } from './model-badge'
 import { LogRequestMetadata } from './request-metadata'
 import { StreamTpsCell, TimingMetricsCell } from './timing-metrics-cell'
-import { useUsageLogsContext } from './usage-logs-provider'
+import { TokenMetricsCell } from './token-metrics-cell'
+import { useLogsViewScope, useUsageLogsContext } from './usage-logs-provider'
 
 type FieldName =
   | 'model'
+  | 'reasoning'
+  | 'endpoint'
   | 'cost'
   | 'user'
   | 'channel'
@@ -70,6 +73,7 @@ export function CommonLogMobileCard<TData>(props: {
 }) {
   const { t } = useTranslation()
   const context = useUsageLogsContext()
+  const { isAdminView } = useLogsViewScope()
   const [selectedField, setSelectedField] = useState<FieldName | null>(null)
   const log = props.log
   const other = parseLogOther(log.other)
@@ -88,6 +92,16 @@ export function CommonLogMobileCard<TData>(props: {
       label: t('Model'),
       value: model.name,
       visible: displayable && props.cells.has('model_name') && !!model.name,
+    },
+    reasoning: {
+      label: t('Reasoning Effort'),
+      value: other?.reasoning_effort ?? '',
+      visible: props.cells.has('reasoning_effort') && !!other?.reasoning_effort,
+    },
+    endpoint: {
+      label: t('Endpoint'),
+      value: other?.request_path ?? '',
+      visible: props.cells.has('request_path') && !!other?.request_path,
     },
     cost: {
       label: t('Cost'),
@@ -129,24 +143,18 @@ export function CommonLogMobileCard<TData>(props: {
     selected?.visible && (!selected.sensitive || context.sensitiveVisible)
       ? selected
       : undefined
-  const metadata: FieldName[] = ['user', 'channel', 'token', 'group']
+  const metadata: FieldName[] = [
+    'reasoning',
+    'endpoint',
+    'user',
+    'channel',
+    'token',
+    'group',
+  ]
   const visibleMetadata = metadata.filter((id) => fields[id].visible)
   const costCell = props.cells.get('quota')
   const contentCell = props.cells.get('content')
   const channelCell = props.cells.get('channel')
-  const cacheRead = other?.cache_tokens || 0
-  const cacheWrite =
-    (other?.cache_creation_tokens_5m || 0) +
-      (other?.cache_creation_tokens_1h || 0) ||
-    other?.cache_creation_tokens ||
-    0
-  const showTokens =
-    displayable &&
-    props.cells.has('prompt_tokens') &&
-    (log.prompt_tokens > 0 ||
-      log.completion_tokens > 0 ||
-      cacheRead > 0 ||
-      cacheWrite > 0)
 
   return (
     <div className='min-w-0 space-y-2.5 text-sm leading-5'>
@@ -217,6 +225,11 @@ export function CommonLogMobileCard<TData>(props: {
                   completionTokens={log.completion_tokens}
                   frtMs={other?.frt}
                   timing={other?.timing}
+                  stages={
+                    isAdminView && context.sensitiveVisible
+                      ? other?.admin_info?.timing
+                      : undefined
+                  }
                   isStream={log.is_stream}
                   indicator='dot'
                   compact
@@ -271,7 +284,7 @@ export function CommonLogMobileCard<TData>(props: {
                     field.label
                   )}
                 </span>
-                {context.sensitiveVisible ? (
+                {!field.sensitive || context.sensitiveVisible ? (
                   <Button
                     variant='ghost'
                     aria-label={`${field.label}: ${field.value}`}
@@ -297,31 +310,8 @@ export function CommonLogMobileCard<TData>(props: {
             )}
         </div>
       )}
-      {showTokens && (
-        <div className='text-muted-foreground flex flex-wrap gap-x-3 gap-y-1 text-xs [overflow-wrap:anywhere]'>
-          <span>
-            {t('Input')}{' '}
-            <span className='text-foreground tabular-nums'>
-              {log.prompt_tokens.toLocaleString()}
-            </span>
-          </span>
-          <span>
-            {t('Output')}{' '}
-            <span className='text-foreground tabular-nums'>
-              {log.completion_tokens.toLocaleString()}
-            </span>
-          </span>
-          {cacheRead > 0 && (
-            <span>
-              {t('Cache')} ↓ {cacheRead.toLocaleString()}
-            </span>
-          )}
-          {cacheWrite > 0 && (
-            <span>
-              {t('Cache')} ↑ {cacheWrite.toLocaleString()}
-            </span>
-          )}
-        </div>
+      {displayable && props.cells.has('prompt_tokens') && (
+        <TokenMetricsCell log={log} other={other} compact />
       )}
       {contentCell && (
         <div className='relative min-w-0 border-t pt-2 [&_button]:min-h-8 [&_button]:w-full [&_button]:max-w-full [&_button]:pr-5 [&_button]:text-sm [&_button>span]:line-clamp-2 [&_button>span]:[overflow-wrap:anywhere] [&_button>span]:whitespace-normal'>

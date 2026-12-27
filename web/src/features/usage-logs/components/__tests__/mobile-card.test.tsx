@@ -22,7 +22,7 @@ import { render, screen, within, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 
-import { useDataTable } from '@/components/data-table'
+import { DataTableViewOptions, useDataTable } from '@/components/data-table'
 
 import { usageLogSchema, type UsageLog } from '../../data/schema'
 import { useCommonLogsColumns } from '../columns/common-logs-columns'
@@ -58,19 +58,24 @@ function Fixture(props: {
   visibility?: VisibilityState
   logs?: UsageLog[]
   loading?: boolean
+  showViewOptions?: boolean
 }) {
   const columns = useCommonLogsColumns(props.admin ?? true, false)
   const context = useUsageLogsContext()
   const { table } = useDataTable({
     data: props.logs ?? [log],
     columns,
-    columnVisibility: props.visibility ?? {},
+    initialColumnVisibility: { request_path: false, reasoning_effort: false },
+    columnVisibility: props.showViewOptions
+      ? undefined
+      : (props.visibility ?? {}),
   })
   return (
     <>
       <button type='button' onClick={() => context.setSensitiveVisible(false)}>
         Hide sensitive data
       </button>
+      {props.showViewOptions && <DataTableViewOptions table={table} />}
       <UsageLogsMobileList
         table={table}
         logCategory='common'
@@ -246,10 +251,68 @@ it('respects hidden columns and omits admin fields in the self view', () => {
 
 it('keeps input, output and cache quantities readable without empty metric cells', () => {
   renderLogs()
-  expect(screen.getByText('Input')).toBeVisible()
-  expect(screen.getByText('Output')).toBeVisible()
-  expect(screen.getByText(/300/)).toBeVisible()
-  expect(screen.getByText('Cache ↑ 200')).toBeVisible()
+  const tokens = screen.getByRole('button', { name: /Token Breakdown/ })
+  for (const count of ['1.2k', '800', '300', '200']) {
+    expect(tokens).toHaveTextContent(count)
+  }
+})
+
+it('shows both optional request columns in View and enables the selected one', async () => {
+  const user = userEvent.setup()
+  renderLogs({
+    showViewOptions: true,
+    logs: [
+      {
+        ...log,
+        other: JSON.stringify({
+          request_path: '/v1/messages',
+          reasoning_effort: 'medium',
+        }),
+      },
+    ],
+  })
+  expect(screen.queryByText('/v1/messages')).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'View' }))
+  const endpoint = await screen.findByRole('menuitemcheckbox', {
+    name: 'Endpoint',
+  })
+  expect(endpoint).toHaveAttribute('aria-checked', 'false')
+  expect(
+    screen.getByRole('menuitemcheckbox', { name: 'Reasoning Effort' })
+  ).toHaveAttribute('aria-checked', 'false')
+  await user.click(endpoint)
+  await user.keyboard('{Escape}')
+  expect(
+    await screen.findByRole('button', { name: 'Endpoint: /v1/messages' })
+  ).toBeVisible()
+  expect(screen.queryByText('medium')).not.toBeInTheDocument()
+})
+
+it('respects independent endpoint and reasoning column choices on mobile', async () => {
+  const user = userEvent.setup()
+  const logs = [
+    {
+      ...log,
+      other: JSON.stringify({
+        request_path: '/v1/responses',
+        reasoning_effort: 'high',
+      }),
+    },
+  ]
+  const view = renderLogs({ logs, visibility: { request_path: false } })
+  expect(screen.queryByText('/v1/responses')).not.toBeInTheDocument()
+  await user.click(
+    screen.getByRole('button', { name: 'Reasoning Effort: high' })
+  )
+  expect(
+    await screen.findByRole('dialog', { name: 'Reasoning Effort' })
+  ).toHaveTextContent('high')
+  view.unmount()
+  renderLogs({ logs, visibility: { reasoning_effort: false } })
+  expect(
+    screen.getByRole('button', { name: 'Endpoint: /v1/responses' })
+  ).toBeVisible()
+  expect(screen.queryByText('high')).not.toBeInTheDocument()
 })
 
 it('shows the established empty state when no logs exist', () => {
@@ -283,7 +346,9 @@ it.each([false, true])(
         .closest('.col-start-2')
     ).not.toBeNull()
     if (streaming) {
-      expect(within(row as HTMLElement).getByText('First token')).toBeVisible()
+      expect(
+        within(row as HTMLElement).getByText('First response')
+      ).toBeVisible()
     }
   }
 )
@@ -398,5 +463,5 @@ it('labels a tool-only stream separately from text and ignores the legacy first 
   expect(screen.getByText('First tool call')).toBeVisible()
   expect(screen.getByText('0.4s')).toBeVisible()
   expect(screen.queryByText('First text')).not.toBeInTheDocument()
-  expect(screen.queryByText('First token')).not.toBeInTheDocument()
+  expect(screen.queryByText('First response')).not.toBeInTheDocument()
 })

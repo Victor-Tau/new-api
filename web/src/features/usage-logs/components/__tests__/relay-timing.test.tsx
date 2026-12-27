@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import i18next from 'i18next'
 import { expect, test } from 'vitest'
 
@@ -24,6 +25,7 @@ import zh from '@/i18n/locales/zh.json'
 
 import { pageTimingStats } from '../../lib/format'
 import { RelayTimingDetails } from '../dialogs/relay-timing-details'
+import { TimingMetricsCell } from '../timing-metrics-cell'
 
 test('page percentiles use measured consume rows and separate the text sample', () => {
   const row = (elapsed: number, first?: number, status = 'ok') => ({
@@ -86,7 +88,7 @@ test('shows measured zeros, omits missing text and follows the selected language
   expect(screen.getByText('cpr-2')).toBeVisible()
   expect(screen.getByText('upstream-2')).toBeVisible()
   expect(screen.getByText('128')).toBeVisible()
-  expect(screen.getByText('32,768')).toBeVisible()
+  expect(screen.getByText('32.8k')).toBeVisible()
   expect(screen.getByText('2 ms')).toBeVisible()
   expect(screen.getByText('zstd')).toBeVisible()
   expect(screen.getByText('No')).toBeVisible()
@@ -107,4 +109,167 @@ test('shows measured zeros, omits missing text and follows the selected language
     })
     i18next.removeResourceBundle('zhCN', 'translation')
   }
+})
+
+test('opens WS attempt details by keyboard and keeps request and response identifiers distinct', async () => {
+  const user = userEvent.setup()
+  render(
+    <TimingMetricsCell
+      isStream
+      useTimeSec={4.35}
+      completionTokens={130}
+      timing={{
+        transport: 'ws',
+        elapsed_ms: 4350,
+        first_event_ms: 150,
+        first_reasoning_ms: 392,
+        first_text_ms: 3280,
+        first_tool_call_ms: 820,
+        first_output_wait_ms: 670,
+        output_events: 96736,
+      }}
+      stages={{
+        request_encoding: 'identity',
+        attempt_count: 1,
+        upstream_engine_ms: 3600,
+        upstream_api_overhead_ms: 110.25,
+        attempts: [
+          {
+            channel_id: 8,
+            start_ms: 4,
+            duration_ms: 135,
+            protocol: 'WS',
+            upstream_conn_reused: true,
+            upstream_request_id: 'ws-correlation',
+            response_id: 'resp_1',
+            ws_turn: 5,
+            previous_response_id_present: true,
+            ws_first_frame_ms: 135,
+            ws_compression: 'none',
+            upload: { encoding: 'identity', encoded_bytes: 12500 },
+          },
+        ],
+      }}
+    />
+  )
+  const trigger = screen.getByRole('button', { name: /Timing details/ })
+  expect(screen.queryByText('Gateway timing')).not.toBeInTheDocument()
+  await user.tab()
+  expect(trigger).toHaveFocus()
+  await user.keyboard('{Enter}')
+  const card = await screen.findByRole('dialog', { name: 'Timing details' })
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  expect(card).toHaveClass('overflow-y-auto', 'max-w-[calc(100vw-2rem)]')
+  const popup = within(card)
+  for (const label of [
+    'First WS event',
+    'First visible reasoning',
+    '392 ms',
+    'First output wait',
+    '670 ms',
+    '96.7k',
+    'Time to first WS frame',
+    '135 ms',
+    'Not negotiated',
+    'WS turn',
+    'Previous response ID supplied',
+    'Request correlation ID',
+    'ws-correlation',
+    'resp_1',
+    '12.5k',
+    'Engine time',
+    'API overhead',
+    '110.25 ms',
+  ]) {
+    expect(popup.getByText(label)).toBeVisible()
+  }
+  expect(popup.queryByText('CPR request ID')).not.toBeInTheDocument()
+  expect(popup.queryByText('First SSE event')).not.toBeInTheDocument()
+  expect(popup.queryByText('Time to headers or error')).not.toBeInTheDocument()
+  expect(popup.queryByText('Acquire connection')).not.toBeInTheDocument()
+  await user.click(
+    popup.getByRole('button', { name: 'Copy Request correlation ID' })
+  )
+  expect(await navigator.clipboard.readText()).toBe('ws-correlation')
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(trigger).toHaveAttribute('aria-expanded', 'false'))
+})
+
+test('opens public timing on a compact cell without exposing admin details or legacy FRT', async () => {
+  const user = userEvent.setup()
+  render(
+    <TimingMetricsCell
+      isStream
+      compact
+      indicator='dot'
+      useTimeSec={1.3}
+      completionTokens={18}
+      frtMs={66}
+      timing={{ elapsed_ms: 1300, first_event_ms: 75, first_tool_call_ms: 390 }}
+    />
+  )
+  await user.click(screen.getByText('Duration'))
+  const card = within(
+    await screen.findByRole('dialog', { name: 'Timing details' })
+  )
+  expect(card.getByText('First SSE event')).toBeVisible()
+  expect(card.getByText('First tool call')).toBeVisible()
+  expect(card.queryByText('First text')).not.toBeInTheDocument()
+  expect(card.queryByText('First response')).not.toBeInTheDocument()
+  expect(card.queryByText('Upstream attempts')).not.toBeInTheDocument()
+  expect(card.queryByText('Upstream performance')).not.toBeInTheDocument()
+})
+
+test('labels legacy first frame as first response in both summary and timing popover', async () => {
+  const user = userEvent.setup()
+  render(
+    <TimingMetricsCell
+      isStream
+      useTimeSec={1.5}
+      completionTokens={13}
+      frtMs={250}
+    />
+  )
+  await user.click(screen.getByText('First response'))
+  const card = within(
+    await screen.findByRole('dialog', { name: 'Timing details' })
+  )
+  expect(card.getByText('First response')).toBeVisible()
+  expect(card.getByText('250 ms')).toBeVisible()
+  expect(card.queryByText('First text')).not.toBeInTheDocument()
+  expect(card.queryByText('First token')).not.toBeInTheDocument()
+  expect(card.queryByText('First SSE event')).not.toBeInTheDocument()
+})
+
+test('distinguishes the WS handshake from a turn that failed before a response frame', () => {
+  render(
+    <RelayTimingDetails
+      timing={{ transport: 'ws', elapsed_ms: 130 }}
+      stages={{
+        request_encoding: 'identity',
+        attempt_count: 1,
+        attempts: [
+          {
+            channel_id: 8,
+            start_ms: 2,
+            duration_ms: 125,
+            status: 101,
+            protocol: 'WS',
+            upstream_connect_ms: 76,
+            upstream_conn_reused: false,
+            ws_compression: 'permessage-deflate',
+            upload: { encoding: 'unknown', original_bytes: 52000 },
+          },
+        ],
+      }}
+    />
+  )
+  expect(screen.getByText('WS handshake status')).toBeVisible()
+  expect(screen.getByText('101')).toBeVisible()
+  expect(screen.getByText('125 ms')).toBeVisible()
+  expect(screen.getByText('permessage-deflate')).toBeVisible()
+  expect(screen.getByTitle('52,000')).toHaveTextContent('52.0k')
+  expect(screen.queryByText('Time to first WS frame')).not.toBeInTheDocument()
+  expect(screen.queryByText('First WS event')).not.toBeInTheDocument()
+  expect(screen.queryByText('Outbound body (bytes)')).not.toBeInTheDocument()
 })

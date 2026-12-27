@@ -24,17 +24,30 @@ import {
   textColorMap,
   type StatusVariant,
 } from '@/components/status-badge'
+import { Button } from '@/components/ui/button'
+import {
+  Popover,
+  PopoverContent,
+  PopoverTitle,
+  PopoverTrigger,
+} from '@/components/ui/popover'
 import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { toIntlLocale } from '@/i18n/languages'
 import { formatUseTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-import { getFirstResponseTimeColor, getResponseTimeColor } from '../lib/format'
-import type { LogOtherData } from '../types'
+import {
+  formatUsageCount,
+  getFirstResponseTimeColor,
+  getResponseTimeColor,
+} from '../lib/format'
+import type { LogOtherData, RelayStages } from '../types'
+import { RelayTimingDetails } from './dialogs/relay-timing-details'
 
 /**
  * Softened fills for the full-height timing bar. The bar sits directly beside
@@ -55,6 +68,7 @@ interface TimingMetricsCellProps {
   completionTokens: number
   frtMs?: number
   timing?: LogOtherData['timing']
+  stages?: RelayStages
   isStream: boolean
   className?: string
   /**
@@ -71,11 +85,15 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
   const { t } = useTranslation()
   const indicator = props.indicator ?? 'bar'
   const showFirstToken = props.isStream
-  let firstLabel = t('First token')
-  let firstMs = props.frtMs != null && props.frtMs > 0 ? props.frtMs : null
+  let firstLabel = t('First response')
+  const legacyFirstMs =
+    props.isStream && props.frtMs != null && props.frtMs > 0
+      ? props.frtMs
+      : undefined
+  let firstMs = legacyFirstMs
   if (props.timing) {
     firstLabel = t('First text')
-    firstMs = props.timing.first_text_ms ?? null
+    firstMs = props.timing.first_text_ms
     if (firstMs == null && props.timing.first_tool_call_ms != null) {
       firstLabel = t('First tool call')
       firstMs = props.timing.first_tool_call_ms
@@ -95,15 +113,15 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
   const totalTimeLabel = formatUseTime(props.useTimeSec)
 
   const labels = (
-    <div
+    <span
       className={cn(
         'flex min-h-8 min-w-0 flex-col justify-center gap-0.5 text-xs leading-tight',
         props.compact &&
-          'min-h-0 flex-row flex-wrap items-center gap-x-2.5 gap-y-1'
+          'min-h-0 flex-row flex-wrap items-center justify-end gap-x-2.5 gap-y-1'
       )}
     >
       {showFirstToken && (
-        <div className='flex items-baseline gap-1.5'>
+        <span className='flex items-baseline gap-1.5'>
           {indicator === 'dot' && (
             <span
               aria-hidden
@@ -117,9 +135,9 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
           <span className={cn('tabular-nums', textColorMap[firstTokenVariant])}>
             {firstTokenLabel}
           </span>
-        </div>
+        </span>
       )}
-      <div className='flex items-baseline gap-1.5'>
+      <span className='flex items-baseline gap-1.5'>
         {indicator === 'dot' && (
           <span
             aria-hidden
@@ -129,38 +147,63 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
             )}
           />
         )}
-        <span className='text-muted-foreground shrink-0'>{t('Duration')}</span>
+        <span className='text-muted-foreground shrink-0 underline decoration-dotted underline-offset-2'>
+          {t('Duration')}
+        </span>
         <span className={cn('tabular-nums', textColorMap[totalTimeVariant])}>
           {totalTimeLabel}
         </span>
-      </div>
-    </div>
+      </span>
+    </span>
   )
 
-  if (indicator === 'dot') {
-    return (
-      <div className={cn('flex items-stretch', props.className)}>{labels}</div>
-    )
-  }
-
   return (
-    <div className={cn('flex items-stretch gap-2', props.className)}>
-      <span
-        aria-hidden
-        className={cn(
-          'flex w-1 shrink-0 flex-col overflow-hidden rounded-full',
-          !showFirstToken && barColorMap[totalTimeVariant]
-        )}
+    <Popover>
+      <PopoverTrigger
+        render={
+          <Button
+            variant='ghost'
+            className={cn(
+              'h-auto max-w-full min-w-0 cursor-pointer items-stretch justify-start gap-2 px-0.5 py-0.5 text-left font-normal whitespace-normal',
+              props.className
+            )}
+          />
+        }
       >
-        {showFirstToken && (
-          <>
-            <span className={cn('flex-1', barColorMap[firstTokenVariant])} />
-            <span className={cn('flex-1', barColorMap[totalTimeVariant])} />
-          </>
+        <span className='sr-only'>{t('Timing details')}</span>
+        {indicator === 'bar' && (
+          <span
+            aria-hidden
+            className={cn(
+              'flex w-1 shrink-0 flex-col overflow-hidden rounded-full',
+              !showFirstToken && barColorMap[totalTimeVariant]
+            )}
+          >
+            {showFirstToken && (
+              <>
+                <span
+                  className={cn('flex-1', barColorMap[firstTokenVariant])}
+                />
+                <span className={cn('flex-1', barColorMap[totalTimeVariant])} />
+              </>
+            )}
+          </span>
         )}
-      </span>
-      {labels}
-    </div>
+        {labels}
+      </PopoverTrigger>
+      <PopoverContent
+        align='end'
+        className='max-h-[min(80dvh,var(--available-height))] w-96 max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain p-3 tabular-nums [&>div]:shrink-0'
+      >
+        <PopoverTitle className='sr-only'>{t('Timing details')}</PopoverTitle>
+        <RelayTimingDetails
+          timing={props.timing}
+          stages={props.stages}
+          legacyDurationSec={props.useTimeSec}
+          legacyFirstMs={legacyFirstMs}
+        />
+      </PopoverContent>
+    </Popover>
   )
 }
 
@@ -177,12 +220,13 @@ interface StreamTpsCellProps {
 }
 
 export function StreamTpsCell(props: StreamTpsCellProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const showStreamError =
     props.isStream && props.streamStatus && props.streamStatus.status !== 'ok'
   const tpsLabel =
     props.tokensPerSecond != null
-      ? `${Math.round(props.tokensPerSecond)} t/s`
+      ? `${formatUsageCount(Math.round(props.tokensPerSecond), locale)} t/s`
       : '—'
   let streamLabel = props.isStream ? t('Stream') : t('Non-stream')
   if (props.isTask) {
@@ -218,7 +262,11 @@ export function StreamTpsCell(props: StreamTpsCellProps) {
                   <p>{props.streamStatus?.end_reason || 'unknown'}</p>
                   {(props.streamStatus?.error_count ?? 0) > 0 && (
                     <p>
-                      {t('Soft Errors')}: {props.streamStatus?.error_count}
+                      {t('Soft Errors')}:{' '}
+                      {formatUsageCount(
+                        props.streamStatus?.error_count,
+                        locale
+                      )}
                     </p>
                   )}
                 </div>

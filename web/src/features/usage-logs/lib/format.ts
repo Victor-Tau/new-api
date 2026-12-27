@@ -28,6 +28,7 @@ import {
   getCachePriceLabels,
   getTierCachePricingMode,
 } from '@/features/pricing/lib/cache-pricing'
+import { formatNumber } from '@/lib/format'
 import { translateServerText } from '@/lib/server-error-message'
 
 import {
@@ -105,6 +106,60 @@ export function isViolationFeeLog(other: LogOtherData | null): boolean {
 
 function isPositiveFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
+}
+
+/** Keep k even when locale-specific compact notation would use 万 or M. */
+export function formatUsageCount(
+  value: number | null | undefined,
+  locale?: string
+): string {
+  if (value == null || !Number.isFinite(value)) return '-'
+  if (value <= 1000) return formatNumber(value, locale)
+  const thousands = Intl.NumberFormat(locale, {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+    useGrouping: false,
+  }).format(value / 1000)
+  return `${thousands}k`
+}
+
+function tokenCount(value: number | undefined): number {
+  return isPositiveFiniteNumber(value) && Number.isSafeInteger(value)
+    ? value
+    : 0
+}
+
+export function usageTokenCounts(
+  log: Pick<UsageLog, 'prompt_tokens' | 'completion_tokens'>,
+  other: LogOtherData | null
+) {
+  const prompt = tokenCount(log.prompt_tokens)
+  const output = tokenCount(log.completion_tokens)
+  const cacheRead = tokenCount(other?.cache_tokens)
+  const splitWrites =
+    tokenCount(other?.cache_creation_tokens_5m) +
+    tokenCount(other?.cache_creation_tokens_1h)
+  // Prefer the gateway's normalized write count. GPT 12h writes and cached
+  // image tokens are subsets of their respective aggregates.
+  const cacheWrite =
+    tokenCount(other?.cache_write_tokens) ||
+    Math.max(
+      tokenCount(other?.cache_creation_tokens),
+      tokenCount(other?.cache_creation_tokens_12h),
+      splitWrites
+    )
+  const reportedInput = tokenCount(other?.input_tokens_total)
+  // Anthropic reports uncached input separately. Old Claude conversions
+  // sometimes only carried the 5m/1h breakdown and no usage semantic.
+  const separateCache =
+    other?.usage_semantic === 'anthropic' ||
+    (!other?.usage_semantic &&
+      (other?.claude || (!reportedInput && splitWrites > 0)))
+  const cache = cacheRead + cacheWrite
+  const totalInput = reportedInput || (separateCache ? prompt + cache : prompt)
+  // Overlapping GPT cache reads and writes may exceed the input total.
+  const input = separateCache ? prompt : Math.max(0, totalInput - cache)
+  return { input, output, cacheRead, cacheWrite, total: totalInput + output }
 }
 
 function hasLegacySearchSurcharge(

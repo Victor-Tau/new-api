@@ -25,12 +25,16 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from '@/components/ui/popover'
+import { Separator } from '@/components/ui/separator'
 import { cn } from '@/lib/utils'
+
+type QuotaDetail = { label: string; value: ReactNode }
 
 type QuotaDetailsPopoverProps = {
   title: string
   triggerLabel: string
-  details: ReadonlyArray<{ label: string; value: string }>
+  details: ReadonlyArray<QuotaDetail>
+  summary?: QuotaDetail
   description?: string
   children: ReactNode
   afterTrigger?: ReactNode
@@ -71,6 +75,17 @@ export function QuotaDetailsPopover(props: QuotaDetailsPopoverProps) {
             </Fragment>
           ))}
         </dl>
+        {props.summary && (
+          <>
+            <Separator />
+            <dl className='flex items-center justify-between gap-4 tabular-nums'>
+              <dt className='text-muted-foreground'>{props.summary.label}</dt>
+              <dd className='text-right font-mono font-semibold break-all'>
+                {props.summary.value}
+              </dd>
+            </dl>
+          </>
+        )}
         {props.description && (
           <p className='text-muted-foreground text-xs leading-relaxed'>
             {props.description}

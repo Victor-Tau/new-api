@@ -21,6 +21,7 @@ import { GitBranch, Sparkles, KeyRound } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { TruncatedCell } from '@/components/data-table'
 import { GroupBadge } from '@/components/group-badge'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
@@ -57,6 +58,7 @@ import { LOG_TYPE_ALL_VALUE } from '../../constants'
 import type { UsageLog } from '../../data/schema'
 import {
   formatModelName,
+  getReasoningEffortVariant,
   decodeBillingExprB64,
   getTieredBillingSummary,
   hasAnyCacheTokens,
@@ -82,6 +84,7 @@ import { ModelBadge } from '../model-badge'
 import { LogRequestMetadata } from '../request-metadata'
 import { RequestPluginLogMarker } from '../request-plugin-record'
 import { TimingMetricsCell, StreamTpsCell } from '../timing-metrics-cell'
+import { TokenMetricsCell } from '../token-metrics-cell'
 import { useUsageLogsContext } from '../usage-logs-provider'
 
 interface DetailSegment {
@@ -716,6 +719,38 @@ export function useCommonLogsColumns(
         meta: { mobileTitle: true },
       },
       {
+        id: 'reasoning_effort',
+        header: t('Reasoning Effort'),
+        accessorFn: (log) => parseLogOther(log.other)?.reasoning_effort,
+        cell: ({ getValue }) => {
+          const effort = getValue<string>()
+          return effort ? (
+            <StatusBadge
+              label={effort}
+              variant={getReasoningEffortVariant(effort)}
+              size='sm'
+              copyable={false}
+              className='max-w-28'
+            />
+          ) : null
+        },
+        size: 110,
+      },
+      {
+        id: 'request_path',
+        header: t('Endpoint'),
+        accessorFn: (log) => parseLogOther(log.other)?.request_path,
+        cell: ({ getValue }) => {
+          const path = getValue<string>()
+          return path ? (
+            <TruncatedCell className='max-w-48 font-mono text-xs' tabIndex={0}>
+              {path}
+            </TruncatedCell>
+          ) : null
+        },
+        size: 180,
+      },
+      {
         accessorKey: 'is_stream',
         header: t('Stream'),
         cell: ({ row }) => {
@@ -748,44 +783,7 @@ export function useCommonLogsColumns(
           const log = row.original
           if (!isDisplayableLogType(log.type)) return null
 
-          const other = parseLogOther(log.other)
-
-          const promptTokens = log.prompt_tokens || 0
-          const completionTokens = log.completion_tokens || 0
-          if (promptTokens === 0 && completionTokens === 0) {
-            return <span className='text-muted-foreground text-xs'>-</span>
-          }
-
-          const cacheReadTokens = other?.cache_tokens || 0
-          const cacheWrite5m = other?.cache_creation_tokens_5m || 0
-          const cacheWrite1h = other?.cache_creation_tokens_1h || 0
-          const hasSplitCache = cacheWrite5m > 0 || cacheWrite1h > 0
-          const cacheWriteTokens = hasSplitCache
-            ? cacheWrite5m + cacheWrite1h
-            : other?.cache_creation_tokens || 0
-
-          return (
-            <div className='flex flex-col gap-0.5'>
-              <span className='font-mono text-xs font-medium tabular-nums'>
-                {promptTokens.toLocaleString()} /{' '}
-                {completionTokens.toLocaleString()}
-              </span>
-              {(cacheReadTokens > 0 || cacheWriteTokens > 0) && (
-                <div className='flex items-center gap-1 text-[11px]'>
-                  {cacheReadTokens > 0 && (
-                    <span className='text-muted-foreground/60'>
-                      {t('Cache')}↓ {cacheReadTokens.toLocaleString()}
-                    </span>
-                  )}
-                  {cacheWriteTokens > 0 && (
-                    <span className='text-muted-foreground/60'>
-                      ↑ {cacheWriteTokens.toLocaleString()}
-                    </span>
-                  )}
-                </div>
-              )}
-            </div>
-          )
+          return <TokenMetricsCell log={log} other={parseLogOther(log.other)} />
         },
       },
       {
@@ -810,7 +808,8 @@ export function useCommonLogsColumns(
       {
         accessorKey: 'use_time',
         header: t('Timing'),
-        cell: ({ row }) => {
+        cell: function TimingCell({ row }) {
+          const { sensitiveVisible } = useUsageLogsContext()
           const log = row.original
           if (!isTimingLogType(log.type)) return null
 
@@ -823,6 +822,11 @@ export function useCommonLogsColumns(
               completionTokens={log.completion_tokens}
               frtMs={other?.frt}
               timing={other?.timing}
+              stages={
+                isAdmin && sensitiveVisible
+                  ? other?.admin_info?.timing
+                  : undefined
+              }
               isStream={log.is_stream}
             />
           )

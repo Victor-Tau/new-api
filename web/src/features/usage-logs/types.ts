@@ -200,6 +200,9 @@ export type RequestPluginAdminStep = {
 }
 
 export interface RelayOutputTiming {
+  transport?: 'ws'
+  first_reasoning_ms?: number
+  first_output_wait_ms?: number
   elapsed_ms: number
   first_event_ms?: number
   first_text_ms?: number
@@ -209,6 +212,9 @@ export interface RelayOutputTiming {
 }
 
 export interface RelayStages {
+  upstream_response_ms?: number
+  upstream_api_overhead_ms?: number
+  upstream_engine_ms?: number
   request_encoding: string
   content_length?: number
   request_body_bytes?: number
@@ -229,6 +235,11 @@ export interface RelayStages {
     upstream_ttfb_ms?: number
     gateway_request_id?: string
     upstream_request_id?: string
+    ws_first_frame_ms?: number
+    ws_compression?: 'none' | 'permessage-deflate'
+    ws_turn?: number
+    previous_response_id_present?: boolean
+    response_id?: string
     upload?: {
       encode_ms?: number
       original_bytes?: number
@@ -313,6 +324,9 @@ export interface LogOtherData extends Omit<LogErrorDetail, 'message'> {
   text_input?: number
   text_output?: number
   cache_tokens?: number
+  input_tokens_total?: number
+  cache_write_tokens?: number
+  usage_semantic?: string
   image_cache_tokens?: number
   billing_tokens?: Record<string, number>
   cache_creation_tokens?: number

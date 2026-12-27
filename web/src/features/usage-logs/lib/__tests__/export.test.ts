@@ -111,7 +111,7 @@ describe('usage log CSV export', () => {
       '3s',
       '203.0.113.9',
       'req-1',
-      ...Array(8).fill(''),
+      ...Array(13).fill(''),
       '',
     ])
   })
@@ -215,4 +215,29 @@ test('exports numeric timing values and restricts upstream measurements to admin
   const values = getLogCsvRow(record, true, t)
   expect(values[admin.indexOf('Last upstream TTFB (ms)')]).toBe('7.5')
   expect(values[admin.indexOf('Upstream attempts')]).toBe('2')
+  const ws = {
+    ...record,
+    other: JSON.stringify({
+      request_path: '/v1/responses',
+      reasoning_effort: 'high',
+      timing: {
+        transport: 'ws',
+        first_event_ms: 212,
+        first_reasoning_ms: 400,
+        first_output_wait_ms: 1234.56,
+      },
+      admin_info: { timing: { attempts: [{ ws_first_frame_ms: 200 }] } },
+    }),
+  }
+  const wsRow = getLogCsvRow(ws, false, t)
+  expect(wsRow[header.indexOf('First event (ms)')]).toBe('212')
+  expect(wsRow[header.indexOf('First visible reasoning (ms)')]).toBe('400')
+  expect(wsRow[header.indexOf('First output wait (ms)')]).toBe('1234.56')
+  expect(wsRow[header.indexOf('Endpoint')]).toBe('/v1/responses')
+  expect(wsRow[header.indexOf('Reasoning Effort')]).toBe('high')
+  expect(wsRow[header.indexOf('Protocol')]).toBe('WS')
+  expect(header).not.toContain('Last WS first frame (ms)')
+  expect(
+    getLogCsvRow(ws, true, t)[admin.indexOf('Last WS first frame (ms)')]
+  ).toBe('200')
 })
