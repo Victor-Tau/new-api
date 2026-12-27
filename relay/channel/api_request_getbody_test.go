@@ -684,6 +684,40 @@ func TestCPRRequestCompression(t *testing.T) {
 	}
 }
 
+// Keep the code fixture identical to the 1 and 4 MiB transport trials.
+// Changed identifiers prevent the test from measuring a single repeated line.
+func TestCPRCodeSavings(t *testing.T) {
+	for _, size := range []int{1 << 20, 4 << 20} {
+		const prefix = `{"model":"fixture","stream":true,"input":"`
+		const suffix = `","tools":[],"temperature":0,"extension":null}`
+		n := size - len(prefix) - len(suffix)
+		var text strings.Builder
+		text.Grow(n + 160)
+		rng := rand.NewChaCha8([32]byte{5, 8, 13})
+		for i := 0; text.Len() < n; i++ {
+			fmt.Fprintf(&text, "func resolve%d(items []Entry) (int, bool) { for idx, item := range items { if item.ID == 0x%016x { return idx, true } }; return -1, false } ", i, rng.Uint64())
+		}
+		original := prefix + text.String()[:n] + suffix
+		req, err := http.NewRequest(http.MethodPost, "https://example.invalid/v1/responses", strings.NewReader(original))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		upload, storage, err := prepareCPRUpload(t.Context(), req, cprDecodedLimit)
+		require.NoError(t, err)
+		require.NotNil(t, storage)
+		require.Equal(t, "zstd", upload.Encoding)
+		assert.LessOrEqual(t, req.ContentLength, int64(size/2))
+		dec, err := zstd.NewReader(req.Body, zstd.WithDecoderConcurrency(1))
+		require.NoError(t, err)
+		decoded, err := io.ReadAll(dec)
+		dec.Close()
+		require.NoError(t, err)
+		require.NoError(t, req.Body.Close())
+		require.NoError(t, storage.Close())
+		require.True(t, bytes.Equal(decoded, []byte(original)), "decoded %d-byte payload must match exactly", size)
+		t.Logf("code original=%d zstd=%d", size, req.ContentLength)
+	}
+}
+
 type cancelOnRead struct {
 	io.Reader
 	cancel context.CancelFunc
