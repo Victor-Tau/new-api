@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.3.2...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.4.0...main)
+
+## [v0.4.0](https://github.com/Victor-Tau/new-api/compare/v0.3.2...v0.4.0) - 2026-12-28
 
 - **升级前必读** 本版仅支持通过 Linux amd64 Docker 镜像升级，应用内在线安装已关闭。主库和独立日志库仅支持 PostgreSQL。请先备份并迁移其他数据库的数据，核对余额、渠道及日志后再升级。`SQL_DSN` 必填，`LOG_SQL_DSN` 留空时复用主库。程序不会自动跨库迁移，详见[数据库配置](./docs/deployment/environment-variables.md)。
 - **回退注意事项** 回退至 v0.3.2 前，请先停用并撤下类型 65 渠道，停用依赖请求过滤或会话封禁的渠道。旧版不会执行这些限制。
