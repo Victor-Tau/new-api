@@ -33,6 +33,9 @@ func (channel *Channel) effectiveCPRSettings() (dto.ChannelOtherSettings, error)
 		other.ValidateToolLossPolicy() != nil || other.ForceServiceTier.Validate() != nil {
 		return dto.ChannelOtherSettings{}, ErrCPRChannelSettings
 	}
+	if err := params.ValidateRequestFilters(); err != nil {
+		return dto.ChannelOtherSettings{}, err
+	}
 	if channel.HeaderOverride != nil && strings.TrimSpace(*channel.HeaderOverride) != "" {
 		var headers map[string]any
 		if common.UnmarshalJsonStr(*channel.HeaderOverride, &headers) != nil || len(headers) != 0 {

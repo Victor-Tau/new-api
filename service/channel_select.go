@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -12,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 )
@@ -26,6 +28,33 @@ func GetChannelConstraints(c *gin.Context) *dto.ChannelConstraints {
 	constraints := &dto.ChannelConstraints{}
 	common.SetContextKey(c, constant.ContextKeyChannelConstraints, constraints)
 	return constraints
+}
+
+// CaptureClientRequest snapshots the original request before endpoint selection,
+// body rewrites or upstream header overrides. Retries keep the same filter.
+func CaptureClientRequest(c *gin.Context, requestType string) {
+	if _, exists := common.GetContextKey(c, constant.ContextKeyClientRequestFilter); exists {
+		return
+	}
+	filter := dto.ChannelFilter{Kind: dto.FilterClientRequest, RequestType: requestType}
+	if c.Request != nil {
+		filter.UserAgent = c.Request.UserAgent()
+	}
+	common.SetContextKey(c, constant.ContextKeyClientRequestFilter, filter)
+}
+
+func ClientRequestFilter(c *gin.Context) dto.ChannelFilter {
+	// Some task routes take their model and channel from the original task.
+	CaptureClientRequest(c, kitdto.RequestTypeSync)
+	filter, _ := common.GetContextKeyType[dto.ChannelFilter](c, constant.ContextKeyClientRequestFilter)
+	return filter
+}
+
+// ChannelAllowsClientRequest also covers operations that must use the original
+// task's channel instead of choosing another candidate.
+func ChannelAllowsClientRequest(c *gin.Context, ch *model.Channel) bool {
+	client := ClientRequestFilter(c)
+	return ch.AllowsRequest(client.RequestType, client.UserAgent)
 }
 
 func AppendTaskPluginIdentityFilter(c *gin.Context, pluginKey string) {
@@ -328,6 +357,9 @@ func responsesWebSocketRequiredSelection(channel *model.Channel) *ChannelSelectE
 // callers. The caller still applies SetupContextForSelectedChannel.
 func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam) (*model.Channel, string, *ChannelSelectError) {
 	constraints := GetChannelConstraints(c)
+	if !slices.ContainsFunc(constraints.Filters, func(f dto.ChannelFilter) bool { return f.Kind == dto.FilterClientRequest }) {
+		constraints.AddFilter(ClientRequestFilter(c))
+	}
 	if pin, found, overridden := constraints.ResolvedPin(); found {
 		for _, lost := range overridden {
 			logger.LogWarn(c, common.LogText(
@@ -346,8 +378,12 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			if kind == dto.FilterResponsesHTTP {
 				return nil, "", responsesWebSocketRequiredSelection(channel)
 			}
+			status := http.StatusBadRequest
+			if kind == dto.FilterClientRequest {
+				status = http.StatusForbidden
+			}
 			return nil, "", &ChannelSelectError{
-				StatusCode: http.StatusBadRequest, Code: types.ErrorCode(kind), MessageID: i18n.MsgDistributorNoAvailableChannel,
+				StatusCode: status, Code: types.ErrorCode(kind), MessageID: i18n.MsgDistributorNoAvailableChannel,
 				Params:     map[string]any{"Group": common.GetContextKeyString(c, constant.ContextKeyUsingGroup), "Model": modelName},
 				FilterKind: kind, Channel: channel,
 			}
@@ -387,7 +423,7 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 					MarkChannelAffinityUsed(c, usingGroup, preferred.Id)
 				}
 			}
-			if !affinityUsable && excludedBy != dto.FilterResponsesHTTP && !ShouldKeepChannelAffinityOnChannelDisabled() {
+			if !affinityUsable && excludedBy != dto.FilterResponsesHTTP && excludedBy != dto.FilterClientRequest && !ShouldKeepChannelAffinityOnChannelDisabled() {
 				ClearCurrentChannelAffinityCache(c)
 			}
 			if !affinityUsable && RequestPolicy(c).SessionMode == "strict" {

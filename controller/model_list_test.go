@@ -807,6 +807,22 @@ func TestListCodexModelsReturnsOnlyAuthorizedChannelModels(t *testing.T) {
 
 			var channel model.Channel
 			require.NoError(t, db.Where("name = ?", "gpt-5.6-sol,gpt-6.2-sol").First(&channel).Error)
+			for _, rules := range []dto.ChannelSettings{
+				{RequestTypes: []string{"sse"}},
+				{UAFilterMode: "denylist", UAKeywords: []string{"desktop"}},
+			} {
+				channel.SetSetting(rules)
+				require.NoError(t, db.Save(&channel).Error)
+				req := httptest.NewRequest(http.MethodGet, dto.AdvancedCustomCodexModelsPath+"?client_version=0.174.0", nil)
+				req.Header.Set("Authorization", "Bearer sk-codexfull")
+				req.Header.Set("User-Agent", "Desktop/2")
+				w := httptest.NewRecorder()
+				upstreamCalls.Store(0)
+				engine.ServeHTTP(w, req)
+				assert.Equal(t, http.StatusOK, w.Code)
+				assert.Zero(t, upstreamCalls.Load())
+			}
+			channel.Setting = nil
 			other := channel.GetOtherSettings()
 			other.AdvancedCustom.Routes[0].UpstreamPath = "/wrong-format"
 			channel.SetOtherSettings(other)

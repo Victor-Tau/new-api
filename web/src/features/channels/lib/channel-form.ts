@@ -33,6 +33,8 @@ import {
   OPENAI_FIELD_PASSTHROUGH_TYPES,
 } from '../constants'
 import {
+  CHANNEL_REQUEST_TYPES,
+  CHANNEL_UA_FILTER_MODES,
   cprSettingsSchema,
   type Channel,
   type ChannelOtherSettings,
@@ -218,6 +220,26 @@ function isCPROrigin(value?: string): boolean {
   }
 }
 
+const requestTypesSchema = z
+  .array(
+    z.enum(CHANNEL_REQUEST_TYPES, { error: 'Invalid channel request types' })
+  )
+  .refine(
+    (types) => new Set(types).size === types.length,
+    'Invalid channel request types'
+  )
+const uaModeSchema = z.enum(CHANNEL_UA_FILTER_MODES, {
+  error: 'Invalid User-Agent filter mode',
+})
+const uaKeywordsSchema = z.array(z.string())
+
+function normalizeUserAgentKeywords(lines: string[] = []): string[] {
+  // Mirror strings.TrimSpace on the server and ignore empty textarea lines.
+  return lines
+    .map((line) => line.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ''))
+    .filter(Boolean)
+}
+
 export const channelFormSchema = z
   .object({
     name: z.string().min(1, ERROR_MESSAGES.REQUIRED_NAME),
@@ -226,6 +248,9 @@ export const channelFormSchema = z
     task_plugin_key: z.string().optional(),
     task_extend_plugin_keys: z.array(z.string()).optional(),
     request_plugins: z.array(z.string()).optional(),
+    request_types: requestTypesSchema.optional(),
+    ua_filter_mode: uaModeSchema.optional(),
+    ua_keywords: uaKeywordsSchema.optional(),
     key: z.string(),
     openai_organization: z.string().optional(),
     models: z.string().min(1, ERROR_MESSAGES.REQUIRED_MODELS),
@@ -332,6 +357,25 @@ export const channelFormSchema = z
       .optional(),
   })
   .superRefine((data, ctx) => {
+    if (data.ua_filter_mode) {
+      const keywords = normalizeUserAgentKeywords(data.ua_keywords)
+      if (
+        data.ua_keywords?.some((line) => /\p{Cc}/u.test(line)) ||
+        keywords.some((keyword) => [...keyword].length > 128)
+      ) {
+        addRequiredIssue(
+          ctx,
+          'ua_keywords',
+          'Each User-Agent keyword must contain 1 to 128 characters without control characters'
+        )
+      } else if (!keywords.length || keywords.length > 64) {
+        addRequiredIssue(
+          ctx,
+          'ua_keywords',
+          'User-Agent filtering requires 1 to 64 keywords when enabled and none when disabled'
+        )
+      }
+    }
     if (data.service_tier_scope && data.service_tier_scope !== 'off') {
       const tier = data.service_tier_value?.trim()
       if (
@@ -541,6 +585,9 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   task_plugin_key: '',
   task_extend_plugin_keys: [],
   request_plugins: [],
+  request_types: [],
+  ua_filter_mode: '',
+  ua_keywords: [],
   key: '',
   openai_organization: '',
   models: '',
@@ -623,6 +670,9 @@ export function transformChannelToFormDefaults(
     task_plugin_key: '',
     task_extend_plugin_keys: [] as string[],
     request_plugins: [] as string[],
+    request_types: [] as z.infer<typeof requestTypesSchema>,
+    ua_filter_mode: '' as z.infer<typeof uaModeSchema>,
+    ua_keywords: [] as string[],
     force_format: false,
     thinking_to_content: false,
     proxy: '',
@@ -644,6 +694,7 @@ export function transformChannelToFormDefaults(
       const shards = normalizeHttp2ConnectionShards(
         parsed.http2_connection_shards
       )
+      const uaMode = uaModeSchema.safeParse(parsed.ua_filter_mode).data ?? ''
       extraSettings = {
         task_plugin_key: parsed.task_plugin_key || '',
         task_extend_plugin_keys: readTaskExtendPluginKeys(channel.type, parsed),
@@ -651,6 +702,12 @@ export function transformChannelToFormDefaults(
           ? parsed.request_plugins.filter(
               (id: unknown): id is string => typeof id === 'string'
             )
+          : [],
+        request_types:
+          requestTypesSchema.safeParse(parsed.request_types).data ?? [],
+        ua_filter_mode: uaMode,
+        ua_keywords: uaMode
+          ? (uaKeywordsSchema.safeParse(parsed.ua_keywords).data ?? [])
           : [],
         force_format: parsed.force_format || false,
         thinking_to_content: parsed.thinking_to_content || false,
@@ -866,6 +923,13 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
       : normalizeHttp2ConnectionShards(formData.http2_connection_shards)
 
   // Omit defaults so unchanged channels keep equivalent JSON.
+  if (formData.request_types?.length) {
+    settingObj.request_types = formData.request_types
+  }
+  if (formData.ua_filter_mode) {
+    settingObj.ua_filter_mode = formData.ua_filter_mode
+    settingObj.ua_keywords = normalizeUserAgentKeywords(formData.ua_keywords)
+  }
   if (protocol === HTTP_PROTOCOL_HTTP1) {
     settingObj.http_protocol = HTTP_PROTOCOL_HTTP1
   } else if (shards > 1) {

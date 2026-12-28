@@ -144,6 +144,50 @@ func TestInferencePresetSettingsAndDatabaseRoundTrip(t *testing.T) {
 				require.NoError(t, db.Raw("select version()").Scan(&version).Error)
 			}
 			t.Logf("%s version: %s", dialect, version)
+			t.Run("RequestFilters", func(t *testing.T) {
+				testprofile.Write(t)
+				for _, kind := range []int{constant.ChannelTypeOpenAI, constant.ChannelTypeCPR} {
+					ch := Channel{Type: kind, Name: "filtered", Key: "synthetic", BaseURL: common.GetPointer("https://origin.test")}
+					if kind == constant.ChannelTypeCPR {
+						ch.OtherSettings = `{"cpr":{"profile":"test"}}`
+					}
+					require.True(t, ch.AllowsRequest("sync", ""))
+					require.NoError(t, table.Create(&ch).Error)
+					original := ch.OtherSettings
+					for _, mode := range []string{"allowlist", "denylist", ""} {
+						setting := dto.ChannelSettings{PassThroughBodyEnabled: true}
+						if mode != "" {
+							setting.RequestTypes = []string{"sse", "websocket"}
+							setting.UAFilterMode = mode
+							setting.UAKeywords = []string{" 客户端 ", "Sdk.+"}
+						}
+						ch.SetSetting(setting)
+						require.NoError(t, ch.ValidateSettings())
+						require.NoError(t, table.Save(&ch).Error)
+						var saved Channel
+						require.NoError(t, table.First(&saved, ch.Id).Error)
+						require.Equal(t, original, saved.OtherSettings)
+						require.Equal(t, setting, saved.GetSetting())
+						if mode == "" {
+							assert.NotContains(t, *saved.Setting, "ua_filter_mode")
+							assert.NotContains(t, *saved.Setting, "request_types")
+							assert.NotContains(t, *saved.Setting, "ua_keywords")
+						}
+						assert.Equal(t, mode == "", saved.AllowsRequest("sync", "sdk.+"))
+						assert.Equal(t, mode != "denylist", saved.AllowsRequest("sse", "Foo-SDK.+/2"))
+						assert.Equal(t, mode != "allowlist", saved.AllowsRequest("websocket", ""))
+					}
+					ch.SetSetting(dto.ChannelSettings{RequestTypes: []string{"sse", "sse"}})
+					var filterErr dto.RequestFilterError
+					require.ErrorAs(t, ch.ValidateSettings(), &filterErr)
+					assert.False(t, ch.AllowsRequest("sse", ""))
+					ch.Setting = common.GetPointer(`{"ua_filter_mode":"allowlist","ua_keywords":"agent"}`)
+					// Create and copy read plugin bindings before validating settings.
+					_ = ch.GetSetting()
+					require.Error(t, ch.ValidateSettings())
+					assert.False(t, ch.AllowsRequest("sync", "agent"))
+				}
+			})
 			t.Run("CPR65", func(t *testing.T) {
 				testprofile.Write(t)
 				ch := Channel{Type: constant.ChannelTypeCPR, BaseURL: common.GetPointer("https://origin.test"),

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -83,6 +85,7 @@ func TestJSONModelRoutingUsesReadersForDiskBodies(t *testing.T) {
 					assert.Equal(t, tt.model, request.Model)
 					assert.Equal(t, tt.group, request.Group)
 					if tt.name == "large body" {
+						assert.Equal(t, dto.RequestTypeSSE, service.ClientRequestFilter(c).RequestType)
 						stream, background := jsonBodyBoolFlags(c)
 						assert.True(t, stream)
 						assert.False(t, background)
@@ -95,6 +98,73 @@ func TestJSONModelRoutingUsesReadersForDiskBodies(t *testing.T) {
 					assert.Equal(t, tt.body, string(replayed))
 				})
 			}
+		})
+	}
+}
+
+func TestChannelRequestClassification(t *testing.T) {
+	for _, tt := range []struct{ path, body, kind string }{
+		{"/v1/chat/completions", `{"model":"a","meta":{"stream":true}}`, "sync"},
+		{"/v1/chat/completions", `{"model":"a","stream":false}`, "sync"},
+		{"/pg/chat/completions", `{"model":"a","stream":true}`, "sse"},
+		{"/v1/messages", `{"model":"a","stream":true}`, "sse"},
+		{"/v1/responses", `{"model":"a","\u0073tream":true}`, "sse"},
+		{"/v1/responses", `{"model":"a","stream":true,"\u0073tream":false}`, ""},
+		{"/v1/responses", `{"model":"a","Stream":true}`, ""},
+		{"/v1/responses/compact", `{"model":"a","stream":true}`, "sync"},
+		{"/v1/embeddings", `{"model":"a","stream":true}`, "sync"},
+		{"/v1/audio/speech", `{"model":"a","stream":true}`, "sync"},
+		{"/v1/audio/speech", `{"model":"a","stream_format":"sse"}`, "sse"},
+		{"/v1/images/generations", `{"model":"a","stream":true}`, "sse"},
+		{"/v1beta/models/a:streamGenerateContent", "{}", "sse"},
+		{"/v1/models/a:generateContent?alt=sse", "{}", "sse"},
+		{"/v1beta/models/a:generateContent", `{"stream":true}`, "sync"},
+		{"/v1beta/models/a:embedContent?alt=sse", "{}", "sync"},
+		{"/v1/realtime?model=a", "", "websocket"},
+	} {
+		t.Run(tt.path, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			if tt.body == "" {
+				c.Request = httptest.NewRequest(http.MethodGet, tt.path, nil)
+			} else {
+				c.Request = httptest.NewRequest(http.MethodPost, tt.path, strings.NewReader(tt.body))
+				c.Request.Header.Set("Content-Type", "application/json")
+			}
+			c.Request.Header.Set("User-Agent", "TestClient/1.0")
+			c.Request.Header.Set("Accept", "text/event-stream")
+			c.Request.Header.Set("Upgrade", "websocket")
+			_, selectChannel, err := getModelRequest(c)
+			require.NoError(t, err)
+			require.True(t, selectChannel)
+			c.Request.Header.Set("User-Agent", "upstream")
+			client := service.ClientRequestFilter(c)
+			assert.Equal(t, tt.kind, client.RequestType)
+			assert.Equal(t, "TestClient/1.0", client.UserAgent)
+		})
+	}
+}
+
+func TestChannelRequestForm(t *testing.T) {
+	for _, tt := range []struct{ path, key, value, kind string }{
+		{"/v1/images/edits", "stream", " TRUE ", "sse"},
+		{"/v1/images/edits", "stream", "  ", "sync"},
+		{"/v1/audio/transcriptions", "stream_format", "sse", "sse"},
+	} {
+		t.Run(tt.path, func(t *testing.T) {
+			var body bytes.Buffer
+			writer := multipart.NewWriter(&body)
+			require.NoError(t, writer.WriteField("model", "a"))
+			require.NoError(t, writer.WriteField(tt.key, tt.value))
+			require.NoError(t, writer.Close())
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			c.Request = httptest.NewRequest(http.MethodPost, tt.path, &body)
+			c.Request.Header.Set("Content-Type", writer.FormDataContentType())
+			request, _, err := getModelRequest(c)
+			require.NoError(t, err)
+			assert.Equal(t, "a", request.Model)
+			assert.Equal(t, tt.kind, service.ClientRequestFilter(c).RequestType)
 		})
 	}
 }

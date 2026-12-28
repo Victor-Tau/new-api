@@ -473,6 +473,12 @@ func RelayMidjourney(c *gin.Context) {
 	log.Println(mjErr)
 	if mjErr != nil {
 		policy.Successful = false
+		if mjErr.Code == constant.MjRequestError && mjErr.Description == string(taskdto.FilterClientRequest) {
+			reportErr = types.NewErrorWithStatusCode(errors.New("request is not permitted on this channel"), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+			service.RecordRelayFailure(c, 0, reportErr, relayInfo)
+			c.JSON(http.StatusForbidden, gin.H{"description": reportErr.Error(), "type": string(reportErr.GetErrorCode()), "code": mjErr.Code})
+			return
+		}
 		statusCode := http.StatusBadRequest
 		if mjErr.Code == 30 {
 			mjErr.Result = i18n.T(c, i18n.MsgRelayGroupSaturated)

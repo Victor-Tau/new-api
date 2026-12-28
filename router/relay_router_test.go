@@ -576,6 +576,135 @@ func TestChatBusyRetryRefundsReservation(t *testing.T) {
 	assert.Equal(t, user.UsedQuota, token.UsedQuota)
 }
 
+func TestChannelRequestFilters(t *testing.T) {
+	previousRetries := common.RetryTimes
+	common.RetryTimes = 1
+	t.Cleanup(func() { common.RetryTimes = previousRetries })
+	const chat, responses = "/v1/chat/completions", "/v1/responses"
+	for _, cache := range []bool{false, true} {
+		t.Run(fmt.Sprintf("memory-cache=%t", cache), func(t *testing.T) {
+			h := newRelayHarness(t, middleware.RequestId())
+			common.MemoryCacheEnabled = cache
+			require.NoError(t, model.DB.Model(&model.User{Id: h.userID}).Update("role", common.RoleAdminUser).Error)
+			h.upstream.respond = func(w http.ResponseWriter, _ int, req capturedRequest) {
+				if req.Header.Get("Authorization") == "Bearer retry" {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadGateway)
+					_, _ = io.WriteString(w, `{"error":{"type":"server_error","message":"temporary failure"}}`)
+					return
+				}
+				if req.URL == chat {
+					writeChat(w, req)
+					return
+				}
+				assert.Equal(t, responses, req.URL)
+				if gjson.Get(req.Body, "stream").Bool() {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":%s}\n\n", cprJSON)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, cprJSON)
+			}
+			ws := h.newChannel(constant.ChannelTypeOpenAI, "websocket")
+			ws.SetSetting(dto.ChannelSettings{ResponsesWebSocketEnabled: true, RequestTypes: []string{"websocket"}})
+			retry := h.newChannel(constant.ChannelTypeOpenAI, "retry")
+			retry.SetSetting(dto.ChannelSettings{RequestTypes: []string{"sync"}, UAFilterMode: "allowlist", UAKeywords: []string{"retry"}})
+			syncOnly := h.newChannel(constant.ChannelTypeOpenAI, "sync")
+			syncOnly.SetSetting(dto.ChannelSettings{RequestTypes: []string{"sync"}, UAFilterMode: "allowlist", UAKeywords: []string{"desktop", "Studio"}})
+			sse := h.newChannel(constant.ChannelTypeAdvancedCustom, "sse")
+			sse.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{
+				{IncomingPath: chat, UpstreamPath: chat}, {IncomingPath: responses, UpstreamPath: responses},
+			}}})
+			sse.SetSetting(dto.ChannelSettings{RequestTypes: []string{"sse"}, UAFilterMode: "allowlist", UAKeywords: []string{"mobile", "Studio"}})
+			fallback := h.newChannel(constant.ChannelTypeOpenAI, "fallback")
+			fallback.SetSetting(dto.ChannelSettings{RequestTypes: []string{"sync", "sse"}, UAFilterMode: "denylist", UAKeywords: []string{"blocked", "Crawler"}})
+			for i, channel := range []*model.Channel{ws, retry, syncOnly, sse, fallback} {
+				channel.Priority = common.GetPointer(int64(50 - i))
+				require.NoError(t, channel.ValidateSettings())
+				require.NoError(t, channel.Insert())
+			}
+			model.InitChannelCache()
+
+			// Check what actually reached the provider and reconcile every
+			// request against both balances, including rejections and retries.
+			check := func(name, path, agent string, stream bool, pin int, status int, keys ...string) {
+				t.Helper()
+				t.Run(name, func(t *testing.T) {
+					h.upstream.reset()
+					var before model.User
+					var lastLog int
+					require.NoError(t, model.DB.First(&before, h.userID).Error)
+					require.NoError(t, model.LOG_DB.Model(&model.Log{}).Select("COALESCE(MAX(id), 0)").Scan(&lastLog).Error)
+					body := relayTestBody
+					if path == responses {
+						body = fmt.Sprintf(`{"model":%q,"input":"hello","stream":%t}`, relayTestModel, stream)
+					} else if stream {
+						body = strings.TrimSuffix(body, "}") + `,"stream":true}`
+					}
+					req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.gateway.URL+path, strings.NewReader(body))
+					require.NoError(t, err)
+					token := relayTestToken
+					if pin != 0 {
+						token += fmt.Sprintf("-%d", pin)
+					}
+					req.Header.Set("Authorization", "Bearer "+token)
+					req.Header.Set("User-Agent", agent)
+					req.Header.Set("Content-Type", "application/json")
+					res, err := h.gateway.Client().Do(req)
+					require.NoError(t, err)
+					defer res.Body.Close()
+					data, err := io.ReadAll(res.Body)
+					require.NoError(t, err)
+					h.waitIdle(t)
+					require.Equal(t, status, res.StatusCode, string(data))
+					upstream := h.upstream.captured()
+					require.Len(t, upstream, len(keys))
+					for i, key := range keys {
+						assert.Equal(t, "Bearer "+key, upstream[i].Header.Get("Authorization"))
+					}
+					var logs []model.Log
+					require.NoError(t, model.LOG_DB.Where("id > ? AND type = ?", lastLog, model.LogTypeConsume).Find(&logs).Error)
+					charge := 0
+					if status == http.StatusOK {
+						require.Len(t, logs, 1)
+						charge = logs[0].Quota
+						require.Positive(t, charge)
+					} else {
+						require.Empty(t, logs)
+					}
+					var user model.User
+					var key model.Token
+					require.NoError(t, model.DB.First(&user, h.userID).Error)
+					require.NoError(t, model.DB.First(&key, h.tokenID).Error)
+					assert.Equal(t, before.RequestCount+len(logs), user.RequestCount)
+					assert.Equal(t, before.Quota-charge, user.Quota)
+					assert.Equal(t, before.UsedQuota+charge, user.UsedQuota)
+					assert.Equal(t, user.Quota, key.RemainQuota)
+					assert.Equal(t, user.UsedQuota, key.UsedQuota)
+				})
+			}
+			check("sync allowlist", chat, "Acme-sTuDiO/1", false, 0, 200, "sync")
+			check("SSE allowlist", chat, "Acme-sTuDiO/1", true, 0, 200, "sse")
+			check("Responses sync", responses, "Desktop/1", false, 0, 200, "sync")
+			check("Responses SSE", responses, "Mobile/1", true, 0, 200, "sse")
+			check("SSE fallback", chat, "desktop", true, 0, 200, "fallback")
+			check("empty UA", chat, "", false, 0, 200, "fallback")
+			check("denylist substring", chat, "Acme-cRaWlEr/1", true, 0, 503)
+			check("no eligible channel", responses, "BLOCKED", false, 0, 503)
+			check("denylist applies only to own channel", chat, "Studio/Blocked", false, 0, 200, "sync")
+			check("eligible pin", chat, "Studio", false, fallback.Id, 200, "fallback")
+			check("pin rejects UA", chat, "mobile", false, syncOnly.Id, 403)
+			check("pin rejects type", chat, "Studio", true, syncOnly.Id, 403)
+			check("retry skips ineligible priorities", chat, "Retry/1", false, 0, 200, "retry", "fallback")
+			require.NoError(t, model.DB.Model(fallback).Update("setting", nil).Error)
+			model.InitChannelCache()
+			check("default permits sync", chat, "BLOCKED", false, 0, 200, "fallback")
+			check("default permits SSE", chat, "BLOCKED", true, 0, 200, "fallback")
+		})
+	}
+}
+
 func TestCPRNativeRelay(t *testing.T) {
 	// Type 58 must keep its own protected direct transport and Zstd behavior
 	// even if a type 65 manifest is invalid and the dedicated encoder is busy.

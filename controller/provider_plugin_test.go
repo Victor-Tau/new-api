@@ -202,7 +202,7 @@ export const native = {
 					Group: row.group, Models: row.models, Key: row.key, Priority: &row.priority,
 					BaseURL:       common.GetPointer(upstream.URL + "/base"),
 					OtherSettings: fmt.Sprintf(`{"plugin_config":{"project":%q}}`, row.project)}
-				channel.SetSetting(dto.ChannelSettings{TaskPluginKey: row.plugin})
+				channel.SetSetting(dto.ChannelSettings{TaskPluginKey: row.plugin, UAFilterMode: "denylist", UAKeywords: []string{"blocked"}})
 				require.NoError(t, db.Create(&channel).Error)
 				require.NoError(t, channel.AddAbilities(db))
 			}
@@ -217,6 +217,7 @@ export const native = {
 				{0, "models", false, 200, 0, `[{"id":"audio","supportsChat":false},{"id":"chat","supportsChat":true}]`},
 				{1, "list", false, 200, 2, `{"voices":["voice1"],"status":200}`},
 				{1, "list", true, 403, 0, ""},
+				{1, "blocked", false, 404, 0, ""},
 				{1, "redirect", false, 502, 2, ""},
 				{1, "large", false, 502, 2, ""},
 				{1, "failure", false, 502, 2, ""},
@@ -227,6 +228,7 @@ export const native = {
 				route := plugin.Meta.Routes[tc.route]
 				path := strings.Replace(route.Path, ":project", "demo", 1)
 				c.Request = httptest.NewRequest(http.MethodGet, path+"?mode="+tc.mode, nil)
+				c.Request.Header.Set("User-Agent", "Client/"+tc.mode)
 				c.Request.Header.Set("Api-Key", "client-key")
 				c.Request.Header.Set("Cookie", "client-cookie")
 				c.Params = gin.Params{{Key: "s1", Value: "demo"}}

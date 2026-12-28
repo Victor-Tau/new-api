@@ -1914,6 +1914,111 @@ test('a tier without a model list targets all models and supports keyboard selec
   })
 })
 
+test('a new channel keeps both request filters after switching providers', async () => {
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness />)
+  await user.click(screen.getByRole('option', { name: /^DeepSeek / }))
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  await user.click(screen.getByRole('button', { name: 'Sync' }))
+  await user.click(screen.getByRole('button', { name: 'Streaming (SSE)' }))
+  await user.click(screen.getByRole('radio', { name: 'Blacklist' }))
+  fireEvent.change(screen.getByRole('textbox', { name: /User-Agent keywords/ }), {
+    target: { value: 'client-a' },
+  })
+  await user.click(screen.getByRole('tab', { name: /Connection/ }))
+  await user.click(screen.getByRole('button', { name: 'Change provider' }))
+  await user.click(screen.getByRole('option', { name: /^OpenAI / }))
+  fireEvent.change(screen.getByLabelText('API Key *'), {
+    target: { value: 'test-key' },
+  })
+  await user.type(
+    screen.getByRole('combobox', { name: 'Select models or add custom ones' }),
+    'model-a,'
+  )
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: 'Create Channel' }))
+  await waitFor(() => expect(post).toHaveBeenCalledOnce())
+  const payload = post.mock.calls[0]?.[1] as { channel: { setting: string } }
+  expect(JSON.parse(payload.channel.setting)).toMatchObject({
+    request_types: ['sync', 'sse'],
+    ua_filter_mode: 'denylist',
+    ua_keywords: ['client-a'],
+  })
+})
+
+test('SSE-only routing validates and saves a channel User-Agent allowlist', async () => {
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  const requestTab = screen.getByRole('tab', { name: /Request & Response/ })
+  await user.click(requestTab)
+  const sse = screen.getByRole('button', { name: 'Streaming (SSE)' })
+  expect(sse).toHaveAttribute('aria-pressed', 'false')
+  sse.focus()
+  await user.keyboard(' ')
+  expect(sse).toHaveAttribute('aria-pressed', 'true')
+  expect(requestTab).toHaveAccessibleName(/Configured/)
+  await user.click(screen.getByRole('radio', { name: 'Whitelist' }))
+  const input = screen.getByRole('textbox', { name: /User-Agent keywords/ })
+  const save = screen.getByRole('button', { name: 'Update Channel' })
+  await user.click(save)
+  await waitFor(() => expect(input).toHaveAttribute('aria-invalid', 'true'))
+  expect(put).not.toHaveBeenCalled()
+  fireEvent.change(input, { target: { value: ' Codex/ \n\nSecond Client  ' } })
+  await user.click(save)
+  await waitFor(() => expect(put).toHaveBeenCalledOnce())
+  const payload = put.mock.calls[0]?.[1] as { setting: string }
+  expect(JSON.parse(payload.setting)).toMatchObject({
+    request_types: ['sse'],
+    ua_filter_mode: 'allowlist',
+    ua_keywords: ['Codex/', 'Second Client'],
+  })
+})
+
+test('turning off a saved User-Agent blacklist clears its keywords and keeps unrelated settings', async () => {
+  editingChannel.setting = JSON.stringify({
+    request_types: ['sync', 'websocket'],
+    ua_filter_mode: 'denylist',
+    ua_keywords: ['old', 'old agent'],
+    responses_websocket_enabled: true,
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  for (const name of ['Sync', 'WebSocket']) {
+    const option = screen.getByRole('button', { name })
+    expect(option).toHaveAttribute('aria-pressed', 'true')
+    await user.click(option)
+  }
+  expect(screen.getByRole('radio', { name: 'Blacklist' })).toBeChecked()
+  const keywords = { name: /User-Agent keywords/ }
+  expect(screen.getByRole('textbox', keywords)).toHaveValue('old\nold agent')
+  const off = screen.getByRole('radio', { name: 'No filter' })
+  await user.click(off)
+  expect(screen.queryByRole('textbox', keywords)).toBeNull()
+  await user.click(screen.getByRole('radio', { name: 'Whitelist' }))
+  expect(screen.getByRole('textbox', keywords)).toHaveValue('')
+  await user.click(off)
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledOnce())
+  const payload = put.mock.calls[0]?.[1] as { setting: string }
+  const saved = JSON.parse(payload.setting)
+  expect(saved).not.toHaveProperty('request_types')
+  expect(saved).not.toHaveProperty('ua_filter_mode')
+  expect(saved).not.toHaveProperty('ua_keywords')
+  expect(saved.responses_websocket_enabled).toBe(true)
+})
+
 test('request processing configuration does not mark the network category as configured', async () => {
   editingChannel = {
     ...editingChannel,
@@ -2578,6 +2683,12 @@ test('an operator without sensitive write permission can discover saved models a
   await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
   const thinking = screen.getByRole('switch', { name: 'Thinking to Content' })
   expect(thinking).toHaveAttribute('aria-disabled', 'true')
+  const sse = screen.getByRole('button', { name: 'Streaming (SSE)' })
+  await user.click(sse)
+  expect(sse).toHaveAttribute('aria-pressed', 'false')
+  const allowlist = screen.getByRole('radio', { name: 'Whitelist' })
+  await user.click(allowlist)
+  expect(allowlist).not.toBeChecked()
   const scope = screen.getByRole('radio', { name: 'All models' })
   await user.click(scope)
   expect(scope).not.toBeChecked()

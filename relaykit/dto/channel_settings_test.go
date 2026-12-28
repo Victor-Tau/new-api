@@ -2,6 +2,7 @@ package dto
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/MoeForge/moego/regexp"
@@ -9,6 +10,63 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestChannelRequestFilters(t *testing.T) {
+	var rules ChannelSettings
+	for _, kind := range []string{RequestTypeSync, RequestTypeSSE, RequestTypeWebSocket} {
+		assert.True(t, rules.AllowsRequest(kind, ""))
+	}
+	rules.RequestTypes = []string{RequestTypeSSE, RequestTypeWebSocket}
+	assert.True(t, rules.AllowsRequest(RequestTypeWebSocket, ""))
+	assert.False(t, rules.AllowsRequest(RequestTypeSync, ""))
+	assert.False(t, rules.AllowsRequest("unknown", ""))
+
+	rules.UAKeywords = []string{"   SDK.+  ", "客户端/Ä"}
+	for _, mode := range []string{"allowlist", "denylist"} {
+		rules.UAFilterMode = mode
+		require.NoError(t, rules.ValidateRequestFilters())
+		allow := mode == "allowlist"
+		assert.Equal(t, allow, rules.AllowsRequest(RequestTypeSSE, "MySdk.+/2"))
+		assert.Equal(t, allow, rules.AllowsRequest(RequestTypeWebSocket, "客户端/ä-1"))
+		assert.Equal(t, !allow, rules.AllowsRequest(RequestTypeSSE, "MySdk/2"))
+		assert.Equal(t, !allow, rules.AllowsRequest(RequestTypeWebSocket, ""))
+		assert.False(t, rules.AllowsRequest(RequestTypeSync, "MySdk.+/2"))
+		assert.False(t, rules.AllowsRequest(RequestTypeSync, ""))
+	}
+	assert.Equal(t, "   SDK.+  ", rules.UAKeywords[0], "matching must leave the stored rule untouched")
+
+	words := make([]string, 64)
+	for i := range words {
+		words[i] = "agent"
+	}
+	words[63] = strings.Repeat("文", 128)
+	rules = ChannelSettings{UAFilterMode: "allowlist", UAKeywords: words}
+	require.NoError(t, rules.ValidateRequestFilters())
+	assert.True(t, rules.AllowsRequest(RequestTypeSync, words[63]))
+}
+
+func TestInvalidChannelRequestFilters(t *testing.T) {
+	for name, rules := range map[string]ChannelSettings{
+		"duplicate type":           {RequestTypes: []string{"sse", "sync", "sse"}},
+		"unknown type":             {RequestTypes: []string{"sync", "stream"}},
+		"empty type":               {RequestTypes: []string{""}},
+		"unknown mode":             {UAFilterMode: "auto"},
+		"disabled with keywords":   {UAKeywords: []string{"agent"}},
+		"enabled without keywords": {UAFilterMode: "denylist"},
+		"too many":                 {UAFilterMode: "allowlist", UAKeywords: strings.Split(strings.Repeat("agent,", 64)+"agent", ",")},
+		"blank":                    {UAFilterMode: "allowlist", UAKeywords: []string{"agent", "　 "}},
+		"long":                     {UAFilterMode: "denylist", UAKeywords: []string{strings.Repeat("文", 129)}},
+		"leading control":          {UAFilterMode: "allowlist", UAKeywords: []string{"\tagent"}},
+		"embedded control":         {UAFilterMode: "denylist", UAKeywords: []string{"a\u0085b"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var filterErr RequestFilterError
+			require.ErrorAs(t, rules.ValidateRequestFilters(), &filterErr)
+			assert.False(t, rules.AllowsRequest(RequestTypeSync, "agent"))
+			assert.False(t, rules.AllowsRequest(RequestTypeSSE, ""))
+		})
+	}
+}
 
 func TestAdvancedCustomValidateResponsesToChatConverterPath(t *testing.T) {
 	valid := &AdvancedCustomConfig{

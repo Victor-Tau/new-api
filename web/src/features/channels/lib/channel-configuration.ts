@@ -64,6 +64,9 @@ const CONFIGURATION_BLOCKS = {
   requestProcessing: {
     section: 'request',
     fields: [
+      'request_types',
+      'ua_filter_mode',
+      'ua_keywords',
       'force_format',
       'thinking_to_content',
       'pass_through_body_enabled',
@@ -180,6 +183,8 @@ export function getChannelConfigurationState(
       Boolean(values.request_plugins?.length) ||
       hasConfiguredJson(values.header_override),
     requestProcessing: Boolean(
+      values.request_types?.length ||
+      values.ua_filter_mode ||
       (values.type === 1 && values.force_format) ||
       values.thinking_to_content ||
       (values.type !== CHANNEL_TYPE_ADVANCED_CUSTOM &&

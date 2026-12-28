@@ -219,6 +219,7 @@ import type { Channel } from '../../types'
 import { ChannelPluginExtensions } from '../channel-plugin-extensions'
 import { ChannelQuickOptions } from '../channel-quick-options'
 import { ChannelTypeLogo } from '../channel-type-badge'
+import { ChannelRequestFilters } from '../channel-request-filters'
 import { useChannels } from '../channels-provider'
 import { CPRChannelSettings } from './cpr-settings'
 import { AdvancedCustomEditorDialog } from '../dialogs/advanced-custom-editor-dialog'
@@ -352,6 +353,9 @@ const SENSITIVE_FORM_FIELDS = [
   'tls_insecure_skip_verify',
   'no_charge_empty_failure',
   'pass_through_body_enabled',
+  'request_types',
+  'ua_filter_mode',
+  'ua_keywords',
   'responses_websocket_enabled',
   'responses_websocket_required',
   'system_prompt',
@@ -5139,6 +5143,9 @@ export function ChannelMutateDrawer({
                 disabled={sensitiveLocked}
                 className='space-y-4 disabled:opacity-60'
               >
+                <ChannelRequestFilters
+                  disabled={sensitiveLocked || isSubmitting}
+                />
                 <ResponsesWebSocketSetting
                   channelType={currentType}
                   supported={responsesWebsocketSupported}

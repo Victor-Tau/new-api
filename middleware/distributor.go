@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -305,11 +306,38 @@ func pinnedEndpointCandidateForChannel(c *gin.Context, channel *model.Channel, e
 	return selected, expectedOwned && selected >= 0
 }
 
-// getModelFromRequest 从请求中读取模型信息
-// 根据 Content-Type 自动处理：
-// - application/json
-// - application/x-www-form-urlencoded
-// - multipart/form-data
+// Classify the inbound protocol, independent of Accept, upstream conversion and
+// any later changes to stream by a request plugin. An ambiguous flag cannot
+// qualify for a channel with a request type restriction.
+func channelRequestType(req *http.Request, stream, audioSSE, ambiguous bool) string {
+	path := common.NormalizeRelayPath(req.URL.Path)
+	switch relayconstant.Path2RelayMode(path) {
+	case relayconstant.RelayModeRealtime:
+		return dto.RequestTypeWebSocket
+	case relayconstant.RelayModeGemini:
+		stream = !strings.Contains(path, ":embedContent") && !strings.Contains(path, ":batchEmbedContents") &&
+			(&dto.GeminiChatRequest{}).IsStream(req)
+		ambiguous = false
+	case relayconstant.RelayModeAudioSpeech, relayconstant.RelayModeAudioTranscription, relayconstant.RelayModeAudioTranslation:
+		stream = audioSSE
+	case relayconstant.RelayModeChatCompletions, relayconstant.RelayModeCompletions, relayconstant.RelayModeModerations,
+		relayconstant.RelayModeResponses, relayconstant.RelayModeImagesGenerations, relayconstant.RelayModeImagesEdits, relayconstant.RelayModeEdits:
+		// These endpoints accept a top-level stream boolean.
+	default:
+		if path != "/v1/messages" {
+			return dto.RequestTypeSync
+		}
+	}
+	if ambiguous {
+		return ""
+	}
+	if stream {
+		return dto.RequestTypeSSE
+	}
+	return dto.RequestTypeSync
+}
+
+// getModelFromRequest reads the model and request type from JSON or form data.
 func getModelFromRequest(c *gin.Context) (*ModelRequest, error) {
 	if cached, exists := c.Get(contextKeyTaskPluginEndpointModel); exists {
 		if modelRequest, ok := cached.(ModelRequest); ok {
@@ -321,12 +349,24 @@ func getModelFromRequest(c *gin.Context) (*ModelRequest, error) {
 		return getModelFromJSONBody(c)
 	}
 
-	var modelRequest ModelRequest
-	err := common.UnmarshalBodyReusable(c, &modelRequest)
+	var form struct {
+		ModelRequest
+		Stream       any `json:"stream"`
+		StreamFormat any `json:"stream_format"`
+	}
+	err := common.UnmarshalBodyReusable(c, &form)
 	if err != nil {
 		return nil, err
 	}
-	return &modelRequest, nil
+	stream, ok := form.Stream.(bool)
+	if value, isString := form.Stream.(string); isString {
+		value = strings.TrimSpace(value)
+		stream, err = strconv.ParseBool(value)
+		ok = err == nil || value == ""
+	}
+	ambiguous := form.Stream != nil && !ok
+	service.CaptureClientRequest(c, channelRequestType(c.Request, stream, form.StreamFormat == "sse", ambiguous))
+	return &form.ModelRequest, nil
 }
 
 func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
@@ -361,7 +401,7 @@ func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 	if keys.count > 1 {
 		return nil, errors.New("model must be provided once")
 	}
-	values, err := common.ReadBodyJSONFields(storage, "model", "group")
+	values, err := common.ReadBodyJSONFields(storage, "model", "group", "stream", "stream_format")
 	if err != nil {
 		return nil, err
 	}
@@ -379,24 +419,28 @@ func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 	}
 	c.Request.Body = io.NopCloser(storage)
 
+	stream := values[2].Type == ojson.True
+	audioSSE := values[3].Type == ojson.String && values[3].String() == "sse"
+	service.CaptureClientRequest(c, channelRequestType(c.Request, stream, audioSSE, keys.ambiguous))
 	return &ModelRequest{
 		Model: model,
 		Group: group,
 	}, nil
 }
 
-// jsonModelKeyCounter counts top-level model keys while JSON validation reads
-// the body. An escaped spelling of "model" occupies at most 32 bytes with quotes.
+// Count top-level routing keys during validation, including escaped spellings.
+// A field lookup and a full decode can disagree on repeated or case-folded keys.
 type jsonModelKeyCounter struct {
-	depth        int
-	rootObject   bool
-	inString     bool
-	escaped      bool
-	expectingKey bool
-	isKey        bool
-	key          [32]byte
-	keyLen       int
-	count        int
+	depth                             int
+	rootObject                        bool
+	inString                          bool
+	escaped                           bool
+	expectingKey                      bool
+	isKey                             bool
+	key                               [2 + 6*len("stream_format")]byte
+	keyLen                            int
+	count                             int
+	seenStream, seenFormat, ambiguous bool
 }
 
 func (c *jsonModelKeyCounter) Write(data []byte) (int, error) {
@@ -422,8 +466,17 @@ func (c *jsonModelKeyCounter) Write(data []byte) (int, error) {
 			c.inString = false
 			if c.isKey {
 				var key string
-				if c.keyLen <= len(c.key) && common.Unmarshal(c.key[:c.keyLen], &key) == nil && key == "model" {
-					c.count++
+				if c.keyLen <= len(c.key) && common.Unmarshal(c.key[:c.keyLen], &key) == nil {
+					switch {
+					case key == "model":
+						c.count++
+					case strings.EqualFold(key, "stream"):
+						c.ambiguous = c.ambiguous || c.seenStream || key != "stream"
+						c.seenStream = true
+					case strings.EqualFold(key, "stream_format"):
+						c.ambiguous = c.ambiguous || c.seenFormat || key != "stream_format"
+						c.seenFormat = true
+					}
 				}
 				c.expectingKey = false
 				c.isKey = false
@@ -623,6 +676,11 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 		common.SetContextKey(c, constant.ContextKeyTokenGroup, modelRequest.Group)
 	}
 
+	// Gemini, realtime and native task routes can resolve a model without
+	// reading a JSON/form body. An earlier classification always wins.
+	if _, captured := common.GetContextKey(c, constant.ContextKeyClientRequestFilter); !captured {
+		service.CaptureClientRequest(c, channelRequestType(c.Request, false, false, false))
+	}
 	return &modelRequest, shouldSelectChannel, nil
 }
 

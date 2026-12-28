@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
@@ -45,6 +47,68 @@ type ChannelSettings struct {
 	// RequestPlugins lists the request plugin instances the channel binds,
 	// by instance id, in run order.
 	RequestPlugins []string `json:"request_plugins,omitempty"`
+	// Match the client's request before conversion to the upstream protocol.
+	RequestTypes []string `json:"request_types,omitempty"`
+	UAFilterMode string   `json:"ua_filter_mode,omitempty"`
+	UAKeywords   []string `json:"ua_keywords,omitempty"`
+}
+
+const (
+	RequestTypeSync      = "sync"
+	RequestTypeSSE       = "sse"
+	RequestTypeWebSocket = "websocket"
+)
+
+// RequestFilterError is a fixed console translation key. It never includes
+// a supplied User-Agent or configured keyword.
+type RequestFilterError string
+
+func (e RequestFilterError) Error() string { return string(e) }
+
+func (s *ChannelSettings) ValidateRequestFilters() error {
+	if s == nil {
+		return nil
+	}
+	for i, kind := range s.RequestTypes {
+		if (kind != RequestTypeSync && kind != RequestTypeSSE && kind != RequestTypeWebSocket) ||
+			slices.Contains(s.RequestTypes[:i], kind) {
+			return RequestFilterError("Invalid channel request types")
+		}
+	}
+	switch s.UAFilterMode {
+	case "", "allowlist", "denylist":
+	default:
+		return RequestFilterError("Invalid User-Agent filter mode")
+	}
+	if (s.UAFilterMode == "") != (len(s.UAKeywords) == 0) || len(s.UAKeywords) > 64 {
+		return RequestFilterError("User-Agent filtering requires 1 to 64 keywords when enabled and none when disabled")
+	}
+	for _, raw := range s.UAKeywords {
+		word := strings.TrimSpace(raw)
+		if word == "" || !utf8.ValidString(raw) || utf8.RuneCountInString(word) > 128 || strings.IndexFunc(raw, unicode.IsControl) >= 0 {
+			return RequestFilterError("Each User-Agent keyword must contain 1 to 128 characters without control characters")
+		}
+	}
+	return nil
+}
+
+// AllowsRequest requires both filters to pass. A malformed rule excludes
+// the channel even when an earlier keyword would have matched.
+func (s *ChannelSettings) AllowsRequest(requestType, userAgent string) bool {
+	if s == nil {
+		return true
+	}
+	if s.ValidateRequestFilters() != nil || (len(s.RequestTypes) != 0 && !slices.Contains(s.RequestTypes, requestType)) {
+		return false
+	}
+	if s.UAFilterMode == "" {
+		return true
+	}
+	agent := strings.ToLower(userAgent)
+	matched := slices.ContainsFunc(s.UAKeywords, func(word string) bool {
+		return strings.Contains(agent, strings.ToLower(strings.TrimSpace(word)))
+	})
+	return matched == (s.UAFilterMode == "allowlist")
 }
 
 // BindsTaskPlugin reports whether the channel is bound to the task plugin,

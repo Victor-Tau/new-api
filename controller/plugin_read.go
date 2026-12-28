@@ -103,7 +103,11 @@ func ReadPluginResource(c *gin.Context) {
 		return
 	}
 	var policy modelListPolicy
-	if !upstream {
+	if upstream {
+		channels = slices.DeleteFunc(channels, func(ch model.Channel) bool {
+			return !service.ChannelAllowsClientRequest(c, &ch)
+		})
+	} else {
 		policy = requestModelListPolicy(c)
 	}
 	candidates, models := pluginReadScope(pinned, params, groups.ownerGroups, channels, abilities, policy)

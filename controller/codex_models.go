@@ -52,6 +52,7 @@ func ListCodexModels(c *gin.Context) {
 	hadCatalogError := false
 	for _, channel := range channels {
 		if channel.Type != constant.ChannelTypeAdvancedCustom || channel.Status != common.ChannelStatusEnabled ||
+			!service.ChannelAllowsClientRequest(c, channel) ||
 			!slices.ContainsFunc(channel.GetGroups(), func(group string) bool { return slices.Contains(groups.ownerGroups, group) }) {
 			continue
 		}

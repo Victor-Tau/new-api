@@ -36,6 +36,27 @@
 | `task_plugin_key` | 字符串 | 任务插件渠道绑定的插件 |
 | `task_extend_plugin_keys` | 字符串数组 | New API 类型渠道扩展的任务插件 |
 | `request_plugins` | 字符串数组 | 按执行顺序绑定的请求插件实例 |
+| `request_types` | 字符串数组 | 允许的请求类型，可选 `sync`、`sse`、`websocket`。缺省或空数组允许渠道支持的所有类型 |
+| `ua_filter_mode` | 字符串 | `allowlist` 为白名单，`denylist` 为黑名单。缺省或空字符串关闭过滤 |
+| `ua_keywords` | 字符串数组 | 开启过滤时提供 1 至 64 个关键词，关闭时省略或传空数组 |
+
+### 渠道请求过滤
+
+在渠道编辑页的「请求与响应」中打开「请求处理」。所有渠道均可单独设置，默认不限。仅选择「流式（SSE）」后，普通同步和 WebSocket 请求会跳过该渠道。再选择 UA 白名单，分别输入 `Desktop` 和 `Studio` 两行，就只允许 UA 包含其中任意一词的流式请求。对应的 `setting` 内容如下。
+
+```json
+{
+  "request_types": ["sse"],
+  "ua_filter_mode": "allowlist",
+  "ua_keywords": ["Desktop", "Studio"]
+}
+```
+
+- 请求类型与 UA 规则须同时满足。每行一个关键词，去掉首尾空白后长度为 1 至 128 个字符，不能含控制字符。按字面子串匹配，忽略大小写。缺少 UA 或 UA 为空时，白名单拒绝，黑名单放行。关闭 UA 过滤并保存会清除关键词。UA 由客户端填写，仅适合分流。
+- 以客户端发来的请求为准。Chat、Responses、Claude 等接口按 `stream: true` 判断，音频按 `stream_format: "sse"` 判断，Gemini 生成按 `:streamGenerateContent` 或 `alt=sse` 判断。单独设置 `Accept: text/event-stream` 无效。非流式的 HTTP 请求（含异步任务提交）归入同步类型。重复或大小写不规范的流式标记无法匹配限定类型的渠道。
+- Realtime 和 Responses WebSocket 使用 WebSocket 类型。每轮 Responses 请求都会用握手 UA 重新检查当前渠道规则。选中该类型仍需渠道支持对应协议，Responses WebSocket 还需开启原有开关。专属传输仅由类型 65 的 CPR 设置控制。
+- 新请求先过滤再按优先级和权重选路。可重试时仅使用合格渠道。模型已配置但无可选渠道时，普通中转返回 503，指定的渠道不符合规则时返回 403。客户端直接向上游查询的 Codex 模型目录和插件资源按同步请求筛选。管理端测试、后台健康检查和已有任务的结果查询沿用原流程。
+- 配置沿用现有 `setting` 字段和敏感设置权限。直接调用管理 API 更新时需保留其他设置。旧版本无法执行这些规则，回退前请先停用依赖过滤的渠道。
 
 ### 代理地址
 

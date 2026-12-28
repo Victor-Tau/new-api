@@ -206,6 +206,108 @@ func TestChannelFieldsAreClassified(t *testing.T) {
 	}
 }
 
+func TestChannelRequestFilterManagement(t *testing.T) {
+	setupChannelManagementTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.CasbinRule{}, &model.AuthzRole{}))
+	require.NoError(t, authz.Init(model.DB))
+	require.True(t, authz.Can(2, common.RoleAdminUser, authz.ChannelWrite))
+	require.False(t, authz.Can(2, common.RoleAdminUser, authz.ChannelSensitiveWrite))
+	create := func(setting string) *httptest.ResponseRecorder {
+		t.Helper()
+		data, err := common.Marshal(AddChannelRequest{Mode: "single", Channel: &model.Channel{
+			Type: 1, Name: "filtered", Key: "synthetic", Models: "sample", Group: "default", Setting: &setting,
+		}})
+		require.NoError(t, err)
+		return postAddChannel(t, 1, common.RoleRootUser, string(data))
+	}
+	const initial = `{"request_types":["sse"],"ua_filter_mode":"allowlist","ua_keywords":["client/"]}`
+	const edited = `{"request_types":["sync","websocket"],"ua_filter_mode":"denylist","ua_keywords":["bot"],"pass_through_body_enabled":true}`
+	var response struct {
+		Success bool `json:"success"`
+		Data    struct {
+			ID int `json:"id"`
+		} `json:"data"`
+	}
+	created := create(initial)
+	require.NoError(t, common.Unmarshal(created.Body.Bytes(), &response))
+	require.True(t, response.Success, created.Body.String())
+	id := response.Data.ID
+	require.Positive(t, id)
+	channel, err := model.GetChannelById(id, true)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, channel.Delete()); model.InitChannelCache() })
+	require.True(t, channel.AllowsRequest("sse", "MyClient/2"))
+	require.False(t, channel.AllowsRequest("sync", "MyClient/2"))
+	require.False(t, channel.AllowsRequest("sse", ""))
+
+	update := func(setting string) *httptest.ResponseRecorder {
+		t.Helper()
+		data, err := common.Marshal(gin.H{"id": id, "setting": setting})
+		require.NoError(t, err)
+		return putUpdateChannel(t, 1, common.RoleRootUser, string(data))
+	}
+	for _, invalid := range []struct{ setting, message string }{
+		{`{"request_types":["sync","sync"]}`, "Invalid channel request types"},
+		{`{"request_types":["other"]}`, "Invalid channel request types"},
+		{`{"ua_filter_mode":"other"}`, "Invalid User-Agent filter mode"},
+		{`{"ua_filter_mode":"allowlist"}`, "User-Agent filtering requires 1 to 64 keywords when enabled and none when disabled"},
+		{`{"ua_filter_mode":"denylist","ua_keywords":["\n"]}`, "Each User-Agent keyword must contain 1 to 128 characters without control characters"},
+		{`{"ua_filter_mode":"allowlist","ua_keywords":"client"}`, ""},
+	} {
+		for _, reply := range []*httptest.ResponseRecorder{create(invalid.setting), update(invalid.setting)} {
+			require.Contains(t, reply.Body.String(), `"success":false`)
+			if invalid.message != "" {
+				assert.Contains(t, reply.Body.String(), `"message_key":"`+invalid.message+`"`)
+			}
+		}
+	}
+	var count int64
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("name = ?", "filtered").Count(&count).Error)
+	require.EqualValues(t, 1, count)
+	clearRules := putUpdateChannel(t, 2, common.RoleAdminUser, fmt.Sprintf(`{"id":%d,"setting":"{}"}`, id))
+	require.Contains(t, clearRules.Body.String(), `"success":false`)
+	assert.Contains(t, clearRules.Body.String(), "Unauthorized, insufficient privileges")
+	assert.NotContains(t, clearRules.Body.String(), "client/")
+	stored, err := model.GetChannelById(id, true)
+	require.NoError(t, err)
+	require.Equal(t, channel.Setting, stored.Setting)
+
+	common.MemoryCacheEnabled = true
+	require.Contains(t, update(edited).Body.String(), `"success":true`)
+	current, err := model.CacheGetChannel(id)
+	require.NoError(t, err)
+	require.True(t, current.AllowsRequest("sync", ""))
+	require.False(t, current.AllowsRequest("websocket", "TestBot"))
+	require.False(t, current.AllowsRequest("sse", "MyClient/2"))
+
+	w := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(w)
+	ctx.Set("id", 1)
+	ctx.Set("role", common.RoleRootUser)
+	ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(id)}}
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+	CopyChannel(ctx)
+	response.Success, response.Data.ID = false, 0
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
+	require.True(t, response.Success, w.Body.String())
+	require.Positive(t, response.Data.ID)
+	require.NotEqual(t, id, response.Data.ID)
+	clone, err := model.CacheGetChannel(response.Data.ID)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, clone.Delete()) })
+	require.Equal(t, current.Setting, clone.Setting)
+
+	require.Contains(t, update(`{"pass_through_body_enabled":true}`).Body.String(), `"success":true`)
+	cleared, err := model.CacheGetChannel(id)
+	require.NoError(t, err)
+	assert.True(t, cleared.GetSetting().PassThroughBodyEnabled)
+	assert.True(t, cleared.AllowsRequest("websocket", "TestBot"))
+	assert.True(t, cleared.AllowsRequest("sse", ""))
+	retained, err := model.CacheGetChannel(response.Data.ID)
+	require.NoError(t, err)
+	assert.False(t, retained.AllowsRequest("websocket", "TestBot"))
+}
+
 func TestChannelReaderResponses(t *testing.T) {
 	setupChannelManagementTest(t)
 	require.NoError(t, model.DB.AutoMigrate(&model.CasbinRule{}, &model.AuthzRole{}))
@@ -213,7 +315,7 @@ func TestChannelReaderResponses(t *testing.T) {
 	row := model.Channel{
 		Type: 1, Name: "routing-only", Models: "test-model", Group: "default",
 		Key: "short-key\nlong-private-credential", ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2},
-		Setting:       new(`{"proxy":"http://hidden-proxy","task_extend_plugin_keys":["image"],"pass_through_body_enabled":true,"system_prompt":"hidden-prompt"}`),
+		Setting:       new(`{"proxy":"http://hidden-proxy","task_extend_plugin_keys":["image"],"pass_through_body_enabled":true,"system_prompt":"hidden-prompt","request_types":["sse"],"ua_filter_mode":"allowlist","ua_keywords":["hidden-agent"]}`),
 		OtherSettings: `{"plugin_config":{"key":"hidden-plugin"},"upstream_model_update_last_detected_models":["pending-model"]}`,
 		ParamOverride: new(`{"k":"hidden-param"}`), HeaderOverride: new(`{"X-Key":"hidden-header"}`),
 	}
@@ -245,6 +347,8 @@ func TestChannelReaderResponses(t *testing.T) {
 		full := request(t, GetChannel, "/api/channel/"+id, "", user, role)
 		assert.Contains(t, full, "hidden-plugin")
 		assert.Contains(t, full, "hidden-header")
+		assert.Contains(t, full, "hidden-agent")
+		assert.Contains(t, full, "request_types")
 		assert.NotContains(t, full, "short-key")
 	}
 	for _, tc := range []struct {
@@ -261,6 +365,8 @@ func TestChannelReaderResponses(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			reply := request(t, tc.handler, tc.path, tc.body, 2, common.RoleAdminUser)
 			assert.NotContains(t, reply, "hidden-")
+			assert.NotContains(t, reply, "request_types")
+			assert.NotContains(t, reply, "ua_filter_mode")
 			assert.NotContains(t, reply, "short-key")
 			assert.NotContains(t, reply, "long-private-credential")
 			if tc.name == "keys" {

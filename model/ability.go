@@ -234,12 +234,16 @@ func GetChannel(
 		return nil, filterErr
 	}
 	err = DB.First(&channel, "id = ?", channel.Id).Error
-	if hasResponsesHTTPFilter(filters) {
+	if hasRequestPolicyFilter(filters) {
 		if err != nil {
 			return nil, err
 		}
-		if channel.GetSetting().ResponsesWebSocketRequired {
-			return nil, ErrResponsesWebSocketRequired
+		// A channel edit may race the priority lookup, including on retries.
+		if ok, kind := ChannelSatisfiesFilters(&channel, model, filters); !ok {
+			if kind == dto.FilterResponsesHTTP {
+				return nil, ErrResponsesWebSocketRequired
+			}
+			return nil, nil
 		}
 	}
 	return &channel, err
@@ -264,7 +268,7 @@ func filterAbilitiesByConstraints(abilities []Ability, modelName string, filters
 
 	var channels []*Channel
 	if err := DB.Where("id IN ?", channelIds).Find(&channels).Error; err != nil {
-		if hasResponsesHTTPFilter(filters) {
+		if hasRequestPolicyFilter(filters) {
 			return nil, err
 		}
 		if identityFilterRequiresKey(filters) {
@@ -294,8 +298,10 @@ func filterAbilitiesByConstraints(abilities []Ability, modelName string, filters
 	return filtered, nil
 }
 
-func hasResponsesHTTPFilter(filters []dto.ChannelFilter) bool {
-	return slices.ContainsFunc(filters, func(filter dto.ChannelFilter) bool { return filter.Kind == dto.FilterResponsesHTTP })
+func hasRequestPolicyFilter(filters []dto.ChannelFilter) bool {
+	return slices.ContainsFunc(filters, func(filter dto.ChannelFilter) bool {
+		return filter.Kind == dto.FilterResponsesHTTP || filter.Kind == dto.FilterClientRequest
+	})
 }
 
 func identityFilterRequiresKey(filters []dto.ChannelFilter) bool {

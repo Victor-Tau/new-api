@@ -339,6 +339,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	}
 	common.SetContextKey(c, appconstant.ContextKeyOriginalModel, modelName)
 	common.SetContextKey(c, appconstant.ContextKeyRequestStartTime, time.Now())
+	service.CaptureClientRequest(c, dto.RequestTypeWebSocket)
 	// As on HTTP, the request plugins' ingress reads the create before the
 	// model access and channel checks; a changed body is decoded again.
 	changed, ingressSteps, ingressRecord, ingressErr := requestplugin.SocketIngress(c, types.RelayFormatOpenAIResponses)
@@ -807,6 +808,10 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 	channel, err := appmodel.CacheGetChannel(s.lockedChannelID)
 	if err != nil || channel == nil || channel.Status != common.ChannelStatusEnabled || !channel.GetSetting().ResponsesWebSocketEnabled {
 		return types.NewErrorWithStatusCode(errors.New("Responses WebSocket is disabled for this channel"), types.ErrorCode(appdto.FilterResponsesWebSocket), http.StatusForbidden, types.ErrOptionWithSkipRetry())
+	}
+	client := service.ClientRequestFilter(c)
+	if !channel.AllowsRequest(dto.RequestTypeWebSocket, client.UserAgent) {
+		return types.NewErrorWithStatusCode(errors.New("request is not permitted on this channel"), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
 	}
 	keyEnabled := channel.Key == s.lockedKey
 	if channel.ChannelInfo.IsMultiKey {
@@ -1307,6 +1312,7 @@ func checkResponsesWSModelAccess(c *gin.Context, modelName string) *types.NewAPI
 // speak the Responses WebSocket protocol and renders its outcome as a
 // non-retryable NewAPIError.
 func selectResponsesWSChannel(c *gin.Context, modelName string, retryParam *service.RetryParam) (*appmodel.Channel, *types.NewAPIError) {
+	service.CaptureClientRequest(c, dto.RequestTypeWebSocket)
 	constraints := service.GetChannelConstraints(c)
 	if !slices.ContainsFunc(constraints.Filters, func(filter appdto.ChannelFilter) bool {
 		return filter.Kind == appdto.FilterResponsesWebSocket

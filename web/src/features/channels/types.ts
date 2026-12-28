@@ -110,11 +110,18 @@ export type Channel = z.infer<typeof channelSchema>
 // Channel Settings Types
 // ============================================================================
 
+export const CHANNEL_REQUEST_TYPES = ['sync', 'sse', 'websocket'] as const
+export const CHANNEL_UA_FILTER_MODES = ['', 'allowlist', 'denylist'] as const
+
 export interface ChannelSettings {
   task_plugin_key?: string
   task_extend_plugin_keys?: string[]
   /** Request processing instance ids, in the order they run. */
   request_plugins?: string[]
+  /** Empty or absent filters leave the channel unrestricted. */
+  request_types?: (typeof CHANNEL_REQUEST_TYPES)[number][]
+  ua_filter_mode?: (typeof CHANNEL_UA_FILTER_MODES)[number]
+  ua_keywords?: string[]
   force_format?: boolean
   thinking_to_content?: boolean
   proxy?: string

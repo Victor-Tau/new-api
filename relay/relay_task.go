@@ -154,6 +154,9 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 	if ch.Status != common.ChannelStatusEnabled {
 		return service.TaskErrorWrapperLocal(errors.New("the channel of the origin task is disabled"), "task_channel_disable", http.StatusBadRequest)
 	}
+	if !service.ChannelAllowsClientRequest(c, ch) {
+		return service.TaskErrorWrapperLocal(errors.New("request is not permitted on this channel"), "client_request", http.StatusForbidden)
+	}
 	info.LockedChannel = ch
 
 	if originTask.ChannelId != info.ChannelId {
@@ -240,6 +243,9 @@ func ApplyChannelPin(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError
 	}
 	if ch.Status != common.ChannelStatusEnabled {
 		return service.TaskErrorWrapperLocal(errors.New("the channel of the origin task is disabled"), "origin_task_channel_disabled", http.StatusBadRequest)
+	}
+	if !service.ChannelAllowsClientRequest(c, ch) {
+		return service.TaskErrorWrapperLocal(errors.New("request is not permitted on this channel"), "client_request", http.StatusForbidden)
 	}
 	info.LockedChannel = ch
 	return nil

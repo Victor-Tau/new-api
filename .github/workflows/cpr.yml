@@ -82,9 +82,10 @@ jobs:
           go test -v -count=1 -run '^TestInferencePresetSettingsAndDatabaseRoundTrip$' ./model | tee "$RUNNER_TEMP/db.log"
           for db in sqlite mysql postgres; do
             grep -F -- "--- PASS: TestInferencePresetSettingsAndDatabaseRoundTrip/$db/CPR65 " "$RUNNER_TEMP/db.log"
+            grep -F -- "--- PASS: TestInferencePresetSettingsAndDatabaseRoundTrip/$db/RequestFilters " "$RUNNER_TEMP/db.log"
           done
-          TEST_CHANNEL_SQL_DSN="$TEST_MYSQL_DSN" go test -v -count=1 -run '^TestCPRChannelManagement$' ./controller
-          TEST_CHANNEL_SQL_DSN="postgres://postgres@$pg_ip:5432/transport_test?sslmode=disable" go test -v -count=1 -run '^TestCPRChannelManagement$' ./controller
+          TEST_CHANNEL_SQL_DSN="$TEST_MYSQL_DSN" go test -v -count=1 -run '^(TestCPRChannelManagement|TestChannelRequestFilterManagement)$' ./controller
+          TEST_CHANNEL_SQL_DSN="postgres://postgres@$pg_ip:5432/transport_test?sslmode=disable" go test -v -count=1 -run '^(TestCPRChannelManagement|TestChannelRequestFilterManagement)$' ./controller
 
           # Run the same test against the actual v0.3.2 model and this commit.
           base=107c40f82a56b9f42507db7a2440f32346de6e5c
@@ -127,7 +128,7 @@ jobs:
           export CPR_TEST_GATEWAY="$PWD/cpr-transfer/target/release/cpr-transfer"
           export CPR_TEST_PERFORMANCE=1
           getconf CLK_TCK
-          go test -count=1 -v -p 1 -run 'TestCPR|TestReplyChecksThroughTheRelay|TestReplyStops|TestReplyFailures|TestReplayableBodiesOverOneStorageKeepOwnCursors|TestRequestPluginsYieldToTheChannel|TestStreamScannerHandler|TestStreamWriteDeadlineUnblocksStalledClient|TestStreamWriteBudget|TestResponsesWebSocket|TestResponsesWSRequestRunner|TestSGLangChannelProtocols|TestApplyUpstreamBodyMetadata|TestStreamCancelBeforeHeaders|TestChatBusyRetryRefundsReservation|TestOaiResponsesStreamHandler|TestResponsesCancelDuringUpload|TestRelayLogKeepsAttempt|TestUpstreamGetBody|TestResponsesStreamOutcomesPreserveAccounting' ./common ./middleware ./model ./relay/channel ./relay/channel/openai ./relay/channel/advancedcustom ./relay/helper ./relay/requestplugin ./controller ./router
+          go test -count=1 -v -p 1 -run 'TestCPR|TestChannelRequest|TestChannelReaderResponses|TestListCodexModelsReturnsOnlyAuthorizedChannelModels|TestPluginReadDatabaseMatrix|TestJSONModelRoutingUsesReadersForDiskBodies|TestRouteTaskPluginEndpointUsesSelectedChannel|TestApplyChannelPinPreservesOriginTasksAndRetryMode|TestSelectResponsesWSChannel|TestRestoreConnectionContext|TestFilterCandidateIDs|TestChannelSatisfiesFilters|TestReplyChecksThroughTheRelay|TestReplyStops|TestReplyFailures|TestReplayableBodiesOverOneStorageKeepOwnCursors|TestRequestPluginsYieldToTheChannel|TestStreamScannerHandler|TestStreamWriteDeadlineUnblocksStalledClient|TestStreamWriteBudget|TestResponsesWebSocket|TestResponsesWSRequestRunner|TestSGLangChannelProtocols|TestApplyUpstreamBodyMetadata|TestStreamCancelBeforeHeaders|TestChatBusyRetryRefundsReservation|TestOaiResponsesStreamHandler|TestResponsesCancelDuringUpload|TestRelayLogKeepsAttempt|TestUpstreamGetBody|TestResponsesStreamOutcomesPreserveAccounting' ./common ./middleware ./model ./relay ./relay/channel ./relay/channel/openai ./relay/channel/advancedcustom ./relay/helper ./relay/requestplugin ./controller ./router
   race:
     runs-on: ubuntu-latest
     steps:

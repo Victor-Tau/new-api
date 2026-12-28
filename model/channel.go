@@ -1113,6 +1113,9 @@ func (channel *Channel) ValidateSettings() error {
 			return err
 		}
 	}
+	if err := channelParams.ValidateRequestFilters(); err != nil {
+		return err
+	}
 	if _, err := common.ParseProxyURLStrict(channelParams.Proxy); err != nil {
 		return fmt.Errorf("invalid channel proxy: %w", err)
 	}
@@ -1164,12 +1167,46 @@ func (channel *Channel) ValidateSettings() error {
 	return nil
 }
 
+// Skip decoding channels with no filter fields. Escaped keys require decoding
+// and the JSON decoder can match field names case-insensitively.
+func mayHaveRequestFilters(raw string) bool {
+	if raw == "" || raw == "{}" || raw == `{"proxy":""}` {
+		return false
+	}
+	lower := strings.ToLower(raw)
+	return strings.Contains(lower, `"request_types"`) || strings.Contains(lower, `"ua_filter_mode"`) ||
+		strings.Contains(lower, `"ua_keywords"`) || strings.Contains(lower, `\u`)
+}
+
+// AllowsRequest reads just the routing fields. GetSetting may repair a bad
+// legacy setting in storage, which must never happen during candidate selection.
+func (channel *Channel) AllowsRequest(requestType, userAgent string) bool {
+	if channel == nil {
+		return false
+	}
+	if channel.Setting == nil || !mayHaveRequestFilters(*channel.Setting) {
+		return true
+	}
+	var rules struct {
+		RequestTypes []string `json:"request_types"`
+		UAFilterMode string   `json:"ua_filter_mode"`
+		UAKeywords   []string `json:"ua_keywords"`
+	}
+	if common.UnmarshalJsonStr(*channel.Setting, &rules) != nil {
+		return false
+	}
+	settings := dto.ChannelSettings{RequestTypes: rules.RequestTypes, UAFilterMode: rules.UAFilterMode, UAKeywords: rules.UAKeywords}
+	return settings.AllowsRequest(requestType, userAgent)
+}
+
 func (channel *Channel) GetSetting() dto.ChannelSettings {
 	setting := dto.ChannelSettings{}
 	if channel.Setting != nil && *channel.Setting != "" {
 		err := common.Unmarshal([]byte(*channel.Setting), &setting)
 		if err != nil {
-			if channel.Type == constant.ChannelTypeCPR {
+			// Some management paths read plugin bindings before validating a
+			// submitted setting. Never erase malformed filters on that read.
+			if channel.Type == constant.ChannelTypeCPR || mayHaveRequestFilters(*channel.Setting) {
 				return dto.ChannelSettings{}
 			}
 			common.SysLog(common.LogText("failed to unmarshal setting: channel_id=%d, error=%v", channel.Id, err))

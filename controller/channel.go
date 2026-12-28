@@ -635,6 +635,10 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 
 	// 校验 channel settings
 	if err := channel.ValidateSettings(); err != nil {
+		var filterErr dto.RequestFilterError
+		if errors.As(err, &filterErr) {
+			return common.NewMessage(filterErr.Error())
+		}
 		if errors.Is(err, model.ErrCPRChannelSettings) || errors.Is(err, model.ErrCPRProfile) {
 			return common.NewMessage(err.Error())
 		}

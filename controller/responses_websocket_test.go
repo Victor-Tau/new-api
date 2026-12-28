@@ -343,6 +343,11 @@ func newResponsesWSBillingTest(t *testing.T, expression string, handle func(*web
 
 func newResponsesWSFixture(t *testing.T, secure bool, expression string, handle func(*websocket.Conn, *http.Request), httpEvents ...string) *responsesWSBillingTest {
 	t.Helper()
+	return newResponsesWSFixtureForClient(t, secure, "", expression, handle, httpEvents...)
+}
+
+func newResponsesWSFixtureForClient(t *testing.T, secure bool, userAgent, expression string, handle func(*websocket.Conn, *http.Request), httpEvents ...string) *responsesWSBillingTest {
+	t.Helper()
 	user, token := setupResponsesWSRequestTest(t)
 	previousTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 30
@@ -445,7 +450,11 @@ func newResponsesWSFixture(t *testing.T, secure bool, expression string, handle 
 	gateway := httptest.NewServer(engine)
 	fixture.gatewayURL = gateway.URL
 	t.Cleanup(gateway.Close)
-	client, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(gateway.URL, "http")+"/v1/responses", http.Header{"Authorization": []string{"Bearer sk-" + token.Key}})
+	headers := http.Header{"Authorization": []string{"Bearer sk-" + token.Key}}
+	if userAgent != "" {
+		headers.Set("User-Agent", userAgent)
+	}
+	client, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(gateway.URL, "http")+"/v1/responses", headers)
 	require.NoError(t, err)
 	fixture.client = client
 	t.Cleanup(func() { fixture.closeAndWait(t) })
@@ -1324,6 +1333,71 @@ func TestResponsesNoChannelWritesErrorLog(t *testing.T) {
 		assert.Equal(t, "/v1/responses", gjson.Get(logs[i].Other, "request_path").String())
 		assert.Equal(t, "model_not_found", gjson.Get(logs[i].Other, "error_code").String())
 		assert.EqualValues(t, http.StatusNotFound, gjson.Get(logs[i].Other, "status_code").Int())
+	}
+}
+
+func TestResponsesWebSocketChannelRequestFilters(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	allowed := dto.ChannelSettings{
+		ResponsesWebSocketEnabled: true, RequestTypes: []string{"websocket"},
+		UAFilterMode: "allowlist", UAKeywords: []string{"Mobile", "STUDIO"},
+	}
+	wrongType := allowed
+	wrongType.RequestTypes = []string{"sync", "sse"}
+	wrongUA := allowed
+	wrongUA.UAFilterMode = "denylist"
+	for _, tc := range []struct {
+		name             string
+		initial, updated dto.ChannelSettings
+		bound            bool
+	}{
+		{"HTTP only", wrongType, dto.ChannelSettings{}, false},
+		{"denylisted handshake UA", wrongUA, dto.ChannelSettings{}, false},
+		{"bound type disabled", allowed, wrongType, true},
+		{"bound UA denied", allowed, wrongUA, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var creates atomic.Int32
+			fixture := newResponsesWSFixtureForClient(t, false, "Acme-Studio/2.1", `tier("request", fixed(0.002))`, func(ws *websocket.Conn, _ *http.Request) {
+				for {
+					if _, _, err := ws.ReadMessage(); err != nil {
+						return
+					}
+					id := creates.Add(1)
+					done := fmt.Sprintf(`{"type":"response.completed","response":{"id":"r%d","status":"completed","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`, id)
+					if err := ws.WriteMessage(websocket.TextMessage, []byte(done)); err != nil {
+						return
+					}
+				}
+			})
+			save := func(settings dto.ChannelSettings) {
+				t.Helper()
+				fixture.channel.SetSetting(settings)
+				require.NoError(t, fixture.channel.ValidateSettings())
+				require.NoError(t, model.DB.Model(fixture.channel).Update("setting", fixture.channel.Setting).Error)
+			}
+			save(tc.initial)
+			// The public upgrade determines transport even though the per-turn
+			// middleware receives a synthetic POST and this body says stream=false.
+			payload := []byte(`{"type":"response.create","model":"ws-billing","input":"hello","stream":false}`)
+			status := http.StatusServiceUnavailable
+			var charges []int
+			if tc.bound {
+				require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, payload))
+				require.Equal(t, "response.completed", readResponsesWSTestEvent(t, fixture.client)["type"])
+				save(tc.updated)
+				status = http.StatusForbidden
+				charges = []int{1000}
+			}
+			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, payload))
+			event := readResponsesWSTestEvent(t, fixture.client)
+			require.Equal(t, "error", event["type"], "%v", event)
+			assert.EqualValues(t, status, event["status"])
+			fixture.closeAndWait(t)
+			assert.EqualValues(t, len(charges), fixture.connections.Load())
+			assert.EqualValues(t, len(charges), creates.Load())
+			assertResponsesWSAccounting(t, fixture, charges)
+		})
 	}
 }
 
@@ -2248,11 +2322,12 @@ func TestCPRChannelWSS(t *testing.T) {
 		{"private revoked", "private", true, true},
 		{"private key rotation", "private", true, true},
 		{"private trust rotation", "private", true, true},
+		{"private UA change", "private", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
 			text := strings.Repeat("synthetic-", 110000)
-			fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, func(ws *websocket.Conn, r *http.Request) {
+			fixture := newResponsesWSFixtureForClient(t, false, "Acme-Studio/2.1", `tier("request", fixed(0.002))`, func(ws *websocket.Conn, r *http.Request) {
 				assert.Equal(t, tc.viaRust, r.TLS == nil)
 				assert.Equal(t, "/v1/responses", r.URL.Path)
 				assert.Equal(t, "Bearer upstream-first", r.Header.Get("Authorization"))
@@ -2304,10 +2379,16 @@ func TestCPRChannelWSS(t *testing.T) {
 			if tc.name == "outage" {
 				opts.OnUnavailable = "direct_mesh"
 			}
+			if tc.name == "private UA change" {
+				channel.SetSetting(dto.ChannelSettings{
+					ResponsesWebSocketEnabled: true, RequestTypes: []string{"websocket"},
+					UAFilterMode: "allowlist", UAKeywords: []string{"STUDIO"},
+				})
+			}
 			channel.SetOtherSettings(dto.ChannelOtherSettings{CPR: opts})
 			require.NoError(t, channel.ValidateSettings())
 			require.NoError(t, model.DB.Model(channel).Updates(map[string]any{
-				"type": channel.Type, "base_url": *channel.BaseURL, "settings": channel.OtherSettings,
+				"type": channel.Type, "base_url": *channel.BaseURL, "setting": channel.Setting, "settings": channel.OtherSettings,
 				"models": "ws-billing,ws-billing-next", "model_mapping": `{"ws-billing":"gpt-4o","ws-billing-next":"gpt-4.1"}`,
 			}).Error)
 			require.NoError(t, model.DB.Create(&model.Ability{ChannelId: channel.Id, Model: "ws-billing-next", Group: "default", Enabled: true}).Error)
@@ -2357,6 +2438,11 @@ func TestCPRChannelWSS(t *testing.T) {
 				// A changed trust configuration requires a fresh handshake even
 				// if the physical connection fell back to the authorized origin.
 				testprofile.Write(t)
+			case "private UA change":
+				settings := channel.GetSetting()
+				settings.UAFilterMode = "denylist"
+				channel.SetSetting(settings)
+				require.NoError(t, model.DB.Model(channel).Update("setting", channel.Setting).Error)
 			default:
 				opts.PrivateWS = false
 				channel.SetOtherSettings(dto.ChannelOtherSettings{CPR: opts})
@@ -2365,6 +2451,9 @@ func TestCPRChannelWSS(t *testing.T) {
 			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"blocked"}`)))
 			rejected := readResponsesWSTestEvent(t, fixture.client)
 			assert.Equal(t, "error", rejected["type"])
+			if tc.name == "private UA change" {
+				assert.EqualValues(t, http.StatusForbidden, rejected["status"])
+			}
 			fixture.closeAndWait(t)
 			assert.EqualValues(t, 1, fixture.connections.Load())
 			assert.EqualValues(t, 2, calls.Load())
