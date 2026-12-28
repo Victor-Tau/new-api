@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.4.1...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.5.0...main)
+
+## [v0.5.0](https://github.com/Victor-Tau/new-api/compare/v0.4.1...v0.5.0) - 2026-12-28
 
 - **升级提示** 本版使用 Linux amd64 Docker 镜像升级，最低升级版本为 v0.4.1，应用内在线安装已关闭。请先备份数据库，升级 New API 时保留 `/data` 数据卷。再通过「Rust 网关管理 → 同步更新」升级远端网关，之后可启用配置同步和 WebSocket 跨轮复用。保存传输配置会重启网关，长连接可能中断。
 - **回退提示** 回退到 v0.4.1 前请还原 CPR 默认路由、关闭托管缓存并核对风险规则。旧版本无法识别自定义路由和规则优先级。
