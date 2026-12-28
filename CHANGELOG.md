@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.5.2...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.5.3...main)
+
+## [v0.5.3](https://github.com/Victor-Tau/new-api/compare/v0.5.2...v0.5.3) - 2026-12-28
 
 - **升级顺序** 使用官方单实例 Docker 部署的 v0.4.0 及以上同一主版本可在线安装。先备份数据库与数据卷。使用类型 65 时，建议先升级独立传输服务，再启用新网关的满载回退。旧网关静默断开时不会尝试直连。升级成功后不开放应用内手动回退。详见[混合版本与回退步骤](./docs/guides/channel-settings.md#传输资源与版本兼容)。
 - **私有 WebSocket** 会话满载时明确返回 503。只有私有端明确拒绝、尚未发送业务消息且可以安全新建连接时，`direct_mesh` 才尝试一次直连。原有长连接继续服务。
