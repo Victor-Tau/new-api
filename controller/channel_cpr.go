@@ -28,13 +28,23 @@ func GetCPRHealth(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	p, err := ch.CPRProfile()
-	if err != nil || p.Health(c.Request.Context()) != nil {
-		common.ApiErrorT(c, "CPR transport unavailable")
-		return
+	// Local observations are still useful when the receiver is offline or
+	// the saved profile no longer resolves. Keep probe errors out of the API.
+	status := "invalid_profile"
+	if p, err := ch.CPRProfile(); err == nil {
+		switch err := p.Health(c.Request.Context()); {
+		case err == nil:
+			status = "ready"
+		case errors.Is(err, cprtransfer.ErrOffline):
+			status = "offline"
+		default:
+			status = "unavailable"
+		}
 	}
+	stats := cprtransfer.Stats(id)
+	stats["transport_status"] = status
 	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusOK, gin.H{"success": true, "data": cprtransfer.Stats(id)})
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": stats})
 }
 
 func buildCPRModelPreviewChannel(req fetchModelsRequest) (*model.Channel, error) {

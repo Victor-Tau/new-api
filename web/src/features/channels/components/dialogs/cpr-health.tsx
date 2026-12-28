@@ -29,7 +29,7 @@ function TransferMetrics(props: { stats: CPRStats }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const stats = props.stats
-  if (!stats.requests) {
+  if (!stats.requests && !stats.preflight_rejected) {
     return (
       <p className='text-muted-foreground'>
         {t('No data in the last 15 minutes')}
@@ -43,6 +43,10 @@ function TransferMetrics(props: { stats: CPRStats }) {
     [t('Private cache hits'), formatNumber(stats.hits, locale)],
     [t('Full refills'), formatNumber(stats.refills, locale)],
     [t('Failures'), formatNumber(stats.failures, locale)],
+    [
+      t('Rejected before sending'),
+      formatNumber(stats.preflight_rejected, locale),
+    ],
     [
       t('Average time to first output (ms)'),
       stats.first_output_ms > 0
@@ -129,6 +133,13 @@ export function CPRHealth(props: { channelId: number }) {
     gcTime: 0,
     meta: { errorToast: false },
   })
+  const status = health.data?.transport_status
+  let statusText = t('CPR transport unavailable')
+  if (status === 'ready') statusText = t('CPR transport ready · Last 15 minutes')
+  if (status === 'offline') statusText = t('CPR gateway offline')
+  if (status === 'invalid_profile') {
+    statusText = t('Invalid CPR channel settings')
+  }
 
   return (
     <section className='space-y-3 rounded-lg border p-4 text-sm'>
@@ -152,7 +163,9 @@ export function CPRHealth(props: { channelId: number }) {
         )}
         {!health.isFetching && health.isSuccess && (
           <>
-            <p>{t('CPR transport ready · Last 15 minutes')}</p>
+            <p className={status === 'ready' ? undefined : 'text-destructive'}>
+              {statusText}
+            </p>
             <TransferMetrics stats={health.data} />
           </>
         )}

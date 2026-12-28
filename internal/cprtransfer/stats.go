@@ -11,6 +11,7 @@ type sample struct {
 	raw, wire, reusable int64
 	eligible, private   bool
 	refill, failed, hit bool
+	preflightRejected   bool
 	output              float64
 	session             digest
 }
@@ -43,6 +44,12 @@ func (s sample) record() {
 	if recent.timer == nil {
 		recent.timer = time.AfterFunc(statsWindow, expireSamples)
 	}
+}
+
+// RecordPreflightRejection accounts for attempts rejected before Prepare
+// returned a Pending. They carry no session identifier or delivery estimate.
+func RecordPreflightRejection(id int) {
+	sample{id: id, failed: true, preflightRejected: true}.record()
 }
 
 // One timer follows the oldest remaining sample, so an idle channel never
@@ -97,7 +104,7 @@ func Stats(id int) map[string]any {
 	var observedRaw, observedWire, estimated int64
 	var output float64
 	var n, eligible, measured, hits, failures, refills, outputs int
-	var observed, observedHits int
+	var observed, observedHits, preflightRejected int
 	cutoff := time.Now().Add(-statsWindow)
 	for _, s := range recent.samples {
 		if s.id != id || !s.at.After(cutoff) {
@@ -121,6 +128,9 @@ func Stats(id int) map[string]any {
 		// Both sides of each byte comparison use the same completed requests.
 		if s.failed {
 			failures++
+			if s.preflightRejected {
+				preflightRejected++
+			}
 			continue
 		}
 		if s.raw <= 0 || s.wire <= 0 {
@@ -150,6 +160,7 @@ func Stats(id int) map[string]any {
 		"eligible":                eligible,
 		"sessions":                len(sessions),
 		"failures":                failures,
+		"preflight_rejected":      preflightRejected,
 		"refills":                 refills,
 		"hits":                    hits,
 		"first_output_ms":         output / float64(max(1, outputs)),

@@ -955,7 +955,7 @@ func (w *replyWriter) finishWhole() {
 		w.ResponseWriter.Header().Set("Content-Length", strconv.Itoa(len(answer)))
 	}
 	w.ResponseWriter.WriteHeader(status)
-	if n, err := w.ResponseWriter.Write(answer); (err != nil || n != len(answer)) && w.info != nil {
+	if n, err := w.ResponseWriter.Write(answer); (err != nil || n != len(answer)) && w.info != nil && w.info.CPRFinish != nil {
 		w.info.CPRReplyFailed = true
 	}
 }
@@ -1143,7 +1143,7 @@ func (w *replyWriter) out(data []byte) {
 		w.socket(data)
 		return
 	}
-	if n, err := w.ResponseWriter.Write(data); (err != nil || n != len(data)) && w.info != nil {
+	if n, err := w.ResponseWriter.Write(data); (err != nil || n != len(data)) && w.info != nil && w.info.CPRFinish != nil {
 		w.info.CPRReplyFailed = true
 	}
 }
@@ -1548,7 +1548,7 @@ func (w *replyWriter) finish() {
 		}
 	}
 	stopped := w.stopped
-	if stopped && w.info != nil {
+	if stopped && w.info != nil && w.info.CPRFinish != nil {
 		w.info.CPRReplyFailed = true
 	}
 	w.mode = replyPassing

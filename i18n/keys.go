@@ -50,6 +50,7 @@ const (
 	MsgRelayGroupSaturated               = "relay.group_saturated"
 	MsgRelayGroupUpstreamSaturated       = "relay.group_upstream_saturated"
 	MsgRelayCPRUnavailable               = "relay.cpr_transport_unavailable"
+	MsgRelayCPRWSCreateTooLarge          = "relay.cpr_ws_create_too_large"
 	MsgRelayCodexCatalogUnavailable      = "relay.codex_catalog_unavailable"
 	MsgRelayRetryGetChannelFailed        = "relay.retry_get_channel_failed"
 	MsgRelayRetryNoAvailableChannel      = "relay.retry_no_available_channel"

@@ -114,7 +114,7 @@ type ModelRow = {
   model: string
 }
 
-type TestStatus = 'idle' | 'testing' | 'success' | 'error'
+type TestStatus = 'idle' | 'testing' | 'success' | 'error' | 'busy'
 
 type TestResult = {
   status: TestStatus
@@ -423,10 +423,15 @@ function ChannelTestDialogContent({
       completed: batchProgress.completed,
       total: batchProgress.total,
     })
-    const resultText = t('{{success}} succeeded, {{failed}} failed', {
+    let resultText = t('{{success}} succeeded, {{failed}} failed', {
       success: batchProgress.success,
       failed: batchProgress.failed,
     })
+    const skipped =
+      batchProgress.completed - batchProgress.success - batchProgress.failed
+    if (skipped > 0) {
+      resultText += ` · ${t('Skipped ({{total}})', { total: skipped })}`
+    }
 
     batchProgressToastIdRef.current = toast.loading(title, {
       id: batchProgressToastIdRef.current ?? undefined,
@@ -603,10 +608,12 @@ function ChannelTestDialogContent({
             stream: effectiveStreamTest || undefined,
             silent,
           },
-          (success, responseTime, error, errorCode, cprPath) => {
+          (success, responseTime, error, errorCode, cprPath, cprLocalBusy) => {
             const completedAt = Date.now()
+            let status: TestStatus = success ? 'success' : 'error'
+            if (isCPR && cprLocalBusy) status = 'busy'
             finalResult = {
-              status: success ? 'success' : 'error',
+              status,
               responseTime,
               completedAt,
               error,
@@ -640,6 +647,7 @@ function ChannelTestDialogContent({
       currentRow,
       endpointType,
       effectiveStreamTest,
+      isCPR,
       markModelTesting,
       refreshChannelLists,
       t,
@@ -676,6 +684,9 @@ function ChannelTestDialogContent({
       let completedCount = 0
       let successCount = 0
       let failedCount = 0
+      // CPR tests exercise the real transfer path, even at zero rollout.
+      // Avoid competing with the previous model for local upload capacity.
+      const batchSize = isCPR ? 1 : BATCH_TEST_CONCURRENCY
 
       try {
         const createFallbackResult = (error?: unknown): TestResult => ({
@@ -689,8 +700,9 @@ function ChannelTestDialogContent({
           completedCount += 1
           if (result.status === 'success') {
             successCount += 1
+          } else if (result.status === 'error') {
+            failedCount += 1
           }
-          failedCount = completedCount - successCount
 
           setBatchProgress({
             total: uniqueModels.length,
@@ -703,16 +715,13 @@ function ChannelTestDialogContent({
         for (
           let startIndex = 0;
           startIndex < uniqueModels.length;
-          startIndex += BATCH_TEST_CONCURRENCY
+          startIndex += batchSize
         ) {
           if (batchStopRequestedRef.current) {
             break
           }
 
-          const batch = uniqueModels.slice(
-            startIndex,
-            startIndex + BATCH_TEST_CONCURRENCY
-          )
+          const batch = uniqueModels.slice(startIndex, startIndex + batchSize)
           const batchPromises = batch.map(async (modelName) => {
             try {
               const result = await testSingleModel(modelName, true, false)
@@ -734,20 +743,31 @@ function ChannelTestDialogContent({
 
           if (
             batchStopRequestedRef.current ||
-            startIndex + BATCH_TEST_CONCURRENCY >= uniqueModels.length
+            startIndex + batchSize >= uniqueModels.length
           ) {
             break
           }
 
-          await sleep(BATCH_TEST_DELAY_MS)
+          if (!isCPR) await sleep(BATCH_TEST_DELAY_MS)
         }
 
         resultPatch = getLatestChannelTestCachePatch(results)
         const stopped =
           batchStopRequestedRef.current && completedCount < uniqueModels.length
+        const skipped = completedCount - successCount - failedCount
 
         dismissBatchProgressToast()
-        if (stopped) {
+        if (skipped > 0) {
+          const summary = t(
+            '{{success}} succeeded, {{failed}} failed, {{skipped}} skipped',
+            { success: successCount, failed: failedCount, skipped }
+          )
+          const progress = t('{{completed}}/{{total}} completed', {
+            completed: completedCount,
+            total: uniqueModels.length,
+          })
+          toast.info(progress, { description: summary })
+        } else if (stopped) {
           toast.info(
             t(
               'Batch test stopped: {{completed}}/{{total}} completed, {{success}} succeeded, {{failed}} failed',
@@ -787,6 +807,7 @@ function ChannelTestDialogContent({
     },
     [
       dismissBatchProgressToast,
+      isCPR,
       refreshChannelLists,
       t,
       testSingleModel,
@@ -966,7 +987,9 @@ function ChannelTestDialogContent({
                     variant='ghost'
                     size='icon-sm'
                     onClick={() => testSingleModel(model)}
-                    disabled={isTestingModel || isBatchTesting}
+                    disabled={
+                      isCPR ? isAnyTesting : isTestingModel || isBatchTesting
+                    }
                     aria-label={t('Test Connection')}
                   />
                 }
@@ -986,7 +1009,9 @@ function ChannelTestDialogContent({
     ],
     [
       defaultTestModel,
+      isAnyTesting,
       isBatchTesting,
+      isCPR,
       t,
       testResults,
       testingModels,
@@ -1204,7 +1229,7 @@ function ChannelTestDialogContent({
 function TestStatusCell({ result }: { result?: TestResult }) {
   const { t } = useTranslation()
 
-  if (!result || result.status === 'idle') {
+  if (!result || result.status === 'idle' || result.status === 'busy') {
     return (
       <StatusBadge label={t('Not tested')} variant='neutral' copyable={false} />
     )
@@ -1243,6 +1268,14 @@ function TestResultCell({
 
   if (!result || result.status === 'idle') {
     return <span className='text-muted-foreground text-sm'>-</span>
+  }
+
+  if (result.status === 'busy') {
+    return (
+      <span className='text-muted-foreground text-sm'>
+        {t('Local CPR capacity is busy. Retry the test later.')}
+      </span>
+    )
   }
 
   if (result.status === 'testing') {

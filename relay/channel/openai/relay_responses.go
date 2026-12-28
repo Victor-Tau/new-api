@@ -35,7 +35,9 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 
-	info.CPRJSONCompleted = string(responsesResponse.Status) == `"completed"` && responsesResponse.Error == nil
+	if info != nil && info.CPRFinish != nil {
+		info.CPRJSONCompleted = string(responsesResponse.Status) == `"completed"` && responsesResponse.Error == nil
+	}
 	info.ObserveResponseModel(responsesResponse.Model)
 	responseBody = rewriteSGLangResponsesCreatedAt(info, responseBody, "created_at", responsesResponse.CreatedAt)
 

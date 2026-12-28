@@ -4,7 +4,6 @@ import (
 	"compress/gzip"
 	"io"
 	"net/http"
-	"os"
 
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/andybalholm/brotli"
@@ -29,16 +28,6 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 		if c.Request.Body == nil || c.Request.Method == http.MethodGet {
 			c.Next()
 			return
-		}
-		if os.Getenv("CPR_TRANSFER_PROFILES_FILE") != "" && c.Request.Method == http.MethodPost && (c.Request.URL.Path == "/v1/responses" || c.Request.URL.Path == "/v1/chat/completions") && (c.Request.ContentLength < 0 || c.Request.ContentLength >= 10<<20 || c.GetHeader("Content-Encoding") != "") {
-			select {
-			case largeCPRBodies <- struct{}{}:
-				defer func() { <-largeCPRBodies }()
-			default:
-				c.Header("Retry-After", "1")
-				c.AbortWithStatus(http.StatusServiceUnavailable)
-				return
-			}
 		}
 		maxMB := constant.MaxRequestBodyMB
 		if maxMB <= 0 {
@@ -116,8 +105,3 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 		c.Next()
 	}
 }
-
-// Both Chat and Responses enter here before the first parser or decompressor.
-// At this point the channel is unknown, so reserve conservatively for chunked
-// or compressed inputs as well. Only sites with a CPR manifest opt in.
-var largeCPRBodies = make(chan struct{}, 2)

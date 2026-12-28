@@ -51,6 +51,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
           go-version-file: go.mod
@@ -63,8 +64,10 @@ jobs:
           go test ./internal/cprtransfer/...
       - name: Test transient databases
         run: |
+          grep -Ex 'Cpus_allowed_list:[[:space:]]*0-1' /proc/self/status
+          rollback=$(mktemp -d)
           docker network create --internal cpr-db
-          trap 'docker rm -f cpr-mysql cpr-postgres; docker network rm cpr-db' EXIT
+          trap 'rm -rf "$rollback"; docker rm -f cpr-mysql cpr-postgres; docker network rm cpr-db' EXIT
           docker run --rm --name cpr-mysql --cpuset-cpus=0,1 --network cpr-db -d -e MYSQL_ALLOW_EMPTY_PASSWORD=yes -e MYSQL_DATABASE=transport_test mysql:8.0
           docker run --rm --name cpr-postgres --cpuset-cpus=0,1 --network cpr-db -d -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=transport_test postgres:16
           for db in cpr-mysql cpr-postgres; do
@@ -82,6 +85,27 @@ jobs:
           done
           TEST_CHANNEL_SQL_DSN="$TEST_MYSQL_DSN" go test -v -count=1 -run '^TestCPRChannelManagement$' ./controller
           TEST_CHANNEL_SQL_DSN="postgres://postgres@$pg_ip:5432/transport_test?sslmode=disable" go test -v -count=1 -run '^TestCPRChannelManagement$' ./controller
+
+          # Run the same test against the actual v0.3.2 model and this commit.
+          base=107c40f82a56b9f42507db7a2440f32346de6e5c
+          git merge-base --is-ancestor "$base" HEAD
+          mkdir -p "$rollback/old/web/dist"
+          git archive "$base" | tar x -C "$rollback/old"
+          touch "$rollback/old/web/dist/index.html"
+          cp model/cpr_rollback_test.go "$rollback/old/model/"
+          docker exec cpr-mysql mysql -uroot -e 'CREATE DATABASE cpr_rollback CHARACTER SET utf8mb4'
+          docker exec cpr-postgres createdb -U postgres cpr_rollback
+          export CPR_ROLLBACK_SQLITE="$rollback/channels.db"
+          export CPR_ROLLBACK_MYSQL="root@tcp($mysql_ip:3306)/cpr_rollback?parseTime=true"
+          export CPR_ROLLBACK_POSTGRES="postgres://postgres@$pg_ip:5432/cpr_rollback?sslmode=disable"
+          for phase in seed current verify; do
+            tree="$rollback/old"
+            if [ "$phase" = current ]; then tree="$PWD"; fi
+            (cd "$tree" && CPR_ROLLBACK_PHASE="$phase" go test -v -count=1 -run '^TestChannelCPRRollback$' ./model) | tee "$rollback/$phase.log"
+            for db in sqlite mysql postgres; do
+              grep -F -- "--- PASS: TestChannelCPRRollback/$phase/$db " "$rollback/$phase.log"
+            done
+          done
       - name: Exercise standalone gateway through actual relay handlers
         if: always() && !cancelled()
         run: |

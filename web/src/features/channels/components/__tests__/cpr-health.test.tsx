@@ -42,6 +42,8 @@ test('a failed probe can be retried and transfer metrics follow the selected lan
       data: {
         success: true,
         data: {
+          transport_status: 'offline',
+          preflight_rejected: 7,
           requests: 1024,
           eligible: 500,
           measured: 1015,
@@ -58,7 +60,7 @@ test('a failed probe can be retried and transfer metrics follow the selected lan
           wire_bytes: 40000,
           first_output_ms: 500,
           refills: 1,
-          failures: 3,
+          failures: 8,
         },
       },
     })
@@ -74,6 +76,10 @@ test('a failed probe can be retried and transfer metrics follow the selected lan
   expect(await screen.findByText('CPR transport unavailable')).toBeVisible()
   await user.click(check)
   expect(await screen.findByText('160 KB')).toBeVisible()
+  expect(screen.getByText('CPR gateway offline')).toBeVisible()
+  expect(screen.queryByText(/CPR transport ready/)).toBeNull()
+  expect(screen.getByText('Rejected before sending')).toBeVisible()
+  expect(screen.getByText('7')).toBeVisible()
   expect(probe).toHaveBeenCalledTimes(2)
   expect(screen.getByText('Direct uploads observed')).toBeVisible()
   expect(screen.getByText('31 KB')).toBeVisible()
@@ -84,6 +90,8 @@ test('a failed probe can be retried and transfer metrics follow the selected lan
   expect(screen.getByText('1,024')).toBeVisible()
   await act(() => language.changeLanguage('zhCN'))
   expect(screen.getByRole('button', { name: '检查 CPR 传输服务' })).toBeEnabled()
+  expect(screen.getByText('CPR 网关离线')).toBeVisible()
+  expect(screen.getByText('发送前拒绝')).toBeVisible()
   expect(screen.getByText('1,024')).toBeVisible()
   await act(() => language.changeLanguage('invalid_locale'))
   expect(screen.getByText('160 KB')).toBeVisible()

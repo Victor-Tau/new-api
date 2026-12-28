@@ -279,6 +279,7 @@ func TestCPRPerformance(t *testing.T) {
 					times = append(times, delay)
 				}
 			}
+			t.Logf("CPR follow-up delays ms %s %s %v", mode, scenario, times)
 			slices.Sort(times)
 			cpu, peak := cprResources(t, os.Getpid())
 			rust, receiver := cprResources(t, cmd.Process.Pid)

@@ -321,7 +321,10 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			info = &relaycommon.RelayInfo{OriginModelName: modelName, UsingGroup: common.GetContextKeyString(c, appconstant.ContextKeyUsingGroup), StartTime: started}
 			info.SetRequestPluginIngress(ingressSteps, ingressRecord)
 		}
-		perfmetrics.RecordRelayResult(c.Request.Context(), info, apiErr)
+		// Local encoder pressure carries no evidence about upstream health.
+		if s.transferEpoch == "" || !c.GetBool("cpr_local_busy") {
+			perfmetrics.RecordRelayResult(c.Request.Context(), info, apiErr)
+		}
 		if !errorLogged {
 			service.RecordRelayFailure(c, channelID, cmp.Or(apiErr, stopErr), info)
 		}
@@ -383,9 +386,8 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			return newResponsesWSInvalidRequestError(fmt.Errorf("model %q requires different upstream headers; reconnect required", modelName))
 		}
 		attempt = timing.BeginWSAttempt(channelID, state.turn, true, s.compression)
-		if err := s.writeCreate(payload, attempt); err != nil {
-			state.closeCode = websocket.CloseInternalServerErr
-			return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
+		if apiErr = s.writeCreate(c, state, payload, attempt); apiErr != nil {
+			return apiErr
 		}
 	} else {
 		retry := &service.RetryParam{Ctx: c, TokenGroup: common.GetContextKeyString(c, appconstant.ContextKeyUsingGroup), ModelName: modelName, RequestPath: c.Request.URL.Path, Retry: common.GetPointer(0)}
@@ -449,10 +451,12 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				attempt.Failed()
 				return types.NewError(context.Canceled, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 			}
-			if err := s.writeCreate(payload, attempt); err != nil {
-				state.closeCode = websocket.CloseInternalServerErr
-				return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
+			if apiErr = s.writeCreate(c, state, payload, attempt); apiErr != nil && state.closeCode != 0 {
+				return apiErr
 			}
+			// A local CPR admission failure leaves this handshake intact. Bind
+			// it before returning the error so a new turn rechecks the same
+			// channel, credentials and connection settings. Never replay a create.
 			s.initialModel, s.lockedUpstreamModel = modelName, info.UpstreamModelName
 			s.lockedChannelID, s.lockedGroup = channel.Id, info.UsingGroup
 			s.lockedKey, s.lockedKeyIndex = info.ApiKey, info.ChannelMultiKeyIndex
@@ -479,7 +483,6 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			}
 			s.registerChannelClose(channel.Id)
 			s.startTargetReader(target)
-			apiErr = nil
 			break
 		}
 		if apiErr != nil {
@@ -1044,7 +1047,7 @@ func observeCPRWSHeaders(attempt *common.WSAttempt, raw []byte, failure bool) {
 	}
 }
 
-func (s *responsesWSSession) writeCreate(payload []byte, attempt *common.WSAttempt) error {
+func (s *responsesWSSession) writeCreate(c *gin.Context, state *responsesWSCallState, payload []byte, attempt *common.WSAttempt) *types.NewAPIError {
 	previous := ojson.GetBytesNoCopy(payload, "previous_response_id")
 	started := time.Now()
 	kind := websocket.TextMessage
@@ -1052,13 +1055,24 @@ func (s *responsesWSSession) writeCreate(payload []byte, attempt *common.WSAttem
 		frame, err := cprtransfer.WSFrame(s.ctx, s.transferEpoch, payload)
 		if err != nil {
 			attempt.Failed()
-			return err
+			// These two errors occur before the first socket write. Keep
+			// the connection and let the request worker refund this turn.
+			switch err {
+			case cprtransfer.ErrBusy:
+				c.Set("cpr_local_busy", true)
+				return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgRelayBusy)), middleware.ChatOverloadCode, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+			case cprtransfer.ErrWSFrameTooLarge:
+				return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgRelayCPRWSCreateTooLarge)), types.ErrorCodeInvalidRequest, http.StatusRequestEntityTooLarge, types.ErrOptionWithSkipRetry())
+			}
+			state.closeCode = websocket.CloseInternalServerErr
+			return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 		}
 		kind, payload = websocket.BinaryMessage, frame
 	}
 	if err := s.writeTarget(kind, payload); err != nil {
 		attempt.Failed()
-		return err
+		state.closeCode = websocket.CloseInternalServerErr
+		return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 	}
 	attempt.Written(started, int64(len(payload)), previous.Type == ojson.String && strings.TrimSpace(previous.Str) != "")
 	return nil

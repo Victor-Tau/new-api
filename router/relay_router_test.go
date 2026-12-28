@@ -2,6 +2,7 @@ package router
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/tls"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/cprtransfer"
 	"github.com/QuantumNous/new-api/internal/cprtransfer/testprofile"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
@@ -980,4 +982,156 @@ func TestCPRFinalBodyParity(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Hold two private requests at the origin before response headers. Both the
+// old ingress guard and any accidental sharing of upload permits with other
+// channel types would reject a healthy request in this window.
+func TestCPRCapacityIsolatedFromExistingChannels(t *testing.T) {
+	previous := constant.CountToken
+	constant.CountToken = false
+	t.Cleanup(func() { constant.CountToken = previous })
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	var workers sync.WaitGroup
+	defer func() { cancel(); workers.Wait() }()
+	h := newRelayHarness(t, middleware.RequestId())
+	entered := make(chan int, 2)
+	release := []chan struct{}{make(chan struct{}), make(chan struct{})}
+	var calls atomic.Int32
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		index := int(calls.Add(1)) - 1
+		if _, err := io.Copy(io.Discard, r.Body); !assert.NoError(t, err) {
+			return
+		}
+		if index < len(release) {
+			entered <- index
+			select {
+			case <-release[index]:
+			case <-r.Context().Done():
+				return
+			case <-ctx.Done():
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\ndata: {\"type\":\"response.completed\",\"response\":%s}\n\n", cprJSON)
+	}))
+	t.Cleanup(origin.Close)
+	testprofile.Start(t, origin.URL, "127.0.0.1:443")
+	const responses = "/v1/responses"
+	cpr := h.newChannel(constant.ChannelTypeCPR, "private")
+	cpr.BaseURL = common.GetPointer("https://origin.test")
+	cpr.SetOtherSettings(dto.ChannelOtherSettings{CPR: &dto.CPRChannelConfig{Mode: "private", Profile: "test", SamplePermyriad: 10000, CacheRequests: true}})
+	cpr.SetSetting(dto.ChannelSettings{PassThroughBodyEnabled: true})
+	legacy := h.newChannel(constant.ChannelTypeAdvancedCustom, "legacy")
+	legacy.Models = "gpt-4o"
+	legacy.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{IncomingPath: responses, UpstreamPath: responses}}}})
+	openai := h.newChannel(constant.ChannelTypeOpenAI, "ordinary")
+	openai.Models = "gpt-4.1"
+	for _, ch := range []*model.Channel{cpr, legacy, openai} {
+		require.NoError(t, ch.ValidateSettings())
+		require.NoError(t, ch.Insert())
+	}
+	model.InitChannelCache()
+	defer cprtransfer.Invalidate(cpr.Id)
+	h.upstream.respond = func(w http.ResponseWriter, _ int, r capturedRequest) {
+		assert.Empty(t, r.Header.Get("Content-Encoding"))
+		assert.Equal(t, "application/json", strings.Split(r.Header.Get("Content-Type"), ";")[0])
+		for name := range r.Header {
+			assert.False(t, strings.HasPrefix(strings.ToLower(name), "x-cprt-"))
+		}
+		if r.URL == responses {
+			assert.Equal(t, "Bearer legacy", r.Header.Get("Authorization"))
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, cprJSON)
+			return
+		}
+		assert.Equal(t, "Bearer ordinary", r.Header.Get("Authorization"))
+		writeChat(w, r)
+	}
+	request := func(path, body, encoding string) *http.Request {
+		var source io.Reader = strings.NewReader(body)
+		switch encoding {
+		case "gzip":
+			buf := new(bytes.Buffer)
+			writer := gzip.NewWriter(buf)
+			_, err := io.WriteString(writer, body)
+			require.NoError(t, err)
+			require.NoError(t, writer.Close())
+			source = buf
+		case "chunked":
+			source = io.NopCloser(source)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.gateway.URL+path, source)
+		require.NoError(t, err)
+		if encoding == "gzip" {
+			req.Header.Set("Content-Encoding", "gzip")
+		}
+		req.Header.Set("Authorization", "Bearer "+relayTestToken)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Session-Id", "parallel")
+		return req
+	}
+	send := func(req *http.Request) int {
+		resp, err := h.gateway.Client().Do(req)
+		if !assert.NoError(t, err) {
+			return 0
+		}
+		defer resp.Body.Close()
+		data, err := io.ReadAll(resp.Body)
+		if !assert.NoError(t, err) {
+			return 0
+		}
+		if resp.StatusCode == http.StatusOK {
+			assert.Contains(t, string(data), "hi")
+			assert.Empty(t, resp.Header.Get("Retry-After"))
+		} else {
+			assert.Equal(t, "1", resp.Header.Get("Retry-After"))
+		}
+		return resp.StatusCode
+	}
+	done := []chan int{make(chan int, 1), make(chan int, 1)}
+	var first string
+	for i, size := range []int{10, 20} {
+		body := fmt.Sprintf(`{"model":"%s","input":"%s","stream":true}`, relayTestModel, strings.Repeat([]string{"a", "b"}[i], size<<20))
+		if i == 0 {
+			first = body
+		}
+		req := request(responses, body, "gzip")
+		workers.Go(func() { done[i] <- send(req) })
+		select {
+		case j := <-entered:
+			require.Equal(t, i, j)
+		case status := <-done[i]:
+			t.Fatalf("private request returned early with HTTP %d", status)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	before := cprtransfer.Stats(cpr.Id)
+	require.Equal(t, http.StatusServiceUnavailable, send(request(responses, first, "")))
+	legacyBody := `{"model":"gpt-4o","input":"hello"}`
+	chatBody := strings.Replace(relayTestBody, relayTestModel, openai.Models, 1)
+	for _, encoding := range []string{"", "gzip", "chunked"} {
+		require.Equal(t, http.StatusOK, send(request(responses, legacyBody, encoding)))
+		require.Equal(t, http.StatusOK, send(request("/v1/chat/completions", chatBody, encoding)))
+	}
+	require.Equal(t, http.StatusOK, send(request(responses, strings.Replace(legacyBody, "hello", strings.Repeat("x", 10<<20), 1), "")))
+	require.Len(t, h.upstream.captured(), 7)
+	assert.EqualValues(t, 2, calls.Load())
+	stats := cprtransfer.Stats(cpr.Id)
+	for _, key := range []string{"requests", "failures", "preflight_rejected"} {
+		assert.Equal(t, before[key].(int)+1, stats[key], key)
+	}
+	// The second request has no write lease. Completing it first must not
+	// replace the first request's snapshot or hold up the next upload.
+	for _, i := range []int{1, 0} {
+		close(release[i])
+		require.Equal(t, http.StatusOK, <-done[i])
+	}
+	h.waitIdle(t)
+	require.Equal(t, http.StatusOK, send(request(responses, first, "chunked")))
+	h.waitIdle(t)
+	assert.EqualValues(t, 3, calls.Load())
+	assert.Equal(t, before["hits"].(int)+1, cprtransfer.Stats(cpr.Id)["hits"])
 }

@@ -191,7 +191,10 @@ impl Frame {
             let mut scratch = [0; 65536];
             while remaining > 0 {
                 let n = remaining.min(scratch.len());
-                read_chunks(source, &mut scratch[..n], &cancelled)?;
+                if cancelled() {
+                    return Err("cancelled");
+                }
+                source.read_exact(&mut scratch[..n]).map_err(|_| BAD)?;
                 remaining -= n;
             }
             if source.read(&mut [0]).map_err(|_| BAD)? != 0 {
@@ -199,52 +202,44 @@ impl Frame {
             }
             return Ok(None);
         }
+        // Hash each restored chunk while it is hot. Even a FULL transfer
+        // must pass the final length and digest checks before dispatch.
+        let mut hash = Sha256::new();
+        let mut restore = |reader: &mut dyn Read, dest: &mut [u8]| -> Checked<()> {
+            for part in dest.chunks_mut(65536) {
+                if cancelled() {
+                    return Err("cancelled");
+                }
+                reader.read_exact(part).map_err(|_| BAD)?;
+                hash.update(part);
+            }
+            Ok(())
+        };
         let mut buf = vec![0; self.raw_len];
         let mut copied = 0;
         let mut cursor = 0;
         for span in &self.spans {
             let start = copied + span.head;
             let end = start + span.count;
-            read_chunks(source, &mut buf[cursor..start], &cancelled)?;
+            restore(source, &mut buf[cursor..start])?;
             if let Some(snapshot) = base {
                 let slice = snapshot
                     .get(span.offset..span.offset + span.count)
                     .ok_or(BAD)?;
-                read_chunks(&mut &slice[..], &mut buf[start..end], &cancelled)?;
+                restore(&mut &slice[..], &mut buf[start..end])?;
             }
             cursor = end;
             copied += span.count;
         }
-        read_chunks(source, &mut buf[cursor..], &cancelled)?;
+        restore(source, &mut buf[cursor..])?;
         if source.read(&mut [0]).map_err(|_| BAD)? != 0 {
             return Err(BAD);
-        }
-        let mut hash = Sha256::new();
-        for part in buf.chunks(65536) {
-            if cancelled() {
-                return Err("cancelled");
-            }
-            hash.update(part);
         }
         if Fingerprint::from(hash.finalize()) != self.digest {
             return Err("bad_digest");
         }
         Ok(Some(buf.into()))
     }
-}
-
-fn read_chunks(
-    reader: &mut impl Read,
-    dest: &mut [u8],
-    cancelled: &impl Fn() -> bool,
-) -> Checked<()> {
-    for part in dest.chunks_mut(65536) {
-        if cancelled() {
-            return Err("cancelled");
-        }
-        reader.read_exact(part).map_err(|_| BAD)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

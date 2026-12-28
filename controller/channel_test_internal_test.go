@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync/atomic"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/cprtransfer"
 	"github.com/QuantumNous/new-api/internal/cprtransfer/testprofile"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
@@ -623,4 +626,66 @@ func TestCPRChannelManagement(t *testing.T) {
 			assert.NotContains(t, stored.OtherSettings, "advanced_custom")
 		})
 	}
+}
+
+func TestCPRLocalCapacitySkipsChannelTest(t *testing.T) {
+	if os.Getenv("CPR_TEST_GATEWAY") == "" {
+		t.Skip("requires standalone gateway")
+	}
+	require.NoError(t, i18n.Init())
+	fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, nil)
+	var calls atomic.Int32
+	fixture.httpUpstream = func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	}
+	testprofile.Start(t, fixture.upstream.URL, fixture.upstream.Listener.Addr().String())
+	ch := fixture.channel
+	ch.Type = constant.ChannelTypeCPR
+	ch.BaseURL = common.GetPointer("https://origin.test")
+	ch.SetOtherSettings(dto.ChannelOtherSettings{CPR: &dto.CPRChannelConfig{Profile: "test", Mode: "private"}})
+	require.NoError(t, ch.ValidateSettings())
+	require.NoError(t, model.DB.Model(ch).Updates(map[string]any{
+		"type": ch.Type, "base_url": *ch.BaseURL, "settings": ch.OtherSettings,
+	}).Error)
+
+	health := func(status string) int {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(ch.Id)}}
+		c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+		GetCPRHealth(c)
+		var response struct {
+			Success bool `json:"success"`
+			Data    struct {
+				Status   string `json:"transport_status"`
+				Rejected int    `json:"preflight_rejected"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
+		require.True(t, response.Success)
+		require.Equal(t, status, response.Data.Status)
+		assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+		return response.Data.Rejected
+	}
+	before := health("ready")
+	require.True(t, cprtransfer.TryEncoder())
+	defer cprtransfer.EndEncoder()
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Set("id", fixture.user.Id)
+	c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(ch.Id)}}
+	c.Request = httptest.NewRequest(http.MethodGet, "/?model=ws-billing&stream=true", nil)
+	TestChannel(c)
+	var result struct {
+		Success bool `json:"success"`
+		Busy    bool `json:"cpr_local_busy"`
+	}
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &result))
+	assert.False(t, result.Success)
+	require.True(t, result.Busy)
+	assert.Equal(t, channelTestSummary{}, testChannelForHealthCheck(t.Context(), ch, fixture.user.Id, true, 1000))
+	assert.Zero(t, calls.Load())
+	t.Setenv("CPR_TRANSFER_PROFILES_FILE", "")
+	assert.Equal(t, before+2, health("invalid_profile"))
 }

@@ -541,20 +541,13 @@ impl Gateway {
     }
 
     pub async fn create_message(&self, packet: Bytes, headers: &HeaderMap) -> Checked<Bytes> {
-        let slot = Arc::new(
-            self.uploads
-                .clone()
-                .try_acquire_owned()
-                .map_err(|_| "busy")?,
-        );
+        // The session already owns one of the two WebSocket permits and
+        // processes one create at a time. HTTP uploads can wait for headers
+        // for up to 90s and must never evict a connected WebSocket.
         let head = packet.get(..HEADER).ok_or("bad_frame")?;
         let frame = Frame::parse(head, packet.len(), self.epoch, now_ms(), None)?;
         let binding = Binding::new(&frame, "ws", headers, self.secret);
-        let payload = Bytes::from_owner(Upload {
-            data: packet.slice(HEADER..),
-            _slot: slot,
-        });
-        self.decode(&frame, payload, binding, true)
+        self.decode(&frame, packet.slice(HEADER..), binding, true)
             .await?
             .0
             .ok_or("bad_frame")

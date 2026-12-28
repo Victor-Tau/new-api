@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -293,7 +295,7 @@ func TestCPRAdmissionCancellation(t *testing.T) {
 	require.True(t, concurrent.Private())
 	require.Nil(t, concurrent.writer)
 	_, err = p.Prepare(req, o)
-	assert.ErrorIs(t, err, ErrOffline)
+	assert.ErrorIs(t, err, ErrBusy)
 	o.Config.OnUnavailable = "direct_mesh"
 	fallback, err := p.Prepare(req, o)
 	require.NoError(t, err)
@@ -356,4 +358,33 @@ func TestCPRStorageQuota(t *testing.T) {
 	files, err := os.ReadDir(common.GetDiskCacheDir())
 	require.NoError(t, err)
 	assert.Empty(t, files)
+}
+
+func TestCPRPrivateCompressionBudget(t *testing.T) {
+	// Even after removing base64 redundancy this image exceeds the negotiated
+	// 16 MiB ceiling. Send the original bytes once, with no truncated prefix.
+	image := make([]byte, 17<<20)
+	_, err := rand.NewChaCha8([32]byte{11, 9}).Read(image)
+	require.NoError(t, err)
+	body := base64.StdEncoding.AppendEncode([]byte(`{"input":"data:image/png;base64,`), image)
+	body = append(body, '"', '}')
+	require.Less(t, len(body), maxRaw)
+	tx := newTransaction(strings.Repeat("a", 32), scope("test"), body)
+	f, err := tx.encode(t.Context(), body, true, [16]byte{}, nil, 0, maxEncoded)
+	require.NoError(t, err)
+	require.Zero(t, f.head[5])
+	require.Equal(t, headerSize+len(body), f.size)
+	require.Len(t, f.data, 1)
+	assert.True(t, bytes.Equal(body, f.data[0]))
+	assert.Equal(t, tx.hash, sha256.Sum256(f.data[0]))
+}
+
+func TestCPRWSFrameRejectedBeforeEncoding(t *testing.T) {
+	epoch := strings.Repeat("c", 32)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := WSFrame(ctx, epoch, []byte("cancelled"))
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = WSFrame(t.Context(), epoch, make([]byte, maxRaw+1))
+	require.ErrorIs(t, err, ErrWSFrameTooLarge)
 }

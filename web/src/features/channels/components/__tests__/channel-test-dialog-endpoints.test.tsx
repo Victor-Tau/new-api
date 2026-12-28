@@ -134,7 +134,7 @@ test('a built-in channel offers every endpoint', async () => {
 test('CPR checks capabilities without testing a model and limits generation paths', async () => {
   const user = userEvent.setup()
   vi.mocked(api.get).mockResolvedValueOnce({
-    data: { success: true, data: { requests: 0 } },
+    data: { success: true, data: { requests: 0, transport_status: 'ready' } },
   })
   render(
     <QueryClientProvider client={new QueryClient()}>
@@ -147,6 +147,7 @@ test('CPR checks capabilities without testing a model and limits generation path
   expect(api.get).not.toHaveBeenCalled()
   await user.click(probe)
   expect(await screen.findByText('No data in the last 15 minutes')).toBeVisible()
+  expect(screen.getByText(/CPR transport ready/)).toBeVisible()
   expect(api.get).toHaveBeenCalledExactlyOnceWith(
     '/api/channel/9/cpr/health',
     expect.anything()
@@ -181,4 +182,66 @@ test('only an explicit CPR generation test reports its actual delivery path', as
     '/api/channel/test/9',
     expect.objectContaining({ params: { model: 'model-a' } })
   )
+})
+
+test('CPR runs one model at a time and excludes local capacity rejections from failed models', async () => {
+  const user = userEvent.setup()
+  let release!: () => void
+  const first = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  vi.mocked(api.get)
+    .mockImplementationOnce(async () => {
+      await first
+      return { data: { success: false, cpr_local_busy: true } }
+    })
+    .mockResolvedValue({
+      data: { success: true, time: 0.5, cpr_path: 'private' },
+    })
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog channel={{ ...channel(65), models: 'model-a,b,c,d,e' }} />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  const batch = { name: /Test all .*models/ }
+  await user.click(await screen.findByRole('button', batch))
+  expect(
+    await screen.findByRole('button', { name: 'Stop testing' })
+  ).toBeEnabled()
+  expect(api.get).toHaveBeenCalledTimes(1)
+  release()
+  expect(await screen.findByRole('button', batch)).toBeEnabled()
+  expect(api.get).toHaveBeenCalledTimes(5)
+  expect(screen.getByText('Not tested')).toBeVisible()
+  expect(screen.getByText(/Local CPR capacity is busy/)).toBeVisible()
+  expect(screen.getAllByText(/Private transfer/)).toHaveLength(4)
+  expect(
+    screen.queryByRole('button', { name: /Delete failed models/ })
+  ).toBeNull()
+})
+
+test('other channel types still test five models concurrently', async () => {
+  const user = userEvent.setup()
+  let release!: () => void
+  const pending = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  vi.mocked(api.get).mockImplementation(async () => {
+    await pending
+    return { data: { success: true, time: 0.5 } }
+  })
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog channel={{ ...channel(1), models: 'model-a,b,c,d,e' }} />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  const batch = { name: /Test all .*models/ }
+  await user.click(await screen.findByRole('button', batch))
+  expect(api.get).toHaveBeenCalledTimes(5)
+  release()
+  expect(await screen.findByRole('button', batch)).toBeEnabled()
 })

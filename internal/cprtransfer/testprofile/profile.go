@@ -63,14 +63,34 @@ func Start(t *testing.T, origin, directAddr string) *exec.Cmd {
 		"ca_file": pki + "/ca.pem", "cert_file": pki + "/client.pem", "key_file": pki + "/client.key", "allow_cache": true,
 	}}})
 	t.Setenv("CPR_TRANSFER_PROFILES_FILE", dir+"/profiles")
-	cmd := exec.CommandContext(t.Context(), bin, "--config", dir+"/receiver")
+	cmd := launch(t, bin, "--config", dir+"/receiver")
+	p, err := cprtransfer.Resolve("test", "https://origin.test")
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return p.Health(t.Context()) == nil }, 5*time.Second, 20*time.Millisecond)
+	return cmd
+}
+
+// Restart preserves the listener address, profile and TLS files. Only business
+// requests can refresh New API's cached capabilities after this restart.
+func Restart(t *testing.T, previous *exec.Cmd) *exec.Cmd {
+	t.Helper()
+	require.NotNil(t, previous.ProcessState)
+	require.True(t, previous.ProcessState.Success())
+	return launch(t, previous.Path, previous.Args[1:]...)
+}
+
+func launch(t *testing.T, bin string, args ...string) *exec.Cmd {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), bin, args...)
 	cmd.Stderr = os.Stderr
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 4 * time.Second
 	require.NoError(t, cmd.Start())
-	t.Cleanup(func() { cmd.Process.Signal(syscall.SIGTERM); cmd.Wait() })
-	p, err := cprtransfer.Resolve("test", "https://origin.test")
-	require.NoError(t, err)
-	require.Eventually(t, func() bool { return p.Health(t.Context()) == nil }, 5*time.Second, 20*time.Millisecond)
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			cmd.Process.Signal(syscall.SIGTERM)
+			cmd.Wait()
+		}
+	})
 	return cmd
 }

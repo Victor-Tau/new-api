@@ -410,15 +410,23 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if err = ApplyHeaderOverride(info, c, req); err != nil {
 		return nil, err
 	}
+	var upload *common2.UpstreamUpload
+	var profile *cprtransfer.Profile
+	var attempt *cprtransfer.Attempt
+	dedicatedCPR := info.ChannelMeta != nil && info.ChannelType == appconstant.ChannelTypeCPR
+	if dedicatedCPR {
+		common2.SetContextKey(c, appconstant.ContextKeyCPRAttempt, true)
+		defer func() {
+			if attempt == nil {
+				cprtransfer.RecordPreflightRejection(info.ChannelId)
+			}
+		}()
+	}
 	route, err := checkCPRTarget(a, info, req.URL, req.Host, "https")
 	if err != nil {
 		return nil, err
 	}
-	var upload *common2.UpstreamUpload
-	var profile *cprtransfer.Profile
-	var attempt *cprtransfer.Attempt
-	if info.ChannelMeta != nil && info.ChannelType == appconstant.ChannelTypeCPR {
-		common2.SetContextKey(c, appconstant.ContextKeyCPRAttempt, true)
+	if dedicatedCPR {
 		if _, signs := a.(RequestSigner); signs || !route.CPRTransport || req.Method != http.MethodPost {
 			return nil, cprFailure(c, http.StatusServiceUnavailable)
 		}
@@ -430,6 +438,11 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		req.Header.Set("Accept-Encoding", "identity")
 		attempt, err = profile.Prepare(req, cprOptions(c, info))
 		if err != nil {
+			if errors.Is(err, cprtransfer.ErrBusy) {
+				info.PerformanceBusinessRejection = true
+				c.Set("cpr_local_busy", true)
+				c.Header("Retry-After", "1")
+			}
 			return nil, cprFailure(c, http.StatusServiceUnavailable)
 		}
 		defer attempt.Close()

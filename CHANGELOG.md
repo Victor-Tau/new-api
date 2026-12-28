@@ -6,7 +6,8 @@
 
 ## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.3.2...main)
 
-- **独立 CPR 渠道** 新增[类型 65](./docs/guides/channel-settings.md#独立-cpr-渠道)，支持固定私网直连、仅统计和独立 Rust 网关传输，默认直连、缓存关闭。使用前设置只读清单 `CPR_TRANSFER_PROFILES_FILE`，设置后 Chat 和 Responses 全站共用两个大请求槽。回退旧版前需撤下新类型。
+- **独立 CPR 渠道** 新增[类型 65](./docs/guides/channel-settings.md#独立-cpr-渠道)，支持固定私网直连、仅统计和独立 Rust 网关传输，默认直连、缓存关闭。只读清单 `CPR_TRANSFER_PROFILES_FILE` 和专属传输配额仅对类型 65 生效，保留原渠道的请求处理方式。回退旧版前需先停用并撤下新类型。
+- **CPR 可用性** 私有 WSS 在本地编码繁忙时保留连接。控制台串行批测 CPR 模型，本地繁忙的结果不计入失败或批删。网关离线时仍可查看本地统计和发送前拒绝数。
 
 ## [v0.3.2](https://github.com/Victor-Tau/new-api/compare/v0.3.1...v0.3.2) - 2026-12-27
 

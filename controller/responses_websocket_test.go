@@ -2245,6 +2245,9 @@ func TestCPRChannelWSS(t *testing.T) {
 		{"switch off", "private", false, false},
 		{"private", "private", true, true},
 		{"outage", "private", true, false},
+		{"private revoked", "private", true, true},
+		{"private key rotation", "private", true, true},
+		{"private trust rotation", "private", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -2263,11 +2266,11 @@ func TestCPRChannelWSS(t *testing.T) {
 					}
 					assert.Equal(t, websocket.TextMessage, kind)
 					assert.Equal(t, "response.create", gjson.GetBytes(data, "type").String())
-					assert.Equal(t, "gpt-4o", gjson.GetBytes(data, "model").String())
 					idx := calls.Add(1)
 					if !assert.LessOrEqual(t, idx, int32(len(reference))) {
 						return
 					}
+					assert.Equal(t, [...]string{"gpt-4o", "gpt-4.1"}[idx-1], gjson.GetBytes(data, "model").String())
 					assert.True(t, text+fmt.Sprint(idx) == gjson.GetBytes(data, "input").String())
 					if reference[idx-1] == nil {
 						reference[idx-1] = bytes.Clone(data)
@@ -2303,13 +2306,26 @@ func TestCPRChannelWSS(t *testing.T) {
 			}
 			channel.SetOtherSettings(dto.ChannelOtherSettings{CPR: opts})
 			require.NoError(t, channel.ValidateSettings())
-			require.NoError(t, model.DB.Model(channel).Updates(map[string]any{"type": channel.Type, "base_url": *channel.BaseURL, "settings": channel.OtherSettings}).Error)
+			require.NoError(t, model.DB.Model(channel).Updates(map[string]any{
+				"type": channel.Type, "base_url": *channel.BaseURL, "settings": channel.OtherSettings,
+				"models": "ws-billing,ws-billing-next", "model_mapping": `{"ws-billing":"gpt-4o","ws-billing-next":"gpt-4.1"}`,
+			}).Error)
+			require.NoError(t, model.DB.Create(&model.Ability{ChannelId: channel.Id, Model: "ws-billing-next", Group: "default", Enabled: true}).Error)
+			expressions, err := common.Marshal(map[string]string{
+				"ws-billing": `tier("request", fixed(0.002))`, "ws-billing-next": `tier("request", fixed(0.002))`,
+			})
+			require.NoError(t, err)
+			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+				"billing_setting.billing_mode": `{"ws-billing":"tiered_expr","ws-billing-next":"tiered_expr"}`,
+				"billing_setting.billing_expr": string(expressions),
+			}))
 			w := httptest.NewRecorder()
 			ctx, _ := gin.CreateTestContext(w)
 			ctx.Request = httptest.NewRequest(http.MethodGet, "/", nil)
 			ctx.Params = gin.Params{{Key: "id", Value: fmt.Sprint(channel.Id)}}
 			GetCPRHealth(ctx)
 			require.True(t, gjson.GetBytes(w.Body.Bytes(), "success").Bool())
+			require.Equal(t, "ready", gjson.GetBytes(w.Body.Bytes(), "data.transport_status").Str)
 			require.Zero(t, calls.Load())
 			require.Zero(t, discoveries.Load())
 			preview, err := buildCPRModelPreviewChannel(fetchModelsRequest{Type: constant.ChannelTypeCPR, BaseURL: channel.BaseURL, Key: "synthetic-discovery", CPRProfile: "test"})
@@ -2324,20 +2340,20 @@ func TestCPRChannelWSS(t *testing.T) {
 				require.NoError(t, gateway.Process.Signal(syscall.SIGTERM))
 				require.Eventually(t, func() bool { return errors.Is(p.Health(t.Context()), cprtransfer.ErrOffline) }, 5*time.Second, 30*time.Millisecond)
 			}
-			for i := 1; i <= 2; i++ {
-				payload, err := common.Marshal(map[string]any{"type": "response.create", "model": "ws-billing", "input": text + fmt.Sprint(i)})
+			for i, modelName := range []string{"ws-billing", "ws-billing-next"} {
+				payload, err := common.Marshal(map[string]any{"type": "response.create", "model": modelName, "input": text + fmt.Sprint(i+1)})
 				require.NoError(t, err)
 				require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, payload))
 				event := readResponsesWSTestEvent(t, fixture.client)
 				require.Equal(t, "response.completed", event["type"], "%v", event)
 			}
 			switch tc.name {
-			case "direct":
+			case "direct", "private revoked":
 				fixture.token.Status = common.TokenStatusDisabled
 				require.NoError(t, fixture.token.SelectUpdate())
-			case "switch off":
+			case "switch off", "private key rotation":
 				require.NoError(t, model.DB.Model(channel).Update("key", "rotated").Error)
-			case "outage":
+			case "outage", "private trust rotation":
 				// A changed trust configuration requires a fresh handshake even
 				// if the physical connection fell back to the authorized origin.
 				testprofile.Write(t)
@@ -2355,6 +2371,100 @@ func TestCPRChannelWSS(t *testing.T) {
 			assertResponsesWSAccounting(t, fixture, []int{1000, 1000})
 		})
 	}
+}
+
+func TestCPRChannelWSSAdmission(t *testing.T) {
+	if os.Getenv("CPR_TEST_GATEWAY") == "" {
+		t.Skip("requires standalone gateway")
+	}
+	require.NoError(t, i18n.Init())
+	var calls atomic.Int32
+	complete := make(chan struct{})
+	release := sync.OnceFunc(func() { close(complete) })
+	defer release()
+	large := strings.Repeat("large", 16000)
+	fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, func(ws *websocket.Conn, req *http.Request) {
+		assert.Nil(t, req.TLS)
+		assert.Equal(t, "Bearer upstream-first", req.Header.Get("Authorization"))
+		for {
+			kind, data, err := ws.ReadMessage()
+			if err != nil {
+				return
+			}
+			assert.Equal(t, websocket.TextMessage, kind)
+			assert.Equal(t, "response.create", gjson.GetBytes(data, "type").String())
+			input := gjson.GetBytes(data, "input").String()
+			idx := calls.Add(1)
+			switch idx {
+			case 1:
+				assert.True(t, input == "small")
+				if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"r1","status":"in_progress"}}`))) {
+					return
+				}
+				<-complete
+			case 2:
+				assert.True(t, input == large)
+			default:
+				t.Error("unexpected create reached the origin")
+				return
+			}
+			done := fmt.Sprintf(`{"type":"response.completed","response":{"id":"r%d","status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`, idx)
+			if err := ws.WriteMessage(websocket.TextMessage, []byte(done)); err != nil {
+				return
+			}
+		}
+	})
+	testprofile.Start(t, fixture.upstream.URL, fixture.upstream.Listener.Addr().String())
+	channel := fixture.channel
+	channel.Type = constant.ChannelTypeCPR
+	channel.BaseURL = common.GetPointer("https://origin.test")
+	channel.SetOtherSettings(dto.ChannelOtherSettings{CPR: &dto.CPRChannelConfig{Profile: "test", Mode: "private", SamplePermyriad: 10000, PrivateWS: true}})
+	require.NoError(t, channel.ValidateSettings())
+	require.NoError(t, model.DB.Model(channel).Updates(map[string]any{"type": channel.Type, "base_url": *channel.BaseURL, "settings": channel.OtherSettings}).Error)
+
+	// Occupy the shared HTTP/WS encoder through the first two rejected
+	// messages. The first failure follows a successful private handshake.
+	require.True(t, cprtransfer.TryEncoder())
+	freeEncoder := sync.OnceFunc(cprtransfer.EndEncoder)
+	defer freeEncoder()
+	send := func(eventID, input string) map[string]any {
+		payload, err := common.Marshal(map[string]string{"type": "response.create", "event_id": eventID, "model": "ws-billing", "input": input})
+		require.NoError(t, err)
+		require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, payload))
+		return readResponsesWSTestEvent(t, fixture.client)
+	}
+	for turn, eventID := range []string{"first", "bound"} {
+		busy := send(eventID, large)
+		require.Equal(t, "error", busy["type"])
+		assert.EqualValues(t, http.StatusServiceUnavailable, busy["status"])
+		assert.Equal(t, eventID, busy["event_id"])
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		err := common.WaitForBillingWorkers(ctx)
+		cancel()
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, fixture.connections.Load())
+		assert.EqualValues(t, turn, calls.Load())
+		assertResponsesWSAccounting(t, fixture, []int{1000}[:turn])
+		if turn == 0 {
+			// Identity does not need the encoder. Hold the origin at the
+			// created event so the second create genuinely overlaps.
+			require.Equal(t, "response.created", send("small", "small")["type"])
+			conflict := send("parallel", "blocked")
+			assert.EqualValues(t, http.StatusConflict, conflict["status"])
+			assert.Equal(t, "parallel", conflict["event_id"])
+			release()
+			require.Equal(t, "response.completed", readResponsesWSTestEvent(t, fixture.client)["type"])
+		}
+	}
+	freeEncoder()
+	require.Equal(t, "response.completed", send("recovered", large)["type"])
+	fixture.closeAndWait(t)
+	assert.EqualValues(t, 1, fixture.connections.Load())
+	assert.EqualValues(t, 2, calls.Load())
+	assertResponsesWSAccounting(t, fixture, []int{1000, 1000})
+	requests, successes := waitPerfCounters(t, 2)
+	assert.EqualValues(t, 2, requests)
+	assert.EqualValues(t, 2, successes)
 }
 
 // The administrative smoke test intentionally uses a tiny synthetic body.

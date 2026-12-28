@@ -266,6 +266,7 @@ export interface ChannelOpsResponse {
 
 export interface ChannelTestResponse {
   cpr_path?: 'direct' | 'private'
+  cpr_local_busy?: boolean
   success: boolean
   message?: string
   error_code?: string

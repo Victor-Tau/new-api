@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,11 +27,15 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
+	"golang.org/x/net/http2"
 )
 
 type cprArrival struct {
@@ -43,9 +49,12 @@ func TestCPRTransferRelay(t *testing.T) {
 	if os.Getenv("CPR_TEST_GATEWAY") == "" {
 		t.Skip("hosted relay integration")
 	}
-	beforeRetries := common.RetryTimes
+	quota := operation_setting.GetQuotaSetting()
+	beforeRetries, countTokens, trust := common.RetryTimes, constant.CountToken, quota.TrustQuotaUSD
 	common.RetryTimes = 2
-	t.Cleanup(func() { common.RetryTimes = beforeRetries })
+	t.Cleanup(func() {
+		common.RetryTimes, constant.CountToken, quota.TrustQuotaUSD = beforeRetries, countTokens, trust
+	})
 	var exchanges atomic.Int32
 	h := newRelayHarness(t, middleware.RequestId(), func(c *gin.Context) {
 		c.Request.Header.Set("Session-Id", "synthetic-session")
@@ -55,17 +64,36 @@ func TestCPRTransferRelay(t *testing.T) {
 			_, stages := timing.Snapshot()
 			for _, attempt := range stages.Attempts {
 				if attempt.Upload != nil && strings.HasPrefix(attempt.Upload.Encoding, "cpr-") {
-					assert.Equal(t, "HTTP/2.0", attempt.Protocol)
+					if attempt.Status != 0 { // A cancelled upload or failed dial has no response.
+						assert.Equal(t, "HTTP/2.0", attempt.Protocol)
+					}
 					exchanges.Add(1)
 				}
 			}
 		}
 	})
 	require.NoError(t, model.DB.AutoMigrate(&model.AuditLog{}))
+	type balances struct {
+		wallet, remaining, used, requests int
+		consumptions                      int64
+	}
+	// Also sample the actual reservation from the origin handler, before its
+	// rejection can reach the relay. Equal final balances alone miss skipped holds.
+	readBalances := func() balances {
+		var user model.User
+		var token model.Token
+		var count int64
+		assert.NoError(t, model.DB.First(&user, h.userID).Error)
+		assert.NoError(t, model.DB.First(&token, h.tokenID).Error)
+		assert.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("type = ?", model.LogTypeConsume).Count(&count).Error)
+		return balances{user.Quota, token.RemainQuota, token.UsedQuota, user.RequestCount, count}
+	}
+	reserved := make(chan balances, 8)
 	arrivals := make(chan cprArrival, 8)
+	aborted := make(chan struct{}, 8)
 	var reject atomic.Int32
 	var responseOverride atomic.Pointer[string]
-	var hold atomic.Bool
+	var hold, blockReply atomic.Bool
 	release := make(chan struct{})
 	drain := sync.OnceFunc(func() { close(release) })
 	defer drain()
@@ -99,6 +127,7 @@ func TestCPRTransferRelay(t *testing.T) {
 			select {
 			case <-release:
 			case <-r.Context().Done():
+				aborted <- struct{}{}
 				return
 			}
 		}
@@ -106,6 +135,7 @@ func TestCPRTransferRelay(t *testing.T) {
 		w.Header().Set("X-CPRT-Tx", "untrusted")
 		w.Header().Set("Content-Type", "application/json")
 		if status := int(reject.Load()); status != 0 {
+			reserved <- readBalances()
 			if status < 0 {
 				panic(http.ErrAbortHandler)
 			}
@@ -120,6 +150,17 @@ func TestCPRTransferRelay(t *testing.T) {
 		stream := gjson.GetBytes(raw, "stream").Bool()
 		if stream {
 			w.Header().Set("Content-Type", "text/event-stream")
+		}
+		if blockReply.Load() {
+			io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"blocked-output\"}\n\n")
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+				aborted <- struct{}{}
+			case <-time.After(5 * time.Second):
+				t.Error("reply stop did not cancel the origin")
+			}
+			return
 		}
 		if custom := responseOverride.Load(); custom != nil {
 			if strings.HasPrefix(*custom, ": heartbeat") {
@@ -196,15 +237,10 @@ func TestCPRTransferRelay(t *testing.T) {
 	save()
 	send := func(path, body string, private bool) (relayOutcome, [32]byte) {
 		result := h.post(t, path, body)
-		if reject.Load() == 0 {
-			require.Equal(t, 200, result.status, result.body)
-			require.Positive(t, result.quota)
-			require.Equal(t, result.quota, result.log.Quota)
-			require.Contains(t, result.body, "hi")
-		} else {
-			require.EqualValues(t, reject.Load(), result.status, result.body)
-			require.Zero(t, result.quota)
-		}
+		require.Equal(t, 200, result.status, result.body)
+		require.Positive(t, result.quota)
+		require.Equal(t, result.quota, result.log.Quota)
+		require.Contains(t, result.body, "hi")
 		for k := range result.header {
 			assert.False(t, strings.HasPrefix(strings.ToLower(k), "x-cprt-"))
 		}
@@ -392,7 +428,6 @@ data: {"type":"response.completed","response":{"status":"completed","id":"r","ou
 	}
 	// Sub-threshold requests stay on the pinned direct target.
 	send(responses, strings.Replace(body(0), history, history[:64<<10], 1), false)
-	hold.Store(true)
 	issue := func() *http.Request {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		t.Cleanup(cancel)
@@ -411,6 +446,45 @@ data: {"type":"response.completed","response":{"status":"completed","id":"r","ou
 		answer, err := io.ReadAll(resp.Body)
 		return err == nil && resp.StatusCode == 200 && bytes.Contains(answer, []byte("response.completed"))
 	}
+	constant.CountToken, quota.TrustQuotaUSD = true, 0
+	opts.CacheRequests = true
+	waitForAbort := func() {
+		t.Helper()
+		select {
+		case <-aborted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the origin did not observe cancellation")
+		}
+		h.waitIdle(t)
+		require.Empty(t, arrivals, "one request must reach the origin at most once")
+	}
+	// Abort an actual client request while the origin is still waiting to send
+	// headers. Check both the wallet and token before and after the refund.
+	hold.Store(true)
+	for _, mode := range []string{"direct", "private"} {
+		opts.Mode = mode
+		save()
+		before := readBalances()
+		req := issue()
+		ctx, cancel := context.WithCancel(req.Context())
+		t.Cleanup(cancel)
+		done := make(chan bool, 1)
+		go func() { done <- startTurn(req.WithContext(ctx)) }()
+		select {
+		case item := <-arrivals:
+			require.Equal(t, mode == "direct", item.direct)
+		case <-ctx.Done():
+			t.Fatal("request did not reach the origin")
+		}
+		during := readBalances()
+		require.Less(t, during.wallet, before.wallet)
+		require.Equal(t, before.wallet-during.wallet, before.remaining-during.remaining)
+		cancel()
+		require.False(t, <-done)
+		waitForAbort()
+		require.Equal(t, before, readBalances(), mode)
+	}
+	t.Log("CPR direct and private cancellation closed the origin and refunded nonzero reservations")
 	oldTurn := make(chan bool, 1)
 	pending := issue()
 	go func() { oldTurn <- startTurn(pending) }()
@@ -429,46 +503,273 @@ data: {"type":"response.completed","response":{"status":"completed","id":"r","ou
 	drain()
 	require.True(t, <-oldTurn)
 	h.waitIdle(t)
-	opts.Mode = "private"
-	opts.OnUnavailable = "direct_mesh"
-	save()
-	// A known failed capability probe is a pre-dispatch condition. A new
-	// receiver generation must not be given the stopped instance's references.
+
+	// When a reply plugin stops the first output, the receiver may already
+	// have issued a snapshot. The next successful turn must still start FULL.
+	registerRelayPlugin(t, `export const meta = {apiVersion:1, key:"cpr-test-reply", name:"CPR reply", version:"1.0.0", author:{name:"Test"}};
+export function reply(ctx, res) {
+  if (res.outputs.some(output => output.text.includes("blocked-output"))) {
+    return {action:"stop", code:"reply.blocked", message:"Stopped by fixture"};
+  }
+  return {action:"continue"};
+}`)
+	setReplies := func(instances string) {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: instances}))
+	}
+	t.Cleanup(func() { setReplies("[]") })
+	setReplies(`[{"id":"cpr-reply","name":"Check","plugin":"cpr-test-reply","enabled":true,"global":true}]`)
+	blockReply.Store(true)
+	var stoppedDirect relayOutcome
+	opts.OnUnavailable = "reject"
+	for _, mode := range []string{"direct", "private"} {
+		opts.Mode = mode
+		save()
+		stopped := h.post(t, responses, body(0))
+		require.Len(t, arrivals, 1)
+		require.Equal(t, mode == "direct", (<-arrivals).direct)
+		waitForAbort()
+		require.Contains(t, stopped.body, "reply.blocked")
+		require.NotContains(t, stopped.body, "blocked-output")
+		if mode == "direct" {
+			stoppedDirect = stopped
+		} else {
+			require.Equal(t, stoppedDirect.status, stopped.status)
+			require.Equal(t, stoppedDirect.quota, stopped.quota)
+			require.Equal(t, stoppedDirect.log.CompletionTokens, stopped.log.CompletionTokens)
+		}
+	}
+	blockReply.Store(false)
+	setReplies("[]")
+	full, _ := send(responses, body(1), true)
+	require.Contains(t, full.log.Other, "cpr-full")
+	delta, _ := send(responses, body(2), true)
+	require.Contains(t, delta.log.Other, "cpr-delta")
+
+	// Keep the cached session, profile, credentials and listener address intact.
+	// A failed data exchange can trip the breaker. No health endpoint or config
+	// edit may refresh capabilities for this sequence.
 	p, err := ch.CPRProfile()
 	require.NoError(t, err)
 	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
 	require.NoError(t, cmd.Wait())
-	require.ErrorIs(t, p.Health(t.Context()), cprtransfer.ErrOffline)
-	send(responses, body(0), false)
-	opts.OnUnavailable = "reject"
-	save()
-	denied := h.post(t, responses, body(0))
-	require.NotEqual(t, 200, denied.status)
-	require.NotContains(t, denied.body, "transfer.test")
-	require.NotContains(t, denied.body, "127.0.0.1")
-	require.Zero(t, denied.quota)
-	require.Empty(t, arrivals)
-	testprofile.Start(t, plain.URL, direct.Listener.Addr().String())
-	recovered, _ := send(responses, body(0), true)
-	require.Contains(t, recovered.log.Other, "cpr-full")
+	denied := func() {
+		t.Helper()
+		out := h.post(t, responses, body(3))
+		require.GreaterOrEqual(t, out.status, 500)
+		require.NotContains(t, out.body, "transfer.test")
+		require.NotContains(t, out.body, "127.0.0.1")
+		require.Zero(t, out.quota)
+		require.Zero(t, out.log.Id)
+		require.Empty(t, arrivals)
+	}
+	denied()
+	atStop := exchanges.Load()
+	prior := cprtransfer.Stats(ch.Id)
+	denied()
+	require.Equal(t, atStop, exchanges.Load(), "open circuit must prevent another upload")
+	after := cprtransfer.Stats(ch.Id)
+	for _, key := range []string{"requests", "failures", "preflight_rejected"} {
+		require.Equal(t, prior[key].(int)+1, after[key], key)
+	}
+	cmd = testprofile.Restart(t, cmd)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		out := h.post(t, responses, body(4))
+		if out.status == http.StatusOK {
+			require.Contains(t, out.log.Other, "cpr-full")
+			require.NotContains(t, out.log.Other, "cpr-delta")
+			require.NotContains(t, out.log.Other, "refill")
+			require.Len(t, arrivals, 1)
+			require.False(t, (<-arrivals).direct)
+			require.Equal(t, atStop+1, exchanges.Load())
+			break
+		}
+		require.GreaterOrEqual(t, out.status, 500)
+		require.Zero(t, out.quota)
+		require.Empty(t, arrivals)
+		require.True(t, time.Now().Before(deadline), "circuit did not recover: %s", out.body)
+		<-time.After(250 * time.Millisecond)
+	}
+	current, err := ch.CPRProfile()
+	require.NoError(t, err)
+	require.Same(t, p, current)
+	recovered, _ := send(responses, body(5), true)
+	require.Contains(t, recovered.log.Other, "cpr-delta")
+	require.Equal(t, atStop+2, exchanges.Load())
+	t.Log("CPR same-address recovery resumed FULL then DELTA without a manual health probe")
 
-	for _, status := range []int32{409, 429, 503} {
-		reject.Store(status)
-		result, _ := send(responses, body(0), true)
-		if status != 409 {
-			assert.Equal(t, "3", result.header.Get("Retry-After"))
+	// Neither application errors, a redirect nor an origin disconnect can
+	// authorize a replay. Compare real nonzero reservations across both paths.
+	for _, code := range []int32{409, 429, 503, 307, -1} {
+		var debit int
+		for _, mode := range []string{"direct", "private"} {
+			opts.Mode = mode
+			save()
+			reject.Store(code)
+			before := readBalances()
+			out := h.post(t, responses, body(0))
+			require.Len(t, arrivals, 1)
+			require.Equal(t, mode == "direct", (<-arrivals).direct)
+			require.Len(t, reserved, 1)
+			during := <-reserved
+			require.Less(t, during.wallet, before.wallet)
+			require.Equal(t, before.wallet-during.wallet, before.remaining-during.remaining)
+			if mode == "direct" {
+				debit = before.wallet - during.wallet
+			} else {
+				require.Equal(t, debit, before.wallet-during.wallet)
+			}
+			if code == 409 || code == 429 || code == 503 {
+				require.EqualValues(t, code, out.status, out.body)
+			} else {
+				require.NotEqual(t, 200, out.status)
+			}
+			if code == 429 || code == 503 {
+				require.Equal(t, "3", out.header.Get("Retry-After"))
+			}
+			require.Zero(t, out.quota)
+			require.Zero(t, out.log.Id)
+			require.Equal(t, before, readBalances())
+			require.NotContains(t, out.body, "transfer.test")
+			require.NotContains(t, out.body, "X-Cprt")
 		}
 	}
+	reject.Store(0)
+	t.Log("CPR direct and private refunded equal nonzero reservations on 409, 429, 503, redirect and origin disconnect")
 
-	// Neither a redirect nor an origin disconnect can authorize a replay.
-	for _, code := range []int32{307, -1} {
-		reject.Store(code)
-		failed := h.post(t, responses, body(0))
-		require.NotEqual(t, 200, failed.status)
-		require.Len(t, arrivals, 1)
-		assert.False(t, (<-arrivals).direct)
-		assert.Zero(t, failed.quota)
-		assert.NotContains(t, failed.body, "transfer.test")
-		assert.NotContains(t, failed.body, "X-Cprt")
+	// Local observations stay visible to the administrator during an outage.
+	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+	require.NoError(t, cmd.Wait())
+	opts.Mode = "observe"
+	save()
+	prior = cprtransfer.Stats(ch.Id)
+	for i := range 2 {
+		_, hash := send(responses, body(i), false)
+		require.Equal(t, hashes[i], hash)
+	}
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(ch.Id)}}
+	c.Request = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/channel/%d/cpr/health", ch.Id), nil)
+	controller.GetCPRHealth(c)
+	result := gjson.ParseBytes(recorder.Body.Bytes())
+	require.True(t, result.Get("success").Bool(), recorder.Body.String())
+	require.Equal(t, "offline", result.Get("data.transport_status").Str)
+	require.EqualValues(t, prior["observed"].(int)+2, result.Get("data.observed").Int())
+	require.EqualValues(t, prior["observed_hits"].(int)+1, result.Get("data.observed_hits").Int())
+	require.Positive(t, result.Get("data.reusable_bytes").Int())
+	opts.Mode, opts.OnUnavailable = "private", "direct_mesh"
+	save()
+	send(responses, body(0), false)
+}
+
+// On an isolated mTLS link, forward the capability probe and the actual
+// upload unchanged. Lose only the reply after Rust has received origin headers.
+// Both signals can cause transparent retries on replayable HTTP/2 requests.
+func TestCPRPrivateUnknownDelivery(t *testing.T) {
+	pki := os.Getenv("CPR_TEST_PKI")
+	if pki == "" {
+		t.Skip("hosted private HTTP/2 test")
+	}
+	server, err := tls.LoadX509KeyPair(pki+"/server.pem", pki+"/server.key")
+	require.NoError(t, err)
+	client, err := tls.LoadX509KeyPair(pki+"/client.pem", pki+"/client.key")
+	require.NoError(t, err)
+	ca, err := os.ReadFile(pki + "/ca.pem")
+	require.NoError(t, err)
+	roots := x509.NewCertPool()
+	require.True(t, roots.AppendCertsFromPEM(ca))
+	for _, signal := range []string{"RST_STREAM", "GOAWAY"} {
+		t.Run(signal, func(t *testing.T) {
+			h := newRelayHarness(t, middleware.RequestId(), func(c *gin.Context) { c.Request.Header.Set("Session-Id", "lost-reply"); c.Next() })
+			var calls atomic.Int32
+			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				_, err := io.Copy(io.Discard, r.Body)
+				assert.NoError(t, err)
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":%s}\n\n", cprJSON)
+			}))
+			t.Cleanup(origin.Close)
+			testprofile.Start(t, origin.URL, "127.0.0.1:443")
+			ch := h.newChannel(constant.ChannelTypeCPR, "fixture")
+			ch.BaseURL = common.GetPointer("https://origin.test")
+			ch.SetOtherSettings(dto.ChannelOtherSettings{CPR: &dto.CPRChannelConfig{Profile: "test", Mode: "private", OnUnavailable: "direct_mesh", SamplePermyriad: 10000}})
+			h.install(t, ch)
+			link, err := tls.Listen("tcp4", "127.0.0.1:0", &tls.Config{
+				Certificates: []tls.Certificate{server}, ClientCAs: roots, ClientAuth: tls.RequireAndVerifyClientCert,
+				MinVersion: tls.VersionTLS13, NextProtos: []string{"h2"},
+			})
+			require.NoError(t, err)
+			defer link.Close()
+			file := os.Getenv("CPR_TRANSFER_PROFILES_FILE")
+			content, err := os.ReadFile(file)
+			require.NoError(t, err)
+			var manifest map[string]map[string]map[string]any
+			require.NoError(t, common.Unmarshal(content, &manifest))
+			profile := manifest["profiles"]["test"]
+			dest := profile["transfer_dial"].(string)
+			profile["transfer_dial"] = link.Addr().String()
+			content, err = common.Marshal(manifest)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(file, content, 0600))
+			injected := make(chan error, 1)
+			go func() {
+				incoming, err := link.Accept()
+				if err != nil {
+					injected <- err
+					return
+				}
+				defer incoming.Close()
+				defer link.Close()
+				deadline := time.Now().Add(10 * time.Second)
+				incoming.SetDeadline(deadline)
+				outgoing, err := tls.DialWithDialer(&net.Dialer{Deadline: deadline}, "tcp", dest, &tls.Config{
+					RootCAs: roots, ServerName: "transfer.test", Certificates: []tls.Certificate{client}, MinVersion: tls.VersionTLS13, NextProtos: []string{"h2"},
+				})
+				if err != nil {
+					injected <- err
+					return
+				}
+				defer outgoing.Close()
+				outgoing.SetDeadline(deadline)
+				go func() { io.Copy(outgoing, incoming); outgoing.CloseWrite() }()
+				var raw bytes.Buffer
+				framer := http2.NewFramer(incoming, io.TeeReader(outgoing, &raw))
+				for {
+					frame, err := framer.ReadFrame()
+					if err != nil {
+						injected <- err
+						return
+					}
+					header := frame.Header()
+					// Stream 1 is the successful probe on this fresh profile.
+					if header.Type == http2.FrameHeaders && header.StreamID > 1 {
+						if signal == "GOAWAY" {
+							injected <- framer.WriteGoAway(1, http2.ErrCodeNo, nil)
+						} else {
+							injected <- framer.WriteRSTStream(header.StreamID, http2.ErrCodeRefusedStream)
+						}
+						return
+					}
+					if _, err = raw.WriteTo(incoming); err != nil {
+						injected <- err
+						return
+					}
+				}
+			}()
+			out := h.post(t, "/v1/responses", fmt.Sprintf(`{"model":"%s","input":"%s","stream":true}`, relayTestModel, strings.Repeat("text ", 230000)))
+			select {
+			case err := <-injected:
+				require.NoError(t, err)
+			case <-time.After(10 * time.Second):
+				t.Fatal("no private exchange")
+			}
+			require.Equal(t, http.StatusBadGateway, out.status)
+			require.EqualValues(t, 1, calls.Load())
+			require.Zero(t, out.quota)
+			require.Zero(t, out.log.Id)
+			require.Empty(t, h.upstream.captured())
+		})
 	}
 }

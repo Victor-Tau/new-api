@@ -167,38 +167,3 @@ func TestDecompressRequestZstdEarlyRejectionDoesNotReadBody(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, response.Code)
 	assert.Zero(t, body.reads.Load(), "an early rejection must not consume the request body")
 }
-
-func TestCPRLargeIngressBudget(t *testing.T) {
-	t.Setenv("CPR_TRANSFER_PROFILES_FILE", "synthetic")
-	entered, release := make(chan struct{}, 2), make(chan struct{})
-	engine := gin.New()
-	engine.Use(DecompressRequestMiddleware())
-	for _, path := range []string{"/v1/responses", "/v1/chat/completions"} {
-		engine.POST(path, func(c *gin.Context) { entered <- struct{}{}; <-release; c.Status(204) })
-	}
-	send := func(path string, n int64, encoding string) int {
-		req := httptest.NewRequest("POST", path, bytes.NewBufferString("held"))
-		req.ContentLength = n
-		req.Header.Set("Content-Encoding", encoding)
-		recorder := httptest.NewRecorder()
-		engine.ServeHTTP(recorder, req)
-		return recorder.Code
-	}
-	result := make(chan int, 2)
-	go func() { result <- send("/v1/responses", -1, "") }()
-	go func() { result <- send("/v1/chat/completions", 20<<20, "") }()
-	for range 2 {
-		select {
-		case <-entered:
-		case status := <-result:
-			t.Fatalf("unexpected admission status %d", status)
-		}
-	}
-	assert.Equal(t, 503, send("/v1/responses", 10<<20, ""))
-	assert.Equal(t, 503, send("/v1/chat/completions", 4, "gzip"))
-	close(release)
-	for range 2 {
-		require.Equal(t, 204, <-result)
-	}
-	assert.Equal(t, 204, send("/v1/responses", 20<<20, ""))
-}

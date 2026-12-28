@@ -288,7 +288,8 @@ export async function handleTestChannel(
     responseTime?: number,
     error?: string,
     errorCode?: string,
-    cprPath?: ChannelTestResponse['cpr_path']
+    cprPath?: ChannelTestResponse['cpr_path'],
+    cprLocalBusy?: boolean
   ) => void
 ): Promise<void> {
   const payload =
@@ -307,6 +308,14 @@ export async function handleTestChannel(
     const responseTime = getChannelTestResponseTime(response)
     const duration = formatChannelTestDuration(responseTime)
     const target = getChannelTestLabel(options)
+    if (response.cpr_local_busy) {
+      const message = i18next.t(
+        'Local CPR capacity is busy. Retry the test later.'
+      )
+      if (!options?.silent) toast.info(message)
+      onTestComplete?.(false, undefined, message, undefined, undefined, true)
+      return
+    }
     if (response.success) {
       if (!options?.silent) {
         toast.success(

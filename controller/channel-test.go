@@ -43,6 +43,10 @@ type testResult struct {
 	newAPIError *types.NewAPIError
 }
 
+func (r testResult) cprLocalBusy(channel *model.Channel) bool {
+	return channel.Type == constant.ChannelTypeCPR && r.context != nil && r.context.GetBool("cpr_local_busy")
+}
+
 func normalizeChannelTestEndpoint(channel *model.Channel, endpointType string) string {
 	normalized := strings.TrimSpace(endpointType)
 	if normalized != "" {
@@ -288,6 +292,9 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 
 	info.IsChannelTest = true
 	info.InitChannelMeta(c)
+	if channel.Type == constant.ChannelTypeCPR {
+		defer info.FinishCPR(false, nil)
+	}
 
 	err = attachTestBillingRequestInput(info, request)
 	if err != nil {
@@ -569,7 +576,9 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		Group:            info.UsingGroup,
 		Other:            other,
 	})
-	if channel.Type != constant.ChannelTypeCPR {
+	if channel.Type == constant.ChannelTypeCPR {
+		info.FinishCPR(ctx.Err() == nil && result.StatusCode == http.StatusOK, common.GetRelayTiming(c))
+	} else {
 		common.SysLog(common.LogText("testing channel #%d, response: \n%s", channel.Id, string(respBody)))
 	}
 	return testResult{
@@ -931,6 +940,14 @@ func TestChannel(c *gin.Context) {
 		requestCtx = c.Request.Context()
 	}
 	result := testChannel(requestCtx, channel, testUserID, testModel, endpointType, isStream)
+	if result.cprLocalBusy(channel) {
+		c.JSON(http.StatusOK, gin.H{
+			"success":        false,
+			"cpr_local_busy": true,
+			"message":        "Local CPR capacity is busy. Retry the test later.",
+		})
+		return
+	}
 	if result.localErr != nil {
 		resp := gin.H{
 			"success": false,
@@ -979,7 +996,9 @@ func testChannelForHealthCheck(ctx context.Context, channel *model.Channel, test
 	tik := time.Now()
 	result := testChannel(ctx, channel, testUserID, "", "", shouldUseStreamForAutomaticChannelTest(channel))
 	milliseconds := time.Since(tik).Milliseconds()
-	if ctx.Err() != nil {
+	// Local admission did not reach CPR. Leave the channel's availability
+	// and last measured latency unchanged.
+	if ctx.Err() != nil || result.cprLocalBusy(channel) {
 		return summary
 	}
 

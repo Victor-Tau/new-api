@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -822,5 +823,46 @@ func TestCPRUnknownDeliveryOnReusedConnection(t *testing.T) {
 			require.NoError(t, e)
 			require.NoError(t, replay.Close())
 		})
+	}
+}
+
+func TestCPRDirectUploadBudgets(t *testing.T) {
+	// The same JSON must use identity at 4 MiB and fit the dedicated 16 MiB
+	// budget. The next image exceeds both limits even after Zstd compression.
+	image := make([]byte, 17<<20)
+	_, err := rand.NewChaCha8([32]byte{3, 5, 8}).Read(image)
+	require.NoError(t, err)
+	for _, n := range []int{6 << 20, 17 << 20} {
+		body := base64.StdEncoding.AppendEncode([]byte(`{"input":"data:image/png;base64,`), image[:n])
+		body = append(body, '"', '}')
+		for _, capBytes := range []int64{4 << 20, 16 << 20} {
+			req, err := http.NewRequest("POST", "https://origin.test/v1/responses", bytes.NewReader(body))
+			require.NoError(t, err)
+			req.Header.Set("Content-Type", "application/json")
+			up, storage, err := prepareCPRUploadLimit(t.Context(), req, cprDecodedLimit, capBytes)
+			require.NoError(t, err)
+			var source io.Reader = req.Body
+			if int64(n) < capBytes {
+				require.NotNil(t, storage)
+				require.Equal(t, "zstd", up.Encoding)
+				require.LessOrEqual(t, req.ContentLength, capBytes)
+				dec, err := zstd.NewReader(req.Body, zstd.WithDecoderConcurrency(1))
+				require.NoError(t, err)
+				source = dec
+				defer dec.Close()
+			} else {
+				require.Nil(t, storage)
+				require.Equal(t, "identity", up.Encoding)
+				require.EqualValues(t, len(body), req.ContentLength)
+			}
+			raw, err := io.ReadAll(source)
+			require.NoError(t, err)
+			require.True(t, bytes.Equal(body, raw))
+			require.NoError(t, req.Body.Close())
+			if storage != nil {
+				require.NoError(t, storage.Close())
+			}
+			t.Logf("CPR direct raw=%d limit=%d encoding=%s sent=%d", len(body), capBytes, up.Encoding, req.ContentLength)
+		}
 	}
 }

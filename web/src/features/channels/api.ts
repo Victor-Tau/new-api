@@ -92,6 +92,8 @@ export async function getInferenceStatus(
 }
 
 export interface CPRStats {
+  transport_status: 'ready' | 'offline' | 'invalid_profile' | 'unavailable'
+  preflight_rejected: number
   requests: number
   eligible: number
   measured: number

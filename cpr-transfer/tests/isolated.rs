@@ -11,6 +11,7 @@ use hyper::{
 };
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     fs, io,
     net::SocketAddr,
@@ -25,6 +26,7 @@ use std::{
 };
 use tokio::{
     net::{TcpListener, TcpStream},
+    sync::Barrier,
     time::{sleep, timeout},
 };
 use tokio_rustls::{
@@ -396,18 +398,21 @@ async fn exercise() {
             .0,
         409
     );
-    assert_eq!(
-        query(&mut client, post(frame("recovery_hex", 6), "ok"))
-            .await
-            .2,
-        next
+    assert_eq!(calls.load(SeqCst), 3);
+    let mut other = lab.sender("client").await.unwrap();
+    let recovery = frame("recovery_hex", 6);
+    let (a, b) = tokio::join!(
+        query(&mut client, post(recovery.clone(), "ok")),
+        query(&mut other, post(recovery, "ok"))
     );
-    assert_eq!(
-        query(&mut client, post(frame("recovery_hex", 6), "ok"))
-            .await
-            .0,
-        409
-    );
+    let (winner, loser) = if a.0 == 200 { (a, b) } else { (b, a) };
+    assert_eq!(winner.0, 200);
+    assert_eq!(winner.1["x-cprt-result"], "origin");
+    assert_eq!(winner.2, next);
+    assert_eq!(loser.0, 409);
+    assert_eq!(loser.1["x-cprt-result"], "rejected");
+    assert_eq!(loser.1["x-cprt-code"], "duplicate_tx");
+    assert!(loser.2.is_empty());
     assert_eq!(calls.load(SeqCst), 4);
 
     let (status, h, _) = query(&mut client, post(frame("full_hex", 7), "reject")).await;
@@ -421,7 +426,6 @@ async fn exercise() {
         409
     );
     assert_eq!(calls.load(SeqCst), 6);
-    let mut other = lab.sender("client").await.unwrap();
     let duplicate = frame("full_hex", 14);
     let (a, b) = tokio::join!(
         query(&mut client, post(duplicate.clone(), "ok")),
@@ -489,8 +493,10 @@ async fn exercise() {
         assert!(matches!(client_async(request, tls).await,
             Err(tokio_tungstenite::tungstenite::Error::Http(r)) if r.status() == 403));
     }
+    let ws_origin = Arc::new(ws_origin);
+    let listener = ws_origin.clone();
     let echo = tokio::spawn(async move {
-        let (tcp, _) = ws_origin.accept().await.unwrap();
+        let (tcp, _) = listener.accept().await.unwrap();
         let mut socket = accept_async(tcp).await.unwrap();
         for _ in 0..2 {
             let incoming = socket.next().await.unwrap().unwrap();
@@ -507,10 +513,58 @@ async fn exercise() {
     req.headers_mut()
         .insert("authorization", AUTH.parse().unwrap());
     let (mut socket, _) = client_async(req, tls).await.unwrap();
+
+    // Keep both HTTP uploads waiting for origin headers while the already
+    // established WSS connection delivers a create. Release only after echo.
+    let barrier = Arc::new(Barrier::new(3));
+    let mut pending = Vec::new();
+    for id in [16, 17] {
+        let mut sender = health.clone();
+        let req = post(packet("full_hex", &ws_epoch, id, expires), "ok");
+        let response = tokio::spawn(async move { query(&mut sender, req).await });
+        let (tcp, _) = ws_origin.accept().await.unwrap();
+        let gate = barrier.clone();
+        pending.push(tokio::spawn(async move {
+            let svc = service_fn(move |req| {
+                let gate = gate.clone();
+                async move {
+                    let reply = mock(req, Arc::new(AtomicUsize::new(0))).await?;
+                    gate.wait().await;
+                    gate.wait().await;
+                    Ok::<_, io::Error>(reply)
+                }
+            });
+            http1::Builder::new()
+                .keep_alive(false)
+                .serve_connection(TokioIo::new(tcp), svc)
+                .await
+                .unwrap();
+            response.await.unwrap()
+        }));
+    }
+    barrier.wait().await;
+    let metrics: Value =
+        serde_json::from_slice(&query(&mut health, get("/metrics")).await.2).unwrap();
+    assert_eq!(metrics["active_uploads"], 2);
+    assert_eq!(metrics["active_ws"], 1);
+    let create = br#"{"type":"response.create","model":"demo","input":"ping"}"#;
     let mut binary = packet("full_hex", &ws_epoch, 10, expires);
     binary[4] = 2;
+    let size = (create.len() as u32).to_be_bytes();
+    binary[96..100].copy_from_slice(&size);
+    binary[112..116].copy_from_slice(&size);
+    binary[116..148].copy_from_slice(&Sha256::digest(create));
+    binary.truncate(148);
+    binary.extend_from_slice(create);
     socket.send(Message::Binary(binary.into())).await.unwrap();
-    assert_eq!(socket.next().await.unwrap().unwrap().into_data(), first);
+    let echoed = socket.next().await.unwrap().unwrap().into_data();
+    assert_eq!(echoed.as_ref(), create);
+    barrier.wait().await;
+    for task in pending {
+        let (status, _, body) = task.await.unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(body, first);
+    }
     socket.send(Message::Text("control".into())).await.unwrap();
     assert_eq!(
         socket.next().await.unwrap().unwrap().to_text().unwrap(),

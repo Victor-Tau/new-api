@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -15,10 +16,14 @@ import (
 )
 
 const (
-	headerSize = 148
-	maxRaw     = 24 << 20
-	maxEncoded = 16 << 20
+	headerSize    = 148
+	maxRaw        = 24 << 20
+	maxEncoded    = 16 << 20
+	minCompress   = 32 << 10
+	wsEncoderWait = 250 * time.Millisecond
 )
+
+var ErrWSFrameTooLarge = errors.New("CPR WebSocket create exceeds the transfer limit")
 
 var jobs = make(chan struct{}, 1)
 var buffers = make(chan struct{}, 2)
@@ -132,7 +137,7 @@ func (tx transaction) encode(ctx context.Context, raw []byte, noStore bool, base
 	f.extra = strings.Join(extra, ";")
 	f.data = append(f.data, raw[cursor:])
 	wire := len(raw) - copied
-	if wire >= 32<<10 {
+	if wire >= minCompress {
 		encoded, err := compress(ctx, f.data, min(wire-1, maxEncoded, limit))
 		if err != nil {
 			return nil, err
@@ -152,13 +157,27 @@ func (tx transaction) encode(ctx context.Context, raw []byte, noStore bool, base
 // WS creates are independent NO_STORE messages, bound to a single authenticated
 // connection. They never reuse an HTTP snapshot or change the native event.
 func WSFrame(ctx context.Context, epoch string, b []byte) ([]byte, error) {
-	if !validID(epoch) || len(b) == 0 || len(b) > maxRaw {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !validID(epoch) || len(b) == 0 {
 		return nil, ErrProtocol
 	}
-	if !TryEncoder() {
-		return nil, ErrOffline
+	if len(b) > maxRaw {
+		return nil, ErrWSFrameTooLarge
 	}
-	defer EndEncoder()
+	// Small FULL messages always use identity. Only large creates need a
+	// compression slot, shared with HTTP and other private connections.
+	if len(b) >= minCompress {
+		select {
+		case jobs <- struct{}{}:
+			defer EndEncoder()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(wsEncoderWait):
+			return nil, ErrBusy
+		}
+	}
 	id := randomID()
 	f, err := newTransaction(epoch, scope(string(id[:])), b).encode(ctx, b, true, [16]byte{}, nil, 0, maxEncoded)
 	if err != nil {

@@ -18,6 +18,10 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
+// ErrBusy means no private exchange started. It says nothing about the
+// health of the gateway or the model serving the request.
+var ErrBusy = errors.New("CPR local capacity exhausted")
+
 type Options struct {
 	Channel        int
 	Identity       []string
@@ -199,7 +203,7 @@ func (p *Profile) Prepare(req *http.Request, o Options) (*Attempt, error) {
 		if observe || (cfg.OnUnavailable == "direct_mesh" && !o.Manual) {
 			return a, nil
 		}
-		return nil, ErrOffline
+		return nil, ErrBusy
 	}
 	defer EndEncoder()
 	b, err := readSource(ctx, req)
