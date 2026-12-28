@@ -14,6 +14,7 @@ cleanup() {
   fi
   if [[ -n ${container:-} ]]; then docker rm -f "$container"; fi
   docker network rm "$network"
+  echo "Removed PostgreSQL test container and internal network"
 }
 trap cleanup EXIT
 container=$(docker run --rm --cpuset-cpus=0,1 --network "$network" -d \

@@ -58,16 +58,13 @@ func DSN(t testing.TB) string {
 	return dsn
 }
 
-func connect(dsn string, opts ...gorm.Option) (*gorm.DB, error) {
-	if len(opts) == 0 {
-		opts = append(opts, &gorm.Config{Logger: logger.Discard})
-	}
-	return gorm.Open(postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true}), opts...)
+func connect(dsn string) (*gorm.DB, error) {
+	return gorm.Open(postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true}), &gorm.Config{Logger: logger.Discard})
 }
 
-func Open(t testing.TB, opts ...gorm.Option) *gorm.DB {
+func Open(t testing.TB) *gorm.DB {
 	t.Helper()
-	db, err := connect(DSN(t), opts...)
+	db, err := connect(DSN(t))
 	require.NoError(t, err)
 	pool, err := db.DB()
 	require.NoError(t, err)

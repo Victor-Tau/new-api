@@ -58,7 +58,7 @@ SELECT EXISTS (
 	if err != nil {
 		return false, fmt.Errorf("inspect options indexes: %w", err)
 	}
-	return unique
+	return unique, nil
 }
 
 func withOptionPrimaryKeyLock(db *gorm.DB, fn func(*gorm.DB) error) error {

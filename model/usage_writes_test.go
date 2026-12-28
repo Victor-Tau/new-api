@@ -684,9 +684,10 @@ func TestConsumeLogWindowPreservesEachRequest(t *testing.T) {
 		defer func() { common.ConsumeLogWaitUS = old }()
 		before := GetUsageWriteStats()
 		var group sync.WaitGroup
+		// Different users in a single lane must share the same wait window.
 		for i := range 3 {
 			group.Go(func() {
-				assert.NoError(t, createLog(&Log{Type: LogTypeConsume, UserId: i + 1, RequestId: fmt.Sprintf("window-%d", i), Quota: i + 1}))
+				assert.NoError(t, createLog(&Log{Type: LogTypeConsume, UserId: 1 + i*common.ConsumeLogLanes, RequestId: fmt.Sprintf("window-%d", i), Quota: i + 1}))
 			})
 		}
 		group.Wait()

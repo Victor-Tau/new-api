@@ -81,7 +81,7 @@ func createMiddlewarePATUser(t *testing.T, username, token string) *model.User {
 	user := &model.User{
 		Username: username, Password: "password-placeholder", Role: common.RoleCommonUser,
 		Status: common.UserStatusEnabled, Group: "default", AccessToken: &token, AuthVersion: 1,
-		AffCode: "middleware-aff-" + username,
+		AffCode: "aff-" + username,
 	}
 	require.NoError(t, model.DB.Create(user).Error)
 	return user
@@ -133,6 +133,9 @@ func TestUserAuthAllowsOpaqueDottedPAT(t *testing.T) {
 
 func TestUserAuthNeverFallsBackForRecognizedInvalidInternalJWT(t *testing.T) {
 	setupDashboardAuthMiddlewareTest(t)
+	// Simulate an imported legacy token column wide enough to collide with
+	// the full JWT. The standard CHAR(32) schema cannot represent this case.
+	require.NoError(t, model.DB.Exec("ALTER TABLE users ALTER COLUMN access_token TYPE text").Error)
 	identity := service.AuthIdentity{UserID: 42, SessionID: "session-42", UserAuthVersion: 1, SessionVersion: 1}
 	token, _, err := service.IssueAccessToken(identity)
 	require.NoError(t, err)

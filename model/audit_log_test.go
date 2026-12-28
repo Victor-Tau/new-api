@@ -8,7 +8,6 @@ import (
 	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 )
 
 // TestAuditLogSortIndexDatabaseMatrix verifies audit ordering after fresh and upgrade migrations.
@@ -30,21 +29,29 @@ func TestAuditLogSortIndexDatabaseMatrix(t *testing.T) {
 					{EventId: "event-z", CreatedAt: 200, UserId: 1, ActorRole: common.RoleCommonUser},
 				}
 				require.NoError(t, db.Create(&entries).Error)
-				originalIndexes, err := db.Migrator().GetIndexes(&AuditLog{})
-				require.NoError(t, err)
+				// Inspect this schema only. Other packages can migrate the
+				// same table name concurrently in their own schemas.
+				readIndexes := func() map[string]string {
+					t.Helper()
+					var rows []struct{ Name, Definition string }
+					require.NoError(t, db.Raw(`
+SELECT indexname AS name, indexdef AS definition
+FROM pg_catalog.pg_indexes
+WHERE schemaname = current_schema() AND tablename = 'audit_logs'
+`).Scan(&rows).Error)
+					indexes := make(map[string]string, len(rows))
+					for _, row := range rows {
+						indexes[row.Name] = row.Definition
+					}
+					return indexes
+				}
+				originalIndexes := readIndexes()
 				for range 2 {
 					require.NoError(t, MigrateAuditLogs())
 				}
-				indexes, err := db.Migrator().GetIndexes(&AuditLog{})
-				require.NoError(t, err)
-				byName := make(map[string]gorm.Index, len(indexes))
-				for _, index := range indexes {
-					byName[index.Name()] = index
-				}
-				index, ok := byName["idx_audit_time_event"]
-				require.True(t, ok, "migration must create the audit ordering index")
+				byName := readIndexes()
+				require.Contains(t, byName, "idx_audit_time_event")
 				var columns []string
-				// GORM's PostgreSQL GetIndexes does not preserve index key order.
 				require.NoError(t, db.Raw(`
 SELECT attribute.attname
 FROM pg_catalog.pg_index AS index_meta
@@ -53,16 +60,10 @@ JOIN pg_catalog.pg_attribute AS attribute
   ON attribute.attrelid = index_meta.indrelid AND attribute.attnum = index_column.attnum
 WHERE index_meta.indexrelid = to_regclass(?)
 ORDER BY index_column.ordinal_position
-`, index.Name()).Scan(&columns).Error)
+`, "idx_audit_time_event").Scan(&columns).Error)
 				assert.Equal(t, []string{"created_at", "event_id"}, columns)
-				for _, original := range originalIndexes {
-					preserved, ok := byName[original.Name()]
-					require.True(t, ok, "existing index %s must remain", original.Name())
-					assert.Equal(t, original.Columns(), preserved.Columns(), original.Name())
-					originalUnique, originalKnown := original.Unique()
-					preservedUnique, preservedKnown := preserved.Unique()
-					assert.Equal(t, originalKnown, preservedKnown, original.Name())
-					assert.Equal(t, originalUnique, preservedUnique, original.Name())
+				for name, definition := range originalIndexes {
+					assert.Equal(t, definition, byName[name], name)
 				}
 				var stored []AuditLog
 				require.NoError(t, db.Order("id").Find(&stored).Error)

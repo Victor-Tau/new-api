@@ -6,6 +6,7 @@ import (
 	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestBuildLogLikeConditionUsesStandardEscape(t *testing.T) {
@@ -40,13 +41,36 @@ func TestAssignDisplayLogIds(t *testing.T) {
 	assert.NotPanics(t, func() { assignDisplayLogIds(nil, 0) })
 }
 
-func TestDeleteOldLogBatchHonorsCutoffAndLimit(t *testing.T) {
+func useLogDatabase(t *testing.T) *gorm.DB {
+	t.Helper()
 	db := testdb.Open(t)
 	require.NoError(t, db.AutoMigrate(&Log{}))
 	old := LOG_DB
 	LOG_DB = db
 	t.Cleanup(func() { LOG_DB = old })
+	return db
+}
 
+func TestUserLogSearchEscapesAndFilters(t *testing.T) {
+	db := useLogDatabase(t)
+	rows := []Log{
+		{UserId: 1, ModelName: "gpt_4-old", Group: "first", RequestId: "older"},
+		{UserId: 1, ModelName: "gpt_4-new", Group: "first", RequestId: "newer"},
+		{UserId: 1, ModelName: "gptX4", Group: "first", RequestId: "wildcard"},
+		{UserId: 1, ModelName: "gpt_4", Group: "second", RequestId: "different-group"},
+		{UserId: 2, ModelName: "gpt_4", Group: "first", RequestId: "different-user"},
+	}
+	require.NoError(t, db.Create(&rows).Error)
+	logs, total, err := GetUserLogs(1, LogFilter{ModelName: "gpt_4%", Group: "first"}, 0, 10)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, total)
+	require.Len(t, logs, 2)
+	assert.Equal(t, "newer", logs[0].RequestId)
+	assert.Equal(t, "older", logs[1].RequestId)
+}
+
+func TestDeleteOldLogBatchHonorsCutoffAndLimit(t *testing.T) {
+	db := useLogDatabase(t)
 	rows := []Log{
 		{CreatedAt: 20, RequestId: "newer"},
 		{CreatedAt: 10, RequestId: "oldest"},

@@ -83,7 +83,7 @@ jobs:
       - name: Verify channel settings and migrations on PostgreSQL
         shell: taskset -c 0,1 bash scripts/with-test-postgres.sh bash --noprofile --norc -eo pipefail {0}
         run: |
-          go test -v -count=1 -run '^TestInferencePresetSettingsAndDatabaseRoundTrip$' ./model | tee "$RUNNER_TEMP/db.log"
+          go test -v -count=1 -run '^(TestInferencePresetSettingsAndDatabaseRoundTrip|TestPostgresConfiguration|TestOptionUniquenessUsesCurrentSchema|TestUserLogSearchEscapesAndFilters|TestDeleteOldLogBatchHonorsCutoffAndLimit|TestMigrationSchemaStability)$' ./model | tee "$RUNNER_TEMP/db.log"
           for suite in CPR65 RequestFilters; do
             grep -F -- "--- PASS: TestInferencePresetSettingsAndDatabaseRoundTrip/postgres/$suite " "$RUNNER_TEMP/db.log"
           done

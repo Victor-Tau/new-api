@@ -40,7 +40,7 @@ func setupAccessTokenAudit(t *testing.T) (*model.User, string) {
 		model.DB, model.LOG_DB = previousDB, previousLogDB
 		common.RedisEnabled = previousRedis
 	})
-	token := "legacy-opaque-token"
+	token := "legacy-opaque-token-123456789012"
 	user := &model.User{Username: "audit-owner", Password: "placeholder", Role: common.RoleAdminUser, Status: common.UserStatusEnabled, Group: "default", AccessToken: &token, AuthVersion: 1, AffCode: "audit-owner"}
 	require.NoError(t, db.Create(user).Error)
 	return user, token

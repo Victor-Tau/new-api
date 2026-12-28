@@ -111,8 +111,7 @@ func InitDB() error {
 	return migrateDB()
 }
 
-// OpenPrimaryDatabase initializes the connection pool. Test fixtures with
-// isolated table prefixes supply their own schema after opening the pool.
+// OpenPrimaryDatabase initializes the PostgreSQL pool without running migrations.
 func OpenPrimaryDatabase() error {
 	db, err := openPostgres("SQL_DSN")
 	if err != nil {
@@ -126,15 +125,14 @@ func OpenPrimaryDatabase() error {
 		_ = closeDB(db)
 		return err
 	}
-	DB = db
-	sqlDB, err := DB.DB()
+	sqlDB, err := db.DB()
 	if err != nil {
 		return err
 	}
 	sqlDB.SetMaxIdleConns(common.GetEnvOrDefault("SQL_MAX_IDLE_CONNS", 100))
 	sqlDB.SetMaxOpenConns(common.GetEnvOrDefault("SQL_MAX_OPEN_CONNS", 1000))
 	sqlDB.SetConnMaxLifetime(time.Second * time.Duration(common.GetEnvOrDefault("SQL_MAX_LIFETIME", 60)))
-
+	DB = db
 	return nil
 }
 
