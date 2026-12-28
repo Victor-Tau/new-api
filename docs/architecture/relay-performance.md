@@ -78,7 +78,7 @@
 
 ### v0.3.2 耗时明细
 
-在使用日志列表或移动端卡片上点击**耗时**，可查看[本次日志的网关计时和上游尝试](../../web/src/features/usage-logs/components/dialogs/relay-timing-details.tsx)。流式请求的列表优先显示首字，缺少文字时显示首次工具调用。旧日志缺少 `timing` 时，正值 `frt` 标为「首响应」。它可能只计到一条元数据消息，无法据此推断正文何时出现。
+在使用日志列表或移动端卡片上点击**耗时**，可查看[本次日志的网关计时和上游尝试](../../web/src/features/usage-logs/components/dialogs/relay-timing-details.tsx)。流式请求的「首输出」取首字和首次工具调用中较早的一项。两者都缺失时留空。旧日志缺少 `timing` 时，正值 `frt` 标为「首响应」。它可能只计到一条元数据消息，无法据此推断正文何时出现。
 
 [Responses WS](../../controller/responses_websocket.go) 每个进入处理流程的 `response.create` 独立计时，从该轮中间件开始，包含后续鉴权和限流，排除客户端握手、接收本轮消息和轮间空闲。复用连接时各轮有独立的请求 ID。上游新建连接的等待时间计入触发建连的那一轮。
 
@@ -130,7 +130,7 @@
 
 [HTTP 访问日志](../../middleware/logger.go)保留原有 `[GIN]` 行，另输出可按 `request_id` 关联的 `[RELAY]` JSON 行。用 `gateway_total_ms` 查看从入口到 Gin 处理完成的总耗时，结合 `http_status`、`response_bytes`、`attempt_count`、末次 `upstream_status`、`end_reason` 和 `response_status` 判断是否完整。未进入数据库错误日志的快速拒绝也能记录 `rejection`，包括排队满或超时、并发限制、CPU / 内存 / 磁盘保护和渠道选择失败。新增计时数据不含请求正文、生成文本、工具参数、地址或凭据。
 
-用量日志列表和 CSV 优先显示 `elapsed_ms`。**本页 P50 / P95 仅统计当前页有新计时的消费日志**，排除标为流错误的记录。首字样本只取有文字计时的流式请求，分别列出样本数。P50 取中位数，P95 取排序后第 `ceil(0.95 × 样本数)` 个值。分析整个时段可导出筛选后的 CSV，按请求 ID 关联完成记录，单独统计失败和中断。
+用量日志列表和 CSV 优先显示 `elapsed_ms`。列表不再汇总当前页耗时。分析整个时段可导出筛选后的 CSV，按请求 ID 关联完成记录。CSV 保留首字和首次工具调用两个字段，统计时应区分缺失值和零毫秒，并单独统计失败和中断。
 
 如需和 Nginx 对齐，建议在现有访问日志中加入 `$msec`、`$request_length`、`$http_content_encoding` 及 `$upstream_http_x_oneapi_request_id`，后者对应网关返回的 `X-Oneapi-Request-Id`。请求长度包含请求行、请求头和请求体。仅在可信日志配置中以 JSON 转义写入需要的字段。此版本不更改 Nginx 配置。
 

@@ -21,6 +21,7 @@ type riskMatch struct {
 
 type riskMessage struct {
 	code, text string
+	status     int
 }
 
 // ObserveRiskError is only called with upstream data. Never search user text,
@@ -29,8 +30,8 @@ func ObserveRiskError(c *gin.Context, status int, data []byte) bool {
 	if !model.RiskRulesEnabled() || c == nil {
 		return false
 	}
-	code, status := upstreamRiskCode(status, data)
-	if code == "" || c.GetInt("id") <= 0 || c.GetBool("cpr_manual_test") {
+	code, status, isError := upstreamRiskCode(status, data)
+	if !isError || c.GetInt("id") <= 0 || c.GetBool("cpr_manual_test") {
 		return false
 	}
 	if c.GetBool(riskStopRetry) {
@@ -39,9 +40,11 @@ func ObserveRiskError(c *gin.Context, status int, data []byte) bool {
 	channel := c.GetInt("channel_id")
 	rule, ok := model.MatchRiskRule(channel, status, code)
 	if !ok {
+		// A stream may contain another error, even one without a code.
+		ResetRiskReply(c)
 		return false
 	}
-	c.Set(riskReply, riskMessage{code, rule.UserMessage})
+	c.Set(riskReply, riskMessage{code: code, text: rule.UserMessage, status: rule.StatusCode})
 	// A stream may repeat one error in several envelopes. An earlier
 	// audit-only match must never hide a subsequent block on this channel.
 	match := riskMatch{channel, rule.ID}
@@ -126,7 +129,7 @@ func RiskClientEvent(c *gin.Context, data string) string {
 }
 
 func replaceRiskMessage(data []byte, reply riskMessage) []byte {
-	if code, _ := upstreamRiskCode(0, data); code != reply.code {
+	if code, status, _ := upstreamRiskCode(0, data); code != reply.code || reply.status != 0 && status != reply.status {
 		return data
 	}
 	path := "message"
@@ -142,21 +145,21 @@ func replaceRiskMessage(data []byte, reply riskMessage) []byte {
 	return updated
 }
 
-func upstreamRiskCode(status int, data []byte) (string, int) {
+func upstreamRiskCode(status int, data []byte) (code string, effectiveStatus int, isError bool) {
 	// Avoid parsing ordinary token deltas. Escaped JSON keys must still work.
 	failedHTTP := status >= 400 && status <= 599
 	if !failedHTTP && !bytes.Contains(data, []byte(`"error"`)) && !bytes.Contains(data, []byte(`"response.failed"`)) && !bytes.Contains(data, []byte(`"response.error"`)) && !bytes.Contains(data, []byte(`\u`)) {
-		return "", status
+		return "", status, false
 	}
 	if !ojson.ValidBytes(data) {
-		return "", status
+		return "", status, false
 	}
 	get := func(path string) ojson.Result { return ojson.GetBytesNoCopy(data, path) }
 	kind := get("type").String()
 	isErrorEvent := kind == "error" || kind == "response.failed" || kind == "response.error"
 	if !failedHTTP {
 		if !isErrorEvent && !get("error").IsObject() && !get("response.error").IsObject() {
-			return "", status
+			return "", status, false
 		}
 		for _, key := range []string{"status", "status_code", "error.status", "error.status_code", "response.error.status_code"} {
 			if n := get(key).Int(); n >= 400 && n <= 599 {
@@ -169,9 +172,9 @@ func upstreamRiskCode(status int, data []byte) (string, int) {
 		v := get(path)
 		if v.Type == ojson.String || v.Type == ojson.Number {
 			if code := strings.TrimSpace(v.String()); code != "" {
-				return code, status
+				return code, status, true
 			}
 		}
 	}
-	return "", status
+	return "", status, true
 }

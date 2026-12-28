@@ -18,6 +18,10 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func completedResponsesJSON(response *dto.OpenAIResponsesResponse) bool {
+	return string(response.Status) == `"completed"` && response.Error == nil
+}
+
 func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	defer service.CloseResponseBodyGracefully(resp)
 
@@ -39,7 +43,7 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	}
 
 	if info != nil && info.CPRFinish != nil {
-		info.CPRJSONCompleted = string(responsesResponse.Status) == `"completed"` && responsesResponse.Error == nil
+		info.CPRJSONCompleted = completedResponsesJSON(&responsesResponse)
 	}
 	info.ObserveResponseModel(responsesResponse.Model)
 	responseBody = rewriteSGLangResponsesCreatedAt(info, responseBody, "created_at", responsesResponse.CreatedAt)

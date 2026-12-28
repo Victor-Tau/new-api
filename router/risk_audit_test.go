@@ -15,8 +15,14 @@ import (
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/channel/openai"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -181,6 +187,116 @@ func TestRiskAuditRelay(t *testing.T) {
 	assert.Equal(t, 19, events[2].ReleasedBy)
 }
 
+func TestRiskReplyDoesNotSurviveRetry(t *testing.T) {
+	h := newRelayHarness(t, middleware.RequestId())
+	setupRiskAudit(t)
+	oldRetries, oldLog := common.RetryTimes, constant.ErrorLogEnabled
+	common.RetryTimes, constant.ErrorLogEnabled = 1, false
+	t.Cleanup(func() { common.RetryTimes, constant.ErrorLogEnabled = oldRetries, oldLog })
+	channel := h.newChannel(constant.ChannelTypeOpenAI, "upstream")
+	channel.SetSetting(dto.ChannelSettings{ResponsesWebSocketEnabled: true})
+	h.install(t, channel)
+	const warning = "first failure only"
+	require.NoError(t, model.SaveRiskRule(model.RiskRule{
+		Enabled: true, ErrorCode: "warning", Action: model.RiskAudit, UserMessage: warning,
+	}))
+	h.upstream.respond = func(w http.ResponseWriter, attempt int, r capturedRequest) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && attempt == 2 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"code":"invalid_input","message":"invalid input"}}`)
+			return
+		}
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = io.WriteString(w, `{"error":{"code":"warning","message":"upstream unavailable"}}`)
+	}
+	t.Run("WebSocket handshake", func(t *testing.T) {
+		client, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(h.gateway.URL, "http")+"/v1/responses", http.Header{
+			"Authorization": []string{"Bearer " + relayTestToken},
+		})
+		require.NoError(t, err)
+		defer func() {
+			_ = client.Close()
+			h.waitIdle(t)
+		}()
+		require.NoError(t, client.SetReadDeadline(time.Now().Add(5*time.Second)))
+		require.NoError(t, client.WriteJSON(gin.H{"type": "response.create", "model": relayTestModel, "input": "hi"}))
+		_, data, err := client.ReadMessage()
+		require.NoError(t, err)
+		require.Len(t, h.upstream.captured(), 2)
+		assert.EqualValues(t, http.StatusBadRequest, gjson.GetBytes(data, "status").Int())
+		assert.NotContains(t, string(data), warning)
+		_, events, err := model.ListRiskAudit()
+		require.NoError(t, err)
+		assert.Len(t, events, 1)
+	})
+	t.Run("Auto group exhausted", func(t *testing.T) {
+		h.upstream.reset()
+		groups := setting.UserUsableGroups2JSONString()
+		t.Cleanup(func() { require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(groups)) })
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"auto":"Auto","VIP0":"VIP0"}`))
+		auto := &model.Token{Group: "auto", CrossGroupRetry: true}
+		require.NoError(t, auto.SetAutoGroups([]string{common.BaseVIPGroup}))
+		require.NoError(t, model.DB.Model(&model.Token{Id: h.tokenID}).Updates(auto).Error)
+		_, before, err := model.ListRiskAudit()
+		require.NoError(t, err)
+		// After the last failure, selection runs once more at retry index zero.
+		reply := h.post(t, "/v1/chat/completions", relayTestBody)
+		require.Len(t, h.upstream.captured(), 2)
+		assert.GreaterOrEqual(t, reply.status, 400)
+		assert.NotContains(t, reply.body, warning)
+		_, after, err := model.ListRiskAudit()
+		require.NoError(t, err)
+		assert.Len(t, after, len(before)+1, "retries must retain audit deduplication per request")
+	})
+}
+
+func TestRiskReplyForChatViaResponses(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	setupRiskAudit(t)
+	timeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = timeout })
+	require.NoError(t, model.SaveRiskRule(model.RiskRule{
+		Enabled: true, ErrorCode: "warning", Action: model.RiskAudit, UserMessage: "custom warning",
+	}))
+	const upstream = `data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-test"}}
+
+data: {"type":"response.output_text.delta","delta":"hello"}
+
+data: {"type":"response.failed","response":{"status":"failed","error":{"type":"policy","code":"warning","message":"upstream warning"},"usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}}
+
+data: [DONE]
+
+`
+	for _, stream := range []bool{false, true} {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		c.Set("id", 42)
+		c.Set("channel_id", 9)
+		info := &relaycommon.RelayInfo{
+			ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-test"},
+			RelayFormat: types.RelayFormatOpenAI, IsStream: stream, DisablePing: true,
+		}
+		resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(upstream))}
+		if !stream {
+			_, failure := openai.OaiResponsesToChatBufferedStreamHandler(c, info, resp)
+			require.NotNil(t, failure)
+			assert.Equal(t, "custom warning", service.RiskClientError(c, failure).ToOpenAIError().Message)
+			assert.Equal(t, "upstream warning", failure.ToOpenAIError().Message)
+			continue
+		}
+		usage, failure := openai.OaiResponsesToChatStreamHandler(c, info, resp)
+		require.Nil(t, failure)
+		require.NotNil(t, usage)
+		assert.Equal(t, 5, usage.TotalTokens)
+		assert.Contains(t, recorder.Body.String(), "hello")
+		assert.Contains(t, recorder.Body.String(), "custom warning")
+		assert.NotContains(t, recorder.Body.String(), "upstream warning")
+	}
+}
+
 func TestRiskAuditConcurrentAndExpired(t *testing.T) {
 	setupRelayRouterTestDB(t)
 	setupRiskAudit(t)
@@ -214,19 +330,26 @@ func TestRiskAuditConcurrentAndExpired(t *testing.T) {
 func TestRiskAuditEscalatesOnSameChannel(t *testing.T) {
 	setupRelayRouterTestDB(t)
 	setupRiskAudit(t)
-	require.NoError(t, model.SaveRiskRule(model.RiskRule{Enabled: true, ErrorCode: "warning", Action: model.RiskAudit, UserMessage: "custom warning"}))
+	require.NoError(t, model.SaveRiskRule(model.RiskRule{Enabled: true, ErrorCode: "warning", StatusCode: 429, Action: model.RiskAudit, UserMessage: "custom warning"}))
 	require.NoError(t, model.SaveRiskRule(model.RiskRule{Enabled: true, ErrorCode: "cyber-policy", Action: model.RiskBlock}))
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
 	c.Request.Header.Set("Session-Id", "inbound")
 	c.Set("id", 42)
 	c.Set("channel_id", 9)
-	warning := []byte(`{"type":"error","code":"warning"}`)
+	warning := []byte(`{"type":"error","code":"warning","status":429}`)
 	require.False(t, service.ObserveRiskError(c, 200, warning))
 	require.False(t, service.ObserveRiskError(c, 200, warning))
 	assert.Equal(t, "custom warning", gjson.GetBytes(service.RiskClientPayload(c, warning), "message").String())
 	delta := `{"type":"response.output_text.delta","delta":"warning"}`
 	assert.Equal(t, delta, service.RiskClientEvent(c, delta))
+	other := `{"type":"error","code":"warning","status":400,"message":"other"}`
+	assert.Equal(t, other, service.RiskClientEvent(c, other))
+	for _, unrelated := range []string{other, `{"type":"error","message":"missing code"}`} {
+		require.False(t, service.ObserveRiskError(c, 200, []byte(unrelated)))
+		assert.Equal(t, warning, service.RiskClientPayload(c, warning))
+		require.False(t, service.ObserveRiskError(c, 200, warning))
+	}
 	service.ResetRiskReply(c)
 	assert.Equal(t, warning, service.RiskClientPayload(c, warning))
 	require.True(t, service.ObserveRiskError(c, 200, []byte(`{"type":"response.failed","response":{"error":{"code":"cyber-policy"}}}`)))

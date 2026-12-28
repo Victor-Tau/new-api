@@ -239,7 +239,7 @@ func (p *Profile) capabilities(ctx context.Context, force bool) (capabilities, e
 	}
 	// An interrupted sync or a manually changed receiver cannot expand
 	// permissions. Keep the actual remote settings visible for reconciliation.
-	if c.Managed != (p.policy != nil) || (p.policy != nil && (c.Transport == nil || *c.Transport != *p.policy)) {
+	if !p.MatchesTransport(c.Transport, c.Managed) {
 		c.Cache = false
 	}
 	if p.policy != nil {

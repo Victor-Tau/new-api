@@ -1189,3 +1189,35 @@ func TestRelayLogKeepsAttemptSnapshotsAndOmitsRequestData(t *testing.T) {
 	assert.NotContains(t, log, "first_text_ms")
 	assert.NotContains(t, log, "settlement_ms")
 }
+
+func TestCPRStreamDebugOmitsBodyButDeliversEvent(t *testing.T) {
+	log, err := os.CreateTemp(t.TempDir(), "stream")
+	require.NoError(t, err)
+	oldDebug := common.DebugEnabled
+	common.DebugEnabled = true
+	common.LogWriterMu.Lock()
+	previous := gin.DefaultErrorWriter
+	gin.DefaultErrorWriter = log
+	common.LogWriterMu.Unlock()
+	t.Cleanup(func() {
+		common.LogWriterMu.Lock()
+		gin.DefaultErrorWriter = previous
+		common.LogWriterMu.Unlock()
+		common.DebugEnabled = oldDebug
+		assert.NoError(t, log.Close())
+	})
+	for channelType, payload := range map[int]string{
+		constant.ChannelTypeCPR:            "private-stream-content",
+		constant.ChannelTypeAdvancedCustom: "legacy-stream-content",
+	} {
+		c, resp, info := setupStreamTest(t, strings.NewReader("data: "+payload+"\n\ndata: [DONE]\n\n"))
+		info.ChannelType = channelType
+		var got string
+		StreamScannerHandler(c, resp, info, func(data string, _ *StreamResult) { got = data })
+		require.Equal(t, payload, got)
+	}
+	output, err := os.ReadFile(log.Name())
+	require.NoError(t, err)
+	assert.NotContains(t, string(output), "private-stream-content")
+	assert.Contains(t, string(output), "legacy-stream-content")
+}

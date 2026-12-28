@@ -44,9 +44,13 @@ import { useDebounce } from '@/hooks/use-debounce'
 import { getCPRCapabilities } from '../../api'
 import type { ChannelFormValues } from '../../lib/channel-form'
 
-export function CPRChannelSettings(props: { disabled?: boolean }) {
+export function CPRChannelSettings(props: {
+  disabled?: boolean
+  editing?: boolean
+}) {
   const { t } = useTranslation()
-  const { control, setValue } = useFormContext<ChannelFormValues>()
+  const { control, setValue, getValues, getFieldState } =
+    useFormContext<ChannelFormValues>()
   const id = useId()
   const [mode, cache, ws, profileValue, originValue] = useWatch({
     control,
@@ -188,6 +192,18 @@ export function CPRChannelSettings(props: { disabled?: boolean }) {
                     // Consent to retain digests never authorizes retaining
                     // the original request when switching to private mode.
                     setValue('cpr.cache_requests', false, { shouldDirty: true })
+                    if (
+                      next === 'private' &&
+                      !props.editing &&
+                      getValues('cpr.sample_permyriad') === 0 &&
+                      !getFieldState('cpr.sample_permyriad').isDirty
+                    ) {
+                      // Selecting private transfer on a new channel should
+                      // actually enable it. Preserve existing rollout choices.
+                      setValue('cpr.sample_permyriad', 10000, {
+                        shouldDirty: true,
+                      })
+                    }
                     field.onChange(next)
                   }}
                 />

@@ -326,7 +326,7 @@ func (s *Stream) Finish(c *gin.Context, info *relaycommon.RelayInfo, streamErr *
 			return nil, streamErr
 		}
 		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
-		helper.StreamErrorData(c, info.RelayFormat, streamErr)
+		helper.StreamErrorData(c, info.RelayFormat, service.RiskClientError(c, streamErr))
 		completeClaudeStreamUsage(c, info, s.ClaudeResponseInfo)
 		return s.Usage, nil
 	}
@@ -414,10 +414,18 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		return types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
 	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
+		status := 0
+		if httpResp != nil {
+			status = httpResp.StatusCode
+		}
+		service.ObserveRiskError(c, status, data)
 		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
 	}
 	info.ObserveResponseModel(claudeResponse.Model)
 	maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason)
+	if info.CPRFinish != nil {
+		info.CPRJSONCompleted = claudeResponse.Error == nil && claudeResponse.StopReason != "" && !info.PerformanceBusinessRejection
+	}
 	if claudeInfo.Usage == nil {
 		claudeInfo.Usage = &dto.Usage{}
 	}
@@ -505,7 +513,9 @@ func ClaudeHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayI
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
-	logger.LogDebug(c, "responseBody: %s", responseBody)
+	if info.DebugBodyEnabled() {
+		logger.LogDebug(c, "responseBody: %s", responseBody)
+	}
 	handleErr := HandleClaudeResponseData(c, info, claudeInfo, resp, responseBody)
 	if handleErr != nil {
 		return nil, handleErr

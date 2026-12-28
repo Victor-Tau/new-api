@@ -174,6 +174,30 @@ func TestOaiResponsesToChatBufferedStreamHandlerReturnsJSONFromSSE(t *testing.T)
 	require.Contains(t, got, `"finish_reason":"tool_calls"`)
 }
 
+func TestCPRBufferedStreamNeedsUpstreamCompletion(t *testing.T) {
+	const delta = `data: {"type":"response.output_text.delta","delta":"hello"}` + "\n\n"
+	for _, tt := range []struct {
+		name, terminal string
+		want           bool
+	}{
+		{"completed", `data: {"type":"response.done","response":{"status":"completed"}}`, true},
+		{"incomplete", `data: {"type":"response.incomplete","response":{"status":"incomplete"}}`, false},
+		{"EOF", "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _, resp, info := newResponsesChatTestContext(t, delta+tt.terminal+"\n\n", false)
+			info.ChannelType = constant.ChannelTypeCPR
+			info.CPROriginOK = true
+			var results []bool
+			info.CPRFinish = func(ok bool, _ float64) { results = append(results, ok) }
+			_, err := OaiResponsesToChatBufferedStreamHandler(c, info, resp)
+			require.Nil(t, err)
+			info.FinishCPR(true, nil)
+			assert.Equal(t, []bool{tt.want}, results)
+		})
+	}
+}
+
 func TestOaiResponsesToChatBufferedStreamHandlerPreservesInterleavedClaudeContent(t *testing.T) {
 	oldMode := gin.Mode()
 	gin.SetMode(gin.TestMode)

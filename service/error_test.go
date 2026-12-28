@@ -175,7 +175,7 @@ func TestRiskAuditStructuredErrorsOnly(t *testing.T) {
 		{"incomplete", `{"error":{"code":"cyber-policy"}`, "", 502, 502},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			code, status := upstreamRiskCode(tc.status, []byte(tc.raw))
+			code, status, _ := upstreamRiskCode(tc.status, []byte(tc.raw))
 			require.Equal(t, tc.code, code)
 			require.Equal(t, tc.want, status)
 		})

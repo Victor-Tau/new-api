@@ -56,9 +56,21 @@ export function GatewayData(props: { status: GatewayStatus }) {
     columnVisibilityStorageKey: false,
     columnSizingStorageKey: false,
     enableSorting: false,
-    columnFilters: [],
+    manualFiltering: true,
+    withSortedRowModel: false,
   })
   function display(key: keyof typeof labels) {
+    if (
+      props.status.has_transfer_metrics === false &&
+      [
+        'cache_hits',
+        'delta_transfers',
+        'full_transfers',
+        'saved_bytes',
+      ].includes(key)
+    ) {
+      return '—'
+    }
     const value = metrics?.[key]
     if (value == null || !metrics) return '—'
     if (key === 'cache_hits') {

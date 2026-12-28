@@ -1218,6 +1218,82 @@ func TestAdaptorConvertsClaudeAndGeminiRequestsToResponsesUpstream(t *testing.T)
 	}
 }
 
+func TestCPRCustomResponseCompletion(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	const chat = `{"model":"gpt-test","choices":[{"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}`
+	const responses = `{"model":"gpt-test","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]}],"usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}}`
+	const chatStream = "data: " + `{"choices":[{"index":0,"delta":{"role":"assistant","content":"hello"}}]}` + "\n\n"
+	const responsesStream = "data: " + `{"type":"response.output_text.delta","delta":"hello"}` + "\n\n"
+	for _, tt := range []struct {
+		name, incoming, converter string
+		format                    types.RelayFormat
+		body                      string
+		completed                 bool
+	}{
+		{"chat upstream", "/v1/responses", relayconvert.ConverterOpenAIResponsesToOpenAIChat, types.RelayFormatOpenAIResponses, chat, true},
+		{"no finish reason", "/v1/responses", relayconvert.ConverterOpenAIResponsesToOpenAIChat, types.RelayFormatOpenAIResponses, strings.Replace(chat, `"stop"`, "null", 1), false},
+		{"filtered", "/v1/responses", relayconvert.ConverterOpenAIResponsesToOpenAIChat, types.RelayFormatOpenAIResponses, strings.Replace(chat, `"stop"`, `"content_filter"`, 1), false},
+		{"responses upstream", "/v1/chat/completions", relayconvert.ConverterOpenAIChatToOpenAIResponses, types.RelayFormatOpenAI, responses, true},
+		{"incomplete", "/v1/chat/completions", relayconvert.ConverterOpenAIChatToOpenAIResponses, types.RelayFormatOpenAI, strings.Replace(responses, "completed", "incomplete", 1), false},
+		{"chat SSE", "/v1/responses", relayconvert.ConverterOpenAIResponsesToOpenAIChat, types.RelayFormatOpenAIResponses, chatStream + "data: " + `{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n", true},
+		{"truncated chat SSE", "/v1/responses", relayconvert.ConverterOpenAIResponsesToOpenAIChat, types.RelayFormatOpenAIResponses, chatStream, false},
+		{"responses SSE", "/v1/chat/completions", relayconvert.ConverterOpenAIChatToOpenAIResponses, types.RelayFormatOpenAI, responsesStream + "data: " + `{"type":"response.completed","response":` + responses + "}\n\n", true},
+		{"truncated responses SSE", "/v1/chat/completions", relayconvert.ConverterOpenAIChatToOpenAIResponses, types.RelayFormatOpenAI, responsesStream, false},
+		{"compact", "/v1/responses/compact", "", types.RelayFormatOpenAIResponsesCompaction, `{"object":"response.compaction","output":[]}`, true},
+		{"compact missing output", "/v1/responses/compact", "", types.RelayFormatOpenAIResponsesCompaction, `{}`, false},
+		{"image", "/v1/images/generations", "", types.RelayFormatOpenAIImage, `{"data":[{"b64_json":"aGk="}]}`, true},
+		{"missing image", "/v1/images/generations", "", types.RelayFormatOpenAIImage, `{"data":[]}`, false},
+		{"embedding", "/v1/embeddings", "", types.RelayFormatEmbedding, `{"data":[{"embedding":[0.1]}]}`, true},
+		{"encoded embedding", "/v1/embeddings", "", types.RelayFormatEmbedding, `{"data":[{"embedding":"AAAAAA=="}]}`, true},
+		{"partial embeddings", "/v1/embeddings", "", types.RelayFormatEmbedding, `{"data":[{"embedding":[0.1]},{}]}`, false},
+		{"rerank", "/v1/rerank", "", types.RelayFormatRerank, `{"results":[{"index":0,"relevance_score":0.5}]}`, true},
+		{"rerank error", "/v1/rerank", "", types.RelayFormatRerank, `{"error":{"message":"failed"}}`, false},
+		{"SGLang rerank", "/v1/rerank", dto.AdvancedCustomConverterSGLangRerank, types.RelayFormatRerank, `[{"index":0,"score":0.5}]`, true},
+		{"Claude", "/v1/messages", "", types.RelayFormatClaude, `{"type":"message","stop_reason":"end_turn"}`, true},
+		{"Claude refusal", "/v1/messages", "", types.RelayFormatClaude, `{"type":"message","stop_reason":"refusal"}`, false},
+		{"Gemini", "/v1beta/models/{model}:generateContent", "", types.RelayFormatGemini, `{"candidates":[{"finishReason":"STOP"}]}`, true},
+		{"Gemini safety", "/v1beta/models/{model}:generateContent", "", types.RelayFormatGemini, `{"candidates":[{"finishReason":"SAFETY"}]}`, false},
+		{"Gemini embedding", "/v1beta/models/{model}:embedContent", "", types.RelayFormatGemini, `{"embedding":{"values":[0.1]}}`, true},
+		{"partial Gemini embeddings", "/v1beta/models/{model}:batchEmbedContents", "", types.RelayFormatGemini, `{"embeddings":[{"values":[0.1]},null]}`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			config, err := common.CPRRoutes("https://fallback.example", &dto.CPRChannelConfig{}, &dto.AdvancedCustomConfig{
+				Routes: []dto.AdvancedCustomRoute{{IncomingPath: tt.incoming, UpstreamPath: "/custom/model", Converter: tt.converter}},
+			})
+			require.NoError(t, err)
+			info := advancedCustomRelayInfo(config)
+			info.ChannelType = constant.ChannelTypeCPR
+			info.RequestURLPath = strings.Replace(tt.incoming, "{model}", "gpt-test", 1)
+			info.RelayMode = relayconstant.Path2RelayMode(info.RequestURLPath)
+			info.RelayFormat = tt.format
+			info.RerankerInfo = &relaycommon.RerankerInfo{Documents: []any{"first"}}
+			info.IsGeminiBatchEmbedding = strings.HasSuffix(info.RequestURLPath, ":batchEmbedContents")
+			info.DisablePing = true
+			info.CPROriginOK = true
+			var results []bool
+			info.CPRFinish = func(ok bool, _ float64) { results = append(results, ok) }
+			contentType := "application/json"
+			if strings.HasPrefix(tt.body, "data:") {
+				info.IsStream = true
+				contentType = "text/event-stream"
+			}
+			c := advancedCustomGinContext(info.RequestURLPath)
+			_, apiErr := (&Adaptor{}).DoResponse(c, &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{contentType}},
+				Body:       io.NopCloser(strings.NewReader(tt.body)),
+			}, info)
+			require.Nil(t, apiErr)
+			info.FinishCPR(true, nil)
+			info.FinishCPR(false, nil)
+			assert.Equal(t, []bool{tt.completed}, results)
+		})
+	}
+}
+
 func advancedCustomRelayInfo(config *dto.AdvancedCustomConfig) *relaycommon.RelayInfo {
 	return &relaycommon.RelayInfo{
 		RelayFormat:     types.RelayFormatOpenAI,

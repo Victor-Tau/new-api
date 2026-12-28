@@ -250,11 +250,13 @@ func (p *Profile) Prepare(req *http.Request, o Options) (*Attempt, error) {
 		return nil, err
 	}
 	if req.URL.Path == "/v1/responses" && (bytes.Contains(b, []byte(`"previous_response_id"`)) || bytes.Contains(b, []byte(`"background"`)) || bytes.Contains(b, []byte(`\u`))) && (ojson.GetBytesNoCopy(b, "previous_response_id").Exists() || ojson.GetBytesNoCopy(b, "background").Bool()) {
-		a.Close()
-		if private {
-			a.FallbackReason = "unsupported_request"
+		// Stateful or background requests can still use the private byte
+		// transport. Never retain or reuse a snapshot for these requests.
+		if !private {
+			a.Close()
+			return a, nil
 		}
-		return a, nil
+		cacheOK = false
 	}
 	id := randomID()
 	a.key = scope(string(id[:]))
@@ -289,7 +291,11 @@ func (p *Profile) Prepare(req *http.Request, o Options) (*Attempt, error) {
 	a.eligible = !o.Manual
 	a.private = private
 	if observe {
-		a.next.until = time.Now().Add(time.Minute)
+		ttl := time.Minute
+		if p.policy != nil {
+			ttl = time.Duration(p.policy.TTLSeconds) * time.Second
+		}
+		a.next.until = time.Now().Add(ttl)
 		a.Close()
 	} else {
 		a.rawBody = b

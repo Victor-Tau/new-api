@@ -364,6 +364,13 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	// Chat can apply backpressure at the reader. Other protocols (notably
 	// Responses) need the scanner to observe EOF during a terminal flush.
 	sr := newStreamResult(info.StreamStatus)
+	// Keep the audit reply paired with the frame being delivered. The
+	// scanner can read several later errors before this handler runs.
+	handleData := func(data string) {
+		service.ObserveRiskError(c, resp.StatusCode, common.StringToByteSlice(data))
+		sr.reset()
+		dataHandler(data, sr)
+	}
 	var dataChan chan string
 	if !cfg.inline || pingEnabled {
 		dataChan = make(chan string, 10)
@@ -378,11 +385,10 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 				wg.Done()
 			}()
 			for data := range dataChan {
-				sr.reset()
 				func() {
 					writeMutex.Lock()
 					defer writeMutex.Unlock()
-					dataHandler(data, sr)
+					handleData(data)
 				}()
 				if sr.IsStopped() {
 					return
@@ -425,7 +431,9 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 
 			ticker.Reset(streamingTimeout)
 
-			logger.LogDebug(c, "stream scanner data: %s", data)
+			if info.DebugBodyEnabled() {
+				logger.LogDebug(c, "stream scanner data: %s", data)
+			}
 
 			data, hasDataPrefix := strings.CutPrefix(data, "data:")
 			data = strings.TrimSpace(data)
@@ -444,7 +452,6 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 				continue
 			}
 			if data != "[DONE]" {
-				service.ObserveRiskError(c, resp.StatusCode, common.StringToByteSlice(data))
 				if firstEvent != nil && data != "ping" && common.IsRelayEvent(ojson.Get(data, "type").String()) {
 					firstEvent.RecordEvent()
 					firstEvent = nil
@@ -455,8 +462,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 				info.ReceivedResponseCount++
 
 				if dataChan == nil {
-					sr.reset()
-					dataHandler(data, sr)
+					handleData(data)
 					if sr.IsStopped() {
 						return
 					}

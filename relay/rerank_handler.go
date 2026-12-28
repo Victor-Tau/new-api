@@ -84,7 +84,9 @@ func RerankHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 			return newAPIError
 		}
 
-		logger.LogDebug(c, "Rerank request body: %s", jsonData)
+		if info.DebugBodyEnabled() {
+			logger.LogDebug(c, "Rerank request body: %s", jsonData)
+		}
 		body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())

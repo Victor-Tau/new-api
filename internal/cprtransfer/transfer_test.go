@@ -580,3 +580,19 @@ func TestCPRAlphaSearchOnlyUsesNegotiatedIdentityRoute(t *testing.T) {
 	assert.Zero(t, f.head[5])
 	assert.Equal(t, raw, string(f.data[0]))
 }
+
+func TestCPRStatefulHTTPKeepsPrivateTransportWithoutRetention(t *testing.T) {
+	p := &Profile{config: config{AllowCache: true}, caps: capabilities{Epoch: strings.Repeat("a", 32), Routes: []string{"responses"}, MaxRaw: maxRaw, Cache: true}, checkAfter: time.Now().Add(time.Minute)}
+	o := Options{Session: "session", Config: &dto.CPRChannelConfig{Mode: "private", SamplePermyriad: 10000, CacheRequests: true, SyncResponses: true}}
+	for _, body := range []string{`{"model":"m","input":"hi","previous_response_id":"r"}`, `{"model":"m","background":true}`} {
+		req, err := http.NewRequest(http.MethodPost, "https://origin.test/v1/responses", strings.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		a, err := p.Prepare(req, o)
+		require.NoError(t, err)
+		assert.True(t, a.Private())
+		assert.Equal(t, body, string(a.rawBody))
+		assert.Nil(t, a.writer)
+		a.Close()
+	}
+}

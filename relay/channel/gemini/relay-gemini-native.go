@@ -27,7 +27,9 @@ func GeminiTextGenerationHandler(c *gin.Context, info *relaycommon.RelayInfo, re
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 
-	logger.LogDebug(c, "Gemini native response body: %s", responseBody)
+	if info.DebugBodyEnabled() {
+		logger.LogDebug(c, "Gemini native response body: %s", responseBody)
+	}
 
 	// 解析为 Gemini 原生响应格式
 	var geminiResponse dto.GeminiChatResponse
@@ -35,7 +37,7 @@ func GeminiTextGenerationHandler(c *gin.Context, info *relaycommon.RelayInfo, re
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
-	info.ObserveResponseModel(ojson.GetBytes(responseBody, "modelVersion").Str)
+	observeGeminiJSON(info, &geminiResponse, responseBody)
 	var grounding geminiGroundingCounter
 	grounding.observe(&geminiResponse)
 	grounding.commit(info)
@@ -62,7 +64,9 @@ func NativeGeminiEmbeddingHandler(c *gin.Context, resp *http.Response, info *rel
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 
-	logger.LogDebug(c, "Gemini native embedding response body: %s", responseBody)
+	if info.DebugBodyEnabled() {
+		logger.LogDebug(c, "Gemini native embedding response body: %s", responseBody)
+	}
 
 	var metadata *dto.GeminiEmbeddingUsageMetadata
 	if info.IsGeminiBatchEmbedding {
@@ -72,6 +76,15 @@ func NativeGeminiEmbeddingHandler(c *gin.Context, resp *http.Response, info *rel
 			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 		}
 		metadata = geminiResponse.UsageMetadata
+		if info.CPRFinish != nil {
+			info.CPRJSONCompleted = len(geminiResponse.Embeddings) > 0 && ojson.GetBytesNoCopy(responseBody, "error").Type == ojson.Null
+			for _, vector := range geminiResponse.Embeddings {
+				if vector == nil || len(vector.Values) == 0 {
+					info.CPRJSONCompleted = false
+					break
+				}
+			}
+		}
 	} else {
 		var geminiResponse dto.GeminiEmbeddingResponse
 		err = common.Unmarshal(responseBody, &geminiResponse)
@@ -79,6 +92,9 @@ func NativeGeminiEmbeddingHandler(c *gin.Context, resp *http.Response, info *rel
 			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 		}
 		metadata = geminiResponse.UsageMetadata
+		if info.CPRFinish != nil {
+			info.CPRJSONCompleted = len(geminiResponse.Embedding.Values) > 0 && ojson.GetBytesNoCopy(responseBody, "error").Type == ojson.Null
+		}
 	}
 
 	var usage *dto.Usage

@@ -38,6 +38,9 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 
+	if info.CPRFinish != nil {
+		info.CPRJSONCompleted = completedChatJSON(&chatResp)
+	}
 	info.ObserveResponseModel(chatResp.Model)
 	if responseID := helper.GetResponseID(c); responseID != "" {
 		chatResp.Id = responseID
@@ -105,7 +108,11 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 		return true
 	}
+	cpr := info.CPRFinish != nil
 	failResponsesStream := func(err error) bool {
+		if cpr {
+			info.StreamStatus.MarkFailed("", "", 0)
+		}
 		failureResults, handled := service.FailResponsesStream(c, state, err)
 		if !handled {
 			return false
@@ -131,6 +138,9 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 
 		var errorResp dto.OpenAITextResponse
 		if err := common.UnmarshalJsonStr(data, &errorResp); err == nil {
+			if cpr && errorResp.Error != nil {
+				info.StreamStatus.MarkFailed("", "", 0)
+			}
 			if oaiError := errorResp.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
 				if failResponsesStream(fmt.Errorf("%s", oaiError.Message)) {
 					// The client got response.failed, so the request is never
@@ -158,6 +168,11 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			return
 		}
 
+		if cpr {
+			for _, choice := range chunk.Choices {
+				observeChatStreamFinish(info, choice.FinishReason)
+			}
+		}
 		info.ObserveResponseModel(chunk.Model)
 		results, err := service.ConvertStreamResponseChunk(c, info, state, &chunk)
 		if err != nil {

@@ -48,6 +48,7 @@ export type GatewayStatus = {
   state: 'active' | 'inactive' | 'failed' | 'missing' | 'unknown'
   sha256: string
   version: string
+  has_transfer_metrics?: boolean
   transport?: TransportSettings
   transport_status?:
     | 'alias_mismatch'

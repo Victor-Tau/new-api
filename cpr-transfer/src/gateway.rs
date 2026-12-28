@@ -129,7 +129,6 @@ pub async fn run() -> anyhow::Result<()> {
                 service.store.lock().unwrap().clear();
                 if let Some(report) = &reporter {
                     let _ = report.sample(service.metrics());
-                    let _ = report.sample(service.metrics());
                     report.event("cache_cleared");
                 }
             }

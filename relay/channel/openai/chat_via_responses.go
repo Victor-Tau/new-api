@@ -44,6 +44,9 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 
+	if info.CPRFinish != nil {
+		info.CPRJSONCompleted = completedResponsesJSON(&responsesResp)
+	}
 	info.ObserveResponseModel(responsesResp.Model)
 	responseValue, usage, err := convertResponsesResponseForClient(c, info, &responsesResp)
 	if err != nil {
@@ -92,6 +95,7 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 			streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 			break
 		}
+		service.ObserveRiskError(c, resp.StatusCode, common.StringToByteSlice(data))
 		if streamResp.Response != nil {
 			info.ObserveResponseModel(streamResp.Response.Model)
 		}
@@ -126,6 +130,11 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
+	}
+	if info.CPRFinish != nil {
+		// A synthesized JSON reply on EOF is not an upstream completion.
+		info.CPRJSONCompleted = finalResponse != nil && completedResponsesJSON(finalResponse) &&
+			info.StreamStatus.OutcomeSnapshot().Response == relaycommon.ResponseOutcomeCompleted
 	}
 	if finalResponse == nil {
 		finalResponse = &dto.OpenAIResponsesResponse{
@@ -266,6 +275,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 	}
 
+	cpr := info.CPRFinish != nil
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		if streamErr != nil {
 			stopStream(sr, streamErr)
@@ -281,6 +291,14 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 
 		if streamResp.Response != nil {
 			info.ObserveResponseModel(streamResp.Response.Model)
+		}
+		if cpr {
+			terminal := streamResp.Type == "response.completed" || streamResp.Type == "response.done"
+			if terminal && (streamResp.Response == nil || streamResp.Response.Error != nil) {
+				info.StreamStatus.MarkFailed("incomplete_stream", "upstream_error", http.StatusBadGateway)
+			} else {
+				service.ObserveResponsesOutcome(info, &streamResp)
+			}
 		}
 		if streamResp.Type == "response.error" || streamResp.Type == "response.failed" {
 			upstreamFailed = true
@@ -342,6 +360,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			}
 		}
 		logger.LogError(c, common.LogText("responses stream failed after output was delivered, billing the delivered output: %s", streamErr.Error()))
+		streamErr = service.RiskClientError(c, streamErr)
 		streamErr.SetMessage(common.MessageWithRequestId(streamErr.Error(), c.GetString(common.RequestIdKey)))
 		if info.RelayFormat == types.RelayFormatClaude {
 			c.JSON(streamErr.StatusCode, gin.H{"type": "error", "error": streamErr.ToClaudeError(common.UpstreamAddresses(c)...)})

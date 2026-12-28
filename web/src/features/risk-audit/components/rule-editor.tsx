@@ -58,7 +58,8 @@ export function RuleEditor(props: {
     resolver: zodResolver(ruleFormSchema),
     defaultValues: defaults,
   })
-  const block = useWatch({ control: form.control, name: 'action' }) === 'block_session'
+  const block =
+    useWatch({ control: form.control, name: 'action' }) === 'block_session'
 
   return (
     <Dialog
@@ -67,11 +68,17 @@ export function RuleEditor(props: {
         if (!open && !props.pending) props.close()
       }}
       title={existing ? t('Edit rule') : t('Add rule')}
-      description={t('Match an upstream error code exactly, ignoring case. Leave the channel and HTTP status blank to match all.')}
+      description={t(
+        'Match an upstream error code exactly, ignoring case. Leave the channel and HTTP status blank to match all.'
+      )}
       contentClassName='sm:max-w-lg'
       footer={
         <>
-          <Button variant='outline' disabled={props.pending} onClick={props.close}>
+          <Button
+            variant='outline'
+            disabled={props.pending}
+            onClick={props.close}
+          >
             {t('Cancel')}
           </Button>
           <Button type='submit' form={id} disabled={props.pending}>
@@ -85,7 +92,11 @@ export function RuleEditor(props: {
           id={id}
           onSubmit={form.handleSubmit((values) => {
             if (!props.pending) {
-              props.submit({ kind: 'save', id: existing?.id, rule: rulePayload(values) })
+              props.submit({
+                kind: 'save',
+                id: existing?.id,
+                rule: rulePayload(values),
+              })
             }
           })}
         >
@@ -98,7 +109,12 @@ export function RuleEditor(props: {
                   <FormItem>
                     <FormLabel>{t('Upstream error code')}</FormLabel>
                     <FormControl>
-                      <Input {...field} placeholder='cyber-policy' className='font-mono' aria-required />
+                      <Input
+                        {...field}
+                        placeholder='cyber-policy'
+                        className='font-mono'
+                        aria-required
+                      />
                     </FormControl>
                     <FormMessage />
                   </FormItem>
@@ -112,12 +128,20 @@ export function RuleEditor(props: {
                     name={name}
                     render={({ field }) => (
                       <FormItem>
-                        <FormLabel>{name === 'channel_id' ? t('Channel ID') : t('HTTP status')}</FormLabel>
+                        <FormLabel>
+                          {name === 'channel_id'
+                            ? t('Channel ID')
+                            : t('HTTP status')}
+                        </FormLabel>
                         <FormControl>
                           <Input
                             {...field}
                             inputMode='numeric'
-                            placeholder={name === 'channel_id' ? t('All channels') : '400–599'}
+                            placeholder={
+                              name === 'channel_id'
+                                ? t('All channels')
+                                : '400–599'
+                            }
                           />
                         </FormControl>
                         <FormMessage />
@@ -140,13 +164,21 @@ export function RuleEditor(props: {
                         onValueChange={field.onChange}
                         disabled={props.pending}
                       >
-                        <FieldLabel><RadioGroupItem value='audit' />{t('Audit only')}</FieldLabel>
-                        <FieldLabel><RadioGroupItem value='block_session' />{t('Block session')}</FieldLabel>
+                        <FieldLabel>
+                          <RadioGroupItem value='audit' />
+                          {t('Audit only')}
+                        </FieldLabel>
+                        <FieldLabel>
+                          <RadioGroupItem value='block_session' />
+                          {t('Block session')}
+                        </FieldLabel>
                       </RadioGroup>
                     </FormControl>
                     <FormDescription>
                       {block
-                        ? t('Reject later requests with the same user and inbound session ID. Without a valid session ID, only record the event.')
+                        ? t(
+                            'Reject later requests with the same user and inbound session ID. Without a valid session ID, only record the event.'
+                          )
                         : t('Record the event and allow subsequent requests.')}
                     </FormDescription>
                   </FormItem>
@@ -162,7 +194,11 @@ export function RuleEditor(props: {
                       <FormControl>
                         <Input {...field} inputMode='numeric' aria-required />
                       </FormControl>
-                      <FormDescription>{t('Use 0 for a permanent block. The maximum timed block is one year.')}</FormDescription>
+                      <FormDescription>
+                        {t(
+                          'Use 0 for a permanent block. The maximum timed block is one year.'
+                        )}
+                      </FormDescription>
                       <FormMessage />
                     </FormItem>
                   )}
@@ -179,8 +215,12 @@ export function RuleEditor(props: {
                     </FormControl>
                     <FormDescription>
                       {block
-                        ? t('Shown for this error and later requests from the blocked session. Leave blank for the default messages.')
-                        : t('Shown if this error is returned to the user. Leave blank to keep the original message.')}
+                        ? t(
+                            'Shown for this error and later requests from the blocked session. Leave blank for the default messages.'
+                          )
+                        : t(
+                            'Shown if this error is returned to the user. Leave blank to keep the original message.'
+                          )}
                     </FormDescription>
                     <FormMessage />
                   </FormItem>

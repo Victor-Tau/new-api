@@ -18,6 +18,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -437,4 +438,52 @@ func TestCPRSigningAndTarget(t *testing.T) {
 	}
 	assert.EqualValues(t, 1, signed.Load())
 	assert.EqualValues(t, 1, calls.Load())
+}
+
+func TestCPRFixedGeminiStreamTarget(t *testing.T) {
+	const origin = "https://origin.test"
+	const generate = "/v1beta/models/flash:generateContent"
+	const stream = "/v1beta/models/flash:streamGenerateContent"
+	const gemini = "/v1beta/models/{model}:generateContent"
+	const converted = relayconvert.ConverterOpenAIResponsesToGemini
+	opts := &dto.CPRChannelConfig{Profile: "test"}
+	for _, tc := range []struct {
+		name, path, converter string
+		format                types.RelayFormat
+		isStream              bool
+		target                string
+		allowed               bool
+	}{
+		{"native stream", gemini, "none", types.RelayFormatGemini, true, origin + stream + "?alt=sse", true},
+		{"converted Responses", "/v1/responses", converted, types.RelayFormatOpenAIResponses, true, origin + stream + "?alt=sse", true},
+		{"converted Chat", "/v1/chat/completions", relayconvert.ConverterOpenAIChatToGeminiContent, types.RelayFormatOpenAI, true, origin + stream + "?alt=sse", true},
+		{"sync", gemini, "none", types.RelayFormatGemini, false, origin + generate, true},
+		{"sync cannot switch", gemini, "none", types.RelayFormatGemini, false, origin + stream + "?alt=sse", false},
+		{"different origin", gemini, "none", types.RelayFormatGemini, true, "https://other.test" + stream + "?alt=sse", false},
+		{"different model", gemini, "none", types.RelayFormatGemini, true, origin + "/v1beta/models/other:streamGenerateContent?alt=sse", false},
+		{"missing SSE query", gemini, "none", types.RelayFormatGemini, true, origin + stream, false},
+		{"extra query", gemini, "none", types.RelayFormatGemini, true, origin + stream + "?alt=sse&x=1", false},
+		{"non Gemini", "/v1/responses", "none", types.RelayFormatOpenAIResponses, true, origin + stream + "?alt=sse", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
+				ChannelType: appconstant.ChannelTypeCPR, ChannelBaseUrl: origin, ChannelOtherSettings: dto.ChannelOtherSettings{CPR: opts},
+			}, RelayFormat: tc.format, IsStream: tc.isStream}
+			fixture := signingFixture{route: dto.AdvancedCustomRoute{IncomingPath: tc.path, UpstreamPath: origin + generate, Converter: tc.converter}}
+			target, err := url.Parse(tc.target)
+			require.NoError(t, err)
+			route, err := checkCPRTarget(fixture, info, target, target.Host, "https")
+			if !tc.allowed {
+				require.ErrorContains(t, err, "invalid CPR transport target")
+				return
+			}
+			require.NoError(t, err)
+			assert.True(t, route.CPRTransport)
+			assert.False(t, route.SupportsCPRZstd())
+			info.ChannelType = appconstant.ChannelTypeAdvancedCustom
+			legacy, err := checkCPRTarget(fixture, info, target, target.Host, "https")
+			require.NoError(t, err)
+			assert.False(t, legacy.CPRTransport)
+		})
+	}
 }

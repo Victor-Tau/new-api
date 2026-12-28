@@ -53,14 +53,15 @@ type Event struct {
 }
 
 type Status struct {
-	Epoch           string                         `json:"-"`
-	Transport       *cprtransfer.TransportSettings `json:"transport,omitempty"`
-	TransportStatus string                         `json:"transport_status,omitempty"`
-	State           string                         `json:"state"`
-	SHA256          string                         `json:"sha256"`
-	Version         string                         `json:"version"`
-	Metrics         *Metrics                       `json:"metrics,omitempty"`
-	Logs            []Event                        `json:"logs"`
+	HasTransferMetrics bool                           `json:"has_transfer_metrics"`
+	Epoch              string                         `json:"-"`
+	Transport          *cprtransfer.TransportSettings `json:"transport,omitempty"`
+	TransportStatus    string                         `json:"transport_status,omitempty"`
+	State              string                         `json:"state"`
+	SHA256             string                         `json:"sha256"`
+	Version            string                         `json:"version"`
+	Metrics            *Metrics                       `json:"metrics,omitempty"`
+	Logs               []Event                        `json:"logs"`
 }
 
 func (h Host) command(ctx context.Context, operation string) *exec.Cmd {
@@ -172,6 +173,7 @@ func parseStatus(data string) (Status, error) {
 				}
 				if complete {
 					status.Metrics = &m
+					status.HasTransferMetrics = len(values) == 13
 				}
 			}
 		case "EVENT":

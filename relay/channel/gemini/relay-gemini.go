@@ -570,19 +570,37 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	return usage, nil
 }
 
+func observeGeminiJSON(info *relaycommon.RelayInfo, response *dto.GeminiChatResponse, body []byte) {
+	info.ObserveResponseModel(ojson.GetBytes(body, "modelVersion").Str)
+	if info.CPRFinish == nil {
+		return
+	}
+	info.CPRJSONCompleted = len(response.Candidates) > 0 &&
+		(response.PromptFeedback == nil || response.PromptFeedback.BlockReason == nil) &&
+		ojson.GetBytesNoCopy(body, "error").Type == ojson.Null
+	for _, candidate := range response.Candidates {
+		if candidate.FinishReason == nil || (*candidate.FinishReason != "STOP" && *candidate.FinishReason != "MAX_TOKENS") {
+			info.CPRJSONCompleted = false
+			break
+		}
+	}
+}
+
 func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 	service.CloseResponseBodyGracefully(resp)
-	logger.LogDebug(c, "Gemini response body: %s", responseBody)
+	if info.DebugBodyEnabled() {
+		logger.LogDebug(c, "Gemini response body: %s", responseBody)
+	}
 	var geminiResponse dto.GeminiChatResponse
 	err = common.Unmarshal(responseBody, &geminiResponse)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
-	info.ObserveResponseModel(ojson.GetBytes(responseBody, "modelVersion").Str)
+	observeGeminiJSON(info, &geminiResponse, responseBody)
 	var grounding geminiGroundingCounter
 	grounding.observe(&geminiResponse)
 	grounding.commit(info)

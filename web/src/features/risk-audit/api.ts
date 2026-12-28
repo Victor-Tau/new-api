@@ -88,9 +88,13 @@ export async function updateAudit(change: Change): Promise<void> {
       return
     }
     case 'delete':
-      requireServerSuccess((await api.delete(`${endpoint}rules/${change.rule.id}`)).data)
+      requireServerSuccess(
+        (await api.delete(`${endpoint}rules/${change.rule.id}`)).data
+      )
       return
     case 'unblock':
-      requireServerSuccess((await api.delete(`${endpoint}blocks/${change.block.id}`)).data)
+      requireServerSuccess(
+        (await api.delete(`${endpoint}blocks/${change.block.id}`)).data
+      )
   }
 }

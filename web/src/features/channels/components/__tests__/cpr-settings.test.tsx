@@ -52,7 +52,10 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function CPRForm(props: { onSave: (settings: string) => void }) {
+function CPRForm(props: {
+  editing?: boolean
+  onSave: (settings: string) => void
+}) {
   const form = useForm<ChannelFormValues>({
     defaultValues: {
       ...CHANNEL_FORM_DEFAULT_VALUES,
@@ -69,7 +72,7 @@ function CPRForm(props: { onSave: (settings: string) => void }) {
             props.onSave(result.channel.settings ?? '')
           })}
         >
-          <CPRChannelSettings />
+          <CPRChannelSettings editing={props.editing} />
           <Button type='submit'>Save</Button>
         </form>
       </Form>
@@ -93,7 +96,7 @@ test('private mode exposes optional paths and requires caching for image reuse',
     await screen.findByRole('option', { name: 'Private transfer' })
   )
   const sample = screen.getByRole('spinbutton', { name: 'Sessions per 10,000' })
-  expect(sample).toHaveValue(0)
+  expect(sample).toHaveValue(10000)
   await user.clear(sample)
   await user.type(sample, '100')
   const privateWS = screen.getByRole('switch', { name: 'Private WSS' })
@@ -167,4 +170,16 @@ test('a profile mismatch prevents enabling gateway options and is explained inli
   expect(
     screen.getByRole('switch', { name: 'Allow short-term request caching' })
   ).toHaveAttribute('aria-disabled', 'true')
+})
+
+test('changing modes on existing channels preserves an explicit zero rollout', async () => {
+  const user = userEvent.setup()
+  render(<CPRForm editing onSave={() => {}} />)
+  await user.click(screen.getByRole('combobox', { name: 'Transport mode' }))
+  await user.click(
+    await screen.findByRole('option', { name: 'Private transfer' })
+  )
+  expect(
+    screen.getByRole('spinbutton', { name: 'Sessions per 10,000' })
+  ).toHaveValue(0)
 })

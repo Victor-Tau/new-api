@@ -129,7 +129,9 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 			return newAPIError
 		}
 
-		logger.LogDebug(c, "requestBody: %s", jsonData)
+		if info.DebugBodyEnabled() {
+			logger.LogDebug(c, "requestBody: %s", jsonData)
+		}
 		body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())

@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
@@ -32,9 +33,9 @@ func checkCPRTarget(a Adaptor, info *relaycommon.RelayInfo, target *url.URL, hos
 	if info.ChannelType == constant.ChannelTypeCPR {
 		if !ok || target == nil || info.ChannelOtherSettings.CPR == nil || info.ChannelSetting.Proxy != "" ||
 			info.ChannelSetting.TLSInsecureSkipVerify || common.TLSInsecureSkipVerify ||
-			target.Scheme != scheme || target.User != nil || target.RawQuery != "" || target.ForceQuery || target.Fragment != "" ||
+			target.Scheme != scheme || target.User != nil || target.ForceQuery || target.Fragment != "" ||
 			(host != "" && host != target.Host) || "https://"+target.Host != info.ChannelBaseUrl ||
-			!common.IsCPRPath(target.EscapedPath()) || provider.CPRRoute().UpstreamPath != info.ChannelBaseUrl+target.EscapedPath() {
+			!common.IsCPRPath(target.EscapedPath()) || !matchesCPRRoute(provider.CPRRoute(), info, target) {
 			return dto.AdvancedCustomRoute{}, types.NewError(errors.New("invalid CPR transport target"), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 		}
 		route := provider.CPRRoute()
@@ -59,6 +60,23 @@ func checkCPRTarget(a Adaptor, info *relaycommon.RelayInfo, target *url.URL, hos
 		return dto.AdvancedCustomRoute{}, types.NewError(errors.New("invalid CPR transport target"), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 	}
 	return route, nil
+}
+
+// Only Gemini streaming changes a fixed route at dispatch. Reconstruct
+// that exact path and query from the saved route, never from client options.
+func matchesCPRRoute(route dto.AdvancedCustomRoute, info *relaycommon.RelayInfo, target *url.URL) bool {
+	upstream, query := route.UpstreamPath, ""
+	gemini := route.IsNative() && info.RelayFormat == types.RelayFormatGemini && route.IncomingPath == "/v1beta/models/{model}:generateContent" ||
+		route.Converter == relayconvert.ConverterOpenAIChatToGeminiContent || route.Converter == relayconvert.ConverterOpenAIResponsesToGemini
+	if gemini && info.IsStream && target.Scheme == "https" {
+		if path, ok := strings.CutSuffix(upstream, ":generateContent"); ok {
+			upstream = path + ":streamGenerateContent"
+		}
+		if strings.HasSuffix(upstream, ":streamGenerateContent") {
+			query = "alt=sse"
+		}
+	}
+	return upstream == info.ChannelBaseUrl+target.EscapedPath() && target.RawQuery == query
 }
 
 const (

@@ -1060,6 +1060,12 @@ func (info *RelayInfo) GetChannelType() int {
 	return info.ChannelType
 }
 
+// DebugBodyEnabled applies the channel's no-body logging rule to both
+// native and converted requests, JSON replies and individual SSE events.
+func (info *RelayInfo) DebugBodyEnabled() bool {
+	return common.DebugEnabled && info.GetChannelType() != constant.ChannelTypeCPR
+}
+
 func (info *RelayInfo) GetIsStream() bool {
 	return info != nil && info.IsStream
 }

@@ -251,6 +251,16 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	return usage, nil
 }
 
+func observeChatStreamFinish(info *relaycommon.RelayInfo, reason *string) {
+	if reason == nil || *reason == "" {
+		return
+	}
+	if *reason == constant.FinishReasonContentFilter {
+		info.PerformanceBusinessRejection = true
+	}
+	info.StreamStatus.MarkCompleted()
+}
+
 // observeStreamChoices collects billable function call names and records the
 // finish reason facts used by health sampling from one parsed chunk.
 func observeStreamChoices(info *relaycommon.RelayInfo, frame *chatFrame, seen map[string]struct{}, names *[]string) {
@@ -258,12 +268,7 @@ func observeStreamChoices(info *relaycommon.RelayInfo, frame *chatFrame, seen ma
 		return
 	}
 	for _, choice := range frame.response.Choices {
-		if choice.FinishReason != nil && *choice.FinishReason != "" {
-			if *choice.FinishReason == constant.FinishReasonContentFilter {
-				info.PerformanceBusinessRejection = true
-			}
-			info.StreamStatus.MarkCompleted()
-		}
+		observeChatStreamFinish(info, choice.FinishReason)
 		for i, tc := range choice.Delta.ToolCalls {
 			name := strings.TrimSpace(tc.Function.Name)
 			if name == "" {
@@ -302,6 +307,35 @@ func observeStreamChoices(info *relaycommon.RelayInfo, frame *chatFrame, seen ma
 	}
 }
 
+// Inspect the upstream choices before conversion can supply default reasons.
+func completedChatJSON(response *dto.OpenAITextResponse) bool {
+	if response.Error != nil || len(response.Choices) == 0 {
+		return false
+	}
+	for _, choice := range response.Choices {
+		if choice.FinishReason == "" || choice.FinishReason == constant.FinishReasonContentFilter {
+			return false
+		}
+	}
+	return true
+}
+
+func completedEmbeddingJSON(body []byte) bool {
+	data := ojson.GetBytesNoCopy(body, "data")
+	if !data.IsArray() {
+		return false
+	}
+	found := false
+	for item := range data.Values() {
+		vector := item.Get("embedding")
+		if !(vector.IsArray() && vector.Get("0").Type == ojson.Number || vector.Type == ojson.String && vector.Str != "") {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
 func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	defer service.CloseResponseBodyGracefully(resp)
 
@@ -310,7 +344,9 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
 	}
-	logger.LogDebug(c, "upstream response body: %s", responseBody)
+	if info.DebugBodyEnabled() {
+		logger.LogDebug(c, "upstream response body: %s", responseBody)
+	}
 	// Unmarshal to simpleResponse
 	if info.ChannelType == constant.ChannelTypeOpenRouter && info.ChannelOtherSettings.IsOpenRouterEnterprise() {
 		// 尝试解析为 openrouter enterprise
@@ -340,12 +376,10 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	}
 
 	if info != nil && info.CPRFinish != nil {
-		info.CPRJSONCompleted = len(simpleResponse.Choices) > 0
-		for _, choice := range simpleResponse.Choices {
-			if choice.FinishReason == "" {
-				info.CPRJSONCompleted = false
-				break
-			}
+		if info.RelayMode == relayconstant.RelayModeEmbeddings {
+			info.CPRJSONCompleted = simpleResponse.Error == nil && completedEmbeddingJSON(responseBody)
+		} else {
+			info.CPRJSONCompleted = completedChatJSON(&simpleResponse)
 		}
 	}
 	info.ObserveResponseModel(simpleResponse.Model)

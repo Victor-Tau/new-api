@@ -48,8 +48,8 @@ import {
   CHANNEL_TYPE_SGLANG,
   CHANNEL_TYPE_VLLM,
 } from '../../constants'
-import { channelSchema, type Channel } from '../../types'
 import { CPR_DEFAULT_ROUTES } from '../../lib/advanced-custom'
+import { channelSchema, type Channel } from '../../types'
 import { ChannelPluginExtensions } from '../channel-plugin-extensions'
 import { ChannelsProvider } from '../channels-provider'
 import { AdvancedCustomEditorDialog } from '../dialogs/advanced-custom-editor-dialog'
@@ -2654,17 +2654,23 @@ test('switching to CPR clears the previous provider credential and address', asy
     'Direct over Mesh'
   )
   await user.click(screen.getByRole('button', { name: 'Configure routes' }))
-  const routes = within(await screen.findByRole('dialog', { name: 'Advanced Custom Routes' }))
+  const routes = within(
+    await screen.findByRole('dialog', { name: 'Advanced Custom Routes' })
+  )
   expect(routes.getByText('/v1/alpha/search')).toBeVisible()
   expect(routes.getByText('/v1/chat/completions')).toBeVisible()
   expect(routes.getByText('/v1/responses')).toBeVisible()
   expect(routes.queryByRole('tab', { name: /Balance Query/ })).toBeNull()
   expect(routes.queryByRole('switch', { name: 'CPR protection' })).toBeNull()
-  expect(routes.queryByRole('switch', { name: 'Zstd request compression' })).toBeNull()
+  expect(
+    routes.queryByRole('switch', { name: 'Zstd request compression' })
+  ).toBeNull()
   expect(routes.queryByDisplayValue('Authorization')).toBeNull()
   await user.click(routes.getByRole('tab', { name: /Model List/ }))
   expect(routes.getByDisplayValue('/v1/models')).toBeVisible()
-  expect(routes.queryByRole('region', { name: 'Codex model catalog' })).toBeNull()
+  expect(
+    routes.queryByRole('region', { name: 'Codex model catalog' })
+  ).toBeNull()
 })
 
 test('CPR rejects other origins, keeps edits when a warning is cancelled and only applies confirmed routes', async () => {
@@ -2687,13 +2693,19 @@ test('CPR rejects other origins, keeps edits when a warning is cancelled and onl
   expect(save).not.toHaveBeenCalled()
   fireEvent.change(path, { target: { value: '/custom/forward' } })
   await user.click(submit)
-  const warning = await screen.findByRole('alertdialog', { name: 'Change CPR routes?' })
+  const warning = await screen.findByRole('alertdialog', {
+    name: 'Change CPR routes?',
+  })
   expect(save).not.toHaveBeenCalled()
   await user.click(within(warning).getByRole('button', { name: 'Cancel' }))
   expect(path).toHaveValue('/custom/forward')
   expect(save).not.toHaveBeenCalled()
   await user.click(submit)
-  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Apply changes' }))
+  await user.click(
+    within(await screen.findByRole('alertdialog')).getByRole('button', {
+      name: 'Apply changes',
+    })
+  )
   expect(save).toHaveBeenCalledTimes(1)
   expect(JSON.parse(save.mock.calls[0][0]).advanced_routes[0]).toEqual({
     incoming_path: '/v1/responses',
@@ -2707,19 +2719,35 @@ test('removing the model list route disables discovery and upstream checks for t
   editingChannel = {
     ...editingChannel,
     type: 65,
-    settings: '{"cpr":{"profile":"east"},"upstream_model_update_check_enabled":true}',
+    settings:
+      '{"cpr":{"profile":"east"},"upstream_model_update_check_enabled":true}',
   }
-  const put = vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
   const user = userEvent.setup()
   render(<ConfigurationHarness currentRow={editingChannel} />)
   await screen.findByDisplayValue('east')
   await user.click(screen.getByRole('button', { name: 'Configure routes' }))
-  const routes = within(await screen.findByRole('dialog', { name: 'Advanced Custom Routes' }))
+  const routes = within(
+    await screen.findByRole('dialog', { name: 'Advanced Custom Routes' })
+  )
   await user.click(routes.getByRole('tab', { name: /Model List/ }))
-  await user.click(within(routes.getByRole('region', { name: 'OpenAI Models' })).getByRole('button', { name: 'Delete' }))
+  await user.click(
+    within(routes.getByRole('region', { name: 'OpenAI Models' })).getByRole(
+      'button',
+      { name: 'Delete' }
+    )
+  )
   await user.click(routes.getByRole('button', { name: 'Save changes' }))
-  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Apply changes' }))
-  expect(screen.queryByRole('button', { name: 'Fetch from Upstream' })).toBeNull()
+  await user.click(
+    within(await screen.findByRole('alertdialog')).getByRole('button', {
+      name: 'Apply changes',
+    })
+  )
+  expect(
+    screen.queryByRole('button', { name: 'Fetch from Upstream' })
+  ).toBeNull()
   await user.click(screen.getByRole('button', { name: 'Update Channel' }))
   await waitFor(() => expect(put).toHaveBeenCalled())
   const payload = put.mock.calls[0]?.[1] as { settings: string }

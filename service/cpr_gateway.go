@@ -107,7 +107,6 @@ func (m *GatewayManager) Probe(ctx context.Context, alias string) (cprgateway.St
 		return status, nil
 	}
 	remote, epoch, hasPolicy, err := profile.RemoteTransport(ctx)
-	local, managed := profile.Policy()
 	switch {
 	case err != nil:
 		status.TransportStatus = "unavailable"
@@ -116,7 +115,7 @@ func (m *GatewayManager) Probe(ctx context.Context, alias string) (cprgateway.St
 	case status.Epoch != epoch:
 		status.TransportStatus = "alias_mismatch"
 		return status, nil
-	case managed != hasPolicy || managed && local != *remote || !managed && profile.CacheAllowed() != remote.AllowCache:
+	case !profile.MatchesTransport(remote, hasPolicy):
 		status.TransportStatus = "out_of_sync"
 	default:
 		status.TransportStatus = "ready"

@@ -439,18 +439,25 @@ export const channelFormSchema = z
         })
       }
       if (!isCPROrigin(data.base_url?.trim())) {
-        addRequiredIssue(ctx, 'base_url', 'Approved HTTPS origin without a path')
+        addRequiredIssue(
+          ctx,
+          'base_url',
+          'Approved HTTPS origin without a path'
+        )
       }
     }
 
-    if (data.type === CHANNEL_TYPE_ADVANCED_CUSTOM || data.type === CHANNEL_TYPE_CPR) {
+    if (
+      data.type === CHANNEL_TYPE_ADVANCED_CUSTOM ||
+      data.type === CHANNEL_TYPE_CPR
+    ) {
       const cpr = data.type === CHANNEL_TYPE_CPR
       const advancedCustomConfig = parseAdvancedCustomConfig(
         data.advanced_custom || (cpr ? CPR_DEFAULT_ROUTES : '')
       )
       const advancedCustomError = validateAdvancedCustomConfig(
         advancedCustomConfig,
-        cpr ? data.base_url ?? '' : undefined
+        cpr ? (data.base_url ?? '') : undefined
       )
       if (
         data.tls_insecure_skip_verify &&
@@ -468,7 +475,8 @@ export const channelFormSchema = z
         addRequiredIssue(ctx, 'advanced_custom', advancedCustomError.message)
       }
       if (
-        !cpr && advancedCustomConfigUsesRelativeUpstreamPath(advancedCustomConfig) &&
+        !cpr &&
+        advancedCustomConfigUsesRelativeUpstreamPath(advancedCustomConfig) &&
         !data.base_url?.trim()
       ) {
         addRequiredIssue(
@@ -757,7 +765,8 @@ export function transformChannelToFormDefaults(
   let upstreamModelUpdateCheckEnabled = false
   let upstreamModelUpdateAutoSyncEnabled = false
   let upstreamModelUpdateIgnoredModels = ''
-  let advancedCustom = channel.type === CHANNEL_TYPE_CPR ? CPR_DEFAULT_ROUTES : ''
+  let advancedCustom =
+    channel.type === CHANNEL_TYPE_CPR ? CPR_DEFAULT_ROUTES : ''
   let cpr = CPR_DEFAULTS
   let pluginConfig: Record<string, unknown> = {}
   let pluginRoutes: Record<string, boolean> = {}
@@ -797,7 +806,8 @@ export function transformChannelToFormDefaults(
           ...CPR_DEFAULTS,
           ...parsed.cpr,
           mode: parsed.cpr.mode || CPR_DEFAULTS.mode,
-          on_unavailable: parsed.cpr.on_unavailable || CPR_DEFAULTS.on_unavailable,
+          on_unavailable:
+            parsed.cpr.on_unavailable || CPR_DEFAULTS.on_unavailable,
         })
         if (config.success) cpr = config.data
       }
@@ -1125,8 +1135,13 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
   }
 
   if (formData.type === CHANNEL_TYPE_CPR) {
-    const config = parseAdvancedCustomConfig(formData.advanced_custom || CPR_DEFAULT_ROUTES)
-    if (config && !validateAdvancedCustomConfig(config, formData.base_url ?? '')) {
+    const config = parseAdvancedCustomConfig(
+      formData.advanced_custom || CPR_DEFAULT_ROUTES
+    )
+    if (
+      config &&
+      !validateAdvancedCustomConfig(config, formData.base_url ?? '')
+    ) {
       settingsObj.advanced_custom = withCPRAuth(config)
     } else {
       delete settingsObj.advanced_custom
@@ -1186,7 +1201,9 @@ export function transformFormDataToCreatePayload(formData: ChannelFormValues): {
     base_url: normalizeBaseUrl(formData.base_url) || null,
     key: formData.key,
     openai_organization:
-      formData.type === CHANNEL_TYPE_CPR ? null : formData.openai_organization || null,
+      formData.type === CHANNEL_TYPE_CPR
+        ? null
+        : formData.openai_organization || null,
     models: formData.models,
     group: formatGroups(formData.group),
     model_mapping: formData.model_mapping || null,
@@ -1201,7 +1218,9 @@ export function transformFormDataToCreatePayload(formData: ChannelFormValues): {
     setting: buildSettingJSON(formData),
     param_override: formData.param_override || null,
     header_override:
-      formData.type === CHANNEL_TYPE_CPR ? null : formData.header_override || null,
+      formData.type === CHANNEL_TYPE_CPR
+        ? null
+        : formData.header_override || null,
     settings: buildSettingsJSON(formData),
     other: formData.other || '',
   }

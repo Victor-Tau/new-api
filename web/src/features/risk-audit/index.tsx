@@ -82,11 +82,12 @@ export function RiskAudit() {
   })
   const pending = changes.isPending
   const rules = audit.data?.rules ?? []
-  const draft = order &&
+  const draft =
+    order &&
     order.previous.length === rules.length &&
     order.previous.every((id, index) => rules[index].id === id)
-    ? order
-    : undefined
+      ? order
+      : undefined
   const events = audit.data?.events ?? []
   const refreshing = audit.isFetching || blocks.isFetching
 
@@ -105,13 +106,19 @@ export function RiskAudit() {
             }}
             disabled={refreshing || pending}
           >
-            <RefreshCw aria-hidden='true' className={refreshing ? 'motion-safe:animate-spin' : ''} />
+            <RefreshCw
+              aria-hidden='true'
+              className={refreshing ? 'motion-safe:animate-spin' : ''}
+            />
           </Button>
           <Button
-            disabled={!audit.isSuccess || pending || !!draft || rules.length >= 100}
+            disabled={
+              !audit.isSuccess || pending || !!draft || rules.length >= 100
+            }
             onClick={() => setEditor('new')}
           >
-            <Plus aria-hidden='true' />{t('Add rule')}
+            <Plus aria-hidden='true' />
+            {t('Add rule')}
           </Button>
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
@@ -120,16 +127,26 @@ export function RiskAudit() {
               <TabsList variant='line' aria-label={t('Risk audit')}>
                 <TabsTrigger value='rules'>
                   {t('Rules')}
-                  {audit.data && <Badge variant='secondary'>{formatNumber(rules.length, locale)}</Badge>}
+                  {audit.data && (
+                    <Badge variant='secondary'>
+                      {formatNumber(rules.length, locale)}
+                    </Badge>
+                  )}
                 </TabsTrigger>
                 <TabsTrigger value='events'>
                   {t('Recent events')}
-                  {audit.data && <Badge variant='secondary'>{formatNumber(events.length, locale)}</Badge>}
+                  {audit.data && (
+                    <Badge variant='secondary'>
+                      {formatNumber(events.length, locale)}
+                    </Badge>
+                  )}
                 </TabsTrigger>
                 <TabsTrigger value='blocks'>
                   {t('Active blocks')}
                   {total !== undefined && (
-                    <Badge variant={total ? 'warning' : 'secondary'}>{formatNumber(total, locale)}</Badge>
+                    <Badge variant={total ? 'warning' : 'secondary'}>
+                      {formatNumber(total, locale)}
+                    </Badge>
                   )}
                 </TabsTrigger>
               </TabsList>
@@ -137,7 +154,10 @@ export function RiskAudit() {
             <TabsContent value='rules' className='space-y-4'>
               {audit.isPending && <LoadingState />}
               {audit.isError && (
-                <ErrorState description={getServerErrorMessage(audit.error)} onRetry={() => void audit.refetch()} />
+                <ErrorState
+                  description={getServerErrorMessage(audit.error)}
+                  onRetry={() => void audit.refetch()}
+                />
               )}
               {audit.isSuccess && (
                 <Rules
@@ -154,14 +174,20 @@ export function RiskAudit() {
             <TabsContent value='events'>
               {audit.isPending && <LoadingState />}
               {audit.isError && (
-                <ErrorState description={getServerErrorMessage(audit.error)} onRetry={() => void audit.refetch()} />
+                <ErrorState
+                  description={getServerErrorMessage(audit.error)}
+                  onRetry={() => void audit.refetch()}
+                />
               )}
               {audit.isSuccess && <History rows={events} />}
             </TabsContent>
             <TabsContent value='blocks'>
               {blocks.isPending && <LoadingState />}
               {blocks.isError && (
-                <ErrorState description={getServerErrorMessage(blocks.error)} onRetry={() => void blocks.refetch()} />
+                <ErrorState
+                  description={getServerErrorMessage(blocks.error)}
+                  onRetry={() => void blocks.refetch()}
+                />
               )}
               {blocks.isSuccess && (
                 <History
@@ -171,7 +197,8 @@ export function RiskAudit() {
                     pagination,
                     onPaginationChange: setPagination,
                     pending,
-                    onUnblock: (block) => setConfirmation({ kind: 'unblock', block }),
+                    onUnblock: (block) =>
+                      setConfirmation({ kind: 'unblock', block }),
                   }}
                 />
               )}
@@ -193,13 +220,30 @@ export function RiskAudit() {
           onOpenChange={(open) => {
             if (!open && !pending) setConfirmation(undefined)
           }}
-          title={confirmation.kind === 'delete' ? t('Delete this rule?') : t('Unblock this session?')}
-          desc={confirmation.kind === 'delete'
-            ? t('Delete the rule for {{code}}? Existing blocks will stay active.', { code: confirmation.rule.error_code })
-            : <p className='break-all'>{t('Allow requests from session {{session}} again?', { session: confirmation.block.inbound_session_id })}</p>}
+          title={
+            confirmation.kind === 'delete'
+              ? t('Delete this rule?')
+              : t('Unblock this session?')
+          }
+          desc={
+            confirmation.kind === 'delete' ? (
+              t(
+                'Delete the rule for {{code}}? Existing blocks will stay active.',
+                { code: confirmation.rule.error_code }
+              )
+            ) : (
+              <p className='break-all'>
+                {t('Allow requests from session {{session}} again?', {
+                  session: confirmation.block.inbound_session_id,
+                })}
+              </p>
+            )
+          }
           isLoading={pending}
           destructive={confirmation.kind === 'delete'}
-          confirmText={confirmation.kind === 'delete' ? t('Delete') : t('Unblock')}
+          confirmText={
+            confirmation.kind === 'delete' ? t('Delete') : t('Unblock')
+          }
           handleConfirm={() => changes.mutate(confirmation)}
         />
       )}

@@ -745,7 +745,7 @@ export function ChannelMutateDrawer({
   const currentSettings = formValues.settings
   const currentCPRProfile = isCPR ? formValues.cpr?.profile.trim() : undefined
   const currentAdvancedCustom = formValues.advanced_custom
-  const cprOrigin = isCPR ? currentBaseUrl ?? '' : undefined
+  const cprOrigin = isCPR ? (currentBaseUrl ?? '') : undefined
   const currentHeaderOverride = formValues.header_override
   const currentProxy = formValues.proxy
   const currentHttpProtocol = formValues.http_protocol
@@ -986,7 +986,11 @@ export function ChannelMutateDrawer({
         form.setValue('key', '', { shouldDirty: true })
         form.setValue('base_url', '', { shouldDirty: true })
         form.setValue('cpr', { ...CPR_DEFAULTS }, { shouldDirty: true })
-        form.setValue('advanced_custom', enteringCPR ? CPR_DEFAULT_ROUTES : '', { shouldDirty: true })
+        form.setValue(
+          'advanced_custom',
+          enteringCPR ? CPR_DEFAULT_ROUTES : '',
+          { shouldDirty: true }
+        )
         form.clearErrors(['base_url', 'key', 'cpr'])
       }
       if (enteringCPR) {
@@ -1420,7 +1424,10 @@ export function ChannelMutateDrawer({
   // A plugin channel lists models when its plugin has relay routes. A plugin
   // that logs in has no credential before the channel is saved.
   const modelFetchable = isCPR
-    ? advancedCustomStats.valid && hasValidAdvancedCustomModelListRoute(parseAdvancedCustomConfig(currentAdvancedCustom))
+    ? advancedCustomStats.valid &&
+      hasValidAdvancedCustomModelListRoute(
+        parseAdvancedCustomConfig(currentAdvancedCustom)
+      )
     : MODEL_FETCHABLE_TYPES.has(currentType) ||
       (boundTaskPlugin?.provider === true && (isEditing || !pluginLogin))
   const previewKey =
@@ -4635,7 +4642,10 @@ export function ChannelMutateDrawer({
             )}
 
             {isCPR && (
-              <CPRChannelSettings disabled={sensitiveLocked || isSubmitting} />
+              <CPRChannelSettings
+                editing={isEditing}
+                disabled={sensitiveLocked || isSubmitting}
+              />
             )}
 
             {(currentType === CHANNEL_TYPE_ADVANCED_CUSTOM || isCPR) && (
@@ -5578,9 +5588,18 @@ export function ChannelMutateDrawer({
           value={formValues.advanced_custom || ''}
           onOpenChange={setAdvancedCustomEditorOpen}
           onSave={(nextValue) => {
-            if (isCPR && !hasValidAdvancedCustomModelListRoute(parseAdvancedCustomConfig(nextValue))) {
-              form.setValue('upstream_model_update_check_enabled', false, { shouldDirty: true })
-              form.setValue('upstream_model_update_auto_sync_enabled', false, { shouldDirty: true })
+            if (
+              isCPR &&
+              !hasValidAdvancedCustomModelListRoute(
+                parseAdvancedCustomConfig(nextValue)
+              )
+            ) {
+              form.setValue('upstream_model_update_check_enabled', false, {
+                shouldDirty: true,
+              })
+              form.setValue('upstream_model_update_auto_sync_enabled', false, {
+                shouldDirty: true,
+              })
               form.clearErrors('upstream_model_update_check_enabled')
             }
             form.setValue('advanced_custom', nextValue, {

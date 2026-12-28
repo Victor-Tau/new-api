@@ -69,6 +69,18 @@ func (p *Profile) CacheAllowed() bool {
 	return p.AllowCache
 }
 
+// A remote policy cannot grant local cache permission. Older standalone
+// receivers advertise only the effective cache bit, without managed settings.
+func (p *Profile) MatchesTransport(remote *TransportSettings, managed bool) bool {
+	if managed != (p.policy != nil) {
+		return false
+	}
+	if managed {
+		return remote != nil && *p.policy == *remote
+	}
+	return remote == nil || p.AllowCache == remote.AllowCache
+}
+
 func (p *Profile) Policy() (TransportSettings, bool) {
 	if p.policy == nil {
 		return TransportSettings{}, false
@@ -162,7 +174,7 @@ func ChannelOptions(ctx context.Context, name, origin string) ChannelCapabilitie
 	options.MultiCopy = options.Cache && c.Multi
 	options.MovedImages = options.Cache && c.MovedImages
 	options.WSDelta = options.Cache && c.WSDelta
-	if c.Managed != (p.policy != nil) || p.policy != nil && (c.Transport == nil || *p.policy != *c.Transport) {
+	if !p.MatchesTransport(c.Transport, c.Managed) {
 		options.Status = "out_of_sync"
 	}
 	return options

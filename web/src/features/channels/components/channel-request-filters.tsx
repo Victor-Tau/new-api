@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useId } from 'react'
 import { useFormContext, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
@@ -38,6 +39,7 @@ import { CHANNEL_REQUEST_TYPES } from '../types'
 export function ChannelRequestFilters(props: { disabled: boolean }) {
   const { t } = useTranslation()
   const form = useFormContext<ChannelFormValues>()
+  const requestTypesId = useId()
   const requestTypeLabels = {
     sync: t('Sync'),
     sse: t('Streaming (SSE)'),
@@ -60,9 +62,9 @@ export function ChannelRequestFilters(props: { disabled: boolean }) {
                 className='flex flex-wrap gap-x-6 gap-y-3'
               >
                 {CHANNEL_REQUEST_TYPES.map((type) => (
-                  <FieldLabel key={type}>
+                  <div key={type} className='flex items-center gap-2'>
                     <Checkbox
-                      aria-label={requestTypeLabels[type]}
+                      id={`${requestTypesId}-${type}`}
                       checked={field.value?.includes(type) ?? false}
                       disabled={props.disabled}
                       onBlur={field.onBlur}
@@ -75,8 +77,10 @@ export function ChannelRequestFilters(props: { disabled: boolean }) {
                         )
                       }}
                     />
-                    {requestTypeLabels[type]}
-                  </FieldLabel>
+                    <FieldLabel htmlFor={`${requestTypesId}-${type}`}>
+                      {requestTypeLabels[type]}
+                    </FieldLabel>
+                  </div>
                 ))}
               </div>
             </FormControl>

@@ -229,9 +229,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	relayInfo.LastError = nil
 
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
-		if retryParam.GetRetry() > 0 {
-			service.ResetRiskReply(c)
-		}
+		// Auto routing can reset the retry count when changing groups.
+		service.ResetRiskReply(c)
 		channelID = 0
 		errorLogged = false
 		relayInfo.StreamStatus = nil

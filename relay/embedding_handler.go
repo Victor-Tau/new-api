@@ -64,7 +64,9 @@ func EmbeddingHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		return newAPIError
 	}
 
-	logger.LogDebug(c, "converted embedding request body: %s", jsonData)
+	if info.DebugBodyEnabled() {
+		logger.LogDebug(c, "converted embedding request body: %s", jsonData)
+	}
 	body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
