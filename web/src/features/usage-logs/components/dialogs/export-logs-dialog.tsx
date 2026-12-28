@@ -56,6 +56,7 @@ export function ExportLogsDialog() {
   const { sensitiveVisible } = useUsageLogsContext()
   const showDiagnostics = isAdminView && sensitiveVisible
   const [open, setOpen] = useState(false)
+  const [rangeNow, setRangeNow] = useState(Date.now)
   const [range, setRange] = useState<{ start?: Date; end?: Date }>({})
   const [exportedCount, setExportedCount] = useState<number | null>(null)
   const abortRef = useRef<AbortController | null>(null)
@@ -69,7 +70,7 @@ export function ExportLogsDialog() {
   if (startMs !== undefined && endMs !== undefined) {
     if (endMs < startMs) {
       rangeError = t('End time must be after start time')
-    } else if (Math.min(endMs, Date.now()) - startMs > maxDays * DAY_MS) {
+    } else if (Math.min(endMs, rangeNow) - startMs > maxDays * DAY_MS) {
       rangeError = t('The time range cannot exceed {{days}} days', {
         days: maxDays,
       })
@@ -82,6 +83,7 @@ export function ExportLogsDialog() {
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
       const defaults = getDefaultTimeRange()
+      setRangeNow(Date.now())
       setRange({
         start: searchParams.startTime
           ? new Date(searchParams.startTime)
@@ -179,7 +181,10 @@ export function ExportLogsDialog() {
         <CompactDateTimeRangePicker
           start={range.start}
           end={range.end}
-          onChange={setRange}
+          onChange={(nextRange) => {
+            setRangeNow(Date.now())
+            setRange(nextRange)
+          }}
         />
         {rangeError && (
           <p role='alert' className='text-destructive text-sm'>

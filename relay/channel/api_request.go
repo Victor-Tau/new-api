@@ -447,6 +447,7 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 				info.PerformanceBusinessRejection = true
 				c.Set("cpr_local_busy", true)
 				c.Header("Retry-After", "1")
+				return nil, cprCapacityFailure(c)
 			}
 			return nil, cprFailure(c, http.StatusServiceUnavailable)
 		}

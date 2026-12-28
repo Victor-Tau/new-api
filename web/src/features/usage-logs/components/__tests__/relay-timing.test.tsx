@@ -147,7 +147,7 @@ test('distinguishes measured zeros from missing data and follows locale changes'
       await i18next.changeLanguage('zhCN')
     })
     expect(screen.getByText('首次工具调用')).toBeVisible()
-    expect(screen.getByText('1,400 ms')).toBeVisible()
+    expect(screen.getByText('1,400 毫秒')).toBeVisible()
     await act(async () => {
       await i18next.changeLanguage('invalid_locale')
     })

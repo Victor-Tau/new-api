@@ -91,7 +91,9 @@ const items = [
 
 const api = new Map([
   ['/api/setup', { status: true }],
-  ['/api/status', { system_name: 'New API', setup: true, quota_per_unit: 500000 }],
+  ['/api/notice', ''],
+  ['/api/subscription/admin/plans', []],
+  ['/api/status', { system_name: 'New API', version: 'v0.5.3', setup: true, quota_per_unit: 500000 }],
   ['/api/user/auth/refresh', auth],
   ['/api/user/self', user],
   ['/api/group', ['default']],
@@ -104,7 +106,7 @@ async function fixture(route) {
   if (url.origin !== origin) return route.abort()
   const path = url.pathname.replace(/\/$/, '')
   if (path.startsWith('/api/')) {
-    return route.fulfill({ json: { success: true, message: '', data: api.get(path) ?? [] } })
+    return route.fulfill({ json: { success: true, message: '', data: api.get(path) ?? null } })
   }
   const asset = path === '/usage-logs/common' ? 'index.html' : path
   const file = await realpath(join(dist, asset)).catch(() => null)
@@ -114,12 +116,15 @@ async function fixture(route) {
 
 async function capture(browser, name, viewport) {
   const context = await browser.newContext({
-    viewport, locale: 'zh-CN', timezoneId: 'Asia/Shanghai', reducedMotion: 'reduce',
+    viewport, locale: 'zh-CN', colorScheme: name === 'mobile' ? 'dark' : 'light', timezoneId: 'Asia/Shanghai', reducedMotion: 'reduce',
     isMobile: name === 'mobile', hasTouch: name === 'mobile', serviceWorkers: 'block',
   })
   const page = await context.newPage()
   page.setDefaultTimeout(12000)
   page.on('pageerror', (error) => console.error(name, error.message))
+  page.on('console', msg => {
+    if (msg.type() === 'error') console.error(name, msg.text().slice(0, 500))
+  })
   const shot = (state) => page.screenshot({
     path: 'screenshots/' + name + '-' + state + '.png', animations: 'disabled',
   })

@@ -61,13 +61,13 @@ export function TransferRows(props: {
   const reused = upload.reused_bytes
   const protocol = upload.protocol || props.protocol
   const size = (bytes?: number) =>
-    validSize(bytes) ? formatNumber(bytes, locale) + ' B' : '—'
+    validSize(bytes) ? `${formatNumber(bytes, locale)} B` : '—'
   const delta =
     validSize(original) &&
     original > 0 &&
     validSize(reused) &&
     reused <= original
-      ? formatNumber((reused * 100) / original, locale) + '%'
+      ? `${formatNumber((reused * 100) / original, locale)}%`
       : '—'
   const reason = upload.fallback_reason
   return (

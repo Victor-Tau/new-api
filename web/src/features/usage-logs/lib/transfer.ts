@@ -100,14 +100,14 @@ export function transferSize(
   locale: string | undefined
 ) {
   if (!validSize(bytes)) return '—'
-  if (bytes < 1024) return formatNumber(bytes, locale) + ' B'
+  if (bytes < 1024) return `${formatNumber(bytes, locale)} B`
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
   const index = Math.min(units.length - 1, Math.floor(Math.log2(bytes) / 10))
   const value = Intl.NumberFormat(locale, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   }).format(bytes / 1024 ** index)
-  return value + ' ' + units[index]
+  return `${value} ${units[index]}`
 }
 
 export function savings(
@@ -119,8 +119,7 @@ export function savings(
   const original = upload.original_bytes
   const sent = upload.encoded_bytes
   if (!validSize(original) || original === 0 || !validSize(sent)) return '—'
-  const percent =
-    formatNumber(((original - sent) * 100) / original, locale) + '%'
+  const percent = `${formatNumber(((original - sent) * 100) / original, locale)}%`
   if (sent > original) return t('{{percent}} · Expanded', { percent })
   return summary ? t('Saved {{percent}}', { percent }) : percent
 }

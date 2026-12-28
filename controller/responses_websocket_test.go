@@ -2324,6 +2324,9 @@ func TestCPRChannelWSS(t *testing.T) {
 		{"capacity direct", "private", true, false, nil},
 		{"capacity reject", "private", true, false, nil},
 		{"capacity previous", "private", true, false, nil},
+		{"capacity direct failure", "private", true, false, nil},
+		{"origin 503", "private", true, false, nil},
+		{"origin 401", "private", true, false, nil},
 		{"private revoked", "private", true, true, nil},
 		{"private key rotation", "private", true, true, nil},
 		{"private trust rotation", "private", true, true, nil},
@@ -2406,12 +2409,32 @@ func TestCPRChannelWSS(t *testing.T) {
 			direct.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}
 			direct.StartTLS()
 			t.Cleanup(direct.Close)
-			gateway := testprofile.Start(t, fixture.upstream.URL, direct.Listener.Addr().String())
+			var refused atomic.Int32
+			origin := fixture.upstream.URL
+			if strings.HasPrefix(tc.name, "origin ") {
+				// Even a business server returning all private control headers
+				// must not be able to request a retry through another endpoint.
+				reject := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					refused.Add(1)
+					w.Header().Set("X-Cprt-Result", "rejected")
+					w.Header().Set("X-Cprt-Code", "ws_session_busy")
+					w.Header().Set("Cache-Control", "no-store")
+					w.Header().Set("Content-Length", "0")
+					if tc.name == "origin 401" {
+						w.WriteHeader(401)
+					} else {
+						w.WriteHeader(503)
+					}
+				}))
+				t.Cleanup(reject.Close)
+				origin = reject.URL
+			}
+			gateway := testprofile.Start(t, origin, direct.Listener.Addr().String())
 			channel := fixture.channel
 			channel.Type = constant.ChannelTypeCPR
 			channel.BaseURL = common.GetPointer("https://origin.test")
 			opts := &dto.CPRChannelConfig{Profile: "test", Mode: tc.mode, SamplePermyriad: 10000, PrivateWS: tc.enabled, CacheRequests: reuse, ForwardHeaders: tc.forwardHeaders}
-			if tc.name == "outage" || tc.name == "capacity direct" || tc.name == "capacity previous" {
+			if tc.name == "outage" || strings.HasPrefix(tc.name, "origin ") || (strings.HasPrefix(tc.name, "capacity ") && tc.name != "capacity reject") {
 				opts.OnUnavailable = "direct_mesh"
 			}
 			if tc.name == "private UA change" {
@@ -2476,21 +2499,36 @@ func TestCPRChannelWSS(t *testing.T) {
 					require.NoError(t, err)
 					defer idle.Close()
 				}
-				if tc.name != "capacity direct" {
-					create := map[string]string{"type": "response.create", "model": "ws-billing", "input": "synthetic"}
-					if tc.name == "capacity previous" {
-						create["previous_response_id"] = "prior"
-					}
-					require.NoError(t, fixture.client.WriteJSON(create))
-					event := readResponsesWSTestEvent(t, fixture.client)
-					require.Equal(t, "error", event["type"])
-					assert.EqualValues(t, http.StatusServiceUnavailable, event["status"])
-					require.NoError(t, common.WaitForBillingWorkers(t.Context()))
-					assert.Zero(t, calls.Load())
-					assert.EqualValues(t, 2, fixture.connections.Load())
-					assertResponsesWSAccounting(t, fixture, nil)
-					return
+			}
+			if tc.name == "capacity direct failure" {
+				direct.Close()
+			}
+			if (capacity && tc.name != "capacity direct") || strings.HasPrefix(tc.name, "origin ") {
+				create := map[string]string{"type": "response.create", "model": "ws-billing", "input": "synthetic"}
+				if tc.name == "capacity previous" {
+					create["previous_response_id"] = "prior"
 				}
+				require.NoError(t, fixture.client.WriteJSON(create))
+				event := readResponsesWSTestEvent(t, fixture.client)
+				require.Equal(t, "error", event["type"])
+				status := http.StatusServiceUnavailable
+				if tc.name == "origin 401" {
+					status = http.StatusUnauthorized
+				}
+				if tc.name == "capacity direct failure" {
+					status = http.StatusBadGateway
+				}
+				assert.EqualValues(t, status, event["status"])
+				require.NoError(t, common.WaitForBillingWorkers(t.Context()))
+				assert.Zero(t, calls.Load())
+				if capacity {
+					assert.EqualValues(t, 2, fixture.connections.Load())
+				} else {
+					assert.EqualValues(t, 1, refused.Load())
+					assert.Zero(t, fixture.connections.Load())
+				}
+				assertResponsesWSAccounting(t, fixture, nil)
+				return
 			}
 			for i, modelName := range modelsForTurns {
 				payload, err := common.Marshal(map[string]any{"type": "response.create", "model": modelName, "input": text + fmt.Sprint(i+1)})

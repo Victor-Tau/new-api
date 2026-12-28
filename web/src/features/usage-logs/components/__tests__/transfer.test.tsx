@@ -60,7 +60,6 @@ test('summarizes binary units and opens exact bytes and machine values by keyboa
     '2,189,980 B',
     '27,440 B',
     '2,162,688 B',
-    '98.75%',
     '0.026 ms',
     'HTTP/2.0',
     'cpr-delta',
@@ -68,6 +67,8 @@ test('summarizes binary units and opens exact bytes and machine values by keyboa
   ]) {
     expect(details.getByText(label)).toBeVisible()
   }
+  // The reuse share and savings both round to 98.75% for this sample.
+  expect(details.getAllByText('98.75%')).toHaveLength(2)
   expect(details.queryByText('gateway-id')).toBeNull()
   await user.keyboard('{Escape}')
   await waitFor(() => expect(trigger).toHaveFocus())
@@ -78,7 +79,7 @@ test.each([
   [100, 110, '-10% · Expanded'],
   [0, 110, '—'],
   [-1, 50, '—'],
-  [NaN, 50, '—'],
+  [Number.NaN, 50, '—'],
   [10, undefined, '—'],
   [undefined, 10, '—'],
 ] as const)(
@@ -197,7 +198,7 @@ test.each([
       />
     )
     const trigger = screen.getByRole('button', { name: /Transfer details/ })
-    expect(trigger).toHaveTextContent('Sent directly · ' + label)
+    expect(trigger).toHaveTextContent(`Sent directly · ${label}`)
     expect(trigger).not.toHaveTextContent('Failed')
   }
 )

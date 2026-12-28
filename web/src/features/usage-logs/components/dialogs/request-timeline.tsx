@@ -248,7 +248,7 @@ export function RequestTimeline(props: TimelineProps) {
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const events = timelineEvents(props, t)
   const format = (value: number) => {
-    if (value > 0 && value < 1) return '<' + t('{{value}} ms', { value: 1 })
+    if (value > 0 && value < 1) return `<${t('{{value}} ms', { value: 1 })}`
     return t('{{value}} ms', { value: formatNumber(Math.round(value), locale) })
   }
   return (

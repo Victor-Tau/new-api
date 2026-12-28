@@ -661,7 +661,7 @@ test('shows the incomplete reason and removes only the repeated status prefix on
 
 test('groups WS identifiers, deduplicates the top-level match and restores focus after copying', async () => {
   const user = userEvent.setup()
-  const remote = 'upstream-' + 'a'.repeat(200)
+  const remote = `upstream-${'a'.repeat(200)}`
   const trigger = renderPreview(
     {
       model_price: 0.25,

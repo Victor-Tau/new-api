@@ -114,7 +114,7 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
     if (!Number.isFinite(seconds) || seconds < 0) return '—'
     if (seconds >= 60) return formatUseTime(seconds)
     if (seconds > 0 && seconds < 0.01) {
-      if (seconds < 0.001) return '<' + t('{{value}} ms', { value: 1 })
+      if (seconds < 0.001) return `<${t('{{value}} ms', { value: 1 })}`
       return t('{{value}} ms', { value: formatNumber(seconds * 1000, locale) })
     }
     return t('{{value}}s', { value: formatNumber(seconds, locale) })
