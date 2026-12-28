@@ -34,6 +34,12 @@ pub struct Config {
     pub multi_copy: bool,
     #[serde(default)]
     pub private_ws: bool,
+    #[serde(default = "default_ws_limit")]
+    pub ws_sessions: usize,
+    #[serde(default = "default_h2_limit")]
+    pub h2_connections: usize,
+    #[serde(default = "default_connection_limit")]
+    pub connections: usize,
     #[serde(default)]
     pub chat: bool,
     #[serde(default)]
@@ -54,6 +60,16 @@ pub struct Transport {
     moved_images: bool,
     chat: bool,
     private_ws: bool,
+}
+
+fn default_ws_limit() -> usize {
+    2
+}
+fn default_h2_limit() -> usize {
+    3
+}
+fn default_connection_limit() -> usize {
+    9
 }
 
 fn default_snapshot_ttl() -> u64 {
@@ -148,6 +164,12 @@ impl Config {
     fn validate(&self) -> Result<()> {
         self.origin_addr()?;
         ensure!(
+            (1..=4).contains(&self.ws_sessions)
+                && (2..=4).contains(&self.h2_connections)
+                && (self.ws_sessions + self.h2_connections + 2..=16).contains(&self.connections),
+            "invalid connection limits"
+        );
+        ensure!(
             private(self.listen.ip()) && self.listen.port() != 0,
             "expected private listener address"
         );
@@ -223,6 +245,9 @@ mod tests {
         let mut cfg: Config =
             serde_json::from_str(include_str!("../deploy/transfer.json")).unwrap();
         cfg.validate().unwrap();
+        cfg.connections = cfg.ws_sessions + cfg.h2_connections + 1;
+        assert!(cfg.validate().is_err());
+        cfg.connections = default_connection_limit();
         cfg.listen = "0.0.0.0:8443".parse().unwrap();
         assert!(cfg.validate().is_err());
         for target in [

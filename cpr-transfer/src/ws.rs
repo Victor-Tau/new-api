@@ -1,6 +1,7 @@
 //! A successful mTLS upgrade owns exactly one native CPR connection.
 //! There is no pooling or reconnect on this path, and no message is replayed.
 use crate::{
+    admission::Lease,
     gateway::{Gateway, IDLE, authorize, clean, single},
     state::random_id,
     wire::{HEADER, MAX_RAW},
@@ -16,7 +17,11 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::TokioIo;
-use std::{convert::Infallible, sync::Arc, time::Duration};
+use std::{
+    convert::Infallible,
+    sync::{Arc, atomic::Ordering::Relaxed},
+    time::Duration,
+};
 use tokio::{net::TcpStream, sync::mpsc, time::timeout};
 use tokio_rustls::server::TlsStream;
 use tokio_tungstenite::{
@@ -30,6 +35,7 @@ use tokio_tungstenite::{
 };
 
 type Socket = WebSocketStream<TcpStream>;
+type Upgrade = (Socket, HeaderMap, Lease);
 type Handshake = Response<Full<Bytes>>;
 
 fn limits() -> WebSocketConfig {
@@ -44,7 +50,7 @@ fn limits() -> WebSocketConfig {
 async fn handshake(
     req: Request<Incoming>,
     api: Arc<Gateway>,
-    tx: mpsc::Sender<(Socket, HeaderMap)>,
+    tx: mpsc::Sender<Option<Upgrade>>,
 ) -> Result<Handshake> {
     let h = req.headers();
     ensure!(
@@ -62,7 +68,29 @@ async fn handshake(
         "rejected handshake"
     );
     let key = single(h, "sec-websocket-key").map_err(|_| anyhow!("missing key"))?;
-    ensure!(key.len() == 24 && key.ends_with("=="), "invalid key");
+    // A canonical 16-byte WebSocket nonce has 22 base64 digits, with
+    // exactly two data bits in the final digit.
+    let bytes = key.as_bytes();
+    ensure!(
+        bytes.len() == 24
+            && bytes.ends_with(b"==")
+            && bytes[..21]
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+            && b"AQgw".contains(&bytes[21]),
+        "invalid key"
+    );
+    let Some(slot) = api.websockets.try_enter() else {
+        tx.try_send(None).map_err(|_| anyhow!("upgrade closed"))?;
+        return Ok(Response::builder()
+            .status(503)
+            .header("x-cprt-result", "rejected")
+            .header("x-cprt-code", "ws_session_busy")
+            .header("cache-control", "no-store")
+            .header("content-length", "0")
+            .header("retry-after", "1")
+            .body(Full::new(Bytes::new()))?);
+    };
     let mut target =
         format!("ws://{}/v1/responses", api.config.origin_host).into_client_request()?;
     let mut business = clean(h);
@@ -112,7 +140,7 @@ async fn handshake(
     if let Some(protocol) = response.headers().get("sec-websocket-protocol") {
         reply_headers.insert("sec-websocket-protocol", protocol.clone());
     }
-    tx.try_send((origin, business))
+    tx.try_send(Some((origin, business, slot)))
         .map_err(|_| anyhow!("upgrade closed"))?;
     Ok(reply)
 }
@@ -132,7 +160,7 @@ pub async fn session(tls: TlsStream<TcpStream>, api: Arc<Gateway>) -> Result<()>
             Ok::<_, Infallible>(reply)
         }
     });
-    let parts = timeout(
+    let result = timeout(
         Duration::from_secs(5),
         http1::Builder::new()
             .max_buf_size(32768)
@@ -140,8 +168,15 @@ pub async fn session(tls: TlsStream<TcpStream>, api: Arc<Gateway>) -> Result<()>
             .serve_connection(TokioIo::new(tls), handler)
             .without_shutdown(),
     )
-    .await??;
-    let (mut origin, headers) = rx.try_recv()?;
+    .await;
+    let (parts, (mut origin, headers, _slot)) = match (result, rx.try_recv()) {
+        (Ok(Ok(parts)), Ok(Some(upgrade))) => (parts, upgrade),
+        (_, Ok(None)) => return Ok(()),
+        _ => {
+            api.handshake_failures.fetch_add(1, Relaxed);
+            return Err(anyhow!("upgrade failed"));
+        }
+    };
     let mut peer = WebSocketStream::from_partially_read(
         parts.io.into_inner(),
         parts.read_buf.to_vec(),

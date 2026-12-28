@@ -1,4 +1,5 @@
 use crate::{
+    admission::{Lease, Pool},
     config::Config,
     managed::Reporter,
     state::{Binding, Store, now_ms, random_id},
@@ -31,7 +32,7 @@ use std::{
 use tokio::{
     net::TcpListener,
     signal::unix::{SignalKind, signal},
-    sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch},
+    sync::{oneshot, watch},
     task::JoinSet,
     time::timeout,
 };
@@ -45,7 +46,7 @@ type OriginClient = Client<HttpConnector, Full<Bytes>>;
 // future. Keep its admission slot until all outstanding buffers are dropped.
 struct Upload {
     data: Bytes,
-    _slot: Arc<OwnedSemaphorePermit>,
+    _slot: Arc<Lease>,
 }
 
 impl AsRef<[u8]> for Upload {
@@ -60,9 +61,12 @@ pub struct Gateway {
     secret: Id,
     client: OriginClient,
     store: Mutex<Store>,
-    cpu: Arc<Semaphore>,
-    uploads: Arc<Semaphore>,
-    websockets: Semaphore,
+    cpu: Arc<Pool>,
+    uploads: Arc<Pool>,
+    pub websockets: Arc<Pool>,
+    pub handshake_failures: AtomicU64,
+    sockets: Arc<Pool>,
+    h2: Arc<Pool>,
     exchanges: AtomicU64,
     forwards: AtomicU64,
     misses: AtomicU64,
@@ -91,12 +95,15 @@ pub async fn run() -> anyhow::Result<()> {
     let service = Arc::new(Gateway {
         client,
         store: Mutex::new(Store::new(cfg.snapshot_bytes)),
+        sockets: Pool::new(cfg.connections),
+        h2: Pool::new(cfg.h2_connections),
+        websockets: Pool::new(cfg.ws_sessions),
+        handshake_failures: AtomicU64::new(0),
         config: cfg,
         epoch: random_id(),
         secret: random_id(),
-        cpu: Arc::new(Semaphore::new(1)),
-        uploads: Arc::new(Semaphore::new(2)),
-        websockets: Semaphore::new(2),
+        cpu: Pool::new(1),
+        uploads: Pool::new(2),
         exchanges: AtomicU64::new(0),
         forwards: AtomicU64::new(0),
         misses: AtomicU64::new(0),
@@ -119,8 +126,6 @@ pub async fn run() -> anyhow::Result<()> {
     }
     let (drain, _) = watch::channel(false);
     let mut tasks = JoinSet::new();
-    let sockets = Arc::new(Semaphore::new(8));
-    let h2_slots = Arc::new(Semaphore::new(2));
     loop {
         tokio::select! {
             _ = stop.recv() => break,
@@ -139,11 +144,13 @@ pub async fn run() -> anyhow::Result<()> {
             }
             _ = cleanup.tick() => service.store.lock().unwrap().cleanup(now_ms(), Instant::now()),
             Some(_) = tasks.join_next(), if !tasks.is_empty() => {},
-            accepted = listener.accept() => {
+            // Leave excess TCP connections on the bounded listen queue. A task
+            // completion wakes this loop, while shutdown remains selectable.
+            accepted = listener.accept(), if service.sockets.current() < service.sockets.limit as u64 => {
                 let (tcp, _) = accepted?;
-                let Ok(permit) = sockets.clone().try_acquire_owned() else { continue };
+                let permit = service.sockets.try_enter().expect("single accept loop");
                 let mut shutdown = drain.subscribe();
-                let (acceptor, peer, api, slots) = (tls.clone(), pinned.clone(), service.clone(), h2_slots.clone());
+                let (acceptor, peer, api) = (tls.clone(), pinned.clone(), service.clone());
                 tasks.spawn(async move {
                     let _permit = permit;
                     let _ = tcp.set_nodelay(true);
@@ -158,7 +165,7 @@ pub async fn run() -> anyhow::Result<()> {
                     }
                     match session.alpn_protocol() {
                         Some(b"h2") => {
-                            let Ok(_h2) = slots.try_acquire_owned() else { return };
+                            let Some(_h2) = api.h2.try_enter() else { return };
                             let handler = service_fn(move |req| api.clone().handle(req));
                             let connection = http2::Builder::new(TokioExecutor::new())
                                 .timer(TokioTimer::new())
@@ -179,8 +186,7 @@ pub async fn run() -> anyhow::Result<()> {
                             }
                         }
                         Some(b"http/1.1") if api.config.private_ws => {
-                            let Ok(_slot) = api.websockets.try_acquire() else { return };
-                            let _ = ws::session(conn, api.clone()).await;
+                            let _ = ws::session(conn, api).await;
                         }
                         _ => (),
                     }
@@ -386,7 +392,7 @@ impl Gateway {
             Err(code) => {
                 self.failures.fetch_add(1, Relaxed);
                 match code {
-                    "busy" => control(503, "rejected", Some(code)),
+                    "busy" | "remote_upload_busy" => control(503, "rejected", Some(code)),
                     "too_large" => control(413, "rejected", Some(code)),
                     "unauthorized" | "scope_denied" => control(403, "rejected", Some(code)),
                     "duplicate_tx" | "epoch_changed" => control(409, "rejected", Some(code)),
@@ -429,8 +435,8 @@ impl Gateway {
             "transactions":transactions, "snapshots":snapshots, "snapshot_bytes":bytes,
             "exchanges":self.exchanges.load(Relaxed), "origin_posts":self.forwards.load(Relaxed),
             "misses":self.misses.load(Relaxed), "failures":self.failures.load(Relaxed),
-            "active_uploads":2-self.uploads.available_permits(),
-            "active_ws":2-self.websockets.available_permits(),
+            "active_uploads":self.uploads.current(),
+            "active_ws":self.websockets.current(),
             "cache_hits":hits, "delta_transfers":hits,
             "full_transfers":self.full.load(Relaxed), "saved_bytes":saved,
         })
@@ -455,7 +461,28 @@ impl Gateway {
                 })
             }
             "/livez" | "/readyz" => json!({"ready":true}),
-            "/metrics" => self.metrics(),
+            "/metrics" => {
+                // Keep the original 13-field SSH sample readable by older managers.
+                let mut m = self.metrics();
+                for (name, pool) in [
+                    ("ws", &self.websockets),
+                    ("uploads", &self.uploads),
+                    ("decode", &self.cpu),
+                    ("connections", &self.sockets),
+                    ("h2", &self.h2),
+                ] {
+                    m[format!("active_{name}")] = pool.current().into();
+                    m[format!("limit_{name}")] = pool.limit.into();
+                    m[format!("peak_{name}")] = pool.peak.load(Relaxed).into();
+                    m[format!("{name}_wait_us")] = pool.wait_us.load(Relaxed).into();
+                    m[format!("{name}_held_us")] = pool.held_us.load(Relaxed).into();
+                }
+                m["ws_session_busy"] = self.websockets.refused.load(Relaxed).into();
+                m["ws_handshake_failures"] = self.handshake_failures.load(Relaxed).into();
+                m["remote_upload_busy"] = self.uploads.refused.load(Relaxed).into();
+                m["h2_busy"] = self.h2.refused.load(Relaxed).into();
+                m
+            }
             _ => return Err("bad_route"),
         };
         Ok(Response::builder()
@@ -498,10 +525,12 @@ impl Gateway {
             return Err("too_large");
         }
         let slot = Arc::new(
-            self.uploads
-                .clone()
-                .try_acquire_owned()
-                .map_err(|_| "busy")?,
+            timeout(Duration::from_millis(50), self.uploads.enter())
+                .await
+                .map_err(|_| {
+                    self.uploads.refused.fetch_add(1, Relaxed);
+                    "remote_upload_busy"
+                })?,
         );
         self.exchanges.fetch_add(1, Relaxed);
         let generation = self.store.lock().unwrap().generation;
@@ -579,7 +608,7 @@ impl Gateway {
         binding: Binding,
     ) -> Checked<(Option<Bytes>, Arc<()>)> {
         let reference = self.store.lock().unwrap().claim(frame, binding, now_ms())?;
-        let permit = self.cpu.clone().acquire_owned().await.map_err(|_| "busy")?;
+        let permit = self.cpu.enter().await;
         let work = frame.clone();
         // Dropping a service future cancels the oneshot receiver. A blocking
         // worker observes this between bounded chunks and owns the CPU permit.
