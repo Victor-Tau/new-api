@@ -20,9 +20,8 @@ concurrency:
 # queued runs start, and a base branch can advance after the merge event.
 jobs:
   backend:
-    needs: frontend
     name: Backend vet, build, and test
-    if: ${{ !cancelled() && (github.event.action != 'closed' || github.event.pull_request.merged == true) }}
+    if: github.event.action != 'closed' || github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:

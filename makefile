@@ -16,8 +16,8 @@ export RELEASE_VERSION RELEASE_COMMIT RELEASE_TIME
 all: build-all-web start-api
 
 # These targets compile source, including development servers and Go tests.
-.PHONY: require-actions
-build-web build-tokenkit-rust build-cpr-gateway build-linux-amd64 start-api dev-api-rebuild dev-web test: | require-actions
+.PHONY: require-actions warm-linux-amd64 assemble-linux-amd64
+build-web build-tokenkit-rust build-cpr-gateway build-linux-amd64 warm-linux-amd64 assemble-linux-amd64 start-api dev-api-rebuild dev-web test: | require-actions
 require-actions:
 	@test "$$GITHUB_ACTIONS" = true || { echo "Push your branch and use GitHub Actions. See docs/deployment/local-development.md." >&2; exit 1; }
 
@@ -37,13 +37,23 @@ build-cpr-gateway:
 	@cp cpr-transfer/target/x86_64-unknown-linux-gnu/release/cpr-transfer internal/cprgateway/dist/cpr-transfer
 	@readelf -l internal/cprgateway/dist/cpr-transfer | awk '/INTERP/ {exit 1} /Program Headers/ {found=1} END {if (!found) exit 1}'
 
-build-linux-amd64:
+build-linux-amd64: build-tokenkit-rust build-cpr-gateway
+	@$(MAKE) assemble-linux-amd64
+
+# Use the same target, profile and compiler flags for cached dependencies.
+# Warming builds a library package without the embedded gateway or main.
+release-go = GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=1 GOWORK=off go build -trimpath -pgo="$$profile"
+release-tags = tokenkit_rust,netgo,osusergo
+release-profile = GOWORK=off go mod download github.com/MoeForge/moejs && profile=$$(GOWORK=off go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo
+
+warm-linux-amd64:
+	@$(release-profile) && $(release-go) -tags $(release-tags) ./router
+
+assemble-linux-amd64:
 	@git check-ref-format "refs/tags/$$RELEASE_VERSION" || { echo "Set RELEASE_VERSION to a valid release tag"; exit 1; }
-	@$(MAKE) build-tokenkit-rust build-cpr-gateway
+	@test -s web/dist/index.html && test -s tokenkit/rust/target/release/libtokenkit.a && test -x internal/cprgateway/dist/cpr-transfer
 	@mkdir -p build
-	@GOWORK=off go mod download github.com/MoeForge/moejs
-	@profile=$$(GOWORK=off go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo && \
-		GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=1 GOWORK=off go build -tags tokenkit_rust,netgo,osusergo,cpr_gateway -trimpath -pgo="$$profile" \
+	@$(release-profile) && $(release-go) -tags $(release-tags),cpr_gateway \
 			-ldflags "-s -w -extldflags=-static -X github.com/QuantumNous/new-api/common.Version=$$RELEASE_VERSION -X github.com/QuantumNous/new-api/internal/update.Commit=$$RELEASE_COMMIT -X github.com/QuantumNous/new-api/internal/update.BuildTime=$$RELEASE_TIME -X github.com/QuantumNous/new-api/internal/update.PublicKey=$$RELEASE_PUBLIC_KEY" \
 			-o "build/new-api-$$RELEASE_VERSION" .
 	@cd build && sha256sum "new-api-$$RELEASE_VERSION" > checksums-linux.txt

@@ -1,8 +1,6 @@
 name: Release (Linux amd64)
 permissions:
-  contents: write
-  packages: write
-  id-token: write
+  contents: read
 
 concurrency: release-linux-amd64
 
@@ -22,7 +20,17 @@ on:
       - 'v*'
 
 jobs:
+  parts:
+    if: github.repository == 'Victor-Tau/new-api' && !inputs.resume_digest
+    uses: ./.github/workflows/release-parts.yml
+    with:
+      tag: ${{ inputs.tag || github.ref_name }}
   linux:
+    needs: parts
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
     if: github.repository == 'Victor-Tau/new-api' && !inputs.resume_digest
     name: Linux amd64 Release
     runs-on: ubuntu-latest
@@ -30,9 +38,7 @@ jobs:
       run:
         shell: taskset -c 0,1 bash --noprofile --norc -eo pipefail {0}
     env:
-      CARGO_BUILD_JOBS: 2
       GOMAXPROCS: 2
-      RAYON_NUM_THREADS: 2
       IMAGE: ghcr.io/victor-tau/new-api
       RELEASE_VERSION: ${{ inputs.tag || github.ref_name }}
     steps:
@@ -40,6 +46,7 @@ jobs:
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           ref: refs/tags/${{ env.RELEASE_VERSION }}
+          persist-credentials: false
       - name: Validate tag and extract release notes
         env:
           SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
@@ -72,32 +79,9 @@ jobs:
             previous=$(awk '$2=="false" && $3=="false" && $1~/^v[0-9]+[.][0-9]+[.][0-9]+$/ {print $1}' "$RUNNER_TEMP/releases.tsv" | sort -V | tail -1)
             test "$(printf '%s\n' "$previous" "$RELEASE_VERSION" | sort -V | tail -1)" = "$RELEASE_VERSION"
           fi
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: '1.4.4'
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
-        with:
-          go-version-file: go.mod
-      - name: Check update policy
-        run: go test -p 2 ./internal/update
-      - name: Check TokenKit independently
-        working-directory: tokenkit
-        env:
-          GOWORK: 'off'
-          CGO_ENABLED: '1'
+      - uses: ./.github/actions/assemble-linux
+      - name: Prepare Docker context
         run: |
-          go build ./...
-          go test ./...
-          make -C .. build-tokenkit-rust
-          go test -tags tokenkit_rust,netgo,osusergo -ldflags '-extldflags=-static' -count=1 ./...
-      - name: Build application once
-        env:
-          CI: ""
-        run: |
-          make build-web RELEASE_VERSION="$RELEASE_VERSION"
-          make build-linux-amd64 RELEASE_VERSION="$RELEASE_VERSION"
-          test "$("build/new-api-$RELEASE_VERSION" --version)" = "$RELEASE_VERSION"
-          (cd build && sha256sum --check checksums-linux.txt)
           mkdir build/image
           cp "build/new-api-$RELEASE_VERSION" build/image/new-api
           cp LICENSE NOTICE THIRD-PARTY-LICENSES.md build/image/

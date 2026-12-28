@@ -1,0 +1,119 @@
+name: Prepare release dependencies
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        default: ''
+  # Tags can read the default branch's cache, but not another tag's cache.
+  # Only prime dependencies here. No application, signing or publishing.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/release-parts.yml
+      - makefile
+      - '**/go.mod'
+      - '**/go.sum'
+      - web/bun.lock
+      - cpr-transfer/Cargo.*
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: taskset -c 0,1 bash --noprofile --norc -eo pipefail {0}
+env:
+  GOMAXPROCS: 2
+  GOWORK: 'off'
+  CARGO_BUILD_JOBS: 2
+  RAYON_NUM_THREADS: 2
+  RELEASE_VERSION: ${{ inputs.tag || 'v0.0.0-rc.0' }}
+  WARM_ONLY: ${{ github.ref == 'refs/heads/main' && !inputs.tag }}
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - &checkout
+        id: source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: '1.4.4'
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: bun
+        with:
+          path: ~/.bun/install/cache
+          key: bun-linux-x64-1.4.4-${{ hashFiles('web/bun.lock') }}
+      - if: env.WARM_ONLY == 'true' && steps.bun.outputs.cache-hit != 'true'
+        run: cd web && bun install --frozen-lockfile
+      - name: Build versioned console
+        if: env.WARM_ONLY != 'true'
+        env:
+          CI: ""
+        run: |
+          make build-web
+          test -s web/dist/index.html
+          tar -cf web.tar web/dist
+      - &upload
+        if: env.WARM_ONLY != 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: part-${{ github.job }}-${{ steps.source.outputs.commit }}
+          path: ${{ github.job }}.tar
+          retention-days: 1
+          compression-level: 1
+          if-no-files-found: error
+          overwrite: true
+  gateway:
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout
+      - id: toolchain
+        run: echo "id=$(rustc -Vv | sha256sum | cut -c1-16)-$ImageOS-$(cc -dumpfullversion)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            cpr-transfer/target
+          key: cpr-static-${{ steps.toolchain.outputs.id }}-${{ hashFiles('cpr-transfer/Cargo.*', 'makefile') }}
+      - name: Build static gateway from this checkout
+        run: |
+          # Keep third-party crates only. Cargo normally tracks local changes by mtime.
+          if [[ -d cpr-transfer/target ]]; then
+            (cd cpr-transfer && cargo clean --locked --release --target x86_64-unknown-linux-gnu -p cpr-transfer)
+          fi
+          make build-cpr-gateway
+          tar -cf gateway.tar internal/cprgateway/dist/cpr-transfer
+      - *upload
+  tokenkit:
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        id: go
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            **/go.sum
+            **/go.mod
+            makefile
+      - name: Check update policy
+        run: go test -count=1 ./internal/update
+      - name: Check TokenKit independently
+        working-directory: tokenkit
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          go build ./...
+          go test -count=1 ./...
+          make -C .. build-tokenkit-rust
+          go test -tags tokenkit_rust,netgo,osusergo -ldflags '-extldflags=-static' -count=1 ./...
+          cd ..
+          tar -cf tokenkit.tar tokenkit/rust/target/release/libtokenkit.a
+      - name: Prime Go dependencies with the release profile
+        if: ${{ !inputs.tag && steps.go.outputs.cache-hit != 'true' }}
+        run: make warm-linux-amd64
+      - *upload

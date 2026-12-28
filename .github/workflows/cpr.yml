@@ -2,6 +2,9 @@ name: CPR verification
 on:
   push:
     branches: [codex/cpr-transfer]
+concurrency:
+  group: cpr-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 defaults:
@@ -13,6 +16,18 @@ env:
   CARGO_BUILD_JOBS: 2
   RAYON_NUM_THREADS: 2
 jobs:
+  parts:
+    uses: ./.github/workflows/release-parts.yml
+  assembly:
+    needs: parts
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_VERSION: v0.0.0-rc.0
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/assemble-linux
   standalone:
     runs-on: ubuntu-latest
     steps:
@@ -28,6 +43,10 @@ jobs:
           cargo fmt --check
           cargo test --locked
   web:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
@@ -42,11 +61,12 @@ jobs:
           grep -Ex 'Cpus_allowed_list:[[:space:]]*0-1' /proc/self/status
           bun install --frozen-lockfile
       - name: Check console types
+        if: matrix.shard == 1
         working-directory: web
         run: bun run typecheck
       - name: Lint changed console files
         working-directory: web
-        if: always() && !cancelled()
+        if: always() && !cancelled() && matrix.shard == 1
         run: git diff --relative --name-only --diff-filter=ACMR -z 107c40f82 HEAD -- "*.ts" "*.tsx" | xargs -0 -r bunx --no-install oxlint -c .oxlintrc.json --
       - name: Exercise management and log details
         working-directory: web
@@ -55,7 +75,7 @@ jobs:
           bun run test src/features/channels src/features/setup src/features/usage-logs \
             src/features/risk-audit src/features/cpr-gateways src/features/auth/secure-verification \
             src/features/system-settings/request-policies src/features/system-settings/maintenance src/features/system-update \
-            src/components/__tests__/command-menu.test.tsx src/hooks/__tests__/sidebar-config.test.tsx --maxWorkers=2
+            src/components/__tests__/command-menu.test.tsx src/hooks/__tests__/sidebar-config.test.tsx --maxWorkers=2 --shard=${{ matrix.shard }}/${{ strategy.job-total }}
   postgres:
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -63,9 +83,15 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           persist-credentials: false
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+      - &setup-go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
           go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            relaykit/go.sum
+            tokenkit/go.sum
+            pluginkit/go.sum
       - name: Test the full Go module with PostgreSQL
         run: |
           mkdir -p web/dist
@@ -80,7 +106,7 @@ jobs:
       - name: Check the standalone plugin module
         if: always() && !cancelled()
         run: cd pluginkit && go build ./... && go test ./...
-  relay:
+  contracts:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -88,9 +114,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
-        with:
-          go-version-file: go.mod
+      - *setup-go
       - name: Verify CPU mask and module independence
         run: |
           grep -Ex 'Cpus_allowed_list:[[:space:]]*0-1' /proc/self/status
@@ -162,6 +186,25 @@ jobs:
             (cd "$tree" && CPR_ROLLBACK_PHASE="$phase" go test -v -count=1 -run '^TestChannelCPRRollback$' ./model) | tee "$rollback/$phase.log"
             grep -F -- "--- PASS: TestChannelCPRRollback/$phase/postgres " "$rollback/$phase.log"
           done
+  relay:
+    runs-on: ubuntu-latest
+    needs: parts
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - *setup-go
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: part-gateway-${{ github.sha }}
+          digest-mismatch: error
+      - name: Prepare gateway for integration tests
+        run: |
+          mkdir -p web/dist
+          touch web/dist/index.html
+          tar -xf gateway.tar internal/cprgateway/dist/cpr-transfer
+          test -x internal/cprgateway/dist/cpr-transfer
       - name: Exercise standalone gateway through actual relay handlers
         shell: taskset -c 0,1 bash scripts/with-test-postgres.sh bash --noprofile --norc -eo pipefail {0}
         if: always() && !cancelled()
@@ -180,7 +223,6 @@ jobs:
               openssl x509 -req -in "$peer.csr" -CA ca.pem -CAkey ca.key -CAcreateserial -days 1 -out "$peer.pem" -extfile ext
             done
           )
-          make build-cpr-gateway
           export CPR_TEST_GATEWAY="$PWD/internal/cprgateway/dist/cpr-transfer"
           go test -tags cpr_gateway -count=1 -v -p 1 -run 'TestCPRGateway' ./internal/cprgateway ./controller
           go build -tags cpr_gateway -o "$RUNNER_TEMP/new-api-check" .
