@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/internal/cprgateway"
+	"github.com/QuantumNous/new-api/internal/cprtransfer"
 	"github.com/QuantumNous/new-api/model"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -95,7 +97,34 @@ func (m *GatewayManager) Probe(ctx context.Context, alias string) (cprgateway.St
 	if err := gatewayRecord(model.DB.WithContext(ctx), alias); err != nil {
 		return cprgateway.Status{}, err
 	}
-	return m.ProbeHost(h, ctx)
+	status, err := m.ProbeHost(h, ctx)
+	if err != nil || status.State != "active" {
+		return status, err
+	}
+	profile, err := cprtransfer.ResolveGateway(alias)
+	if err != nil {
+		status.TransportStatus = "invalid_profile"
+		return status, nil
+	}
+	remote, epoch, hasPolicy, err := profile.RemoteTransport(ctx)
+	local, managed := profile.Policy()
+	switch {
+	case err != nil:
+		status.TransportStatus = "unavailable"
+	case remote == nil:
+		status.TransportStatus = "upgrade"
+	case status.Epoch != epoch:
+		status.TransportStatus = "alias_mismatch"
+		return status, nil
+	case managed != hasPolicy || managed && local != *remote || !managed && profile.CacheAllowed() != remote.AllowCache:
+		status.TransportStatus = "out_of_sync"
+	default:
+		status.TransportStatus = "ready"
+	}
+	if err == nil {
+		status.Transport = remote
+	}
+	return status, nil
 }
 
 // Manage returns true only for an asynchronous deployment accepted by this
@@ -138,7 +167,7 @@ func (m *GatewayManager) Manage(ctx context.Context, a cprgateway.Action, actor 
 			return nil
 		})
 		return false, err
-	case "deploy", "update":
+	case "deploy", "update", "clear", "configure":
 		if m.installing != "" {
 			return false, ErrGatewayBusy
 		}
@@ -146,7 +175,8 @@ func (m *GatewayManager) Manage(ctx context.Context, a cprgateway.Action, actor 
 		if !ok {
 			return false, ErrGatewayAlias
 		}
-		if a.SHA256 == "" || a.SHA256 != cprgateway.Digest() || !cprgateway.HasSSH() {
+		installing := a.Action == "deploy" || a.Action == "update"
+		if !cprgateway.HasSSH() || (installing && (a.SHA256 == "" || a.SHA256 != cprgateway.Digest())) {
 			return false, ErrGatewayPackage
 		}
 		result := db.Model(&model.CPRGateway{}).Where("alias = ?", a.Alias).Updates(map[string]any{"last_action": a.Action, "last_result": "running", "last_at": time.Now().Unix()})
@@ -165,7 +195,12 @@ func (m *GatewayManager) Manage(ctx context.Context, a cprgateway.Action, actor 
 }
 
 func (m *GatewayManager) install(db *gorm.DB, h cprgateway.Host, a cprgateway.Action, actor int) {
-	result := m.InstallHost(h, context.Background(), a)
+	var result string
+	if a.Action == "configure" || a.Action == "clear" {
+		result = updateGatewayTransport(db, h, a)
+	} else {
+		result = m.InstallHost(h, context.Background(), a)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	saved := db.WithContext(ctx).Model(&model.CPRGateway{}).Where("alias = ?", a.Alias).Updates(map[string]any{"last_result": result, "last_at": time.Now().Unix()})
@@ -177,4 +212,27 @@ func (m *GatewayManager) install(db *gorm.DB, h cprgateway.Host, a cprgateway.Ac
 	m.mu.Lock()
 	m.installing = ""
 	m.mu.Unlock()
+}
+
+// Discard indexes for this profile only. Invalidate also revokes leases held by
+// in-flight readers, preventing a late response from restoring an old base.
+func updateGatewayTransport(db *gorm.DB, h cprgateway.Host, a cprgateway.Action) string {
+	ctx, cancel := context.WithTimeout(context.Background(), cprgateway.MaxJobDuration)
+	defer cancel()
+	var channels []model.Channel
+	if err := db.WithContext(ctx).Select("id", "settings").Where("type = ?", constant.ChannelTypeCPR).Find(&channels).Error; err != nil {
+		return "preflight_failed"
+	}
+	result := h.UpdateTransport(ctx, a)
+	for _, ch := range channels {
+		var settings struct {
+			CPR *struct {
+				Profile string `json:"profile"`
+			} `json:"cpr"`
+		}
+		if common.UnmarshalJsonStr(ch.OtherSettings, &settings) == nil && settings.CPR != nil && settings.CPR.Profile == a.Alias {
+			cprtransfer.Invalidate(ch.Id)
+		}
+	}
+	return result
 }

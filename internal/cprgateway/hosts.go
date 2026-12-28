@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/cprtransfer"
 )
 
 const configDir = "/etc/new-api/cpr-ssh"
@@ -48,24 +49,43 @@ func Digest() string {
 }
 
 type Action struct {
-	Action      string `json:"action"`
-	Alias       string `json:"alias"`
-	Replacement string `json:"replacement"`
-	SHA256      string `json:"sha256"`
+	Transport   *cprtransfer.TransportSettings `json:"transport,omitempty"`
+	Action      string                         `json:"action"`
+	Alias       string                         `json:"alias"`
+	Replacement string                         `json:"replacement"`
+	SHA256      string                         `json:"sha256"`
 }
 
-// Decode exactly the same four strings for proof creation and execution.
+// Bind verification to every setting, including explicit false values.
 func ParseAction(payload []byte) (Action, bool) {
-	var fields map[string]*string
-	if common.Unmarshal(payload, &fields) != nil || len(fields) != 4 || fields["action"] == nil || fields["alias"] == nil || fields["replacement"] == nil || fields["sha256"] == nil {
+	var fields map[string]common.RawMessage
+	var a Action
+	if common.Unmarshal(payload, &fields) != nil || common.Unmarshal(payload, &a) != nil || !aliasPattern.MatchString(a.Alias) {
 		return Action{}, false
 	}
-	a := Action{*fields["action"], *fields["alias"], *fields["replacement"], *fields["sha256"]}
-	if !aliasPattern.MatchString(a.Alias) {
+	for _, k := range []string{"action", "alias", "replacement", "sha256"} {
+		if len(fields[k]) == 0 || fields[k][0] != '"' {
+			return Action{}, false
+		}
+	}
+	if a.Action == "configure" {
+		var settings map[string]common.RawMessage
+		if len(fields) != 5 || a.Transport == nil || !a.Transport.Valid() || a.Replacement != "" || !digestPattern.MatchString(a.SHA256) ||
+			common.Unmarshal(fields["transport"], &settings) != nil || len(settings) != 7 {
+			return Action{}, false
+		}
+		for _, field := range []string{"allow_cache", "max_cache_mib", "ttl_seconds", "multi_copy", "moved_images", "chat", "private_ws"} {
+			if len(settings[field]) == 0 || string(settings[field]) == "null" {
+				return Action{}, false
+			}
+		}
+		return a, true
+	}
+	if len(fields) != 4 {
 		return Action{}, false
 	}
 	switch a.Action {
-	case "add", "remove":
+	case "add", "remove", "clear":
 		return a, a.Replacement == "" && a.SHA256 == ""
 	case "edit":
 		return a, aliasPattern.MatchString(a.Replacement) && a.Alias != a.Replacement && a.SHA256 == ""

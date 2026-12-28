@@ -36,7 +36,7 @@ import {
   type LogErrorDetail,
   type UsageLog,
 } from '../data/schema'
-import type { LogOtherData } from '../types'
+import type { LogOtherData, RelayOutputTiming } from '../types'
 import { buildQuotaAuditOperation } from './quota-audit-operation'
 
 export { normalizeTierLabel }
@@ -243,46 +243,13 @@ export function logDurationSeconds(
     : log.use_time
 }
 
-// Only compare consume records with the new clock. A failed attempt can
-// share a request ID with the successful attempt and must not count twice.
-export function pageTimingStats(rows: readonly unknown[]) {
-  const elapsed: number[] = []
-  const text: number[] = []
-  for (const row of rows) {
-    const log = row as Partial<UsageLog> | null
-    if (log?.type !== 2 || !log.other) continue
-    const other = parseLogOther(log.other)
-    const timing = other?.timing
-    if (!timing || other.stream_status?.status === 'error') continue
-    if (Number.isFinite(timing.elapsed_ms) && timing.elapsed_ms >= 0) {
-      elapsed.push(timing.elapsed_ms)
-    }
-    const first = timing.first_text_ms
-    if (
-      log.is_stream &&
-      first != null &&
-      Number.isFinite(first) &&
-      first >= 0
-    ) {
-      text.push(first)
-    }
-  }
-  return {
-    elapsed: latencyPercentiles(elapsed),
-    text: latencyPercentiles(text),
-  }
-}
-
-function latencyPercentiles(values: number[]) {
-  const count = values.length
-  if (!count) return null
-  values.sort((a, b) => a - b)
-  return {
-    count,
-    p50:
-      (values[Math.floor((count - 1) / 2)] + values[Math.floor(count / 2)]) / 2,
-    p95: values[Math.ceil(count * 0.95) - 1],
-  }
+// A tool call may precede visible text. The first frame and reasoning events
+// are distinct measurements, and zero is a valid output offset.
+export function firstOutputMs(timing: RelayOutputTiming): number | undefined {
+  const outputs = [timing.first_text_ms, timing.first_tool_call_ms].filter(
+    (ms): ms is number => ms != null && Number.isFinite(ms) && ms >= 0
+  )
+  return outputs.length ? Math.min(...outputs) : undefined
 }
 
 // Older servers only send the structured fields inside the other string.

@@ -37,6 +37,7 @@ function openPage(
     busy?: boolean
     missing?: boolean
     empty?: boolean
+    logs?: { at: number; event: string }[]
   } = {}
 ) {
   const client = new QueryClient({
@@ -67,7 +68,21 @@ function openPage(
           state: 'active',
           sha256: 'b'.repeat(64),
           version: 'v1.0.1',
+          transport_status: 'ready',
+          transport: {
+            allow_cache: false,
+            max_cache_mib: 128,
+            ttl_seconds: 60,
+            multi_copy: false,
+            moved_images: false,
+            chat: true,
+            private_ws: true,
+          },
           metrics: {
+            cache_hits: 15,
+            delta_transfers: 15,
+            full_transfers: 24,
+            saved_bytes: 5000000,
             exchanges: 412,
             origin_posts: 389,
             transactions: 8,
@@ -78,7 +93,7 @@ function openPage(
             misses: 5,
             failures: 1,
           },
-          logs: [{ at: 1800000000, event: 'cache_cleared' }],
+          logs: options.logs ?? [{ at: 1800000000, event: 'cache_cleared' }],
         },
     '/api/verify/methods': {
       scope: 'cpr.gateway',
@@ -245,4 +260,110 @@ test('invalid SSH names and public addresses never produce shell commands', asyn
   await waitFor(() => expect(alias).toHaveAttribute('aria-invalid', 'true'))
   expect(ip).toHaveAttribute('aria-invalid', 'true')
   expect(dialog.queryByText('Copy command')).toBeNull()
+})
+
+test('gateway logs keep a fixed height while navigating the partial last page', async () => {
+  const logs = Array.from({ length: 6 }, (_, i) => ({
+    at: 1800000000 + i,
+    event: i === 5 ? 'cache_cleared' : 'ready',
+  }))
+  const user = openPage({ logs })
+  const section = await screen.findByRole('region', { name: 'Gateway logs' })
+  expect(section).toHaveClass('h-96')
+  const view = within(section)
+  expect(view.getAllByText('Ready')).toHaveLength(5)
+  expect(view.queryByText('Cache cleared')).toBeNull()
+  expect(
+    view.getByRole('button', { name: 'Go to previous page' })
+  ).toBeDisabled()
+  await user.click(view.getByRole('button', { name: 'Go to next page' }))
+  expect(view.getByText('Cache cleared')).toBeVisible()
+  expect(view.getByRole('button', { name: 'Go to next page' })).toBeDisabled()
+  expect(section).toHaveClass('h-96')
+  await user.click(view.getByRole('button', { name: 'Go to previous page' }))
+  expect(view.getAllByText('Ready')).toHaveLength(5)
+})
+
+test('settings validate limits and bind the complete policy to verification', async () => {
+  const user = openPage()
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          proof_token: 'proof',
+          expires_at: Math.floor(Date.now() / 1000) + 120,
+          method: 'password',
+          scope: 'cpr.gateway',
+        },
+      },
+    })
+    .mockResolvedValueOnce({ data: { success: true }, status: 202 })
+  const save = await screen.findByRole('button', { name: 'Save and sync' })
+  expect(save).toBeDisabled()
+  expect(screen.getByText('75%')).toBeVisible()
+  const size = screen.getByRole('spinbutton', {
+    name: 'Maximum cache size (MiB)',
+  })
+  expect(size).toHaveValue(128)
+  await user.clear(size)
+  await user.type(size, '129')
+  expect(save).toBeDisabled()
+  await user.clear(size)
+  await user.type(size, '64')
+  await user.click(
+    screen.getByRole('switch', { name: 'Allow short-term request caching' })
+  )
+  await user.click(
+    screen.getByRole('switch', { name: 'Copy multiple matching ranges' })
+  )
+  await user.click(save)
+  await user.click(
+    within(await screen.findByRole('alertdialog')).getByRole('button', {
+      name: 'Save and sync',
+    })
+  )
+  expect(post).not.toHaveBeenCalled()
+  await user.type(
+    await screen.findByLabelText('Password', { selector: 'input' }),
+    'test-only'
+  )
+  await user.click(screen.getByRole('button', { name: 'Verify' }))
+  const context = {
+    action: 'configure',
+    alias: 'gateway-west',
+    replacement: '',
+    sha256: 'b'.repeat(64),
+    transport: {
+      allow_cache: true,
+      max_cache_mib: 64,
+      ttl_seconds: 60,
+      multi_copy: true,
+      moved_images: false,
+      chat: true,
+      private_ws: true,
+    },
+  }
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(2))
+  expect(post).toHaveBeenNthCalledWith(
+    1,
+    '/api/verify',
+    expect.objectContaining({ scope: 'cpr.gateway', context }),
+    expect.anything()
+  )
+  expect(post).toHaveBeenNthCalledWith(2, '/api/cpr-gateways/', context, {
+    headers: { 'X-Security-Proof': 'proof' },
+  })
+})
+
+test('cancelling a cache clear leaves the gateway untouched', async () => {
+  const user = openPage({ logs: [] })
+  const post = vi.spyOn(api, 'post')
+  expect(await screen.findByText('No gateway logs yet')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Clear cache' }))
+  const confirm = within(await screen.findByRole('alertdialog'))
+  expect(confirm.getByText(/Clear snapshots/)).toBeVisible()
+  await user.click(confirm.getByRole('button', { name: 'Cancel' }))
+  expect(post).not.toHaveBeenCalled()
 })

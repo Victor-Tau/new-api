@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 )
@@ -28,6 +30,8 @@ type RiskRule struct {
 	ChannelID       int    `json:"channel_id"`
 	Action          string `json:"action" gorm:"size:32"`
 	DurationMinutes int    `json:"duration_minutes"`
+	UserMessage     string `json:"user_message" gorm:"size:512"`
+	SortOrder       int    `json:"-" gorm:"not null;default:0"`
 }
 
 // A block is an event with a live deadline. Keep the original reason and
@@ -47,12 +51,14 @@ type RiskEvent struct {
 	Active           bool   `json:"-"`
 	ReleasedAt       int64  `json:"released_at,omitempty"`
 	ReleasedBy       int    `json:"released_by,omitempty"`
+	UserMessage      string `json:"-" gorm:"size:512"`
 }
 
 var (
-	ErrInvalidRiskRule = errors.New("invalid risk rule")
-	ErrRiskRuleLimit   = errors.New("risk rule limit reached")
-	riskCodePattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+	ErrInvalidRiskRule  = errors.New("invalid risk rule")
+	ErrRiskRuleLimit    = errors.New("risk rule limit reached")
+	ErrRiskOrderChanged = errors.New("risk rule order changed")
+	riskCodePattern     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 	// This distribution runs a single New API instance. Publish immutable
 	// rules only after commit. The deadline avoids SQL on the default path.
 	riskWrites   sync.Mutex
@@ -62,7 +68,9 @@ var (
 
 func (r *RiskRule) validate() error {
 	r.ErrorCode = strings.TrimSpace(r.ErrorCode)
+	r.UserMessage = strings.TrimSpace(r.UserMessage)
 	if r.ID < 0 || r.ChannelID < 0 || !riskCodePattern.MatchString(r.ErrorCode) ||
+		utf8.RuneCountInString(r.UserMessage) > 512 || strings.IndexFunc(r.UserMessage, unicode.IsControl) >= 0 ||
 		r.StatusCode != 0 && (r.StatusCode < 400 || r.StatusCode > 599) ||
 		r.DurationMinutes < 0 || r.DurationMinutes > 525600 ||
 		!(r.Action == RiskBlock || r.Action == RiskAudit && r.DurationMinutes == 0) {
@@ -73,7 +81,8 @@ func (r *RiskRule) validate() error {
 
 func riskRulesFrom(tx *gorm.DB) ([]RiskRule, error) {
 	var rules []RiskRule
-	err := tx.Order("id ASC").Find(&rules).Error
+	// Until the first explicit reorder, keep the legacy block-first priority.
+	err := tx.Order("sort_order ASC, CASE WHEN action = 'block_session' THEN 0 ELSE 1 END, id ASC").Find(&rules).Error
 	return rules, err
 }
 
@@ -138,38 +147,82 @@ func SaveRiskRule(rule RiskRule) error {
 	if err := rule.validate(); err != nil {
 		return err
 	}
-	return editRiskRules(func(tx *gorm.DB) *gorm.DB {
+	return editRiskRules(func(tx *gorm.DB) error {
 		if rule.ID == 0 {
-			var total int64
-			if err := tx.Model(&RiskRule{}).Count(&total).Error; err != nil {
-				tx.AddError(err)
-				return tx
+			current, err := riskRulesFrom(tx)
+			if err != nil {
+				return err
 			}
-			if total >= maxRiskRules {
-				tx.AddError(ErrRiskRuleLimit)
-				return tx
+			if len(current) >= maxRiskRules {
+				return ErrRiskRuleLimit
 			}
-			return tx.Create(&rule)
+			rule.SortOrder = 0
+			if n := len(current); n > 0 && current[n-1].SortOrder > 0 {
+				rule.SortOrder = current[n-1].SortOrder + 1
+			}
+			return tx.Create(&rule).Error
 		}
-		return tx.Model(&rule).Select("*").Omit("id").Updates(&rule)
+		return checkRiskWrite(tx.Model(&rule).Select("*").Omit("id", "sort_order").Updates(&rule))
 	})
 }
 
 func DeleteRiskRule(id int) error {
-	return editRiskRules(func(tx *gorm.DB) *gorm.DB { return tx.Delete(&RiskRule{}, id) })
+	return editRiskRules(func(tx *gorm.DB) error { return checkRiskWrite(tx.Delete(&RiskRule{}, id)) })
 }
 
-func editRiskRules(edit func(*gorm.DB) *gorm.DB) error {
+func checkRiskWrite(result *gorm.DB) error {
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
+}
+
+// ReorderRiskRules accepts only a permutation of the full current list,
+// including disabled rules. Reject stale edits without overwriting a newer order.
+func ReorderRiskRules(previous, ids []int) error {
+	if len(ids) == 0 || len(ids) > maxRiskRules || len(previous) != len(ids) {
+		return ErrInvalidRiskRule
+	}
+	return editRiskRules(func(tx *gorm.DB) error {
+		current, err := riskRulesFrom(tx)
+		if err != nil {
+			return err
+		}
+		if len(current) != len(ids) {
+			return ErrRiskOrderChanged
+		}
+		remaining := make(map[int]bool, len(ids))
+		for i, rule := range current {
+			if rule.ID != previous[i] {
+				return ErrRiskOrderChanged
+			}
+			remaining[rule.ID] = true
+		}
+		for _, id := range ids {
+			if !remaining[id] {
+				return ErrInvalidRiskRule
+			}
+			delete(remaining, id)
+		}
+		for i, id := range ids {
+			if err := checkRiskWrite(tx.Model(&RiskRule{}).Where("id = ?", id).Update("sort_order", i+1)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func editRiskRules(edit func(*gorm.DB) error) error {
 	riskWrites.Lock()
 	defer riskWrites.Unlock()
 	var rules []RiskRule
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		result := edit(tx)
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected != 1 {
-			return gorm.ErrRecordNotFound
+		if err := edit(tx); err != nil {
+			return err
 		}
 		var err error
 		rules, err = enabledRiskRules(tx)
@@ -230,35 +283,35 @@ func RiskBlocksActive(userID int) bool {
 }
 
 func RiskSessionBlocked(ctx context.Context, userID int, session string) (bool, error) {
+	blocked, _, err := RiskSessionBlock(ctx, userID, session)
+	return blocked, err
+}
+
+func RiskSessionBlock(ctx context.Context, userID int, session string) (bool, string, error) {
 	if session == "" || userID <= 0 || !RiskBlocksActive(userID) {
-		return false, nil
+		return false, "", nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	var count int64
-	err := activeBlocks(DB.WithContext(ctx), time.Now().Unix()).Where("user_id = ? AND inbound_session_id = ?", userID, session).Count(&count).Error
-	return count > 0, err
+	var event RiskEvent
+	q := activeBlocks(DB.WithContext(ctx), time.Now().Unix()).Select("user_message").
+		Where("user_id = ? AND inbound_session_id = ?", userID, session).Limit(1).Find(&event)
+	return q.RowsAffected != 0, event.UserMessage, q.Error
 }
 
-// The most restrictive matching action wins. Resolve ties in creation order.
+// Match in the same order shown in the console, skipping disabled rules.
 func MatchRiskRule(channel, status int, code string) (RiskRule, bool) {
-	var match RiskRule
 	rules := riskRules.Load()
 	if rules == nil || channel <= 0 || !riskCodePattern.MatchString(code) {
-		return match, false
+		return RiskRule{}, false
 	}
 	for _, r := range *rules {
 		if r.ChannelID != 0 && r.ChannelID != channel || r.StatusCode != 0 && r.StatusCode != status || !strings.EqualFold(code, r.ErrorCode) {
 			continue
 		}
-		if r.Action == RiskBlock {
-			return r, true
-		}
-		if match.ID == 0 {
-			match = r
-		}
+		return r, true
 	}
-	return match, match.ID != 0
+	return RiskRule{}, false
 }
 
 func RecordRiskEvent(rule RiskRule, event RiskEvent) error {
@@ -273,6 +326,7 @@ func RecordRiskEvent(rule RiskRule, event RiskEvent) error {
 	if event.Action != RiskBlock {
 		return DB.WithContext(ctx).Create(&event).Error
 	}
+	event.UserMessage = rule.UserMessage
 	if rule.DurationMinutes > 0 {
 		event.ExpiresAt = event.CreatedAt + int64(rule.DurationMinutes)*60
 	}

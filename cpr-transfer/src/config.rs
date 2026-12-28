@@ -1,6 +1,6 @@
 use anyhow::{Result, ensure};
 use hyper::http::uri::Authority;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     net::{IpAddr, SocketAddr},
     path::PathBuf,
@@ -36,6 +36,24 @@ pub struct Config {
     pub private_ws: bool,
     #[serde(default)]
     pub chat: bool,
+    #[serde(default)]
+    pub moved_images: bool,
+    #[serde(skip)]
+    managed: Option<Transport>,
+}
+
+// Only these seven policy fields may override the read-only operator profile.
+// In particular the SSH service user cannot redirect traffic or change TLS.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Transport {
+    allow_cache: bool,
+    max_cache_mib: usize,
+    ttl_seconds: u64,
+    multi_copy: bool,
+    moved_images: bool,
+    chat: bool,
+    private_ws: bool,
 }
 
 fn default_snapshot_ttl() -> u64 {
@@ -62,9 +80,56 @@ impl Config {
             .next()
             .ok_or_else(|| anyhow::anyhow!("missing configuration path"))?;
         ensure!(args.next().is_none(), "unexpected arguments");
-        let cfg: Self = serde_json::from_slice(&std::fs::read(path)?)?;
+        let mut cfg: Self = serde_json::from_slice(&std::fs::read(path)?)?;
+        cfg.validate()?;
+        if crate::managed::Reporter::from_service().is_some() {
+            let policy = std::path::Path::new("transport.json");
+            if policy.try_exists()? {
+                cfg.apply_transport(&std::fs::read(policy)?)?;
+            }
+        }
         cfg.validate()?;
         Ok(cfg)
+    }
+
+    fn apply_transport(&mut self, bytes: &[u8]) -> Result<()> {
+        let policy: Transport = serde_json::from_slice(bytes)?;
+        ensure!(
+            (1..=128).contains(&policy.max_cache_mib) && (1..=60).contains(&policy.ttl_seconds),
+            "invalid transport limits"
+        );
+        self.snapshot_bytes = if policy.allow_cache {
+            policy.max_cache_mib << 20
+        } else {
+            0
+        };
+        self.snapshot_ttl_ms = policy.ttl_seconds * 1000;
+        self.multi_copy = policy.multi_copy;
+        self.moved_images = policy.moved_images;
+        self.chat = policy.chat;
+        self.private_ws = policy.private_ws;
+        self.managed = Some(policy);
+        Ok(())
+    }
+
+    pub fn has_policy(&self) -> bool {
+        self.managed.is_some()
+    }
+
+    pub fn transport(&self) -> Transport {
+        self.managed.unwrap_or(Transport {
+            allow_cache: self.snapshot_bytes > 0,
+            max_cache_mib: if self.snapshot_bytes == 0 {
+                128
+            } else {
+                self.snapshot_bytes.div_ceil(1 << 20)
+            },
+            ttl_seconds: self.snapshot_ttl_ms.div_ceil(1000),
+            multi_copy: self.multi_copy,
+            moved_images: self.moved_images,
+            chat: self.chat,
+            private_ws: self.private_ws,
+        })
     }
 
     pub fn origin_addr(&self) -> Result<SocketAddr> {
@@ -130,6 +195,28 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_policy_only_changes_bounded_transport_fields() {
+        let mut cfg: Config =
+            serde_json::from_str(include_str!("../deploy/transfer.json")).unwrap();
+        let mut policy = serde_json::to_value(cfg.transport()).unwrap();
+        policy["allow_cache"] = true.into();
+        policy["max_cache_mib"] = 32.into();
+        policy["ttl_seconds"] = 15.into();
+        cfg.apply_transport(policy.to_string().as_bytes()).unwrap();
+        assert_eq!(cfg.snapshot_bytes, 32 << 20);
+        assert_eq!(cfg.snapshot_ttl_ms, 15000);
+        policy["allow_cache"] = false.into();
+        cfg.apply_transport(policy.to_string().as_bytes()).unwrap();
+        assert_eq!(cfg.snapshot_bytes, 0);
+        assert_eq!(cfg.transport().max_cache_mib, 32);
+        for (field, value) in [("max_cache_mib", 129), ("ttl_seconds", 0), ("origin", 1)] {
+            let mut invalid = policy.clone();
+            invalid[field] = value.into();
+            assert!(cfg.apply_transport(invalid.to_string().as_bytes()).is_err());
+        }
+    }
 
     #[test]
     fn only_pinned_origins_and_private_listeners() {

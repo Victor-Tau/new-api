@@ -91,6 +91,39 @@ export async function getInferenceStatus(
   return requireServerSuccess(response.data).data
 }
 
+export interface CPRCapabilities {
+  status:
+    | 'ready'
+    | 'unknown_profile'
+    | 'invalid_profile'
+    | 'origin_mismatch'
+    | 'unavailable'
+    | 'out_of_sync'
+  cache: boolean
+  observe: boolean
+  multi_copy: boolean
+  moved_images: boolean
+  chat: boolean
+  private_ws: boolean
+  ws_delta: boolean
+}
+
+export async function getCPRCapabilities(
+  profile: string,
+  origin: string,
+  signal: AbortSignal
+): Promise<CPRCapabilities> {
+  const response = await api.get<{ success: boolean; data: CPRCapabilities }>(
+    '/api/channel/cpr/capabilities',
+    channelActionConfig({
+      params: { profile, origin },
+      signal,
+      disableDuplicate: true,
+    })
+  )
+  return requireServerSuccess(response.data).data
+}
+
 export interface CPRStats {
   transport_status: 'ready' | 'offline' | 'invalid_profile' | 'unavailable'
   preflight_rejected: number

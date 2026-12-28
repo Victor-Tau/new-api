@@ -120,3 +120,52 @@ func TestCacheGetRandomSatisfiedChannelUsesTokenAutoGroupsWhenGlobalAutoIsEmpty(
 	assert.Equal(t, "default", selectedGroup)
 	assert.Equal(t, "default", common.GetContextKeyString(ctx, constant.ContextKeyAutoGroup))
 }
+
+func TestAutoGroupSelectionFiltersOriginalClientBeforeChoosingGroup(t *testing.T) {
+	db := setupChannelSelectAutoGroupsTest(t)
+	const modelName = "auto-groups-filter-model"
+	createChannelSelectAutoGroupsChannel(t, db, 2201, "vip", modelName)
+	createChannelSelectAutoGroupsChannel(t, db, 2202, "default", modelName)
+	require.NoError(t, db.Model(&model.Channel{Id: 2201}).Update("setting",
+		`{"request_types":["sse"],"ua_filter_mode":"allowlist","ua_keywords":["desktop"]}`).Error)
+	require.NoError(t, db.Model(&model.Channel{Id: 2202}).Update("setting",
+		`{"ua_filter_mode":"denylist","ua_keywords":["blocked"]}`).Error)
+	model.InitChannelCache()
+
+	for _, cache := range []bool{false, true} {
+		for _, tc := range []struct {
+			kind, agent string
+			wantGroup   string
+			wantID      int
+		}{
+			{"sse", "Desktop/1", "vip", 2201},
+			{"sync", "Desktop/1", "default", 2202},
+			{"sse", "Mobile", "default", 2202},
+			{"sse", "Blocked", "auto", 0},
+		} {
+			t.Run(fmt.Sprintf("cache=%t/%s/%s", cache, tc.kind, tc.agent), func(t *testing.T) {
+				common.MemoryCacheEnabled = cache
+				ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+				ctx.Request = httptest.NewRequest("POST", "/v1/responses", nil)
+				ctx.Request.Header.Set("User-Agent", tc.agent)
+				common.SetContextKey(ctx, constant.ContextKeyUserGroup, "default")
+				common.SetContextKey(ctx, constant.ContextKeyTokenAutoGroups, []string{"vip", "default"})
+				CaptureClientRequest(ctx, tc.kind)
+				ctx.Request.Header.Set("User-Agent", "Desktop/override")
+
+				// The retry entry point must work even without a prior normal selection.
+				ch, group, err := CacheGetRandomSatisfiedChannel(&RetryParam{
+					Ctx: ctx, TokenGroup: "auto", ModelName: modelName,
+				})
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantGroup, group)
+				if tc.wantID == 0 {
+					assert.Nil(t, ch)
+					return
+				}
+				require.NotNil(t, ch)
+				assert.Equal(t, tc.wantID, ch.Id)
+			})
+		}
+	}
+}

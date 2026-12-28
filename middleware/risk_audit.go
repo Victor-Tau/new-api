@@ -20,13 +20,16 @@ func checkRiskSession(c *gin.Context) bool {
 		abortRelayWithOpenAiMessage(c, http.StatusBadRequest, i18n.T(c, i18n.MsgRiskInvalidSession), "invalid_inbound_session")
 		return false
 	}
-	blocked, err := model.RiskSessionBlocked(c.Request.Context(), c.GetInt("id"), common.InboundSessionID(c))
+	blocked, message, err := model.RiskSessionBlock(c.Request.Context(), c.GetInt("id"), common.InboundSessionID(c))
 	if err != nil {
 		abortRelayWithOpenAiMessage(c, http.StatusServiceUnavailable, i18n.T(c, i18n.MsgDatabaseError), "risk_check_failed")
 		return false
 	}
 	if blocked {
-		abortRelayWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgRiskSessionBlocked), "session_blocked")
+		if message == "" {
+			message = i18n.T(c, i18n.MsgRiskSessionBlocked)
+		}
+		abortRelayWithOpenAiMessage(c, http.StatusForbidden, message, "session_blocked")
 		return false
 	}
 	return true

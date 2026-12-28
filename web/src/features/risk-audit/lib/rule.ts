@@ -23,20 +23,33 @@ import type { Rule } from '../api'
 export const ruleFormSchema = z
   .object({
     enabled: z.boolean(),
-    error_code: z.string().regex(
-      /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/,
-      'Start with a letter or digit. Use up to 128 letters, digits, dots, underscores, colons or hyphens.'
-    ),
-    channel_id: z.string().refine(
-      (value) => /^\d*$/.test(value) && Number.isSafeInteger(Number(value)),
-      'Enter a positive channel ID or leave it blank.'
-    ),
-    status_code: z.string().regex(
-      /^(?:0|[45]\d{2})?$/,
-      'Enter an HTTP status from 400 to 599 or leave it blank.'
-    ),
+    error_code: z
+      .string()
+      .regex(
+        /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/,
+        'Start with a letter or digit. Use up to 128 letters, digits, dots, underscores, colons or hyphens.'
+      ),
+    channel_id: z
+      .string()
+      .refine(
+        (value) => /^\d*$/.test(value) && Number.isSafeInteger(Number(value)),
+        'Enter a positive channel ID or leave it blank.'
+      ),
+    status_code: z
+      .string()
+      .regex(
+        /^(?:0|[45]\d{2})?$/,
+        'Enter an HTTP status from 400 to 599 or leave it blank.'
+      ),
     action: z.enum(['audit', 'block_session']),
     duration_minutes: z.string(),
+    user_message: z
+      .string()
+      .trim()
+      .refine(
+        (value) => [...value].length <= 512 && !/\p{Cc}/u.test(value),
+        'Use a single line of up to 512 characters.'
+      ),
   })
   .superRefine((values, ctx) => {
     if (
@@ -61,9 +74,9 @@ export function ruleValues(rule?: Rule): RuleFormValues {
     channel_id: rule?.channel_id ? String(rule.channel_id) : '',
     status_code: rule?.status_code ? String(rule.status_code) : '',
     action: rule?.action ?? 'audit',
-    duration_minutes: rule?.action === 'block_session'
-      ? String(rule.duration_minutes)
-      : '1440',
+    user_message: rule?.user_message ?? '',
+    duration_minutes:
+      rule?.action === 'block_session' ? String(rule.duration_minutes) : '1440',
   }
 }
 
@@ -72,8 +85,7 @@ export function rulePayload(values: RuleFormValues): Omit<Rule, 'id'> {
     ...values,
     channel_id: Number(values.channel_id),
     status_code: Number(values.status_code),
-    duration_minutes: values.action === 'block_session'
-      ? Number(values.duration_minutes)
-      : 0,
+    duration_minutes:
+      values.action === 'block_session' ? Number(values.duration_minutes) : 0,
   }
 }

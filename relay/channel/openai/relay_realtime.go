@@ -204,6 +204,7 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 					usage.record(textToken, audioToken, false)
 				}
 
+				message = service.RiskClientPayload(c, message)
 				if plugins != nil {
 					var responseUsage *dto.RealtimeUsage
 					if realtimeEvent.Response != nil {

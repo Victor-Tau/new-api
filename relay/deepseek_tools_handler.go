@@ -31,7 +31,7 @@ func DeepSeekToolsHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIErr
 	case constant.ChannelTypeDeepSeek,
 		constant.ChannelTypeNewAPI,
 		constant.ChannelTypeSub2API,
-		constant.ChannelTypeAdvancedCustom:
+		constant.ChannelTypeAdvancedCustom, constant.ChannelTypeCPR:
 	default:
 		// Provider plugin channels serve the paths of their relay routes.
 		if info.ApiType != constant.APITypeProviderPlugin {
@@ -76,7 +76,9 @@ func DeepSeekToolsHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIErr
 		return newAPIError
 	}
 
-	logger.LogDebug(c, "requestBody: %s", jsonData)
+	if info.ChannelType != constant.ChannelTypeCPR {
+		logger.LogDebug(c, "requestBody: %s", jsonData)
+	}
 	body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
@@ -112,6 +114,10 @@ func DeepSeekToolsHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIErr
 		return types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError, types.ErrOptionWithSkipRetry())
 	}
 	service.IOCopyBytesGracefully(c, httpResp, responseBody)
+
+	if info.CPRFinish != nil {
+		info.CPRJSONCompleted = true
+	}
 
 	// DeepSeek bills a successful request only when it returns something: a
 	// non-empty results array for Search, page content for Fetch. A billable

@@ -364,17 +364,7 @@ func (info *RelayInfo) FinishCPR(success bool, timing *common.RelayTiming) {
 		o := info.StreamStatus.OutcomeSnapshot()
 		ok = o.Response == ResponseOutcomeCompleted && !o.HasErrors && (o.EndReason == StreamEndReasonDone || o.EndReason == StreamEndReasonEOF)
 	}
-	var first float64
-	if timing != nil {
-		out, _ := timing.Snapshot()
-		if out.FirstTextMS != nil {
-			first = *out.FirstTextMS
-		}
-		if out.FirstToolCallMS != nil && (first == 0 || first > *out.FirstToolCallMS) {
-			first = *out.FirstToolCallMS
-		}
-	}
-	finish(success && ok && info.CPROriginOK && !info.CPRReplyFailed && !info.PerformanceBusinessRejection, first)
+	finish(success && ok && info.CPROriginOK && !info.CPRReplyFailed && !info.PerformanceBusinessRejection, timing.FirstOutputMS())
 }
 
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {

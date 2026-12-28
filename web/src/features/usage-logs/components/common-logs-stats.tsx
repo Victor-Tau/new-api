@@ -18,18 +18,17 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
-import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Skeleton } from '@/components/ui/skeleton'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatLogQuota, formatNumber } from '@/lib/format'
+import { formatLogQuota } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 import { getLogStats, getUserLogStats } from '../api'
 import { DEFAULT_LOG_STATS } from '../constants'
-import { formatUsageCount, pageTimingStats } from '../lib/format'
+import { formatUsageCount } from '../lib/format'
 import { buildApiParams } from '../lib/utils'
 import { useLogsViewScope, useUsageLogsContext } from './usage-logs-provider'
 
@@ -51,16 +50,9 @@ function StatBadge(props: {
   )
 }
 
-export function CommonLogsStats(props: { rows?: readonly unknown[] }) {
+export function CommonLogsStats() {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const page = useMemo(() => pageTimingStats(props.rows ?? []), [props.rows])
-  const percentiles = (stats: NonNullable<typeof page.text>) =>
-    t('P50 {{median}} · P95 {{tail}} ms (n={{samples}})', {
-      median: formatNumber(stats.p50, locale),
-      tail: formatNumber(stats.p95, locale),
-      samples: formatUsageCount(stats.count, locale),
-    })
   const { isAdminView: isAdmin } = useLogsViewScope()
   const searchParams = route.useSearch()
   const { sensitiveVisible } = useUsageLogsContext()
@@ -114,20 +106,6 @@ export function CommonLogsStats(props: { rows?: readonly unknown[] }) {
         value={formatUsageCount(stats?.tpm || 0, locale)}
         accent='bg-slate-400/70'
       />
-      {page.text && (
-        <StatBadge
-          label={t('This page · first text')}
-          value={percentiles(page.text)}
-          accent='bg-sky-500/70'
-        />
-      )}
-      {page.elapsed && (
-        <StatBadge
-          label={t('This page · elapsed')}
-          value={percentiles(page.elapsed)}
-          accent='bg-slate-400/70'
-        />
-      )}
     </div>
   )
 }

@@ -67,6 +67,10 @@ pub struct Gateway {
     forwards: AtomicU64,
     misses: AtomicU64,
     failures: AtomicU64,
+    delta: AtomicU64,
+    full: AtomicU64,
+    raw_bytes: AtomicU64,
+    wire_bytes: AtomicU64,
 }
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
@@ -97,6 +101,10 @@ pub async fn run() -> anyhow::Result<()> {
         forwards: AtomicU64::new(0),
         misses: AtomicU64::new(0),
         failures: AtomicU64::new(0),
+        delta: AtomicU64::new(0),
+        full: AtomicU64::new(0),
+        raw_bytes: AtomicU64::new(0),
+        wire_bytes: AtomicU64::new(0),
     });
     let mut stop = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -105,6 +113,7 @@ pub async fn run() -> anyhow::Result<()> {
     let reporter = Reporter::from_service();
     let mut sample = tokio::time::interval(Duration::from_secs(2));
     if let Some(report) = &reporter {
+        report.started(service.epoch)?;
         report.sample(service.metrics())?;
         report.event("ready");
     }
@@ -119,6 +128,8 @@ pub async fn run() -> anyhow::Result<()> {
             _ = purge.recv() => {
                 service.store.lock().unwrap().clear();
                 if let Some(report) = &reporter {
+                    let _ = report.sample(service.metrics());
+                    let _ = report.sample(service.metrics());
                     report.event("cache_cleared");
                 }
             }
@@ -392,14 +403,37 @@ impl Gateway {
         Ok(reply)
     }
 
+    // Compare the bytes of validated CPR packets with the raw bytes that
+    // actually advanced to forwarding. Failed DELTAs also cost bandwidth.
+    fn transferred(&self, frame: &Frame, wire: usize, missing: bool) {
+        self.wire_bytes.fetch_add(wire as u64, Relaxed);
+        if missing {
+            self.misses.fetch_add(1, Relaxed);
+            return;
+        }
+        self.raw_bytes.fetch_add(frame.raw_len as u64, Relaxed);
+        if frame.delta() {
+            self.delta.fetch_add(1, Relaxed);
+        } else {
+            self.full.fetch_add(1, Relaxed);
+        }
+    }
+
     fn metrics(&self) -> serde_json::Value {
         let (transactions, snapshots, bytes) = self.store.lock().unwrap().stats();
+        let hits = self.delta.load(Relaxed);
+        let saved = self
+            .raw_bytes
+            .load(Relaxed)
+            .saturating_sub(self.wire_bytes.load(Relaxed));
         json!({
             "transactions":transactions, "snapshots":snapshots, "snapshot_bytes":bytes,
             "exchanges":self.exchanges.load(Relaxed), "origin_posts":self.forwards.load(Relaxed),
             "misses":self.misses.load(Relaxed), "failures":self.failures.load(Relaxed),
             "active_uploads":2-self.uploads.available_permits(),
             "active_ws":2-self.websockets.available_permits(),
+            "cache_hits":hits, "delta_transfers":hits,
+            "full_transfers":self.full.load(Relaxed), "saved_bytes":saved,
         })
     }
 
@@ -407,7 +441,7 @@ impl Gateway {
         let cfg = &self.config;
         let value = match path {
             "/transfer/v1/capabilities" => {
-                let mut routes = vec!["responses"];
+                let mut routes = vec!["responses", "alpha/search"];
                 if cfg.chat {
                     routes.push("chat/completions");
                 }
@@ -417,6 +451,8 @@ impl Gateway {
                     "max_frame_bytes":MAX_RAW + HEADER, "max_zstd_bytes":MAX_ZSTD,
                     "snapshot_ttl_ms":cfg.snapshot_ttl_ms, "cache_enabled":cfg.snapshot_bytes > 0,
                     "multi_copy":cfg.multi_copy, "private_ws":cfg.private_ws, "chat":cfg.chat,
+                    "ws_delta":cfg.private_ws && cfg.snapshot_bytes>0, "moved_images":cfg.moved_images,
+                    "transport":cfg.transport(), "managed_policy":cfg.has_policy(),
                 })
             }
             "/livez" | "/readyz" => json!({"ready":true}),
@@ -446,6 +482,7 @@ impl Gateway {
         }
         let path = match (parts.method, parts.uri.path()) {
             (Method::POST, "/transfer/v1/responses") => "/v1/responses",
+            (Method::POST, "/transfer/v1/alpha/search") => "/v1/alpha/search",
             (Method::POST, "/transfer/v1/chat/completions") if cfg.chat => "/v1/chat/completions",
             _ => return Err("bad_route"),
         };
@@ -479,15 +516,18 @@ impl Gateway {
             now_ms(),
             copies,
         )?);
+        if path == "/v1/alpha/search" && !frame.identity_no_store() {
+            return Err("bad_frame");
+        }
         let binding = Binding::new(frame, path, &headers, self.secret);
         let payload = Bytes::from_owner(Upload {
             data: packet.slice(HEADER..),
             _slot: slot.clone(),
         });
         drop(packet);
-        let (restored, lease) = self.decode(frame, payload, binding, false).await?;
+        let (restored, lease) = self.decode(frame, payload, binding).await?;
+        self.transferred(frame, size, restored.is_none());
         let Some(raw) = restored else {
-            self.misses.fetch_add(1, Relaxed);
             let mut resp = control(409, "miss_not_sent", None);
             resp.headers_mut()
                 .insert("x-cprt-base", hex::encode(frame.base).parse().unwrap());
@@ -538,11 +578,7 @@ impl Gateway {
         frame: &Frame,
         payload: Bytes,
         binding: Binding,
-        ws: bool,
     ) -> Checked<(Option<Bytes>, Arc<()>)> {
-        if ws && !frame.no_store {
-            return Err("bad_frame");
-        }
         let reference = self.store.lock().unwrap().claim(frame, binding, now_ms())?;
         let permit = self.cpu.clone().acquire_owned().await.map_err(|_| "busy")?;
         let work = frame.clone();
@@ -565,17 +601,48 @@ impl Gateway {
         Ok((restored, lease))
     }
 
-    pub async fn create_message(&self, packet: Bytes, headers: &HeaderMap) -> Checked<Bytes> {
-        // The session already owns one of the two WebSocket permits and
-        // processes one create at a time. HTTP uploads can wait for headers
-        // for up to 90s and must never evict a connected WebSocket.
-        let head = packet.get(..HEADER).ok_or("bad_frame")?;
-        let frame = Frame::parse(head, packet.len(), self.epoch, now_ms(), None)?;
-        let binding = Binding::new(&frame, "ws", headers, self.secret);
-        self.decode(&frame, packet.slice(HEADER..), binding, true)
-            .await?
-            .0
-            .ok_or("bad_frame")
+    pub async fn create_message(
+        &self,
+        packet: Bytes,
+        headers: &HeaderMap,
+        session: Id,
+    ) -> Checked<(Option<Bytes>, Option<Bytes>)> {
+        // Each socket processes one create at a time, independent of HTTP upload slots.
+        self.exchanges.fetch_add(1, Relaxed);
+        let cfg = &self.config;
+        let generation = self.store.lock().unwrap().generation;
+        let (frame, offset) = Frame::parse_ws(&packet, self.epoch, now_ms(), cfg.multi_copy)?;
+        if !frame.no_store && cfg.snapshot_bytes == 0 {
+            return Err("bad_frame");
+        }
+        let binding = Binding::for_ws(&frame, headers, self.secret, session);
+        let (raw, _lease) = self.decode(&frame, packet.slice(offset..), binding).await?;
+        self.transferred(&frame, packet.len(), raw.is_none());
+        if frame.no_store {
+            return Ok((raw, None));
+        }
+
+        // The authenticated peer sees exactly one hop-local receipt. A MISS
+        // never reaches CPR and only its original transaction may refill.
+        let mut receipt = [0; 40];
+        receipt[4..20].copy_from_slice(&frame.tx);
+        if let Some(bytes) = &raw {
+            receipt[..4].copy_from_slice(b"CPA1");
+            let ttl = Duration::from_millis(cfg.snapshot_ttl_ms);
+            let snapshot =
+                self.store
+                    .lock()
+                    .unwrap()
+                    .publish(binding.owner, bytes.clone(), ttl, generation);
+            if let Some(id) = snapshot {
+                receipt[20..36].copy_from_slice(&id);
+                receipt[36..].copy_from_slice(&(cfg.snapshot_ttl_ms as u32).to_be_bytes());
+            }
+        } else {
+            receipt[..4].copy_from_slice(b"CPM1");
+            receipt[20..36].copy_from_slice(&frame.base);
+        }
+        Ok((raw, Some(Bytes::copy_from_slice(&receipt))))
     }
 }
 

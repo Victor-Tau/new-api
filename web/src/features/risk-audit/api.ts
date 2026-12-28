@@ -27,6 +27,7 @@ export type Rule = {
   channel_id: number
   action: 'audit' | 'block_session'
   duration_minutes: number
+  user_message: string
 }
 
 export type AuditEvent = {
@@ -65,11 +66,20 @@ export async function getBlocks(page: number, size: number): Promise<Blocks> {
 
 export type Change =
   | { kind: 'save'; id?: number; rule: Omit<Rule, 'id'> }
+  | { kind: 'order'; previous: number[]; ids: number[] }
   | { kind: 'delete'; rule: Rule }
   | { kind: 'unblock'; block: AuditEvent }
 
 export async function updateAudit(change: Change): Promise<void> {
   switch (change.kind) {
+    case 'order': {
+      const result = await api.put(`${endpoint}order`, {
+        previous: change.previous,
+        ids: change.ids,
+      })
+      requireServerSuccess(result.data)
+      return
+    }
     case 'save': {
       const result = change.id
         ? await api.put(`${endpoint}rules/${change.id}`, change.rule)

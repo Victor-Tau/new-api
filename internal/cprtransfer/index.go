@@ -57,14 +57,14 @@ func Sample(session string, n int) bool {
 
 const block = 64 << 10
 
-type imageRange struct {
+type hashedRange struct {
 	hash        digest
 	start, size int
 }
 type index struct {
 	anchor int
 	blocks []digest
-	images []imageRange
+	ranges []hashedRange
 	base   [16]byte
 	until  time.Time
 }
@@ -88,27 +88,36 @@ func scan(ctx context.Context, b []byte, moved bool) (index, error) {
 		x.blocks = append(x.blocks, sha256.Sum256(b[i:i+block]))
 	}
 	if moved {
-		// Hash the exact original encoded string, including its MIME prefix.
-		for i := 0; i < len(b) && len(x.images) < 32; {
-			start := bytes.Index(b[i:], []byte("data:image/"))
-			if start < 0 {
-				break
-			}
-			start += i
-			end := bytes.IndexByte(b[start:], '"')
-			if end < 0 {
-				break
-			}
-			i = start + end + 1
-			if end >= block && bytes.Contains(b[start:start+128], []byte(";base64,")) {
-				x.images = append(x.images, imageRange{sha256.Sum256(b[start : i-1]), start, end})
-			}
-		}
+		x.addImages(b, block)
 	}
 	return x, nil
 }
 
+// Hash the exact encoded image string, including its MIME prefix.
+func (x *index) addImages(b []byte, minLength int) {
+	limit := len(x.ranges) + 32
+	for pos := 0; pos < len(b) && len(x.ranges) < limit; {
+		start := bytes.Index(b[pos:], []byte("data:image/"))
+		if start < 0 {
+			return
+		}
+		start += pos
+		n := bytes.IndexByte(b[start:], '"')
+		if n < 0 {
+			return
+		}
+		pos = start + n + 1
+		if n >= minLength && bytes.Contains(b[start:start+min(n, 128)], []byte(";base64,")) {
+			x.ranges = append(x.ranges, hashedRange{sha256.Sum256(b[start : start+n]), start, n})
+		}
+	}
+}
+
 func plan(old, now index, size int, multi bool) ([]span, int) {
+	return selectCopies(old, now, max(256<<10, (size+1)/2), multi)
+}
+
+func selectCopies(old, now index, minimum int, multi bool) ([]span, int) {
 	var matches []span
 	for i := 0; i < min(len(old.blocks), len(now.blocks)); {
 		first := i
@@ -120,8 +129,8 @@ func plan(old, now index, size int, multi bool) ([]span, int) {
 		}
 		i++
 	}
-	for _, a := range now.images {
-		for _, b := range old.images {
+	for _, a := range now.ranges {
+		for _, b := range old.ranges {
 			if a.hash == b.hash && a.size == b.size {
 				matches = append(matches, span{b.start, b.size, a.start})
 				break
@@ -141,7 +150,7 @@ func plan(old, now index, size int, multi bool) ([]span, int) {
 			break
 		}
 	}
-	if total < 256<<10 || 2*total < size {
+	if total < minimum {
 		return nil, 0
 	}
 	slices.SortFunc(selected, func(a, b span) int { return a.start - b.start })
@@ -149,7 +158,7 @@ func plan(old, now index, size int, multi bool) ([]span, int) {
 }
 
 // Bound even concurrent writers. Each entry holds at most two indexes during
-// renewal (384 blocks and 32 image ranges per index). A writer never waits for
+// renewal (at most 384 blocks and 128 byte ranges per index). A writer never waits for
 // another generation's SSE completion.
 type entry struct {
 	index

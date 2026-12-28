@@ -2,6 +2,7 @@
 //! There is no pooling or reconnect on this path, and no message is replayed.
 use crate::{
     gateway::{Gateway, IDLE, authorize, clean, single},
+    state::random_id,
     wire::{HEADER, MAX_RAW},
 };
 use anyhow::{Result, anyhow, ensure};
@@ -148,14 +149,19 @@ pub async fn session(tls: TlsStream<TcpStream>, api: Arc<Gateway>) -> Result<()>
         Some(limits()),
     )
     .await;
+    let session = random_id();
     loop {
         tokio::select! {
             message = peer.next() => {
                 let Some(message) = message else { break };
                 let event = match message? {
                     Message::Binary(packet) => {
-                        let bytes = api.create_message(packet, &headers).await
+                        let (bytes, receipt) = api.create_message(packet, &headers, session).await
                             .map_err(|_| anyhow!("invalid private frame"))?;
+                        if let Some(ack) = receipt {
+                            timeout(IDLE, peer.send(Message::Pong(ack))).await??;
+                        }
+                        let Some(bytes) = bytes else { continue };
                         Message::Text(bytes.try_into()?)
                     }
                     Message::Ping(_) | Message::Pong(_) => {

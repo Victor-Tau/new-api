@@ -460,7 +460,7 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 			req.Header.Set("Accept-Encoding", "identity")
 		}
 		var limit int64
-		if cfg := info.ChannelOtherSettings.AdvancedCustom; cfg != nil && cfg.CPRZstd && route.SupportsCPRZstd() {
+		if cfg := info.ChannelOtherSettings.AdvancedCustom; cfg != nil && cfg.CPRZstd && route.SupportsCPRZstd() && (!dedicatedCPR || req.URL.Path == route.IncomingPath) {
 			limit = cprDecodedLimit
 		}
 		var storage common2.BodyStorage
@@ -470,6 +470,9 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 				cprtransfer.EndEncoder()
 			} else {
 				upload, storage, err = prepareCPRUpload(c.Request.Context(), req, 0)
+			}
+			if upload != nil {
+				upload.Protocol, upload.FallbackReason = "direct-http", attempt.FallbackReason
 			}
 			attempt.DirectBytes(req.ContentLength)
 		} else {
@@ -629,12 +632,23 @@ func DialWebSocket(a Adaptor, c *gin.Context, info *common.RelayInfo, attempt *c
 			session = info.RequestId
 		}
 		usePrivate := cfg.Mode == "private" && cfg.PrivateWS && (cfg.SamplePermyriad == 10000 || cprtransfer.Sample(session, cfg.SamplePermyriad))
-		d, raw, epoch, err := p.WebSocket(c.Request.Context(), usePrivate, cfg.OnUnavailable == "direct_mesh")
+		// The receiver exposes only the canonical Responses socket. A
+		// custom path must stay on the validated direct endpoint.
+		standardPath := targetURL.EscapedPath() == "/v1/responses"
+		d, raw, epoch, err := p.WebSocket(c.Request.Context(), usePrivate && standardPath, cfg.OnUnavailable == "direct_mesh")
 		if err != nil {
 			return nil, cprFailure(c, http.StatusServiceUnavailable)
 		}
 		c.Set("cpr_ws_generation", p.Generation)
 		c.Set("cpr_ws_epoch", epoch)
+		conn := p.WSConnection(epoch, usePrivate, cprOptions(c, info))
+		if !standardPath {
+			raw = toWebSocketURL(p.Origin) + targetURL.EscapedPath()
+			if usePrivate {
+				conn.DirectReason = "unsupported_request"
+			}
+		}
+		c.Set("cpr_ws_connection", conn)
 		dialer, fullRequestURL = *d, raw
 	}
 	started := time.Now()

@@ -86,8 +86,12 @@ import { CHANNEL_TYPE_CPR, CHANNEL_TYPE_TASK_PLUGIN } from '../../constants'
 import { useTaskPluginOption } from '../../hooks/use-task-plugin-option'
 import {
   channelsQueryKeys,
+  CPR_DEFAULT_ROUTES,
+  getAdvancedCustomModelRuleKind,
   formatResponseTime,
   handleTestChannel,
+  parseAdvancedCustomConfig,
+  parseChannelOtherSettings,
   parseChannelSettings,
 } from '../../lib'
 import type {
@@ -99,7 +103,26 @@ import type {
 import { useChannels } from '../channels-provider'
 import { CPRHealth } from './cpr-health'
 
-const CPR_TEST_PATHS = ['/v1/responses', '/v1/chat/completions']
+function cprTestPaths(settings: string, models: string) {
+  const config =
+    parseChannelOtherSettings(settings)?.advanced_custom ??
+    parseAdvancedCustomConfig(CPR_DEFAULT_ROUTES)
+  const available = new Set(models.split(',').map((model) => model.trim()))
+  if (!Array.isArray(config?.advanced_routes)) return []
+  return config.advanced_routes
+    .filter(
+      (route) =>
+        // Go checks regular expressions against each model before dispatch.
+        // Do not run operator-supplied RE2 patterns in the browser.
+        !route.models?.length ||
+        route.models.some(
+          (rule) =>
+            getAdvancedCustomModelRuleKind(rule) === 'regex' ||
+            available.has(rule.trim())
+        )
+    )
+    .map((route) => route.incoming_path?.trim())
+}
 
 type ChannelTestDialogProps = {
   open: boolean
@@ -114,7 +137,13 @@ type ModelRow = {
   model: string
 }
 
-type TestStatus = 'idle' | 'testing' | 'success' | 'error' | 'busy'
+type TestStatus =
+  | 'idle'
+  | 'testing'
+  | 'success'
+  | 'error'
+  | 'busy'
+  | 'unavailable'
 
 type TestResult = {
   status: TestStatus
@@ -199,6 +228,11 @@ const endpointTypeOptions: Array<{
     path: '/v1/responses',
   },
   {
+    value: 'openai-alpha-search',
+    label: 'Alpha Search (/v1/alpha/search)',
+    path: '/v1/alpha/search',
+  },
+  {
     value: 'openai-response-compact',
     label: 'OpenAI Response Compaction (/v1/responses/compact)',
     path: '/v1/responses/compact',
@@ -231,6 +265,7 @@ const endpointTypeOptions: Array<{
 ]
 
 const STREAM_INCOMPATIBLE_ENDPOINTS = new Set([
+  'openai-alpha-search',
   'embeddings',
   'image-generation',
   'jina-rerank',
@@ -388,19 +423,26 @@ function ChannelTestDialogContent({
       : undefined
   )
   const isCPR = currentRow.type === CHANNEL_TYPE_CPR
-  const relayPaths = isCPR ? CPR_TEST_PATHS : plugin?.relayPaths
+  const relayPaths = useMemo(
+    () =>
+      isCPR
+        ? cprTestPaths(currentRow.settings, currentRow.models)
+        : plugin?.relayPaths,
+    [currentRow.models, currentRow.settings, isCPR, plugin?.relayPaths]
+  )
   const endpointSelectItems = useMemo(
     () =>
       endpointTypeOptions
         .filter(
           (option) =>
-            !relayPaths || !option.path || relayPaths.includes(option.path)
+            (isCPR || option.value !== 'openai-alpha-search') &&
+            (!relayPaths || !option.path || relayPaths.includes(option.path))
         )
         .map((option) => ({
           value: option.value,
           label: t(option.label),
         })),
-    [relayPaths, t]
+    [isCPR, relayPaths, t]
   )
 
   const dismissBatchProgressToast = useCallback(() => {
@@ -612,6 +654,9 @@ function ChannelTestDialogContent({
             const completedAt = Date.now()
             let status: TestStatus = success ? 'success' : 'error'
             if (isCPR && cprLocalBusy) status = 'busy'
+            if (isCPR && errorCode === 'cpr_test_endpoint_unavailable') {
+              status = 'unavailable'
+            }
             finalResult = {
               status,
               responseTime,
@@ -1067,9 +1112,13 @@ function ChannelTestDialogContent({
                 placeholder={t('Auto detect (default)')}
               />
               <p className='text-muted-foreground text-xs'>
-                {t(
-                  'Override the endpoint used for testing. Leave empty to auto detect.'
-                )}
+                {isCPR
+                  ? t(
+                      'Auto detect skips Alpha Search, image generation and response compaction. Select these endpoints manually.'
+                    )
+                  : t(
+                      'Override the endpoint used for testing. Leave empty to auto detect.'
+                    )}
               </p>
             </div>
             <div className='grid gap-2'>
@@ -1077,6 +1126,7 @@ function ChannelTestDialogContent({
               <div className='flex items-center gap-2'>
                 <Switch
                   id='stream-toggle'
+                  aria-label={t('Stream Mode')}
                   checked={effectiveStreamTest}
                   onCheckedChange={setIsStreamTest}
                   disabled={streamDisabled}
@@ -1229,7 +1279,12 @@ function ChannelTestDialogContent({
 function TestStatusCell({ result }: { result?: TestResult }) {
   const { t } = useTranslation()
 
-  if (!result || result.status === 'idle' || result.status === 'busy') {
+  if (
+    !result ||
+    result.status === 'idle' ||
+    result.status === 'busy' ||
+    result.status === 'unavailable'
+  ) {
     return (
       <StatusBadge label={t('Not tested')} variant='neutral' copyable={false} />
     )
@@ -1270,6 +1325,15 @@ function TestResultCell({
     return <span className='text-muted-foreground text-sm'>-</span>
   }
 
+  if (result.status === 'unavailable') {
+    return (
+      <span className='text-muted-foreground text-sm'>
+        {t(
+          'No matching CPR test route for this model. Select a configured endpoint.'
+        )}
+      </span>
+    )
+  }
   if (result.status === 'busy') {
     return (
       <span className='text-muted-foreground text-sm'>
@@ -1291,7 +1355,9 @@ function TestResultCell({
     return typeof result.responseTime === 'number' ? (
       <span className='text-muted-foreground text-sm'>
         {formatResponseTime(result.responseTime, t)}
-        {result.cprPath === 'private' && <span> · {t('Private transfer')}</span>}
+        {result.cprPath === 'private' && (
+          <span> · {t('Private transfer')}</span>
+        )}
         {result.cprPath === 'direct' && <span> · {t('Direct over Mesh')}</span>}
       </span>
     ) : (

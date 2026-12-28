@@ -48,6 +48,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/risk-audit/":                accessTokenSessionRule,
 	"GET /api/risk-audit/blocks":          accessTokenSessionRule,
 	"POST /api/risk-audit/rules":          accessTokenSessionRule,
+	"PUT /api/risk-audit/order":           accessTokenSessionRule,
 	"PUT /api/risk-audit/rules/:id":       accessTokenSessionRule,
 	"DELETE /api/risk-audit/rules/:id":    accessTokenSessionRule,
 	"DELETE /api/risk-audit/blocks/:id":   accessTokenSessionRule,

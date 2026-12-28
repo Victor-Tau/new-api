@@ -131,7 +131,7 @@ test('a built-in channel offers every endpoint', async () => {
   expect(api.get).not.toHaveBeenCalledWith('/api/task_plugin_options')
 })
 
-test('CPR checks capabilities without testing a model and limits generation paths', async () => {
+test('CPR checks capabilities without a model test and offers the three default relay paths', async () => {
   const user = userEvent.setup()
   vi.mocked(api.get).mockResolvedValueOnce({
     data: { success: true, data: { requests: 0, transport_status: 'ready' } },
@@ -143,10 +143,14 @@ test('CPR checks capabilities without testing a model and limits generation path
       </ChannelsProvider>
     </QueryClientProvider>
   )
-  const probe = await screen.findByRole('button', { name: 'Check CPR transport' })
+  const probe = await screen.findByRole('button', {
+    name: 'Check CPR transport',
+  })
   expect(api.get).not.toHaveBeenCalled()
   await user.click(probe)
-  expect(await screen.findByText('No data in the last 15 minutes')).toBeVisible()
+  expect(
+    await screen.findByText('No data in the last 15 minutes')
+  ).toBeVisible()
   expect(screen.getByText(/CPR transport ready/)).toBeVisible()
   expect(api.get).toHaveBeenCalledExactlyOnceWith(
     '/api/channel/9/cpr/health',
@@ -156,7 +160,76 @@ test('CPR checks capabilities without testing a model and limits generation path
     'Auto detect (default)',
     'OpenAI (/v1/chat/completions)',
     'OpenAI Responses (/v1/responses)',
+    'Alpha Search (/v1/alpha/search)',
   ])
+})
+
+test('a custom CPR channel only offers matching routes and runs Alpha Search synchronously on explicit selection', async () => {
+  const user = userEvent.setup()
+  vi.mocked(api.get).mockResolvedValueOnce({
+    data: { success: true, time: 0.5, cpr_path: 'private' },
+  })
+  const settings = JSON.stringify({
+    advanced_custom: {
+      advanced_routes: [
+        { incoming_path: '/v1/alpha/search', models: ['model-a'] },
+        { incoming_path: '/v1/responses', models: ['model-b'] },
+        { incoming_path: '/v1/messages', models: ['model-a'] },
+        { incoming_path: '/v1/models' },
+      ],
+    },
+  })
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog channel={{ ...channel(65), settings }} />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  const toggle = await screen.findByRole('switch', { name: 'Stream Mode' })
+  await user.click(toggle)
+  expect(toggle).toBeChecked()
+  expect(await endpointOptions()).toEqual([
+    'Auto detect (default)',
+    'Alpha Search (/v1/alpha/search)',
+    'Anthropic (/v1/messages)',
+  ])
+  await user.click(
+    screen.getByRole('option', { name: 'Alpha Search (/v1/alpha/search)' })
+  )
+  expect(toggle).not.toBeChecked()
+  expect(toggle).toHaveAttribute('aria-disabled', 'true')
+  expect(api.get).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Test Connection' }))
+  expect(await screen.findByText(/Private transfer/)).toBeVisible()
+  expect(api.get).toHaveBeenCalledExactlyOnceWith(
+    '/api/channel/test/9',
+    expect.objectContaining({
+      params: { model: 'model-a', endpoint_type: 'openai-alpha-search' },
+    })
+  )
+})
+
+test('a model without a matching CPR endpoint is skipped and cannot be deleted as failed', async () => {
+  const user = userEvent.setup()
+  vi.mocked(api.get).mockResolvedValueOnce({
+    data: { success: false, error_code: 'cpr_test_endpoint_unavailable' },
+  })
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ChannelsProvider>
+        <OpenDialog channel={channel(65)} />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  await user.click(
+    await screen.findByRole('button', { name: /Test all .*models/ })
+  )
+  expect(await screen.findByText(/No matching CPR test route/)).toBeVisible()
+  expect(screen.getByText('Not tested')).toBeVisible()
+  expect(
+    screen.queryByRole('button', { name: /Delete failed models/ })
+  ).toBeNull()
 })
 
 test('only an explicit CPR generation test reports its actual delivery path', async () => {

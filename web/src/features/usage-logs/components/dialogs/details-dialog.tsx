@@ -107,6 +107,7 @@ import {
 } from '../request-plugin-record'
 import { UsageCount } from '../token-metrics-cell'
 import { DetailRow, DetailSection, IdentifierRow } from './log-detail-layout'
+import { TransferDetails } from './transfer-details'
 
 // Maps a channel-update changed-field token (as recorded by the backend audit)
 // to its i18n label key for display in the audit details.
@@ -831,6 +832,10 @@ export function DetailsDialog(props: DetailsDialogProps) {
             )}
           </DetailSection>
         ) : null}
+
+        {props.open && props.isAdmin && adminInfo?.timing && (
+          <TransferDetails stages={adminInfo.timing} />
+        )}
 
         {/* Stream status details */}
         {stream && (stream.status !== 'ok' || !!error) && (

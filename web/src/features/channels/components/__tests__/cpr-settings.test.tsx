@@ -16,13 +16,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useForm } from 'react-hook-form'
-import { expect, test } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { Button } from '@/components/ui/button'
 import { Form } from '@/components/ui/form'
+import { api } from '@/lib/api'
 
 import {
   CHANNEL_FORM_DEFAULT_VALUES,
@@ -31,25 +33,47 @@ import {
 } from '../../lib/channel-form'
 import { CPRChannelSettings } from '../drawers/cpr-settings'
 
+beforeEach(() => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        status: 'ready',
+        cache: true,
+        observe: true,
+        moved_images: true,
+        chat: false,
+        private_ws: true,
+      },
+    },
+  })
+})
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
 function CPRForm(props: { onSave: (settings: string) => void }) {
   const form = useForm<ChannelFormValues>({
     defaultValues: {
       ...CHANNEL_FORM_DEFAULT_VALUES,
       type: 65,
+      base_url: 'https://example.test',
     },
   })
   return (
-    <Form {...form}>
-      <form
-        onSubmit={form.handleSubmit((values) => {
-          const result = transformFormDataToCreatePayload(values)
-          props.onSave(result.channel.settings ?? '')
-        })}
-      >
-        <CPRChannelSettings />
-        <Button type='submit'>Save</Button>
-      </form>
-    </Form>
+    <QueryClientProvider client={new QueryClient()}>
+      <Form {...form}>
+        <form
+          onSubmit={form.handleSubmit((values) => {
+            const result = transformFormDataToCreatePayload(values)
+            props.onSave(result.channel.settings ?? '')
+          })}
+        >
+          <CPRChannelSettings />
+          <Button type='submit'>Save</Button>
+        </form>
+      </Form>
+    </QueryClientProvider>
   )
 }
 
@@ -60,9 +84,14 @@ test('private mode exposes optional paths and requires caching for image reuse',
   const mode = screen.getByRole('combobox', { name: 'Transport mode' })
   expect(mode).toHaveValue('Direct over Mesh')
   expect(screen.queryByRole('spinbutton')).not.toBeInTheDocument()
-  await user.type(screen.getByRole('textbox', { name: /Trusted CPR profile/ }), 'east')
+  await user.type(
+    screen.getByRole('textbox', { name: /Trusted CPR profile/ }),
+    'east'
+  )
   await user.click(mode)
-  await user.click(await screen.findByRole('option', { name: 'Private transfer' }))
+  await user.click(
+    await screen.findByRole('option', { name: 'Private transfer' })
+  )
   const sample = screen.getByRole('spinbutton', { name: 'Sessions per 10,000' })
   expect(sample).toHaveValue(0)
   await user.clear(sample)
@@ -73,7 +102,13 @@ test('private mode exposes optional paths and requires caching for image reuse',
   expect(privateWS).not.toBeChecked()
   const images = { name: 'Reuse images moved within a request' }
   expect(screen.queryByRole('switch', images)).not.toBeInTheDocument()
-  const cache = screen.getByRole('switch', { name: 'Allow short-term request caching' })
+  const cache = screen.getByRole('switch', {
+    name: 'Allow short-term request caching',
+  })
+  await screen.findByText('CPR transport ready')
+  expect(
+    screen.getByRole('switch', { name: 'Chat Completions SSE' })
+  ).toHaveAttribute('aria-disabled', 'true')
   cache.focus()
   await user.keyboard(' ')
   await user.click(screen.getByRole('switch', images))
@@ -93,12 +128,43 @@ test('allowing observation never opts private transfers into body retention', as
   const user = userEvent.setup()
   render(<CPRForm onSave={() => {}} />)
   const mode = screen.getByRole('combobox', { name: 'Transport mode' })
+  await user.type(
+    screen.getByRole('textbox', { name: /Trusted CPR profile/ }),
+    'east'
+  )
   const caching = { name: 'Allow short-term request caching' }
   await user.click(mode)
   await user.click(await screen.findByRole('option', { name: 'Observe only' }))
+  await screen.findByText('CPR transport ready')
   await user.click(screen.getByRole('switch', caching))
   expect(screen.getByRole('switch', caching)).toBeChecked()
   await user.click(mode)
-  await user.click(await screen.findByRole('option', { name: 'Private transfer' }))
+  await user.click(
+    await screen.findByRole('option', { name: 'Private transfer' })
+  )
   expect(screen.getByRole('switch', caching)).not.toBeChecked()
+})
+
+test('a profile mismatch prevents enabling gateway options and is explained inline', async () => {
+  vi.mocked(api.get).mockResolvedValue({
+    data: { success: true, data: { status: 'origin_mismatch' } },
+  })
+  const user = userEvent.setup()
+  render(<CPRForm onSave={() => {}} />)
+  await user.type(
+    screen.getByRole('textbox', { name: /Trusted CPR profile/ }),
+    'west'
+  )
+  await user.click(screen.getByRole('combobox', { name: 'Transport mode' }))
+  await user.click(
+    await screen.findByRole('option', { name: 'Private transfer' })
+  )
+  await waitFor(() =>
+    expect(
+      screen.getByText('Base URL does not match the selected CPR profile')
+    ).toBeVisible()
+  )
+  expect(
+    screen.getByRole('switch', { name: 'Allow short-term request caching' })
+  ).toHaveAttribute('aria-disabled', 'true')
 })

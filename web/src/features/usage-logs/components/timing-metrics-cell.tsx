@@ -43,6 +43,7 @@ import { formatUseTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 import {
+  firstOutputMs,
   formatUsageCount,
   getFirstResponseTimeColor,
   getResponseTimeColor,
@@ -86,32 +87,24 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
   const { t } = useTranslation()
   const panelRef = useRef<HTMLDivElement>(null)
   const indicator = props.indicator ?? 'bar'
-  const showFirstToken = props.isStream
-  let firstLabel = t('First response')
+  const showFirstOutput = props.isStream
+  const firstLabel = props.timing ? t('First output') : t('First response')
   const legacyFirstMs =
     props.isStream && props.frtMs != null && props.frtMs > 0
       ? props.frtMs
       : undefined
-  let firstMs = legacyFirstMs
-  if (props.timing) {
-    firstLabel = t('First text')
-    firstMs = props.timing.first_text_ms
-    if (firstMs == null && props.timing.first_tool_call_ms != null) {
-      firstLabel = t('First tool call')
-      firstMs = props.timing.first_tool_call_ms
-    }
-  }
-  const firstTokenSeconds = firstMs == null ? null : firstMs / 1000
-  const firstTokenVariant: StatusVariant =
-    firstTokenSeconds == null
+  const firstMs = props.timing ? firstOutputMs(props.timing) : legacyFirstMs
+  const firstOutputSeconds = firstMs == null ? null : firstMs / 1000
+  const firstOutputVariant: StatusVariant =
+    firstOutputSeconds == null
       ? 'neutral'
-      : getFirstResponseTimeColor(firstTokenSeconds)
+      : getFirstResponseTimeColor(firstOutputSeconds)
   const totalTimeVariant = getResponseTimeColor(
     props.useTimeSec,
     props.completionTokens
   )
-  const firstTokenLabel =
-    firstTokenSeconds == null ? t('N/A') : formatUseTime(firstTokenSeconds)
+  const firstOutputLabel =
+    firstOutputSeconds == null ? t('N/A') : formatUseTime(firstOutputSeconds)
   const totalTimeLabel = formatUseTime(props.useTimeSec)
 
   const labels = (
@@ -122,20 +115,22 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
           'min-h-0 flex-row flex-wrap items-center justify-end gap-x-2.5 gap-y-1'
       )}
     >
-      {showFirstToken && (
+      {showFirstOutput && (
         <span className='flex items-baseline gap-1.5'>
           {indicator === 'dot' && (
             <span
               aria-hidden
               className={cn(
                 'size-1.5 shrink-0 rounded-full',
-                dotColorMap[firstTokenVariant]
+                dotColorMap[firstOutputVariant]
               )}
             />
           )}
           <span className='text-muted-foreground shrink-0'>{firstLabel}</span>
-          <span className={cn('tabular-nums', textColorMap[firstTokenVariant])}>
-            {firstTokenLabel}
+          <span
+            className={cn('tabular-nums', textColorMap[firstOutputVariant])}
+          >
+            {firstOutputLabel}
           </span>
         </span>
       )}
@@ -178,13 +173,13 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
             aria-hidden
             className={cn(
               'flex w-1 shrink-0 flex-col overflow-hidden rounded-full',
-              !showFirstToken && barColorMap[totalTimeVariant]
+              !showFirstOutput && barColorMap[totalTimeVariant]
             )}
           >
-            {showFirstToken && (
+            {showFirstOutput && (
               <>
                 <span
-                  className={cn('flex-1', barColorMap[firstTokenVariant])}
+                  className={cn('flex-1', barColorMap[firstOutputVariant])}
                 />
                 <span className={cn('flex-1', barColorMap[totalTimeVariant])} />
               </>

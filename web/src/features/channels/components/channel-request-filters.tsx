@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useFormContext, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
+import { Checkbox } from '@/components/ui/checkbox'
 import { FieldGroup, FieldLabel } from '@/components/ui/field'
 import {
   FormControl,
@@ -30,13 +31,18 @@ import {
 } from '@/components/ui/form'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Textarea } from '@/components/ui/textarea'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 
 import type { ChannelFormValues } from '../lib/channel-form'
+import { CHANNEL_REQUEST_TYPES } from '../types'
 
 export function ChannelRequestFilters(props: { disabled: boolean }) {
   const { t } = useTranslation()
   const form = useFormContext<ChannelFormValues>()
+  const requestTypeLabels = {
+    sync: t('Sync'),
+    sse: t('Streaming (SSE)'),
+    websocket: t('WebSocket'),
+  }
   const mode = useWatch({ control: form.control, name: 'ua_filter_mode' })
 
   return (
@@ -48,24 +54,31 @@ export function ChannelRequestFilters(props: { disabled: boolean }) {
           <FormItem>
             <FormLabel>{t('Allowed request types')}</FormLabel>
             <FormControl>
-              <ToggleGroup
-                multiple
+              <div
+                role='group'
                 aria-label={t('Allowed request types')}
-                variant='outline'
-                spacing={2}
-                className='w-full flex-wrap gap-2'
-                value={field.value ?? []}
-                onValueChange={field.onChange}
-                disabled={props.disabled}
+                className='flex flex-wrap gap-x-6 gap-y-3'
               >
-                <ToggleGroupItem value='sync'>{t('Sync')}</ToggleGroupItem>
-                <ToggleGroupItem value='sse'>
-                  {t('Streaming (SSE)')}
-                </ToggleGroupItem>
-                <ToggleGroupItem value='websocket'>
-                  {t('WebSocket')}
-                </ToggleGroupItem>
-              </ToggleGroup>
+                {CHANNEL_REQUEST_TYPES.map((type) => (
+                  <FieldLabel key={type}>
+                    <Checkbox
+                      aria-label={requestTypeLabels[type]}
+                      checked={field.value?.includes(type) ?? false}
+                      disabled={props.disabled}
+                      onBlur={field.onBlur}
+                      onCheckedChange={(checked) => {
+                        const types = field.value ?? []
+                        field.onChange(
+                          checked
+                            ? [...types, type]
+                            : types.filter((item) => item !== type)
+                        )
+                      }}
+                    />
+                    {requestTypeLabels[type]}
+                  </FieldLabel>
+                ))}
+              </div>
             </FormControl>
             <FormDescription>
               {t(

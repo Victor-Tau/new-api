@@ -42,11 +42,13 @@ import {
 } from '../types'
 import {
   CHANNEL_TYPE_ADVANCED_CUSTOM,
+  CPR_DEFAULT_ROUTES,
   advancedCustomConfigUsesRelativeUpstreamPath,
   hasValidAdvancedCustomModelListRoute,
   parseAdvancedCustomConfig,
   stringifyAdvancedCustomConfig,
   validateAdvancedCustomConfig,
+  withCPRAuth,
 } from './advanced-custom'
 import { readTaskExtendPluginKeys } from './channel-plugin-extensions'
 import { supportsResponsesWebSocket } from './responses-websocket'
@@ -441,12 +443,15 @@ export const channelFormSchema = z
       }
     }
 
-    if (data.type === CHANNEL_TYPE_ADVANCED_CUSTOM) {
+    if (data.type === CHANNEL_TYPE_ADVANCED_CUSTOM || data.type === CHANNEL_TYPE_CPR) {
+      const cpr = data.type === CHANNEL_TYPE_CPR
       const advancedCustomConfig = parseAdvancedCustomConfig(
-        data.advanced_custom
+        data.advanced_custom || (cpr ? CPR_DEFAULT_ROUTES : '')
       )
-      const advancedCustomError =
-        validateAdvancedCustomConfig(advancedCustomConfig)
+      const advancedCustomError = validateAdvancedCustomConfig(
+        advancedCustomConfig,
+        cpr ? data.base_url ?? '' : undefined
+      )
       if (
         data.tls_insecure_skip_verify &&
         advancedCustomConfig?.advanced_routes?.some(
@@ -463,7 +468,7 @@ export const channelFormSchema = z
         addRequiredIssue(ctx, 'advanced_custom', advancedCustomError.message)
       }
       if (
-        advancedCustomConfigUsesRelativeUpstreamPath(advancedCustomConfig) &&
+        !cpr && advancedCustomConfigUsesRelativeUpstreamPath(advancedCustomConfig) &&
         !data.base_url?.trim()
       ) {
         addRequiredIssue(
@@ -752,7 +757,7 @@ export function transformChannelToFormDefaults(
   let upstreamModelUpdateCheckEnabled = false
   let upstreamModelUpdateAutoSyncEnabled = false
   let upstreamModelUpdateIgnoredModels = ''
-  let advancedCustom = ''
+  let advancedCustom = channel.type === CHANNEL_TYPE_CPR ? CPR_DEFAULT_ROUTES : ''
   let cpr = CPR_DEFAULTS
   let pluginConfig: Record<string, unknown> = {}
   let pluginRoutes: Record<string, boolean> = {}
@@ -1119,7 +1124,14 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     delete settingsObj.cpr
   }
 
-  if (formData.type === CHANNEL_TYPE_ADVANCED_CUSTOM) {
+  if (formData.type === CHANNEL_TYPE_CPR) {
+    const config = parseAdvancedCustomConfig(formData.advanced_custom || CPR_DEFAULT_ROUTES)
+    if (config && !validateAdvancedCustomConfig(config, formData.base_url ?? '')) {
+      settingsObj.advanced_custom = withCPRAuth(config)
+    } else {
+      delete settingsObj.advanced_custom
+    }
+  } else if (formData.type === CHANNEL_TYPE_ADVANCED_CUSTOM) {
     const advancedCustomConfig = parseAdvancedCustomConfig(
       formData.advanced_custom
     )

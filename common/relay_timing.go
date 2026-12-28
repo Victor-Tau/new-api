@@ -47,10 +47,13 @@ type RelayStages struct {
 // UpstreamUpload describes the final body after relay rewrites. An absent
 // length means the size was unknown. It does not imply delivery to the peer.
 type UpstreamUpload struct {
-	EncodeMS      *float64 `json:"encode_ms,omitempty"`
-	OriginalBytes *int64   `json:"original_bytes,omitempty"`
-	EncodedBytes  *int64   `json:"encoded_bytes,omitempty"`
-	Encoding      string   `json:"encoding"`
+	EncodeMS       *float64 `json:"encode_ms,omitempty"`
+	OriginalBytes  *int64   `json:"original_bytes,omitempty"`
+	EncodedBytes   *int64   `json:"encoded_bytes,omitempty"`
+	Encoding       string   `json:"encoding"`
+	Protocol       string   `json:"protocol,omitempty"`
+	ReusedBytes    *int64   `json:"reused_bytes,omitempty"`
+	FallbackReason string   `json:"fallback_reason,omitempty"`
 }
 
 type UpstreamTiming struct {
@@ -228,6 +231,24 @@ func (t *RelayTiming) RecordOutput(text, tool bool) {
 	}
 	t.lastOutput = now
 	t.output.OutputEvents++
+}
+
+// FirstOutputMS is the earliest delivered text or tool delta. Connection
+// receipts and response metadata do not count as model output.
+func (t *RelayTiming) FirstOutputMS() float64 {
+	if t == nil {
+		return 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	text, tool := t.output.FirstTextMS, t.output.FirstToolCallMS
+	if text != nil && (tool == nil || *text <= *tool) {
+		return *text
+	}
+	if tool != nil {
+		return *tool
+	}
+	return 0
 }
 
 // Snapshot freezes the diagnostic state for this log. An error log may be

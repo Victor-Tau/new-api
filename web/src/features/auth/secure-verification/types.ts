@@ -53,11 +53,29 @@ export type SecurityProofScope =
 /** ManageUser actions that change a user's status or role and need step-up. */
 export type AdminUserManageAction = 'disable' | 'enable' | 'promote' | 'demote'
 
+export type GatewayTransport = {
+  allow_cache: boolean
+  max_cache_mib: number
+  ttl_seconds: number
+  multi_copy: boolean
+  moved_images: boolean
+  chat: boolean
+  private_ws: boolean
+}
+
 export type VerificationOperation =
   | {
       scope: 'cpr.gateway'
       context: {
-        action: 'add' | 'edit' | 'remove' | 'deploy' | 'update'
+        action:
+          | 'add'
+          | 'edit'
+          | 'remove'
+          | 'deploy'
+          | 'update'
+          | 'configure'
+          | 'clear'
+        transport?: GatewayTransport
         alias: string
         replacement: string
         sha256: string

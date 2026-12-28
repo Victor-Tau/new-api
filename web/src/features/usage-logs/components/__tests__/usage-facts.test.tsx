@@ -24,6 +24,7 @@ import { afterEach, beforeAll, describe, expect, test } from 'vitest'
 import type { UsageLog } from '../../data/schema'
 import type { LogOtherData } from '../../types'
 import { DetailsDialog } from '../dialogs/details-dialog'
+import { UsageLogsProvider } from '../usage-logs-provider'
 
 const i18nKeys = {
   'Log Details': 'Log Details',
@@ -64,7 +65,11 @@ function makeLog(other: LogOtherData): UsageLog {
   }
 }
 
-function renderDetails(other: LogOtherData, promptTokens = 0): QueryClient {
+function renderDetails(
+  other: LogOtherData,
+  promptTokens = 0,
+  isAdmin = false
+): QueryClient {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -78,13 +83,15 @@ function renderDetails(other: LogOtherData, promptTokens = 0): QueryClient {
 
   render(
     <QueryClientProvider client={queryClient}>
-      <DetailsDialog
-        log={{ ...makeLog(other), prompt_tokens: promptTokens }}
-        isAdmin={false}
-        isRoot={false}
-        open
-        onOpenChange={() => undefined}
-      />
+      <UsageLogsProvider>
+        <DetailsDialog
+          log={{ ...makeLog(other), prompt_tokens: promptTokens }}
+          isAdmin={isAdmin}
+          isRoot={false}
+          open
+          onOpenChange={() => undefined}
+        />
+      </UsageLogsProvider>
     </QueryClientProvider>
   )
   return queryClient
@@ -93,6 +100,55 @@ function renderDetails(other: LogOtherData, promptTokens = 0): QueryClient {
 function rowValue(label: string): string | null {
   return screen.getByText(label).nextElementSibling?.textContent ?? null
 }
+
+test.each([true, false])(
+  'only admin details show actual transfer metrics for a refill when admin is %s',
+  (isAdmin) => {
+    const client = renderDetails(
+      {
+        admin_info: {
+          timing: {
+            request_encoding: 'identity',
+            attempt_count: 2,
+            attempts: [
+              {
+                channel_id: 65,
+                start_ms: 0,
+                duration_ms: 200,
+                upload: {
+                  protocol: 'cpr-http',
+                  encoding: 'cpr-full-refill',
+                  original_bytes: 100,
+                  encoded_bytes: 110,
+                  reused_bytes: 0,
+                  fallback_reason: 'cache_miss',
+                },
+              },
+            ],
+          },
+        },
+      },
+      0,
+      isAdmin
+    )
+    if (isAdmin) {
+      expect(screen.getByText('Transfer details · attempt 2')).toBeVisible()
+      expect(rowValue('Transfer protocol')).toBe('CPR private HTTP')
+      expect(rowValue('Original size')).toBe('100 B')
+      expect(rowValue('Transfer size')).toBe('110 B')
+      expect(rowValue('Compression ratio')).toBe('-10%')
+      expect(rowValue('Delta hit rate')).toBe('0%')
+      expect(rowValue('Fallback reason')).toBe(
+        'Gateway snapshot missing, full request resent'
+      )
+    } else {
+      expect(screen.queryByText('Transfer protocol')).toBeNull()
+      expect(screen.queryByText('CPR private HTTP')).toBeNull()
+      expect(screen.queryByText('Fallback reason')).toBeNull()
+    }
+    client.clear()
+  }
+)
 
 test('shows the recorded request and response models in log details', () => {
   const queryClient = renderDetails({

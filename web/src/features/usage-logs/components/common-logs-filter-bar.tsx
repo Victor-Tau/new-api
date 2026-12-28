@@ -297,7 +297,6 @@ export function CommonLogsFilterBar<TData>(
     'Only used to find historical logs. New records are available in Audit Logs.'
   )
 
-  const statsBar = <CommonLogsStats rows={props.table.options.data} />
   const sensitiveToggle = (
     <Tooltip>
       <TooltipTrigger
@@ -488,7 +487,7 @@ export function CommonLogsFilterBar<TData>(
     <LogsFilterToolbar
       table={props.table}
       compactMobile
-      stats={statsBar}
+      stats={<CommonLogsStats />}
       actionStart={sensitiveToggle}
       actionEnd={<ExportLogsDialog />}
       primaryFilters={

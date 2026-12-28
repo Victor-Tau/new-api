@@ -49,6 +49,7 @@ import {
   CHANNEL_TYPE_VLLM,
 } from '../../constants'
 import { channelSchema, type Channel } from '../../types'
+import { CPR_DEFAULT_ROUTES } from '../../lib/advanced-custom'
 import { ChannelPluginExtensions } from '../channel-plugin-extensions'
 import { ChannelsProvider } from '../channels-provider'
 import { AdvancedCustomEditorDialog } from '../dialogs/advanced-custom-editor-dialog'
@@ -1250,6 +1251,10 @@ test('quick options and detailed settings share changes across tabs and save the
   await user.click(quick.getByRole('switch', { name: 'Auto-disable channel' }))
 
   await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  await user.click(screen.getByRole('button', { name: 'Request processing' }))
+  await user.click(
+    screen.getByRole('button', { name: 'Field passthrough controls' })
+  )
   expect(
     screen.getByRole('switch', { name: 'Enable Responses WebSocket' })
   ).not.toBeChecked()
@@ -1390,6 +1395,7 @@ test.each(['stacked', 'inline'])(
       )
     ).toBeChecked()
     await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+    await user.click(screen.getByRole('button', { name: 'Request processing' }))
     const detailed = within(
       screen.getByRole('group', { name: 'Request processing' })
     ).getByRole('switch', { name: 'Pass Through Body' })
@@ -1681,6 +1687,7 @@ test('channel request processing plugins save in their order and a deleted insta
   render(<ConfigurationHarness currentRow={editingChannel} />)
   await screen.findByDisplayValue('Existing channel')
   await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  await user.click(screen.getByRole('button', { name: 'Override Rules' }))
 
   expect(
     screen.getByText(
@@ -1739,6 +1746,7 @@ test('a new channel can force priority for all models with no surcharge', async 
   )
   await user.keyboard('{Escape}')
   await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  await user.click(screen.getByRole('button', { name: 'Force service tier' }))
   await user.click(screen.getByRole('radio', { name: 'All models' }))
   await user.click(screen.getByRole('button', { name: 'Create Channel' }))
   await waitFor(() => expect(post).toHaveBeenCalledOnce())
@@ -1760,6 +1768,7 @@ test('a forced tier validates model selection and custom values before saving th
   render(<ConfigurationHarness currentRow={editingChannel} />)
   await screen.findByDisplayValue('Existing channel')
   await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  await user.click(screen.getByRole('button', { name: 'Force service tier' }))
   const panel = within(
     screen.getByRole('group', { name: 'Force service tier' })
   )
@@ -1814,6 +1823,7 @@ test('tier choices use final upstream names without publishing them to clients',
     screen.queryByRole('button', { name: 'Add missing models' })
   ).not.toBeInTheDocument()
   await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  await user.click(screen.getByRole('button', { name: 'Force service tier' }))
   const panel = within(
     screen.getByRole('group', { name: 'Force service tier' })
   )
@@ -1862,6 +1872,7 @@ test('a saved paid tier on a former alias is flagged and can be disabled without
   const tab = screen.getByRole('tab', { name: /Request & Response/ })
   expect(tab).toHaveAccessibleName(/Configured/)
   await user.click(tab)
+  await user.click(screen.getByRole('button', { name: 'Force service tier' }))
   const panel = within(
     screen.getByRole('group', { name: 'Force service tier' })
   )
@@ -1896,6 +1907,7 @@ test('a tier without a model list targets all models and supports keyboard selec
   render(<ConfigurationHarness currentRow={editingChannel} />)
   await screen.findByDisplayValue('Existing channel')
   await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  await user.click(screen.getByRole('button', { name: 'Force service tier' }))
   const panel = within(
     screen.getByRole('group', { name: 'Force service tier' })
   )
@@ -1914,6 +1926,44 @@ test('a tier without a model list targets all models and supports keyboard selec
   })
 })
 
+test('request cards start closed and expand independently without losing edits', async () => {
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+
+  for (const name of [
+    'Override Rules',
+    'Request processing',
+    'Force service tier',
+    'Field passthrough controls',
+  ]) {
+    expect(screen.getByRole('button', { name })).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    )
+  }
+  expect(screen.queryByRole('checkbox', { name: 'Sync' })).toBeNull()
+  const processing = screen.getByRole('button', { name: 'Request processing' })
+  processing.focus()
+  await user.keyboard('{Enter}')
+  expect(processing).toHaveAttribute('aria-expanded', 'true')
+  const types = within(
+    screen.getByRole('group', { name: 'Allowed request types' })
+  )
+  await user.click(types.getByText('Sync'))
+  expect(types.getByRole('checkbox', { name: 'Sync' })).toBeChecked()
+  const rules = screen.getByRole('button', { name: 'Override Rules' })
+  await user.click(rules)
+  expect(rules).toHaveAttribute('aria-expanded', 'true')
+  expect(processing).toHaveAttribute('aria-expanded', 'true')
+  await user.click(processing)
+  expect(processing).toHaveAttribute('aria-expanded', 'false')
+  expect(rules).toHaveAttribute('aria-expanded', 'true')
+  await user.click(processing)
+  expect(screen.getByRole('checkbox', { name: 'Sync' })).toBeChecked()
+})
+
 test('a new channel keeps both request filters after switching providers', async () => {
   const post = vi
     .spyOn(api, 'post')
@@ -1922,12 +1972,16 @@ test('a new channel keeps both request filters after switching providers', async
   render(<ConfigurationHarness />)
   await user.click(screen.getByRole('option', { name: /^DeepSeek / }))
   await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
-  await user.click(screen.getByRole('button', { name: 'Sync' }))
-  await user.click(screen.getByRole('button', { name: 'Streaming (SSE)' }))
+  await user.click(screen.getByRole('button', { name: 'Request processing' }))
+  await user.click(screen.getByRole('checkbox', { name: 'Sync' }))
+  await user.click(screen.getByRole('checkbox', { name: 'Streaming (SSE)' }))
   await user.click(screen.getByRole('radio', { name: 'Blacklist' }))
-  fireEvent.change(screen.getByRole('textbox', { name: /User-Agent keywords/ }), {
-    target: { value: 'client-a' },
-  })
+  fireEvent.change(
+    screen.getByRole('textbox', { name: /User-Agent keywords/ }),
+    {
+      target: { value: 'client-a' },
+    }
+  )
   await user.click(screen.getByRole('tab', { name: /Connection/ }))
   await user.click(screen.getByRole('button', { name: 'Change provider' }))
   await user.click(screen.getByRole('option', { name: /^OpenAI / }))
@@ -1958,18 +2012,24 @@ test('SSE-only routing validates and saves a channel User-Agent allowlist', asyn
   await screen.findByDisplayValue('Existing channel')
   const requestTab = screen.getByRole('tab', { name: /Request & Response/ })
   await user.click(requestTab)
-  const sse = screen.getByRole('button', { name: 'Streaming (SSE)' })
-  expect(sse).toHaveAttribute('aria-pressed', 'false')
+  await user.click(screen.getByRole('button', { name: 'Request processing' }))
+  const sse = screen.getByRole('checkbox', { name: 'Streaming (SSE)' })
+  expect(sse).not.toBeChecked()
   sse.focus()
   await user.keyboard(' ')
-  expect(sse).toHaveAttribute('aria-pressed', 'true')
+  expect(sse).toBeChecked()
   expect(requestTab).toHaveAccessibleName(/Configured/)
   await user.click(screen.getByRole('radio', { name: 'Whitelist' }))
   const input = screen.getByRole('textbox', { name: /User-Agent keywords/ })
   const save = screen.getByRole('button', { name: 'Update Channel' })
+  const processing = screen.getByRole('button', { name: 'Request processing' })
+  await user.click(processing)
+  expect(processing).toHaveAttribute('aria-expanded', 'false')
   await user.click(save)
   await waitFor(() => expect(input).toHaveAttribute('aria-invalid', 'true'))
   expect(put).not.toHaveBeenCalled()
+  expect(processing).toHaveAttribute('aria-expanded', 'true')
+  expect(input).toBeVisible()
   fireEvent.change(input, { target: { value: ' Codex/ \n\nSecond Client  ' } })
   await user.click(save)
   await waitFor(() => expect(put).toHaveBeenCalledOnce())
@@ -1995,9 +2055,10 @@ test('turning off a saved User-Agent blacklist clears its keywords and keeps unr
   render(<ConfigurationHarness currentRow={editingChannel} />)
   await screen.findByDisplayValue('Existing channel')
   await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  await user.click(screen.getByRole('button', { name: 'Request processing' }))
   for (const name of ['Sync', 'WebSocket']) {
-    const option = screen.getByRole('button', { name })
-    expect(option).toHaveAttribute('aria-pressed', 'true')
+    const option = screen.getByRole('checkbox', { name })
+    expect(option).toBeChecked()
     await user.click(option)
   }
   expect(screen.getByRole('radio', { name: 'Blacklist' })).toBeChecked()
@@ -2033,6 +2094,7 @@ test('request processing configuration does not mark the network category as con
     screen.getByRole('tab', { name: /Other Settings/ })
   ).not.toHaveAccessibleName(/Configured/)
   await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  await user.click(screen.getByRole('button', { name: 'Request processing' }))
   expect(
     within(screen.getByRole('group', { name: 'Override Rules' })).queryByRole(
       'img',
@@ -2069,6 +2131,7 @@ test.each([1, 57, 58, 59, 60])(
       screen.getByRole('tab', { name: /Other Settings/ })
     ).not.toHaveAccessibleName(/Configured/)
     await user.click(requestTab)
+    await user.click(screen.getByRole('button', { name: 'Request processing' }))
     const toggle = screen.getByRole('switch', {
       name: 'Enable Responses WebSocket',
     })
@@ -2090,6 +2153,7 @@ test.each([
     render(<ConfigurationHarness currentRow={editingChannel} />)
     await screen.findByDisplayValue('Existing channel')
     await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+    await user.click(screen.getByRole('button', { name: 'Request processing' }))
     expect(
       screen.getByRole('switch', { name: 'Enable Responses WebSocket' })
     ).toBeVisible()
@@ -2143,6 +2207,7 @@ test('an Ollama channel marks a saved OpenAI-compatible chat setting in Request 
   const requestTab = screen.getByRole('tab', { name: /Request & Response/ })
   expect(requestTab).toHaveAccessibleName(/Configured/)
   await user.click(requestTab)
+  await user.click(screen.getByRole('button', { name: 'Request processing' }))
   const toggle = screen.getByRole('switch', {
     name: 'Use OpenAI-compatible Ollama chat API',
   })
@@ -2557,7 +2622,7 @@ test('CPR edits discover only from the bound profile and protect saved credentia
       channel_id: 42,
       base_url: 'https://saved.example',
       cpr_profile: 'east',
-      advanced_custom: undefined,
+      advanced_custom: CPR_DEFAULT_ROUTES,
       header_override: undefined,
       proxy: undefined,
     }),
@@ -2588,6 +2653,79 @@ test('switching to CPR clears the previous provider credential and address', asy
   expect(screen.getByRole('combobox', { name: 'Transport mode' })).toHaveValue(
     'Direct over Mesh'
   )
+  await user.click(screen.getByRole('button', { name: 'Configure routes' }))
+  const routes = within(await screen.findByRole('dialog', { name: 'Advanced Custom Routes' }))
+  expect(routes.getByText('/v1/alpha/search')).toBeVisible()
+  expect(routes.getByText('/v1/chat/completions')).toBeVisible()
+  expect(routes.getByText('/v1/responses')).toBeVisible()
+  expect(routes.queryByRole('tab', { name: /Balance Query/ })).toBeNull()
+  expect(routes.queryByRole('switch', { name: 'CPR protection' })).toBeNull()
+  expect(routes.queryByRole('switch', { name: 'Zstd request compression' })).toBeNull()
+  expect(routes.queryByDisplayValue('Authorization')).toBeNull()
+  await user.click(routes.getByRole('tab', { name: /Model List/ }))
+  expect(routes.getByDisplayValue('/v1/models')).toBeVisible()
+  expect(routes.queryByRole('region', { name: 'Codex model catalog' })).toBeNull()
+})
+
+test('CPR rejects other origins, keeps edits when a warning is cancelled and only applies confirmed routes', async () => {
+  const save = vi.fn()
+  const user = userEvent.setup()
+  render(
+    <AdvancedCustomEditorDialog
+      open
+      cprOrigin='https://saved.example'
+      value={CPR_DEFAULT_ROUTES}
+      onOpenChange={vi.fn()}
+      onSave={save}
+    />
+  )
+  const path = await screen.findByDisplayValue('/v1/responses')
+  const submit = screen.getByRole('button', { name: 'Save changes' })
+  fireEvent.change(path, { target: { value: 'https://other.example/forward' } })
+  await user.click(submit)
+  expect(screen.queryByRole('alertdialog')).toBeNull()
+  expect(save).not.toHaveBeenCalled()
+  fireEvent.change(path, { target: { value: '/custom/forward' } })
+  await user.click(submit)
+  const warning = await screen.findByRole('alertdialog', { name: 'Change CPR routes?' })
+  expect(save).not.toHaveBeenCalled()
+  await user.click(within(warning).getByRole('button', { name: 'Cancel' }))
+  expect(path).toHaveValue('/custom/forward')
+  expect(save).not.toHaveBeenCalled()
+  await user.click(submit)
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Apply changes' }))
+  expect(save).toHaveBeenCalledTimes(1)
+  expect(JSON.parse(save.mock.calls[0][0]).advanced_routes[0]).toEqual({
+    incoming_path: '/v1/responses',
+    upstream_path: '/custom/forward',
+    converter: 'none',
+    auth: { type: 'header', name: 'Authorization', value: 'Bearer {api_key}' },
+  })
+})
+
+test('removing the model list route disables discovery and upstream checks for this CPR channel', async () => {
+  editingChannel = {
+    ...editingChannel,
+    type: 65,
+    settings: '{"cpr":{"profile":"east"},"upstream_model_update_check_enabled":true}',
+  }
+  const put = vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('east')
+  await user.click(screen.getByRole('button', { name: 'Configure routes' }))
+  const routes = within(await screen.findByRole('dialog', { name: 'Advanced Custom Routes' }))
+  await user.click(routes.getByRole('tab', { name: /Model List/ }))
+  await user.click(within(routes.getByRole('region', { name: 'OpenAI Models' })).getByRole('button', { name: 'Delete' }))
+  await user.click(routes.getByRole('button', { name: 'Save changes' }))
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Apply changes' }))
+  expect(screen.queryByRole('button', { name: 'Fetch from Upstream' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalled())
+  const payload = put.mock.calls[0]?.[1] as { settings: string }
+  const settings = JSON.parse(payload.settings)
+  expect(settings.advanced_custom.advanced_routes).toHaveLength(3)
+  expect(settings.upstream_model_update_check_enabled).toBe(false)
 })
 
 test('advanced custom edits preview draft connection settings with the saved key', async () => {
@@ -2681,11 +2819,13 @@ test('an operator without sensitive write permission can discover saved models a
     await screen.findByRole('checkbox', { name: 'upstream-model' })
   ).toBeVisible()
   await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  await user.click(screen.getByRole('button', { name: 'Request processing' }))
+  await user.click(screen.getByRole('button', { name: 'Force service tier' }))
   const thinking = screen.getByRole('switch', { name: 'Thinking to Content' })
   expect(thinking).toHaveAttribute('aria-disabled', 'true')
-  const sse = screen.getByRole('button', { name: 'Streaming (SSE)' })
+  const sse = screen.getByRole('checkbox', { name: 'Streaming (SSE)' })
   await user.click(sse)
-  expect(sse).toHaveAttribute('aria-pressed', 'false')
+  expect(sse).not.toBeChecked()
   const allowlist = screen.getByRole('radio', { name: 'Whitelist' })
   await user.click(allowlist)
   expect(allowlist).not.toBeChecked()
@@ -3465,6 +3605,7 @@ test('on wide screens the quick options move into the header as a compact toggle
   expect(passthrough).toBeChecked()
 
   await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  await user.click(screen.getByRole('button', { name: 'Request processing' }))
   const all = screen.getAllByRole('switch', { name: 'Pass Through Body' })
   expect(all).toHaveLength(2)
   for (const toggle of all) expect(toggle).toBeChecked()
@@ -3503,6 +3644,7 @@ test('header passthrough quick option confirms before writing the wildcard rule 
   expect(headers).toBeChecked()
 
   await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  await user.click(screen.getByRole('button', { name: 'Override Rules' }))
   const editor = screen.getByLabelText(
     'Request Header Override'
   ) as HTMLTextAreaElement
@@ -3534,6 +3676,7 @@ test('the header override passthrough template button confirms before filling th
   render(<ConfigurationHarness currentRow={editingChannel} />)
   await screen.findByDisplayValue('Existing channel')
   await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  await user.click(screen.getByRole('button', { name: 'Override Rules' }))
   const editor = screen.getByLabelText(
     'Request Header Override'
   ) as HTMLTextAreaElement
@@ -4206,6 +4349,7 @@ test.each([true, false])(
     }
 
     await user.click(requestTab)
+    await user.click(screen.getByRole('button', { name: 'Request processing' }))
     const websocket = screen.queryByRole('switch', {
       name: 'Enable Responses WebSocket',
     })

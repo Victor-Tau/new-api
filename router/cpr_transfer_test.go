@@ -109,7 +109,7 @@ func TestCPRTransferRelay(t *testing.T) {
 		if !assert.NoError(t, err) {
 			return
 		}
-		if r.TLS != nil {
+		if r.TLS != nil && r.URL.Path != "/v1/alpha/search" && r.URL.Path != "/tenant/search" {
 			assert.Equal(t, "zstd", r.Header.Get("Content-Encoding"))
 			dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
 			if !assert.NoError(t, err) {
@@ -182,7 +182,11 @@ func TestCPRTransferRelay(t *testing.T) {
 			io.WriteString(w, *custom)
 			return
 		}
-		if r.URL.Path == "/v1/chat/completions" {
+		if r.URL.Path == "/tenant/search" {
+			io.WriteString(w, `{"results":[{"title":"custom-hi"}],"more":false}`)
+		} else if r.URL.Path == "/v1/alpha/search" {
+			io.WriteString(w, `{"results":[{"title":"hi"}],"more":false}`)
+		} else if r.URL.Path == "/v1/chat/completions" {
 			if stream {
 				io.WriteString(w, chatStream)
 			} else {
@@ -213,8 +217,9 @@ func TestCPRTransferRelay(t *testing.T) {
 	opts := dto.CPRChannelConfig{Mode: "private", Profile: "test", CacheRequests: true, SamplePermyriad: 10000}
 	// Exercise the management API's actual bind/validation/insert and edit
 	// handlers with a synthetic administrator in the disposable test DB.
+	var routes *dto.AdvancedCustomConfig
 	save := func() {
-		ch.SetOtherSettings(dto.ChannelOtherSettings{CPR: &opts})
+		ch.SetOtherSettings(dto.ChannelOtherSettings{CPR: &opts, AdvancedCustom: routes})
 		method, fn := http.MethodPost, controller.AddChannel
 		var body any = controller.AddChannelRequest{Mode: "single", Channel: ch}
 		if ch.Id != 0 {
@@ -301,6 +306,32 @@ func TestCPRTransferRelay(t *testing.T) {
 	}
 	require.Equal(t, 1, cprtransfer.Stats(ch.Id)["observed_hits"])
 	opts.Mode = "private"
+	// A standalone search is identity-only even above the compression
+	// threshold and even on a channel with authorized snapshots.
+	search := `{"model":"` + relayTestModel + `","query":"test","future":"` + strings.Repeat("search", 8192) + `"}`
+	var searchCharge int
+	for _, mode := range []string{"direct", "private", "private"} {
+		opts.Mode = mode
+		save()
+		out, hash := send("/v1/alpha/search", search, mode == "private")
+		assert.Equal(t, sha256.Sum256([]byte(search)), hash)
+		if mode == "direct" {
+			searchCharge = out.quota
+			assert.Contains(t, out.log.Other, `"encoding":"identity"`)
+		} else {
+			assert.Equal(t, searchCharge, out.quota)
+			assert.Contains(t, out.log.Other, `"encoding":"cpr-full"`)
+		}
+	}
+	routes = &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{
+		{IncomingPath: "/v1/alpha/search", UpstreamPath: "https://origin.test/tenant/search", Converter: "none"},
+	}}
+	save()
+	custom, searchHash := send("/v1/alpha/search", search, false)
+	assert.Equal(t, sha256.Sum256([]byte(search)), searchHash)
+	assert.Contains(t, custom.body, "custom-hi")
+	assert.Contains(t, custom.log.Other, `"fallback_reason":"unsupported_request"`)
+	routes = nil
 	// Independently gate disjoint spans and an image moved by a non-block
 	// amount. Verify with the actual receiver against direct decoded bytes.
 	for _, moved := range []bool{false, true} {
@@ -431,8 +462,15 @@ data: {"type":"response.completed","response":{"status":"completed","id":"r","ou
 		repeated, _ := send(responses, body(0), selected)
 		require.Equal(t, first.quota, repeated.quota)
 	}
-	// Sub-threshold requests stay on the pinned direct target.
-	send(responses, strings.Replace(body(0), history, history[:64<<10], 1), false)
+	// Private transport is independent of compression eligibility.
+	for _, tc := range []struct {
+		size     int
+		encoding string
+	}{{128, "cpr-full"}, {64 << 10, "cpr-full-zstd"}} {
+		out, _ := send(responses, strings.Replace(body(0), history, history[:tc.size], 1), true)
+		require.Contains(t, out.log.Other, `"protocol":"cpr-http"`)
+		require.Contains(t, out.log.Other, `"encoding":"`+tc.encoding+`"`)
+	}
 	issue := func() *http.Request {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		t.Cleanup(cancel)

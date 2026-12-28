@@ -7,14 +7,20 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 )
 
 const riskStopRetry = "risk.stop_retry"
 const riskRecorded = "risk.recorded_match"
+const riskReply = "risk.user_message"
 
 type riskMatch struct {
 	channel, rule int
+}
+
+type riskMessage struct {
+	code, text string
 }
 
 // ObserveRiskError is only called with upstream data. Never search user text,
@@ -35,6 +41,7 @@ func ObserveRiskError(c *gin.Context, status int, data []byte) bool {
 	if !ok {
 		return false
 	}
+	c.Set(riskReply, riskMessage{code, rule.UserMessage})
 	// A stream may repeat one error in several envelopes. An earlier
 	// audit-only match must never hide a subsequent block on this channel.
 	match := riskMatch{channel, rule.ID}
@@ -55,6 +62,84 @@ func ObserveRiskError(c *gin.Context, status int, data []byte) bool {
 		c.Set(riskRecorded, match)
 	}
 	return block
+}
+
+// An audit-only match can be retried, even on the same channel. Its
+// presentation must not carry over to an unrelated failure on the next try.
+func ResetRiskReply(c *gin.Context) {
+	if _, ok := c.Get(riskReply); ok {
+		c.Set(riskReply, nil)
+	}
+}
+
+func clientRiskMessage(c *gin.Context) riskMessage {
+	if c == nil {
+		return riskMessage{}
+	}
+	value, _ := c.Get(riskReply)
+	reply, _ := value.(riskMessage)
+	return reply
+}
+
+// Change only the client-facing copy. Keep the original upstream error for
+// retries, fee classification, accounting, channel health and error logs.
+func RiskClientError(c *gin.Context, failure *types.NewAPIError) *types.NewAPIError {
+	reply := clientRiskMessage(c)
+	if failure == nil || reply.text == "" {
+		return failure
+	}
+	out := *failure
+	out.SetMessage(reply.text)
+	out.Metadata = nil
+	switch detail := out.RelayError.(type) {
+	case types.OpenAIError:
+		detail.Message, detail.Metadata = reply.text, nil
+		out.RelayError = detail
+	case types.ClaudeError:
+		detail.Message = reply.text
+		out.RelayError = detail
+	}
+	return &out
+}
+
+// Rewrite only error envelopes, never model output, usage, or control frames.
+func RiskClientPayload(c *gin.Context, data []byte) []byte {
+	if !model.RiskRulesEnabled() {
+		return data
+	}
+	reply := clientRiskMessage(c)
+	if reply.text == "" {
+		return data
+	}
+	return replaceRiskMessage(data, reply)
+}
+
+func RiskClientEvent(c *gin.Context, data string) string {
+	if !model.RiskRulesEnabled() {
+		return data
+	}
+	reply := clientRiskMessage(c)
+	if reply.text == "" {
+		return data
+	}
+	return string(replaceRiskMessage(common.StringToByteSlice(data), reply))
+}
+
+func replaceRiskMessage(data []byte, reply riskMessage) []byte {
+	if code, _ := upstreamRiskCode(0, data); code != reply.code {
+		return data
+	}
+	path := "message"
+	if ojson.GetBytesNoCopy(data, "response.error").IsObject() {
+		path = "response.error.message"
+	} else if ojson.GetBytesNoCopy(data, "error").IsObject() {
+		path = "error.message"
+	}
+	updated, err := ojson.SetBytes(data, path, reply.text)
+	if err != nil {
+		return data
+	}
+	return updated
 }
 
 func upstreamRiskCode(status int, data []byte) (string, int) {

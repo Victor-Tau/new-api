@@ -93,6 +93,29 @@ func TestCPRGatewayManagement(t *testing.T) {
 	assert.Contains(t, list.Body.String(), `"alias":"west"`)
 	assert.Equal(t, "no-store", list.Header().Get("Cache-Control"))
 
+	// Use an unregistered alias so the request stops before any SSH job.
+	configure := `{"action":"configure","alias":"east","replacement":"","sha256":"` + strings.Repeat("d", 64) +
+		`","transport":{"allow_cache":true,"max_cache_mib":128,"ttl_seconds":60,"multi_copy":true,"moved_images":false,"chat":false,"private_ws":true}}`
+	const clearCache = `{"action":"clear","alias":"east","replacement":"","sha256":""}`
+	for _, operation := range []string{configure, clearCache} {
+		assert.Contains(t, send(operation, "").Body.String(), "SECURITY_PROOF_REQUIRED")
+	}
+	assert.Contains(t, send(strings.Replace(configure, `"chat":false`, `"chat":null`, 1), "").Body.String(), "Invalid gateway request")
+	transportProof := prove(configure)
+	for _, change := range []struct{ from, to string }{
+		{"east", "other"}, {strings.Repeat("d", 64), strings.Repeat("e", 64)},
+		{`"allow_cache":true`, `"allow_cache":false`}, {"128", "64"}, {"60", "30"},
+		{`"multi_copy":true`, `"multi_copy":false`}, {`"moved_images":false`, `"moved_images":true`},
+		{`"chat":false`, `"chat":true`}, {`"private_ws":true`, `"private_ws":false`},
+	} {
+		changed := strings.Replace(configure, change.from, change.to, 1)
+		assert.Contains(t, send(changed, transportProof).Body.String(), "SECURITY_PROOF_CONTEXT_MISMATCH", change.from)
+	}
+	assert.Contains(t, send(clearCache, transportProof).Body.String(), "SECURITY_PROOF_CONTEXT_MISMATCH")
+	assert.Contains(t, send(configure, transportProof).Body.String(), "Gateway not found")
+	assert.Contains(t, send(configure, transportProof).Body.String(), "SECURITY_PROOF_CONSUMED")
+	assert.Contains(t, send(clearCache, prove(clearCache)).Body.String(), "Gateway not found")
+
 	const edit = `{"action":"edit","alias":"west","replacement":"east","sha256":""}`
 	const remove = `{"action":"remove","alias":"east","replacement":"","sha256":""}`
 	hash := cprgateway.Digest()

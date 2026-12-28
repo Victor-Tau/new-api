@@ -50,6 +50,16 @@ func ClientRequestFilter(c *gin.Context) dto.ChannelFilter {
 	return filter
 }
 
+// Both first attempts and direct retries must filter the original request
+// before considering channel priority, weight, or the next automatic group.
+func selectionConstraints(c *gin.Context) *dto.ChannelConstraints {
+	constraints := GetChannelConstraints(c)
+	if !slices.ContainsFunc(constraints.Filters, func(f dto.ChannelFilter) bool { return f.Kind == dto.FilterClientRequest }) {
+		constraints.AddFilter(ClientRequestFilter(c))
+	}
+	return constraints
+}
+
 // ChannelAllowsClientRequest also covers operations that must use the original
 // task's channel instead of choosing another candidate.
 func ChannelAllowsClientRequest(c *gin.Context, ch *model.Channel) bool {
@@ -146,7 +156,7 @@ func (p *RetryParam) ResetRetryNextTry() {
 //	Retry=3: GroupB, priority1 (startRetryIndex=2, priorityRetry=1)
 //	         分组B, 优先级1
 func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, error) {
-	filters := GetChannelConstraints(param.Ctx).Filters
+	filters := selectionConstraints(param.Ctx).Filters
 	affinityRetryOffset := param.Ctx.GetInt(ginKeyChannelAffinityRetryOffset)
 
 	if param.TokenGroup == "auto" {
@@ -356,10 +366,7 @@ func responsesWebSocketRequiredSelection(channel *model.Channel) *ChannelSelectE
 // filters. The group the channel was chosen from is returned for auto-group
 // callers. The caller still applies SetupContextForSelectedChannel.
 func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam) (*model.Channel, string, *ChannelSelectError) {
-	constraints := GetChannelConstraints(c)
-	if !slices.ContainsFunc(constraints.Filters, func(f dto.ChannelFilter) bool { return f.Kind == dto.FilterClientRequest }) {
-		constraints.AddFilter(ClientRequestFilter(c))
-	}
+	constraints := selectionConstraints(c)
 	if pin, found, overridden := constraints.ResolvedPin(); found {
 		for _, lost := range overridden {
 			logger.LogWarn(c, common.LogText(

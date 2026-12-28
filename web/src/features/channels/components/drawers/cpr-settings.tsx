@@ -16,10 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
 import { useId } from 'react'
 import { useFormContext, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
+import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import {
   FieldDescription,
@@ -37,17 +39,62 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { SettingsSwitchField } from '@/features/system-settings/components/settings-form-layout'
+import { useDebounce } from '@/hooks/use-debounce'
 
+import { getCPRCapabilities } from '../../api'
 import type { ChannelFormValues } from '../../lib/channel-form'
 
 export function CPRChannelSettings(props: { disabled?: boolean }) {
   const { t } = useTranslation()
   const { control, setValue } = useFormContext<ChannelFormValues>()
   const id = useId()
-  const [mode, cache, ws] = useWatch({
+  const [mode, cache, ws, profileValue, originValue] = useWatch({
     control,
-    name: ['cpr.mode', 'cpr.cache_requests', 'responses_websocket_enabled'],
+    name: [
+      'cpr.mode',
+      'cpr.cache_requests',
+      'responses_websocket_enabled',
+      'cpr.profile',
+      'base_url',
+    ],
   })
+  const profile = profileValue?.trim() ?? ''
+  const origin = (originValue?.trim() ?? '').replace(/\/+$/, '')
+  const name = useDebounce(profile, 300)
+  const base = useDebounce(origin, 300)
+  const resolved = !!profile && !!origin && profile === name && origin === base
+  const probe = useQuery({
+    queryKey: ['cpr-capabilities', name, base],
+    queryFn: ({ signal }) => getCPRCapabilities(name, base, signal),
+    enabled: resolved && !props.disabled && mode !== 'direct',
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    meta: { errorToast: false },
+  })
+  const caps = resolved && probe.isSuccess ? probe.data : undefined
+  const messages = {
+    unknown_profile: t('CPR profile not found in the server inventory'),
+    origin_mismatch: t('Base URL does not match the selected CPR profile'),
+    invalid_profile: t(
+      'Check the CPR profile, private addresses and TLS files'
+    ),
+    unavailable: t(
+      'Cannot read transport settings. Check the gateway connection and TLS certificates.'
+    ),
+    out_of_sync: t('Sync the transport settings in Rust gateways.'),
+    ready: t('CPR transport ready'),
+  }
+  function status() {
+    if (!profile || !origin) {
+      return t('Enter a profile and base URL to check gateway capabilities.')
+    }
+    if (probe.isError && resolved) return messages.unavailable
+    if (!caps) return t('Checking configuration')
+    return messages[caps.status]
+  }
+  const disabledHint = t('Enable this option in Rust gateways first.')
+  const canCache = mode === 'observe' ? caps?.observe : caps?.cache
   const modes = [
     { value: 'direct', label: t('Direct over Mesh') },
     { value: 'observe', label: t('Observe only') },
@@ -63,6 +110,7 @@ export function CPRChannelSettings(props: { disabled?: boolean }) {
       name: 'cpr.cache_requests',
       label: t('Allow short-term request caching'),
       show: mode !== 'direct',
+      disabled: !canCache,
       description: t(
         'Requires server approval. Observation keeps digests. Private transfer may keep the full request, including images, on the US gateway.'
       ),
@@ -75,28 +123,32 @@ export function CPRChannelSettings(props: { disabled?: boolean }) {
     {
       name: 'cpr.chat_json',
       label: t('Chat Completions JSON'),
+      disabled: !caps?.chat,
       show: mode === 'private',
     },
     {
       name: 'cpr.chat_sse',
       label: t('Chat Completions SSE'),
+      disabled: !caps?.chat,
       show: mode === 'private',
     },
     {
       name: 'cpr.multi_copy',
       label: t('Copy multiple matching ranges'),
+      disabled: !caps?.multi_copy,
       show: mode === 'private' && cache,
     },
     {
       name: 'cpr.moved_images',
       label: t('Reuse images moved within a request'),
+      disabled: !caps?.moved_images,
       show: mode === 'private' && cache,
     },
     {
       name: 'cpr.private_ws',
       label: t('Private WSS'),
       show: mode === 'private',
-      disabled: !ws,
+      disabled: !ws || !caps?.private_ws,
       description: t(
         'Requires Responses WebSocket. Leave this off for direct WSS over Mesh.'
       ),
@@ -145,14 +197,32 @@ export function CPRChannelSettings(props: { disabled?: boolean }) {
           )}
         />
       </FieldGroup>
+      {mode !== 'direct' && !props.disabled && (
+        <div className='flex items-center justify-between gap-2'>
+          <FieldDescription role='status'>{status()}</FieldDescription>
+          <Button
+            type='button'
+            size='sm'
+            variant='outline'
+            disabled={!resolved || probe.isFetching}
+            onClick={() => void probe.refetch()}
+          >
+            {t('Refresh')}
+          </Button>
+        </div>
+      )}
       {mode === 'observe' && (
         <FieldDescription>
-          {t('Allow caching to measure reuse on sampled requests. Each request goes directly to CPR once.')}
+          {t(
+            'Allow caching to measure reuse on sampled requests. Each request goes directly to CPR once.'
+          )}
         </FieldDescription>
       )}
       {mode === 'private' && (
         <FieldDescription>
-          {t('Accelerate eligible streaming Responses. Enable other formats individually.')}
+          {t(
+            'Accelerate eligible streaming Responses. Enable other formats individually.'
+          )}
         </FieldDescription>
       )}
       {mode !== 'direct' && (
@@ -170,11 +240,15 @@ export function CPRChannelSettings(props: { disabled?: boolean }) {
                     min={0}
                     max={10000}
                     step={1}
-                    onChange={(event) => field.onChange(Number(event.target.value))}
+                    onChange={(event) =>
+                      field.onChange(Number(event.target.value))
+                    }
                   />
                 </FormControl>
                 <FormDescription>
-                  {t('0 keeps all sessions on direct transfer. 100 selects 1%.')}
+                  {t(
+                    '0 keeps all sessions on direct transfer. 100 selects 1%.'
+                  )}
                 </FormDescription>
                 <FormMessage />
               </FormItem>
@@ -186,7 +260,9 @@ export function CPRChannelSettings(props: { disabled?: boolean }) {
               name='cpr.on_unavailable'
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>{t('Gateway unavailable before sending')}</FormLabel>
+                  <FormLabel>
+                    {t('Gateway unavailable before sending')}
+                  </FormLabel>
                   <FormControl>
                     <Combobox
                       disabled={props.disabled}
@@ -205,9 +281,29 @@ export function CPRChannelSettings(props: { disabled?: boolean }) {
           )}
         </FieldGroup>
       )}
-      <FieldGroup className='divide-y gap-0'>
+      <FieldGroup className='gap-0 divide-y'>
         {toggles.map((toggle) => {
           if ('show' in toggle && !toggle.show) return null
+          const unsupported = 'disabled' in toggle && toggle.disabled
+          let description =
+            'description' in toggle ? toggle.description : undefined
+          if (
+            unsupported &&
+            caps?.status === 'ready' &&
+            (toggle.name !== 'cpr.private_ws' || ws)
+          ) {
+            description = disabledHint
+          }
+          if (
+            toggle.name === 'cpr.private_ws' &&
+            cache &&
+            caps?.ws_delta &&
+            ws
+          ) {
+            description = t(
+              'Cross-turn reuse is available for private WebSocket requests.'
+            )
+          }
           return (
             <FormField
               key={toggle.name}
@@ -217,10 +313,16 @@ export function CPRChannelSettings(props: { disabled?: boolean }) {
                 <SettingsSwitchField
                   controlId={`${id}-${toggle.name}`}
                   label={toggle.label}
-                  description={'description' in toggle && toggle.description}
-                  disabled={props.disabled || ('disabled' in toggle && toggle.disabled)}
+                  description={description}
+                  disabled={props.disabled || (unsupported && !field.value)}
                   checked={field.value === true}
-                  onCheckedChange={field.onChange}
+                  onCheckedChange={(next) => {
+                    if (!next && toggle.name === 'cpr.cache_requests') {
+                      setValue('cpr.multi_copy', false, { shouldDirty: true })
+                      setValue('cpr.moved_images', false, { shouldDirty: true })
+                    }
+                    field.onChange(next)
+                  }}
                 />
               )}
             />

@@ -1056,8 +1056,15 @@ func (channel *Channel) ValidateSettings() error {
 		if err != nil {
 			return err
 		}
-		if channel.GetOtherSettings().CPR.CacheRequests && !p.AllowCache {
-			return ErrCPRProfile
+		opts := channel.GetOtherSettings().CPR
+		if opts.CacheRequests && !p.CacheAllowed() {
+			return ErrCPRCache
+		}
+		if policy, managed := p.Policy(); managed && opts.Mode == "private" {
+			if (opts.ChatJSON || opts.ChatSSE) && !policy.Chat || opts.PrivateWS && !policy.PrivateWS ||
+				opts.CacheRequests && (opts.MultiCopy && !policy.MultiCopy || opts.MovedImages && !policy.MovedImages) {
+				return ErrCPRCapability
+			}
 		}
 		return nil
 	}
@@ -1206,7 +1213,7 @@ func (channel *Channel) GetOtherSettings() dto.ChannelOtherSettings {
 
 func (channel *Channel) SetOtherSettings(setting dto.ChannelOtherSettings) {
 	if channel.Type == constant.ChannelTypeCPR {
-		setting.AdvancedCustom = nil
+		setting.AdvancedCustom = channel.storedCPRRoutes(setting)
 	}
 	settingBytes, err := common.Marshal(setting)
 	if err != nil {

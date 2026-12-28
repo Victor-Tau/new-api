@@ -89,6 +89,7 @@ import {
   ADVANCED_CUSTOM_MODEL_LIST_LABEL,
   ADVANCED_CUSTOM_MODEL_LIST_PATH,
   ADVANCED_CUSTOM_TEMPLATE_OPTIONS,
+  CPR_DEFAULT_ROUTES,
   type AdvancedCustomAuthMode,
   buildAdvancedCustomAuth,
   createAdvancedCustomConfig,
@@ -112,9 +113,11 @@ import {
   parseAdvancedCustomConfig,
   stringifyAdvancedCustomConfig,
   isCprPath,
+  isCPRIncomingPath,
   supportsCprTransport,
   supportsCprZstd,
   validateAdvancedCustomConfig,
+  withCPRAuth,
   replaceAdvancedCustomForwardingRoutes,
   replaceAdvancedCustomManagementRoute,
 } from '../../lib/advanced-custom'
@@ -128,6 +131,7 @@ import type {
 type AdvancedCustomEditorDialogProps = {
   open: boolean
   value: string
+  cprOrigin?: string
   onOpenChange: (open: boolean) => void
   onSave: (value: string) => void
 }
@@ -261,10 +265,13 @@ function buildRouteGroups(
 export function AdvancedCustomEditorDialog({
   open,
   value,
+  cprOrigin,
   onOpenChange,
   onSave,
 }: AdvancedCustomEditorDialogProps) {
   const { t } = useTranslation()
+  const cpr = cprOrigin !== undefined
+  const [pendingCPR, setPendingCPR] = useState<string>()
   const routeKeyCounterRef = useRef(0)
   const [config, setConfig] = useState<AdvancedCustomConfig>(
     () => parseAdvancedCustomConfig(value) || createAdvancedCustomConfig()
@@ -294,8 +301,8 @@ export function AdvancedCustomEditorDialog({
   )
 
   const normalizedConfig = useMemo(
-    () => normalizeAdvancedCustomConfig(config),
-    [config]
+    () => normalizeAdvancedCustomConfig(cpr ? withCPRAuth(config) : config),
+    [config, cpr]
   )
   const routes = normalizedConfig.advanced_routes || emptyAdvancedRoutes
   const allRouteRows = useMemo(
@@ -330,13 +337,14 @@ export function AdvancedCustomEditorDialog({
       ADVANCED_CUSTOM_INCOMING_PATH_OPTIONS.filter(
         (option) =>
           !isAdvancedCustomManagementPath(option.value) &&
+          (!cpr || isCPRIncomingPath(option.value)) &&
           !usedIncomingPaths.has(option.value)
       ),
-    [usedIncomingPaths]
+    [usedIncomingPaths, cpr]
   )
   const validationError = useMemo(
-    () => validateAdvancedCustomConfig(normalizedConfig),
-    [normalizedConfig]
+    () => validateAdvancedCustomConfig(normalizedConfig, cprOrigin),
+    [normalizedConfig, cprOrigin]
   )
   const canFixCatchAllOrder =
     validationError?.message === catchAllOrderErrorMessage
@@ -374,6 +382,7 @@ export function AdvancedCustomEditorDialog({
     setJsonError('')
     setActiveTab('forwarding')
     setTemplateConfirmOpen(false)
+    setPendingCPR(undefined)
     const firstForwardingPath = (normalized.advanced_routes || [])
       .map((route) => getRouteIncomingPath(route))
       .find((path) => !isAdvancedCustomManagementPath(path))
@@ -609,7 +618,7 @@ export function AdvancedCustomEditorDialog({
       return null
     }
 
-    const error = validateAdvancedCustomConfig(parsed)
+    const error = validateAdvancedCustomConfig(parsed, cprOrigin)
     if (error) {
       setJsonError(t(error.message))
       return null
@@ -674,6 +683,22 @@ export function AdvancedCustomEditorDialog({
     setTemplateConfirmOpen(false)
   }
 
+  const save = (next: AdvancedCustomConfig) => {
+    const result = stringifyAdvancedCustomConfig(cpr ? withCPRAuth(next) : next)
+    if (cpr) {
+      const initial = parseAdvancedCustomConfig(value)
+      if (
+        !initial ||
+        result !== stringifyAdvancedCustomConfig(withCPRAuth(initial))
+      ) {
+        setPendingCPR(result)
+        return
+      }
+    }
+    onSave(result)
+    onOpenChange(false)
+  }
+
   const saveConfig = () => {
     if (activeTab === 'json') {
       const parsed = parseJsonEditorConfig()
@@ -681,8 +706,7 @@ export function AdvancedCustomEditorDialog({
         toast.error(t('Please fix JSON errors before saving'))
         return
       }
-      onSave(stringifyAdvancedCustomConfig(parsed))
-      onOpenChange(false)
+      save(parsed)
       return
     }
 
@@ -690,8 +714,7 @@ export function AdvancedCustomEditorDialog({
       toast.error(t(validationError.message))
       return
     }
-    onSave(stringifyAdvancedCustomConfig(normalizedConfig))
-    onOpenChange(false)
+    save(normalizedConfig)
   }
 
   return (
@@ -699,7 +722,13 @@ export function AdvancedCustomEditorDialog({
       open={open}
       onOpenChange={onOpenChange}
       title={t('Advanced Custom Routes')}
-      description={t('Advanced Custom')}
+      description={
+        cpr
+          ? t(
+              'CPR routes use the approved origin and the channel bearer key. Use a path such as /v1/responses.'
+            )
+          : t('Advanced Custom')
+      }
       contentClassName='flex max-h-[min(90dvh,var(--dialog-available-height))] flex-col gap-0 p-0 sm:max-w-5xl'
       headerClassName='border-b px-6 py-4'
       footerClassName='border-t px-6 py-4'
@@ -726,7 +755,12 @@ export function AdvancedCustomEditorDialog({
         className='min-w-0 gap-0'
       >
         <div className='border-b px-4 py-3'>
-          <TabsList className='grid h-auto w-full grid-cols-2 gap-1 sm:grid-cols-4'>
+          <TabsList
+            className={cn(
+              'grid h-auto w-full grid-cols-2 gap-1',
+              cpr ? 'sm:grid-cols-3' : 'sm:grid-cols-4'
+            )}
+          >
             <TabsTrigger value='forwarding'>
               <ListTree className='size-4' aria-hidden='true' />
               {t('Forwarding Routes')}
@@ -741,13 +775,15 @@ export function AdvancedCustomEditorDialog({
                   : t('Not configured')}
               </Badge>
             </TabsTrigger>
-            <TabsTrigger value='balance'>
-              <CircleDollarSign className='size-4' aria-hidden='true' />
-              {t('Balance Query')}
-              <Badge variant='outline'>
-                {balanceRoute ? t('Configured') : t('Not configured')}
-              </Badge>
-            </TabsTrigger>
+            {!cpr && (
+              <TabsTrigger value='balance'>
+                <CircleDollarSign className='size-4' aria-hidden='true' />
+                {t('Balance Query')}
+                <Badge variant='outline'>
+                  {balanceRoute ? t('Configured') : t('Not configured')}
+                </Badge>
+              </TabsTrigger>
+            )}
             <TabsTrigger value='json'>
               <Code2 className='size-4' aria-hidden='true' />
               {t('Full JSON')}
@@ -760,7 +796,13 @@ export function AdvancedCustomEditorDialog({
             <div>
               <p className='font-medium'>{t('Forwarding Routes')}</p>
               <p className='text-muted-foreground text-xs'>
-                {t('Add routes individually or replace them from a template.')}
+                {cpr
+                  ? t(
+                      'CPR manages authorization and transport settings for every route.'
+                    )
+                  : t(
+                      'Add routes individually or replace them from a template.'
+                    )}
               </p>
             </div>
             <div className='flex flex-wrap gap-2'>
@@ -774,25 +816,27 @@ export function AdvancedCustomEditorDialog({
                 className='w-full'
                 placeholder={t('Add route')}
               />
-              <Select
-                value={null}
-                onValueChange={(value) => {
-                  if (typeof value === 'string') selectTemplate(value)
-                }}
-              >
-                <SelectTrigger size='sm'>
-                  <SelectValue placeholder={t('Add template')} />
-                </SelectTrigger>
-                <SelectContent align='end' alignItemWithTrigger={false}>
-                  <SelectGroup>
-                    {ADVANCED_CUSTOM_TEMPLATE_OPTIONS.map((template) => (
-                      <SelectItem key={template.value} value={template.value}>
-                        {t(template.label)}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
+              {!cpr && (
+                <Select
+                  value={null}
+                  onValueChange={(value) => {
+                    if (typeof value === 'string') selectTemplate(value)
+                  }}
+                >
+                  <SelectTrigger size='sm'>
+                    <SelectValue placeholder={t('Add template')} />
+                  </SelectTrigger>
+                  <SelectContent align='end' alignItemWithTrigger={false}>
+                    <SelectGroup>
+                      {ADVANCED_CUSTOM_TEMPLATE_OPTIONS.map((template) => (
+                        <SelectItem key={template.value} value={template.value}>
+                          {t(template.label)}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              )}
               <Button
                 type='button'
                 variant='outline'
@@ -816,32 +860,34 @@ export function AdvancedCustomEditorDialog({
             </div>
           </div>
 
-          <div className='flex flex-wrap items-center gap-3 rounded-lg border p-3'>
-            <FieldBlock
-              label={t('Zstd request compression')}
-              labelClassName='text-xs'
-            >
-              <Switch
-                aria-label={t('Zstd request compression')}
-                aria-describedby='cpr-zstd-hint'
-                checked={normalizedConfig.cpr_zstd === true}
-                disabled={
-                  !normalizedConfig.cpr_zstd && !routes.some(supportsCprZstd)
-                }
-                onCheckedChange={(checked) =>
-                  setConfig((current) => ({ ...current, cpr_zstd: checked }))
-                }
-              />
-            </FieldBlock>
-            <p
-              id='cpr-zstd-hint'
-              className='text-muted-foreground min-w-48 flex-1 text-xs'
-            >
-              {t(
-                'Enable CPR protection on Responses or Chat first. This channel compresses eligible JSON requests from 32 KiB to 64 MiB. Alpha Search stays uncompressed.'
-              )}
-            </p>
-          </div>
+          {!cpr && (
+            <div className='flex flex-wrap items-center gap-3 rounded-lg border p-3'>
+              <FieldBlock
+                label={t('Zstd request compression')}
+                labelClassName='text-xs'
+              >
+                <Switch
+                  aria-label={t('Zstd request compression')}
+                  aria-describedby='cpr-zstd-hint'
+                  checked={normalizedConfig.cpr_zstd === true}
+                  disabled={
+                    !normalizedConfig.cpr_zstd && !routes.some(supportsCprZstd)
+                  }
+                  onCheckedChange={(checked) =>
+                    setConfig((current) => ({ ...current, cpr_zstd: checked }))
+                  }
+                />
+              </FieldBlock>
+              <p
+                id='cpr-zstd-hint'
+                className='text-muted-foreground min-w-48 flex-1 text-xs'
+              >
+                {t(
+                  'Enable CPR protection on Responses or Chat first. This channel compresses eligible JSON requests from 32 KiB to 64 MiB. Alpha Search stays uncompressed.'
+                )}
+              </p>
+            </div>
+          )}
 
           {validationError ? (
             <Alert variant='destructive'>
@@ -923,6 +969,7 @@ export function AdvancedCustomEditorDialog({
                 </CollapsibleTrigger>
                 <CollapsibleContent className='border-t'>
                   <RouteGroupEditor
+                    cpr={cpr}
                     group={routeGroup}
                     usedIncomingPaths={usedIncomingPaths}
                     validationError={validationError}
@@ -948,6 +995,7 @@ export function AdvancedCustomEditorDialog({
 
         <TabsContent value='models' className='space-y-4 p-4'>
           <ManagementRouteEditor
+            cpr={cpr}
             route={modelListRoute}
             path={ADVANCED_CUSTOM_MODEL_LIST_PATH}
             title={ADVANCED_CUSTOM_MODEL_LIST_LABEL}
@@ -964,23 +1012,25 @@ export function AdvancedCustomEditorDialog({
               )
             }
           />
-          <ManagementRouteEditor
-            route={codexModelsRoute}
-            path={ADVANCED_CUSTOM_CODEX_MODELS_PATH}
-            title={t(ADVANCED_CUSTOM_CODEX_MODELS_LABEL)}
-            description={t(
-              'Serve the upstream Codex catalog for channel models available to the API token.'
-            )}
-            onChange={(route) =>
-              setConfig((current) =>
-                replaceAdvancedCustomManagementRoute(
-                  current,
-                  ADVANCED_CUSTOM_CODEX_MODELS_PATH,
-                  route
+          {!cpr && (
+            <ManagementRouteEditor
+              route={codexModelsRoute}
+              path={ADVANCED_CUSTOM_CODEX_MODELS_PATH}
+              title={t(ADVANCED_CUSTOM_CODEX_MODELS_LABEL)}
+              description={t(
+                'Serve the upstream Codex catalog for channel models available to the API token.'
+              )}
+              onChange={(route) =>
+                setConfig((current) =>
+                  replaceAdvancedCustomManagementRoute(
+                    current,
+                    ADVANCED_CUSTOM_CODEX_MODELS_PATH,
+                    route
+                  )
                 )
-              )
-            }
-          />
+              }
+            />
+          )}
         </TabsContent>
 
         <TabsContent value='balance' className='p-4'>
@@ -1007,9 +1057,13 @@ export function AdvancedCustomEditorDialog({
           <JsonCodeEditor
             value={jsonText}
             onChange={handleJsonChange}
-            placeholder={stringifyAdvancedCustomConfig(
-              getAdvancedCustomTemplateConfig(templateKey)
-            )}
+            placeholder={
+              cpr
+                ? CPR_DEFAULT_ROUTES
+                : stringifyAdvancedCustomConfig(
+                    getAdvancedCustomTemplateConfig(templateKey)
+                  )
+            }
             heightClassName='h-[420px] min-h-[420px] max-h-[420px]'
             aria-invalid={Boolean(jsonError)}
             ariaLabel={t('Advanced text editing')}
@@ -1023,6 +1077,23 @@ export function AdvancedCustomEditorDialog({
         </TabsContent>
       </Tabs>
 
+      <ConfirmDialog
+        open={pendingCPR !== undefined}
+        onOpenChange={(next) => {
+          if (!next) setPendingCPR(undefined)
+        }}
+        title={t('Change CPR routes?')}
+        desc={t(
+          'Changing routes can interrupt requests or send them to a different path. Removing /v1/models disables upstream model checks. Review the paths and converters before continuing.'
+        )}
+        confirmText={t('Apply changes')}
+        handleConfirm={() => {
+          if (!pendingCPR) return
+          onSave(pendingCPR)
+          setPendingCPR(undefined)
+          onOpenChange(false)
+        }}
+      />
       <ConfirmDialog
         open={templateConfirmOpen}
         onOpenChange={setTemplateConfirmOpen}
@@ -1043,12 +1114,14 @@ export function AdvancedCustomEditorDialog({
 }
 
 function ManagementRouteEditor({
+  cpr = false,
   route,
   path,
   title,
   description,
   onChange,
 }: {
+  cpr?: boolean
   route: AdvancedCustomRoute | undefined
   path: string
   title: string
@@ -1134,35 +1207,41 @@ function ManagementRouteEditor({
           />
         </FieldBlock>
         <FieldBlock label={t('Auth')}>
-          <Select
-            value={authMode}
-            onValueChange={(value) =>
-              onChange({
-                ...route,
-                auth: buildAdvancedCustomAuth(
-                  value as AdvancedCustomAuthMode,
-                  route.auth
-                ),
-              })
-            }
-          >
-            <SelectTrigger>
-              <SelectValue className='min-w-0 truncate'>
-                {t(getOptionLabel(ADVANCED_CUSTOM_AUTH_MODE_OPTIONS, authMode))}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent alignItemWithTrigger={false}>
-              <SelectGroup>
-                {ADVANCED_CUSTOM_AUTH_MODE_OPTIONS.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {t(option.label)}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
+          {cpr ? (
+            <Badge variant='secondary'>Bearer</Badge>
+          ) : (
+            <Select
+              value={authMode}
+              onValueChange={(value) =>
+                onChange({
+                  ...route,
+                  auth: buildAdvancedCustomAuth(
+                    value as AdvancedCustomAuthMode,
+                    route.auth
+                  ),
+                })
+              }
+            >
+              <SelectTrigger>
+                <SelectValue className='min-w-0 truncate'>
+                  {t(
+                    getOptionLabel(ADVANCED_CUSTOM_AUTH_MODE_OPTIONS, authMode)
+                  )}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent alignItemWithTrigger={false}>
+                <SelectGroup>
+                  {ADVANCED_CUSTOM_AUTH_MODE_OPTIONS.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {t(option.label)}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          )}
         </FieldBlock>
-        {authMode === 'header' || authMode === 'query' ? (
+        {!cpr && (authMode === 'header' || authMode === 'query') ? (
           <>
             <FieldBlock label={t('Auth name')}>
               <Input
@@ -1186,13 +1265,18 @@ function ManagementRouteEditor({
         ) : null}
       </div>
       <p className='text-muted-foreground text-xs'>
-        {t(upstreamPathDescriptionKey)}
+        {cpr
+          ? t(
+              'CPR routes use the approved origin and the channel bearer key. Use a path such as /v1/responses.'
+            )
+          : t(upstreamPathDescriptionKey)}
       </p>
     </section>
   )
 }
 
 function RouteGroupEditor({
+  cpr,
   group,
   usedIncomingPaths,
   validationError,
@@ -1204,6 +1288,7 @@ function RouteGroupEditor({
   onRemoveRoute,
   onRouteChange,
 }: {
+  cpr: boolean
   group: AdvancedCustomRouteGroup
   usedIncomingPaths: ReadonlySet<string>
   validationError: ReturnType<typeof validateAdvancedCustomConfig>
@@ -1350,6 +1435,7 @@ function RouteGroupEditor({
 
           return (
             <RouteEditor
+              cpr={cpr}
               key={routeRow.routeKey}
               route={routeRow.route}
               index={routeRow.index}
@@ -1371,6 +1457,7 @@ function RouteGroupEditor({
 }
 
 function RouteEditor({
+  cpr,
   route,
   index,
   errorMessage,
@@ -1383,6 +1470,7 @@ function RouteEditor({
   onMoveCatchAllToEnd,
   onRemove,
 }: {
+  cpr: boolean
   route: AdvancedCustomRoute
   index: number
   errorMessage?: string
@@ -1606,7 +1694,11 @@ function RouteEditor({
             )}
           />
           <p className='text-muted-foreground text-xs leading-relaxed lg:hidden'>
-            {t(upstreamPathDescriptionKey)}
+            {cpr
+              ? t(
+                  'CPR routes use the approved origin and the channel bearer key. Use a path such as /v1/responses.'
+                )
+              : t(upstreamPathDescriptionKey)}
           </p>
         </FieldBlock>
 
@@ -1653,27 +1745,31 @@ function RouteEditor({
           className='lg:gap-1'
           labelClassName='lg:sr-only'
         >
-          <Select
-            value={authMode}
-            onValueChange={(value) =>
-              setAuthMode(value as AdvancedCustomAuthMode)
-            }
-          >
-            <SelectTrigger className='w-full max-w-full lg:h-8'>
-              <SelectValue className='min-w-0 truncate'>
-                {t(authLabel)}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent alignItemWithTrigger={false}>
-              <SelectGroup>
-                {ADVANCED_CUSTOM_AUTH_MODE_OPTIONS.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {t(option.label)}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
+          {cpr ? (
+            <Badge variant='secondary'>Bearer</Badge>
+          ) : (
+            <Select
+              value={authMode}
+              onValueChange={(value) =>
+                setAuthMode(value as AdvancedCustomAuthMode)
+              }
+            >
+              <SelectTrigger className='w-full max-w-full lg:h-8'>
+                <SelectValue className='min-w-0 truncate'>
+                  {t(authLabel)}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent alignItemWithTrigger={false}>
+                <SelectGroup>
+                  {ADVANCED_CUSTOM_AUTH_MODE_OPTIONS.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {t(option.label)}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          )}
         </FieldBlock>
 
         <FieldBlock
@@ -1733,7 +1829,7 @@ function RouteEditor({
         <p className='text-destructive text-xs'>{t(errorMessage)}</p>
       ) : null}
 
-      {converter === 'none' && isCprPath(incomingPath) ? (
+      {!cpr && converter === 'none' && isCprPath(incomingPath) ? (
         <div className='flex flex-wrap items-center gap-3 border-t pt-2'>
           <FieldBlock label={t('CPR protection')} labelClassName='text-xs'>
             <Switch
@@ -1757,7 +1853,7 @@ function RouteEditor({
         </div>
       ) : null}
 
-      {authMode === 'header' || authMode === 'query' ? (
+      {!cpr && (authMode === 'header' || authMode === 'query') ? (
         <>
           <Separator className='lg:hidden' />
           <div

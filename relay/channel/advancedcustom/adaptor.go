@@ -190,10 +190,7 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 		info.DisablePing = true
 	}
 	target, err := a.routeURL(info)
-	if info.ChannelMeta != nil && info.ChannelType == constant.ChannelTypeCPR && !a.route.SupportsCPRZstd() {
-		return "", types.NewError(errors.New("invalid CPR route"), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
-	}
-	if err != nil || !a.route.CPRTransport || info.ChannelMeta == nil || !constant.SupportsProtectedCPRRoute(info.ChannelType) {
+	if err != nil || info.ChannelMeta == nil || !constant.SupportsProtectedCPRRoute(info.ChannelType) || (!a.route.CPRTransport && info.ChannelType != constant.ChannelTypeCPR) {
 		return target, err
 	}
 	if info.ChannelSetting.TLSInsecureSkipVerify || common.TLSInsecureSkipVerify || a.upstreamURL != "" || a.upstreamPath != "" {

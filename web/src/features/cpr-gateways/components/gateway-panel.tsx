@@ -29,8 +29,14 @@ import { Button } from '@/components/ui/button'
 import { formatTimestamp } from '@/lib/format'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
-import { probeGateway, type Gateway, type GatewayCommand, type Inventory } from '../api'
+import {
+  probeGateway,
+  type Gateway,
+  type GatewayCommand,
+  type Inventory,
+} from '../api'
 import { GatewayData } from './gateway-data'
+import { TransportPanel } from './transport-panel'
 
 export function GatewayPanel(props: {
   inventory: Inventory
@@ -57,8 +63,10 @@ export function GatewayPanel(props: {
   const locked = server.busy || remote.isFetching || props.pending
   const deploying = inventory.gateways.some((gateway) => gateway.busy)
   const missing = status?.state === 'missing'
-  const current = status?.state === 'active' &&
-    !!inventory.sha256 && status.sha256 === inventory.sha256
+  const current =
+    status?.state === 'active' &&
+    !!inventory.sha256 &&
+    status.sha256 === inventory.sha256
   const states = {
     active: t('Active'),
     inactive: t('Inactive'),
@@ -75,9 +83,21 @@ export function GatewayPanel(props: {
     rolled_back: t('Rolled back'),
     rollback_failed: t('Rollback failed'),
     failed: t('Failed'),
+    local_failed: t(
+      'Cannot write the local gateway settings. Check the New API data volume.'
+    ),
+    sync_failed: t(
+      'Could not confirm matching settings. Refresh the gateway status and sync again.'
+    ),
     timeout: t('Gateway operation timed out'),
   }
-  const lastAction = server.last_action === 'deploy' ? t('Deploy') : t('Sync update')
+  const actions: Record<string, string> = {
+    deploy: t('Deploy'),
+    update: t('Sync update'),
+    configure: t('Save and sync'),
+    clear: t('Clear cache'),
+  }
+  const lastAction = actions[server.last_action]
 
   return (
     <div className='min-w-0 space-y-5'>
@@ -85,22 +105,39 @@ export function GatewayPanel(props: {
         <div className='flex flex-wrap items-center justify-between gap-2'>
           <h3 className='min-w-0 font-semibold break-all'>{server.alias}</h3>
           <div className='flex items-center gap-1'>
-            <Button size='sm' variant='ghost' disabled={!props.canEdit || locked} onClick={props.edit}>
-              <Pencil aria-hidden='true' />{t('Change server')}
+            <Button
+              size='sm'
+              variant='ghost'
+              disabled={!props.canEdit || locked}
+              onClick={props.edit}
+            >
+              <Pencil aria-hidden='true' />
+              {t('Change server')}
             </Button>
             <Button
               size='sm'
               variant='ghost'
               className='text-destructive'
               disabled={locked}
-              onClick={() => props.confirm({ action: 'remove', alias: server.alias, replacement: '', sha256: '' })}
+              onClick={() =>
+                props.confirm({
+                  action: 'remove',
+                  alias: server.alias,
+                  replacement: '',
+                  sha256: '',
+                })
+              }
             >
-              <Trash2 aria-hidden='true' />{t('Remove')}
+              <Trash2 aria-hidden='true' />
+              {t('Remove')}
             </Button>
           </div>
         </div>
         {server.last_action && (
-          <p className='text-muted-foreground flex flex-wrap items-center gap-2 text-xs' role='status'>
+          <p
+            className='text-muted-foreground flex flex-wrap items-center gap-2 text-xs'
+            role='status'
+          >
             {lastAction}
             <StatusBadge
               label={results[server.last_result] ?? t('Unknown')}
@@ -115,7 +152,9 @@ export function GatewayPanel(props: {
             <AlertDescription>{t('SSH alias unavailable')}</AlertDescription>
           </Alert>
         )}
-        {server.busy && <LoadingState inline message={t('Gateway operation in progress')} />}
+        {server.busy && (
+          <LoadingState inline message={t('Gateway operation in progress')} />
+        )}
         {allowed && !server.busy && remote.isPending && (
           <LoadingState inline message={t('Checking server over SSH…')} />
         )}
@@ -135,34 +174,73 @@ export function GatewayPanel(props: {
                   variant={status.state === 'active' ? 'success' : 'neutral'}
                   copyable={false}
                 />
-                {status.version && <span className='text-sm'>{status.version}</span>}
-                {current && <span className='text-success text-xs'>{t('Up to date')}</span>}
+                {status.version && (
+                  <span className='text-sm'>{status.version}</span>
+                )}
+                {current && (
+                  <span className='text-success text-xs'>
+                    {t('Up to date')}
+                  </span>
+                )}
               </div>
               {status.sha256 && (
                 <div className='text-muted-foreground flex items-center gap-1 text-xs'>
-                  <code title={status.sha256}>SHA-256 {status.sha256.slice(0, 12)}…</code>
-                  <CopyButton className='size-6' value={status.sha256} aria-label={t('Copy installed digest')} />
+                  <code title={status.sha256}>
+                    SHA-256 {status.sha256.slice(0, 12)}…
+                  </code>
+                  <CopyButton
+                    className='size-6'
+                    value={status.sha256}
+                    aria-label={t('Copy installed digest')}
+                  />
                 </div>
               )}
             </div>
             <Button
-              disabled={locked || deploying || current || !inventory.available ||
-                !inventory.sha256 || (!missing && !status.sha256)}
-              onClick={() => props.confirm({
-                action: missing ? 'deploy' : 'update',
-                alias: server.alias,
-                replacement: '',
-                sha256: inventory.sha256,
-              })}
+              disabled={
+                locked ||
+                deploying ||
+                current ||
+                !inventory.available ||
+                !inventory.sha256 ||
+                (!missing && !status.sha256)
+              }
+              onClick={() =>
+                props.confirm({
+                  action: missing ? 'deploy' : 'update',
+                  alias: server.alias,
+                  replacement: '',
+                  sha256: inventory.sha256,
+                })
+              }
             >
-              {missing ? <Download aria-hidden='true' /> : <ArrowUpCircle aria-hidden='true' />}
+              {missing ? (
+                <Download aria-hidden='true' />
+              ) : (
+                <ArrowUpCircle aria-hidden='true' />
+              )}
               {missing ? t('Deploy') : t('Sync update')}
             </Button>
           </div>
         )}
       </section>
       {allowed && !server.busy && remote.isSuccess && status && (
-        <GatewayData status={status} />
+        <>
+          {status.state === 'active' && (
+            <TransportPanel
+              key={JSON.stringify([
+                server.alias,
+                status.transport,
+                status.transport_status,
+              ])}
+              server={server.alias}
+              status={status}
+              disabled={locked || deploying}
+              confirm={props.confirm}
+            />
+          )}
+          <GatewayData key={server.alias} status={status} />
+        </>
       )}
     </div>
   )

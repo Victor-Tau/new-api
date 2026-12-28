@@ -21,9 +21,11 @@ import { useTranslation } from 'react-i18next'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatBytes, formatNumber, formatUseTime } from '@/lib/format'
 
+import { firstOutputMs } from '../../lib/format'
 import type { RelayOutputTiming, RelayStages } from '../../types'
 import { UsageCount } from '../token-metrics-cell'
 import { DetailRow, DetailSection, IdentifierRow } from './log-detail-layout'
+import { TransferRows } from './transfer-details'
 
 function DurationRow(props: { label: string; ms?: number }) {
   const { t, i18n } = useTranslation()
@@ -126,22 +128,32 @@ function AttemptDetails(props: {
           mono
         />
       )}
-      {!ws && upload && (
+      {upload?.protocol && <TransferRows upload={upload} />}
+      {!ws && upload && !upload.protocol && (
         <DetailRow
           label={t('Outbound encoding')}
           value={upload.encoding}
           mono
         />
       )}
-      <DurationRow label={t('Request compression')} ms={upload?.encode_ms} />
-      {upload?.encode_ms != null && upload.original_bytes != null && (
-        <DetailRow
-          label={t('Body before compression (bytes)')}
-          value={<UsageCount value={upload.original_bytes} />}
-          mono
-        />
-      )}
-      {bytes != null && (
+      <DurationRow
+        label={
+          upload?.protocol
+            ? t('Request encoding time')
+            : t('Request compression')
+        }
+        ms={upload?.encode_ms}
+      />
+      {!upload?.protocol &&
+        upload?.encode_ms != null &&
+        upload.original_bytes != null && (
+          <DetailRow
+            label={t('Body before compression (bytes)')}
+            value={<UsageCount value={upload.original_bytes} />}
+            mono
+          />
+        )}
+      {!upload?.protocol && bytes != null && (
         <DetailRow
           label={ws ? t('WS message (bytes)') : t('Outbound body (bytes)')}
           value={<UsageCount value={bytes} />}
@@ -202,11 +214,7 @@ export function RelayTimingDetails(props: {
           label={t('First visible reasoning')}
           ms={timing.first_reasoning_ms}
         />
-        <DurationRow label={t('First text')} ms={timing.first_text_ms} />
-        <DurationRow
-          label={t('First tool call')}
-          ms={timing.first_tool_call_ms}
-        />
+        <DurationRow label={t('First output')} ms={firstOutputMs(timing)} />
         <DurationRow
           label={t('First output wait')}
           ms={timing.first_output_wait_ms}

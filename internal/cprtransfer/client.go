@@ -51,13 +51,14 @@ func (p *Pending) Finish(success bool, output float64) {
 
 type Attempt struct {
 	*Pending
-	profile *Profile
-	caps    capabilities
-	rawBody []byte
-	tx      transaction
-	old     index
-	spans   []span
-	held    bool
+	profile        *Profile
+	caps           capabilities
+	rawBody        []byte
+	tx             transaction
+	old            index
+	spans          []span
+	held           bool
+	FallbackReason string
 }
 
 func (a *Attempt) Close() {
@@ -86,33 +87,48 @@ func (a *Attempt) TryDirectEncoder() bool {
 func (a *Attempt) Private() bool       { return a.rawBody != nil }
 func (a *Attempt) DirectBytes(n int64) { a.wire = n }
 
-func eligible(req *http.Request, o Options) bool {
-	if req.Method != http.MethodPost || req.URL.RawQuery != "" || req.URL.ForceQuery || (req.URL.Path != "/v1/responses" && req.URL.Path != "/v1/chat/completions") || req.GetBody == nil || req.ContentLength <= 0 || req.ContentLength > maxRaw || (!o.Manual && req.ContentLength < 1<<20) {
+const alphaSearchPath = "/v1/alpha/search"
+
+func privateRoute(req *http.Request) bool {
+	// Do not normalize a custom route into a private receiver endpoint.
+	if req.URL.EscapedPath() != req.URL.Path || req.URL.RawQuery != "" || req.URL.ForceQuery || req.URL.Fragment != "" {
 		return false
 	}
+	switch req.URL.Path {
+	case "/v1/responses", "/v1/chat/completions", alphaSearchPath:
+		return true
+	default:
+		return false
+	}
+}
+
+func ineligibleReason(req *http.Request, o Options) string {
+	if req.Method != http.MethodPost || !privateRoute(req) || req.GetBody == nil || req.ContentLength <= 0 || req.ContentLength > maxRaw {
+		return "unsupported_request"
+	}
 	if !o.Manual {
-		if !Sample(o.Session, o.Config.SamplePermyriad) {
-			return false
+		if o.Config.SamplePermyriad != 10000 && !Sample(o.Session, o.Config.SamplePermyriad) {
+			return "not_sampled"
 		}
 		if req.URL.Path == "/v1/responses" && !o.Stream && !o.Config.SyncResponses {
-			return false
+			return "route_disabled"
 		}
 		if req.URL.Path == "/v1/chat/completions" && !(o.Stream && o.Config.ChatSSE || !o.Stream && o.Config.ChatJSON) {
-			return false
+			return "route_disabled"
 		}
 	}
 	for _, name := range []string{"Idempotency-Key", "X-Idempotency-Key", "Content-Encoding", "Digest", "Content-Digest", "Content-MD5", "Signature", "Signature-Input", "Expect", "Trailer"} {
 		if len(req.Header.Values(name)) > 0 {
-			return false
+			return "unsupported_request"
 		}
 	}
 	media, params, err := mime.ParseMediaType(req.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" || len(req.Header.Values("Content-Type")) != 1 || !slices.Contains([]string{"application/json", "application/json; charset=utf-8", "application/json;charset=utf-8"}, strings.ToLower(req.Header.Get("Content-Type"))) {
-		return false
+		return "unsupported_request"
 	}
 	for k, v := range params {
 		if k != "charset" || !strings.EqualFold(v, "utf-8") {
-			return false
+			return "unsupported_request"
 		}
 	}
 	count, size := 0, 0
@@ -122,7 +138,10 @@ func eligible(req *http.Request, o Options) bool {
 			size += 32 + len(k) + len(v)
 		}
 	}
-	return count <= 112 && size < 30<<10
+	if count > 112 || size >= 30<<10 {
+		return "unsupported_request"
+	}
+	return ""
 }
 
 func readSource(ctx context.Context, req *http.Request) ([]byte, error) {
@@ -168,9 +187,16 @@ func (p *Profile) Prepare(req *http.Request, o Options) (*Attempt, error) {
 	a := &Attempt{Pending: &Pending{sample: sample{id: o.Channel, raw: req.ContentLength}}, profile: p}
 	private := cfg.Mode == "private"
 	observe := cfg.Mode == "observe"
-	cacheOK := cfg.CacheRequests && p.AllowCache && !o.Manual && o.Session != ""
-	if !private && (!observe || !cacheOK) || !eligible(req, o) {
-		if private && o.Manual {
+	search := req.URL.Path == alphaSearchPath
+	cacheOK := !search && cfg.CacheRequests && p.CacheAllowed() && !o.Manual && o.Session != ""
+	if !private && (!observe || !cacheOK) {
+		return a, nil
+	}
+	if reason := ineligibleReason(req, o); reason != "" {
+		if private {
+			a.FallbackReason = reason
+		}
+		if private && o.Manual && privateRoute(req) {
 			return nil, ErrProtocol
 		}
 		return a, nil
@@ -180,17 +206,23 @@ func (p *Profile) Prepare(req *http.Request, o Options) (*Attempt, error) {
 		caps, err := p.capabilities(ctx, false)
 		if err != nil {
 			if errors.Is(err, ErrOffline) && cfg.OnUnavailable == "direct_mesh" && !o.Manual {
+				a.FallbackReason = "offline"
 				return a, nil
 			}
 			return nil, err
 		}
 		if req.ContentLength > int64(caps.MaxRaw) || !slices.Contains(caps.Routes, strings.TrimPrefix(req.URL.Path, "/v1/")) {
-			if o.Manual {
+			a.FallbackReason = "capability_unavailable"
+			if o.Manual && !search {
 				return nil, ErrProtocol
 			}
 			return a, nil
 		}
 		a.caps = caps
+		if search {
+			// Alpha Search accepts one raw FULL + NO_STORE even for large JSON.
+			a.caps.MaxZstd = 0
+		}
 		cacheOK = cacheOK && caps.Cache
 	}
 	select {
@@ -198,14 +230,20 @@ func (p *Profile) Prepare(req *http.Request, o Options) (*Attempt, error) {
 		a.held = true
 	default:
 	}
-	if !a.held || !TryEncoder() {
+	needCPU := !search && req.ContentLength >= minCompress
+	if !a.held || needCPU && !TryEncoder() {
 		a.Close()
 		if observe || (cfg.OnUnavailable == "direct_mesh" && !o.Manual) {
+			if private {
+				a.FallbackReason = "encoder_busy"
+			}
 			return a, nil
 		}
 		return nil, ErrBusy
 	}
-	defer EndEncoder()
+	if needCPU {
+		defer EndEncoder()
+	}
 	b, err := readSource(ctx, req)
 	if err != nil {
 		a.Close()
@@ -213,13 +251,22 @@ func (p *Profile) Prepare(req *http.Request, o Options) (*Attempt, error) {
 	}
 	if req.URL.Path == "/v1/responses" && (bytes.Contains(b, []byte(`"previous_response_id"`)) || bytes.Contains(b, []byte(`"background"`)) || bytes.Contains(b, []byte(`\u`))) && (ojson.GetBytesNoCopy(b, "previous_response_id").Exists() || ojson.GetBytesNoCopy(b, "background").Bool()) {
 		a.Close()
+		if private {
+			a.FallbackReason = "unsupported_request"
+		}
 		return a, nil
 	}
 	id := randomID()
 	a.key = scope(string(id[:]))
+	if private && !search && !cacheOK && !o.Manual {
+		a.FallbackReason = "cache_disabled"
+		if cfg.CacheRequests && p.CacheAllowed() && a.caps.Cache && o.Session == "" {
+			a.FallbackReason = "no_session"
+		}
+	}
 	if cacheOK {
 		model := ojson.GetBytesNoCopy(b, "model").Str
-		x, err := scan(ctx, b, cfg.MovedImages)
+		x, err := scan(ctx, b, cfg.MovedImages && (observe || a.caps.MovedImages))
 		if err != nil {
 			a.Close()
 			return nil, err
@@ -232,6 +279,9 @@ func (p *Profile) Prepare(req *http.Request, o Options) (*Attempt, error) {
 			a.next = x
 			copies, total := plan(a.old, x, len(b), cfg.MultiCopy && (observe || a.caps.Multi))
 			a.spans, a.reusable, a.hit = copies, int64(total), total > 0
+		}
+		if private {
+			a.recordPlan()
 		}
 	}
 	// Count only admitted business requests after the route, payload and
@@ -246,6 +296,35 @@ func (p *Profile) Prepare(req *http.Request, o Options) (*Attempt, error) {
 		a.tx = newTransaction(a.caps.Epoch, a.key, b)
 	}
 	return a, nil
+}
+
+func (a *Attempt) recordPlan() {
+	switch {
+	case a.writer == nil:
+		a.FallbackReason = "cache_busy"
+	case a.old.base == [16]byte{}:
+		a.FallbackReason = "no_snapshot"
+	case !a.hit:
+		a.FallbackReason = "no_match"
+	}
+}
+
+func (a *Attempt) upload(f *frame, protocol string, started time.Time) *common.UpstreamUpload {
+	encoding := "cpr-full"
+	if f.head[4] == 1 {
+		encoding = "cpr-delta"
+	}
+	if f.head[5] == 1 {
+		encoding += "-zstd"
+	}
+	if f.head[6] == 1 {
+		encoding += "-refill"
+	}
+	return &common.UpstreamUpload{
+		Encoding: encoding, Protocol: protocol, FallbackReason: a.FallbackReason,
+		OriginalBytes: common.GetPointer(a.raw), EncodedBytes: common.GetPointer(int64(f.size)),
+		ReusedBytes: common.GetPointer(a.reusable), EncodeMS: common.GetPointer(float64(time.Since(started).Microseconds()) / 1000),
+	}
 }
 
 func Strip(h http.Header) {
@@ -284,13 +363,18 @@ func trustedMiss(resp *http.Response, base [16]byte) bool {
 func (a *Attempt) exchange(req *http.Request, timing *common.RelayTiming, tx transaction, n byte) (*http.Response, error) {
 	ctx := req.Context()
 	started := time.Now()
-	select {
-	case jobs <- struct{}{}:
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	needCPU := a.caps.MaxZstd > 0 && len(a.rawBody) >= minCompress
+	if needCPU {
+		select {
+		case jobs <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	f, err := tx.encode(ctx, a.rawBody, a.writer == nil, a.old.base, a.spans, n, a.caps.MaxZstd)
-	EndEncoder()
+	if needCPU {
+		EndEncoder()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -310,17 +394,7 @@ func (a *Attempt) exchange(req *http.Request, timing *common.RelayTiming, tx tra
 		outer.Header.Set("X-CPRT-Copies", f.extra)
 	}
 	outer.ContentLength = int64(f.size)
-	encoding := "cpr-full"
-	if f.head[4] == 1 {
-		encoding = "cpr-delta"
-	}
-	if f.head[5] == 1 {
-		encoding += "-zstd"
-	}
-	if n == 1 {
-		encoding += "-refill"
-	}
-	upload := &common.UpstreamUpload{Encoding: encoding, OriginalBytes: common.GetPointer(req.ContentLength), EncodedBytes: common.GetPointer(outer.ContentLength), EncodeMS: common.GetPointer(float64(time.Since(started).Microseconds()) / 1000)}
+	upload := a.upload(f, "cpr-http", started)
 	resp, err := timing.DoUpstream(a.profile.private, outer, a.id, upload)
 	if err != nil {
 		return nil, err
@@ -330,6 +404,10 @@ func (a *Attempt) exchange(req *http.Request, timing *common.RelayTiming, tx tra
 		resp.Body.Close()
 		return nil, ErrProtocol
 	}
+	if single(resp.Header, "Result", "miss_not_sent") {
+		upload.ReusedBytes = common.GetPointer(int64(0))
+		upload.FallbackReason = "cache_miss"
+	}
 	return resp, nil
 }
 
@@ -338,7 +416,7 @@ func (a *Attempt) exchange(req *http.Request, timing *common.RelayTiming, tx tra
 // manifest revocation cannot send an extra body on the previous pool.
 func (a *Attempt) mayRefill() bool {
 	current, err := Resolve(a.profile.name, a.profile.Origin)
-	if err != nil || current != a.profile || !current.AllowCache {
+	if err != nil || current != a.profile || !current.CacheAllowed() {
 		return false
 	}
 	cache.Lock()
@@ -366,6 +444,7 @@ func (a *Attempt) Send(req *http.Request, timing *common.RelayTiming) (*http.Res
 				return nil, ErrProtocol
 			}
 			a.refill, a.hit, a.spans = true, false, nil
+			a.reusable, a.FallbackReason = 0, "cache_miss"
 			continue
 		}
 		if len(h.Values("X-CPRT-Base")) > 0 || len(h.Values("X-CPRT-Code")) > 0 {
@@ -375,10 +454,10 @@ func (a *Attempt) Send(req *http.Request, timing *common.RelayTiming) (*http.Res
 		if resp.StatusCode == 200 && a.writer != nil && len(h.Values("X-CPRT-Snapshot")) == 1 && len(h.Values("X-CPRT-Ttl-Ms")) == 1 {
 			id := h.Get("X-CPRT-Snapshot")
 			ttl, err := strconv.Atoi(h.Get("X-CPRT-Ttl-Ms"))
-			if validID(id) && err == nil && ttl > 2000 && ttl <= min(a.caps.TTL, 60000) {
+			if validID(id) && err == nil && ttl > 0 && ttl <= min(a.caps.TTL, 60000) {
 				v, _ := hex.DecodeString(id)
 				a.next.base = [16]byte(v)
-				a.next.until = time.Now().Add(time.Duration(ttl-2000) * time.Millisecond)
+				a.next.until = time.Now().Add(time.Duration(ttl-min(ttl/4, 2000)) * time.Millisecond)
 			}
 		}
 		Strip(h)

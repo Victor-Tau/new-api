@@ -45,6 +45,17 @@ pub struct Binding {
 }
 
 impl Binding {
+    // A WebSocket baseline belongs to one connection even when a caller
+    // reuses the same scope on another socket with identical headers.
+    pub fn for_ws(frame: &Frame, headers: &HeaderMap, secret: Id, session: Id) -> Self {
+        let mut binding = Self::new(frame, "ws", headers, secret);
+        let mut hash = Sha256::new();
+        hash.update(session);
+        hash.update(frame.scope);
+        binding.owner.scope = hash.finalize().into();
+        binding
+    }
+
     pub fn new(frame: &Frame, path: &'static str, headers: &HeaderMap, secret: Id) -> Self {
         let mut hash = Sha256::new();
         hash.update(secret);

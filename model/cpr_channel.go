@@ -14,7 +14,9 @@ import (
 )
 
 var ErrCPRChannelSettings = errors.New("Invalid CPR channel settings")
-var ErrCPRProfile = errors.New("CPR profile or origin is not approved")
+var ErrCPRProfile = errors.New("Check the CPR profile, private addresses and TLS files")
+var ErrCPRCache = errors.New("Enable short-term caching in Rust gateways before enabling channel caching")
+var ErrCPRCapability = errors.New("Enable the selected transport features in Rust gateways first")
 
 // Read-only. Never repair malformed credentials or routing settings during
 // selection. The dialer independently resolves the profile at dispatch.
@@ -29,7 +31,7 @@ func (channel *Channel) effectiveCPRSettings() (dto.ChannelOtherSettings, error)
 		params.HTTP2ConnectionShards < 0 || params.HTTP2ConnectionShards > 1 ||
 		(params.ResponsesWebSocketRequired && !params.ResponsesWebSocketEnabled) ||
 		params.TaskPluginKey != "" || len(params.TaskExtendPluginKeys) > 0 ||
-		other.AdvancedCustom != nil || len(other.PluginConfig) != 0 || len(other.PluginRoutes) != 0 ||
+		len(other.PluginConfig) != 0 || len(other.PluginRoutes) != 0 ||
 		other.ValidateToolLossPolicy() != nil || other.ForceServiceTier.Validate() != nil {
 		return dto.ChannelOtherSettings{}, ErrCPRChannelSettings
 	}
@@ -60,7 +62,7 @@ func (channel *Channel) effectiveCPRSettings() (dto.ChannelOtherSettings, error)
 			}
 		}
 	}
-	cfg, err := common.BuildCPRConfig(channel.GetBaseURL(), other.CPR)
+	cfg, err := common.CPRRoutes(channel.GetBaseURL(), other.CPR, other.AdvancedCustom)
 	if err != nil {
 		return dto.ChannelOtherSettings{}, ErrCPRChannelSettings
 	}
@@ -74,6 +76,9 @@ func (channel *Channel) CPRProfile() (*cprtransfer.Profile, error) {
 		return nil, err
 	}
 	p, err := cprtransfer.Resolve(other.CPR.Profile, channel.GetBaseURL())
+	if errors.Is(err, cprtransfer.ErrUnknownProfile) || errors.Is(err, cprtransfer.ErrOrigin) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, ErrCPRProfile
 	}
@@ -206,4 +211,26 @@ func (channel *Channel) UpdateCPRModels(previousModels string, settings dto.Chan
 		channel.OtherSettings = current.OtherSettings
 		return nil
 	})
+}
+
+// Avoid persisting derived URLs or turning a default-only channel into an
+// explicit set of overrides during model refreshes.
+func (channel *Channel) storedCPRRoutes(settings dto.ChannelOtherSettings) *dto.AdvancedCustomConfig {
+	if settings.AdvancedCustom == nil {
+		return nil
+	}
+	origin := channel.GetBaseURL()
+	defaults, err := common.BuildCPRConfig(origin, settings.CPR)
+	if err == nil && reflect.DeepEqual(settings.AdvancedCustom.Routes, defaults.Routes) {
+		return nil
+	}
+	cfg := &dto.AdvancedCustomConfig{Routes: slices.Clone(settings.AdvancedCustom.Routes)}
+	for i := range cfg.Routes {
+		r := &cfg.Routes[i]
+		if strings.HasPrefix(r.UpstreamPath, origin+"/") {
+			r.UpstreamPath = strings.TrimPrefix(r.UpstreamPath, origin)
+		}
+		r.CPRTransport = false
+	}
+	return cfg
 }

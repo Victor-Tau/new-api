@@ -231,6 +231,56 @@ const bearerHeaderAuth = (): AdvancedCustomRouteAuth => ({
   value: 'Bearer {api_key}',
 })
 
+export const CPR_DEFAULT_ROUTES = stringifyAdvancedCustomConfig({
+  advanced_routes: [
+    '/v1/responses',
+    '/v1/chat/completions',
+    '/v1/alpha/search',
+    ADVANCED_CUSTOM_MODEL_LIST_PATH,
+  ].map((path) => ({
+    incoming_path: path,
+    upstream_path: path,
+    converter: 'none' as const,
+    auth: bearerHeaderAuth(),
+  })),
+})
+
+export function isCPRIncomingPath(path: string): boolean {
+  return (
+    path === ADVANCED_CUSTOM_MODEL_LIST_PATH ||
+    (ADVANCED_CUSTOM_INCOMING_PATH_OPTIONS.some(
+      (option) => option.value === path
+    ) &&
+      !path.startsWith('/v1/audio/') &&
+      path !== '/v1/images/edits' &&
+      path !== '/v1/realtime')
+  )
+}
+
+export function withCPRAuth(
+  config: AdvancedCustomConfig
+): AdvancedCustomConfig {
+  return {
+    advanced_routes: config.advanced_routes?.map((route) => ({
+      ...route,
+      auth: bearerHeaderAuth(),
+    })),
+  }
+}
+
+function isCPRUpstreamPath(value: string, baseUrl: string) {
+  const origin = baseUrl.trim().replace(/\/+$/, '')
+  const path =
+    origin && value.startsWith(`${origin}/`)
+      ? value.slice(origin.length)
+      : value
+  return (
+    /^\/[A-Za-z0-9_./:~-]+$/.test(path) &&
+    !path.includes('//') &&
+    !path.split('/').some((segment) => segment === '.' || segment === '..')
+  )
+}
+
 const apiKeyHeaderAuth = (): AdvancedCustomRouteAuth => ({
   type: 'header',
   name: 'x-api-key',
@@ -629,7 +679,8 @@ export function getAdvancedCustomRegexModelPattern(modelRule: string): string {
 }
 
 export function validateAdvancedCustomConfig(
-  config: AdvancedCustomConfig | null
+  config: AdvancedCustomConfig | null,
+  cprOrigin?: string
 ): AdvancedCustomValidationError | null {
   if (!config) {
     return { message: 'Advanced custom configuration is required' }
@@ -641,6 +692,15 @@ export function validateAdvancedCustomConfig(
     return {
       message: 'Advanced custom configuration requires at least one route',
     }
+  }
+  if (
+    cprOrigin !== undefined &&
+    !routes.some(
+      (route) =>
+        !isAdvancedCustomManagementPath(route.incoming_path?.trim() || '')
+    )
+  ) {
+    return { message: 'CPR requires at least one forwarding route.' }
   }
 
   const routeModelsByPath = new Map<
@@ -654,6 +714,37 @@ export function validateAdvancedCustomConfig(
     const upstreamPath = getAdvancedCustomRouteUpstreamPath(route)
     const converter = route.converter || 'none'
     const routeModels = normalizeAdvancedCustomRouteModels(route.models)
+
+    if (cprOrigin !== undefined) {
+      if (!isCPRIncomingPath(incomingPath)) {
+        return {
+          routeIndex: index,
+          message: 'This incoming path is not supported by CPR.',
+        }
+      }
+      if (!isCPRUpstreamPath(upstreamPath, cprOrigin)) {
+        return {
+          routeIndex: index,
+          message:
+            'Enter a path on the approved CPR origin without query parameters or directory traversal.',
+        }
+      }
+      const auth = route.auth
+      if (
+        normalized.cpr_zstd ||
+        route.cpr_transport ||
+        (auth &&
+          (auth.type !== 'header' ||
+            auth.name !== 'Authorization' ||
+            auth.value !== 'Bearer {api_key}'))
+      ) {
+        return {
+          routeIndex: index,
+          message:
+            'CPR manages authorization and transport settings for every route.',
+        }
+      }
+    }
 
     if (!incomingPath) {
       return { routeIndex: index, message: 'Incoming path is required' }
@@ -780,7 +871,10 @@ export function advancedCustomConfigUsesRelativeUpstreamPath(
   )
 }
 
-export function getAdvancedCustomStats(value: string | undefined): {
+export function getAdvancedCustomStats(
+  value: string | undefined,
+  cprOrigin?: string
+): {
   routeCount: number
   valid: boolean
   routeTypeLabels: string[]
@@ -803,7 +897,7 @@ export function getAdvancedCustomStats(value: string | undefined): {
 
   return {
     routeCount: routes.length,
-    valid: validateAdvancedCustomConfig(normalized) === null,
+    valid: validateAdvancedCustomConfig(normalized, cprOrigin) === null,
     routeTypeLabels,
   }
 }

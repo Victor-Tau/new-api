@@ -14,6 +14,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -308,7 +309,7 @@ func writeStreamEvent(c *gin.Context, eventType, data string) error {
 	if err := event.Render(c.Writer); err != nil {
 		return err
 	}
-	event.Data = fmt.Sprintf("data: %s", data)
+	event.Data = fmt.Sprintf("data: %s", service.RiskClientEvent(c, data))
 	if err := event.Render(c.Writer); err != nil {
 		return err
 	}
@@ -324,6 +325,7 @@ func StringData(c *gin.Context, str string) error {
 		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
 	}
 
+	str = service.RiskClientEvent(c, str)
 	if common.GetContextKeyBool(c, constant.ContextKeyCPRAttempt) {
 		// Gin's Render stores write errors on the context. The stream
 		// handler must see a failed write even if the flush would succeed.

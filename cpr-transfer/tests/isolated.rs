@@ -189,7 +189,15 @@ impl Lab {
                         let metrics: Value = serde_json::from_str(data).unwrap();
                         assert_eq!(metrics["origin_posts"], 0);
                         assert_eq!(metrics["active_ws"], 0);
-                        assert_eq!(metrics.as_object().unwrap().len(), 9);
+                        assert_eq!(metrics.as_object().unwrap().len(), 13);
+                        for name in [
+                            "cache_hits",
+                            "delta_transfers",
+                            "full_transfers",
+                            "saved_bytes",
+                        ] {
+                            assert_eq!(metrics[name], 0);
+                        }
                         break;
                     }
                 }
@@ -511,7 +519,7 @@ async fn exercise() {
     let echo = tokio::spawn(async move {
         let (tcp, _) = listener.accept().await.unwrap();
         let mut socket = accept_async(tcp).await.unwrap();
-        for _ in 0..2 {
+        for _ in 0..5 {
             let incoming = socket.next().await.unwrap().unwrap();
             assert!(incoming.is_text());
             socket.send(incoming).await.unwrap();
@@ -578,6 +586,54 @@ async fn exercise() {
         assert_eq!(status, 200);
         assert_eq!(body, first);
     }
+    // A private receipt precedes the echoed native event. The 64-byte
+    // cache evicts the first snapshot when the next create is restored.
+    let full = packet("full_hex", &ws_epoch, 21, expires);
+    socket.send(Message::Binary(full.into())).await.unwrap();
+    let Message::Pong(ack) = socket.next().await.unwrap().unwrap() else {
+        panic!("missing private receipt");
+    };
+    assert_eq!(&ack[..4], b"CPA1");
+    assert_eq!(&ack[4..20], &[21; 16]);
+    assert_ne!(&ack[20..36], &[0; 16]);
+    assert_eq!(socket.next().await.unwrap().unwrap().into_data(), first);
+
+    let mut delta = packet("delta_hex", &ws_epoch, 22, expires);
+    delta[72..88].copy_from_slice(&ack[20..36]);
+    socket
+        .send(Message::Binary(delta.clone().into()))
+        .await
+        .unwrap();
+    let Message::Pong(ack2) = socket.next().await.unwrap().unwrap() else {
+        panic!("missing delta receipt")
+    };
+    assert_eq!(&ack2[..4], b"CPA1");
+    assert_eq!(socket.next().await.unwrap().unwrap().into_data(), next);
+    delta[24..40].fill(23);
+    socket.send(Message::Binary(delta.into())).await.unwrap();
+    let Message::Pong(miss) = socket.next().await.unwrap().unwrap() else {
+        panic!("missing miss receipt")
+    };
+    assert_eq!(&miss[..4], b"CPM1");
+    assert_eq!(&miss[4..20], &[23; 16]);
+    assert_eq!(&miss[20..36], &ack[20..36]);
+    let refill = packet("recovery_hex", &ws_epoch, 23, expires);
+    socket.send(Message::Binary(refill.into())).await.unwrap();
+    let Message::Pong(restored) = socket.next().await.unwrap().unwrap() else {
+        panic!("missing recovery receipt")
+    };
+    assert_eq!(&restored[..4], b"CPA1");
+    assert_eq!(socket.next().await.unwrap().unwrap().into_data(), next);
+    let metrics: Value =
+        serde_json::from_slice(&query(&mut health, get("/metrics")).await.2).unwrap();
+    assert_eq!(metrics["cache_hits"], 1);
+    assert_eq!(metrics["misses"], 1);
+    assert_eq!(metrics["delta_transfers"], 1);
+    assert_eq!(metrics["full_transfers"], 5);
+    assert_eq!(metrics["snapshots"], 1);
+    assert_eq!(metrics["snapshot_bytes"], next.len());
+    assert_eq!(metrics["saved_bytes"], 0);
+
     socket.send(Message::Text("control".into())).await.unwrap();
     assert_eq!(
         socket.next().await.unwrap().unwrap().to_text().unwrap(),

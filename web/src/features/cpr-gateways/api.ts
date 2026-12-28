@@ -25,6 +25,8 @@ export type GatewayCommand = Extract<
   { scope: 'cpr.gateway' }
 >['context']
 
+export type TransportSettings = NonNullable<GatewayCommand['transport']>
+
 export type Gateway = {
   alias: string
   busy: boolean
@@ -46,7 +48,19 @@ export type GatewayStatus = {
   state: 'active' | 'inactive' | 'failed' | 'missing' | 'unknown'
   sha256: string
   version: string
+  transport?: TransportSettings
+  transport_status?:
+    | 'alias_mismatch'
+    | 'ready'
+    | 'out_of_sync'
+    | 'upgrade'
+    | 'unavailable'
+    | 'invalid_profile'
   metrics?: {
+    delta_transfers?: number
+    full_transfers?: number
+    cache_hits?: number
+    saved_bytes?: number
     exchanges: number
     origin_posts: number
     misses: number

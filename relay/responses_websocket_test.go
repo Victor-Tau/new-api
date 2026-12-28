@@ -847,3 +847,21 @@ func TestCPRWSAttemptIdentityAndNegotiation(t *testing.T) {
 	assert.Empty(t, failed.GatewayRequestID)
 	assert.Empty(t, failed.UpstreamRequestID)
 }
+
+func TestCPRFirstOutputIgnoresMetadataAndUsesEarlierTextOrTool(t *testing.T) {
+	for _, toolFirst := range []bool{false, true} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+		common.StartRelayTiming(c)
+		timing := common.GetRelayTiming(c)
+		timing.RecordEvent()
+		timing.RecordReasoning()
+		require.Zero(t, timing.FirstOutputMS())
+		timing.RecordOutput(!toolFirst, toolFirst)
+		timing.RecordOutput(toolFirst, !toolFirst)
+		output, _ := timing.Snapshot()
+		require.NotNil(t, output.FirstTextMS)
+		require.NotNil(t, output.FirstToolCallMS)
+		assert.Equal(t, min(*output.FirstTextMS, *output.FirstToolCallMS), timing.FirstOutputMS())
+	}
+}

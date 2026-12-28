@@ -25,9 +25,11 @@ import (
 )
 
 var (
-	ErrProfile  = errors.New("invalid CPR profile")
-	ErrProtocol = errors.New("CPR transfer rejected")
-	ErrOffline  = errors.New("CPR transfer unavailable")
+	ErrProfile        = errors.New("invalid CPR profile")
+	ErrProtocol       = errors.New("CPR transfer rejected")
+	ErrOffline        = errors.New("CPR transfer unavailable")
+	ErrUnknownProfile = errors.New("CPR profile not found in the server inventory")
+	ErrOrigin         = errors.New("Base URL does not match the selected CPR profile")
 )
 
 type config struct {
@@ -50,6 +52,8 @@ type Profile struct {
 	config
 	Generation                       string
 	name                             string
+	targetID                         string
+	policy                           *TransportSettings
 	fingerprint                      digest
 	Direct                           *http.Client
 	private                          *http.Client
@@ -68,6 +72,10 @@ var profiles = struct {
 // Read the whole manifest and credentials before choosing a generation. A
 // partial rotation fails closed. In-flight clients keep their old pools.
 func Resolve(name, origin string) (*Profile, error) {
+	return resolve(name, origin, false)
+}
+
+func resolve(name, origin string, managed bool) (*Profile, error) {
 	profiles.Lock()
 	defer profiles.Unlock()
 	b, err := os.ReadFile(os.Getenv("CPR_TRANSFER_PROFILES_FILE"))
@@ -78,7 +86,13 @@ func Resolve(name, origin string) (*Profile, error) {
 		return nil, ErrProfile
 	}
 	cfg, ok := manifest.Profiles[name]
-	if !ok || cfg.Origin != origin || cfg.Origin == cfg.Transfer {
+	if !ok {
+		return nil, ErrUnknownProfile
+	}
+	if !managed && cfg.Origin != origin {
+		return nil, ErrOrigin
+	}
+	if cfg.Origin == cfg.Transfer {
 		return nil, ErrProfile
 	}
 	ca, e1 := os.ReadFile(cfg.CA)
@@ -87,7 +101,13 @@ func Resolve(name, origin string) (*Profile, error) {
 	if e1 != nil || e2 != nil || e3 != nil {
 		return nil, ErrProfile
 	}
-	generation := scope(string(b), name, string(ca), string(cert), string(key))
+	id := targetID(cfg, ca, cert)
+	policy, err := readPolicy(policyFile(name), id)
+	if err != nil {
+		return nil, err
+	}
+	data, _ := common.Marshal(policy)
+	generation := scope(string(b), name, string(ca), string(cert), string(key), string(data))
 
 	old := profiles.current[name]
 	if old != nil && old.fingerprint == generation {
@@ -99,7 +119,7 @@ func Resolve(name, origin string) (*Profile, error) {
 		return nil, ErrProfile
 	}
 	instance := randomID()
-	p := &Profile{config: cfg, name: name, fingerprint: generation, Generation: hex.EncodeToString(instance[:])}
+	p := &Profile{config: cfg, name: name, policy: policy, targetID: id, fingerprint: generation, Generation: hex.EncodeToString(instance[:])}
 	p.originEndpoint, err = target(cfg.Origin, cfg.OriginDial, pool, nil)
 	if err != nil {
 		return nil, err
@@ -156,17 +176,21 @@ func (e endpoint) client(private bool) *http.Client {
 }
 
 type capabilities struct {
-	Version  int      `json:"version"`
-	Epoch    string   `json:"epoch"`
-	MaxRaw   int      `json:"max_raw_bytes"`
-	MaxFrame int      `json:"max_frame_bytes"`
-	MaxZstd  int      `json:"max_zstd_bytes"`
-	TTL      int      `json:"snapshot_ttl_ms"`
-	Cache    bool     `json:"cache_enabled"`
-	Routes   []string `json:"routes"`
-	Codecs   []string `json:"codecs"`
-	Multi    bool     `json:"multi_copy"`
-	WS       bool     `json:"private_ws"`
+	Managed     bool               `json:"managed_policy"`
+	Transport   *TransportSettings `json:"transport"`
+	Version     int                `json:"version"`
+	Epoch       string             `json:"epoch"`
+	MaxRaw      int                `json:"max_raw_bytes"`
+	MaxFrame    int                `json:"max_frame_bytes"`
+	MaxZstd     int                `json:"max_zstd_bytes"`
+	TTL         int                `json:"snapshot_ttl_ms"`
+	Cache       bool               `json:"cache_enabled"`
+	Routes      []string           `json:"routes"`
+	Codecs      []string           `json:"codecs"`
+	Multi       bool               `json:"multi_copy"`
+	WS          bool               `json:"private_ws"`
+	WSDelta     bool               `json:"ws_delta"`
+	MovedImages bool               `json:"moved_images"`
 }
 
 func (p *Profile) Health(ctx context.Context) error {
@@ -209,6 +233,22 @@ func (p *Profile) capabilities(ctx context.Context, force bool) (capabilities, e
 	if err != nil || resp.ProtoMajor != 2 || resp.StatusCode != 200 || len(b) > 8192 || common.Unmarshal(b, &c) != nil ||
 		c.Version != 1 || !validID(c.Epoch) || !slices.Contains(c.Routes, "responses") || !slices.Contains(c.Codecs, "identity") || !slices.Contains(c.Codecs, "zstd") || c.MaxRaw < 1 || c.MaxFrame < 149 || c.MaxZstd <= 0 || (c.Cache && c.TTL <= 0) {
 		return capabilities{}, ErrProtocol
+	}
+	if c.Transport != nil && !c.Transport.Valid() {
+		return capabilities{}, ErrProtocol
+	}
+	// An interrupted sync or a manually changed receiver cannot expand
+	// permissions. Keep the actual remote settings visible for reconciliation.
+	if c.Managed != (p.policy != nil) || (p.policy != nil && (c.Transport == nil || *c.Transport != *p.policy)) {
+		c.Cache = false
+	}
+	if p.policy != nil {
+		c.Multi = c.Multi && p.policy.MultiCopy
+		c.MovedImages = c.MovedImages && p.policy.MovedImages
+		c.WS = c.WS && p.policy.PrivateWS
+		if !p.policy.Chat {
+			c.Routes = slices.DeleteFunc(c.Routes, func(route string) bool { return route == "chat/completions" })
+		}
 	}
 	p.caps, p.lastErr, p.checkAfter = c, nil, time.Now().Add(10*time.Second)
 	return c, nil

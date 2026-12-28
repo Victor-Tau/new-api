@@ -2305,6 +2305,8 @@ func TestCPRChannelWSS(t *testing.T) {
 		{"direct", "direct", true, false},
 		{"switch off", "private", false, false},
 		{"private", "private", true, true},
+		{"private delta", "private", true, true},
+		{"custom path", "private", true, false},
 		{"outage", "private", true, false},
 		{"private revoked", "private", true, true},
 		{"private key rotation", "private", true, true},
@@ -2313,10 +2315,22 @@ func TestCPRChannelWSS(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
+			reuse := tc.name == "private delta"
+			custom := tc.name == "custom path"
+			path := "/v1/responses"
+			if custom {
+				path = "/tenant/v1/responses"
+			}
+			modelsForTurns := [2]string{"ws-billing", "ws-billing-next"}
+			targets := [2]string{"gpt-4o", "gpt-4.1"}
+			if reuse {
+				modelsForTurns[1] = modelsForTurns[0]
+				targets[1] = targets[0]
+			}
 			text := strings.Repeat("synthetic-", 110000)
 			fixture := newResponsesWSFixtureForClient(t, false, "Acme-Studio/2.1", `tier("request", fixed(0.002))`, func(ws *websocket.Conn, r *http.Request) {
 				assert.Equal(t, tc.viaRust, r.TLS == nil)
-				assert.Equal(t, "/v1/responses", r.URL.Path)
+				assert.Equal(t, path, r.URL.Path)
 				assert.Equal(t, "Bearer upstream-first", r.Header.Get("Authorization"))
 				for name := range r.Header {
 					assert.False(t, strings.HasPrefix(strings.ToLower(name), "x-cprt-"))
@@ -2332,11 +2346,11 @@ func TestCPRChannelWSS(t *testing.T) {
 					if !assert.LessOrEqual(t, idx, int32(len(reference))) {
 						return
 					}
-					assert.Equal(t, [...]string{"gpt-4o", "gpt-4.1"}[idx-1], gjson.GetBytes(data, "model").String())
+					assert.Equal(t, targets[idx-1], gjson.GetBytes(data, "model").String())
 					assert.True(t, text+fmt.Sprint(idx) == gjson.GetBytes(data, "input").String())
 					if reference[idx-1] == nil {
 						reference[idx-1] = bytes.Clone(data)
-					} else {
+					} else if !reuse {
 						assert.True(t, bytes.Equal(data, reference[idx-1]), "response.create must match direct bytes")
 					}
 					done := fmt.Sprintf(`{"type":"response.completed","response":{"id":"cpr_%d","status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`, idx)
@@ -2362,7 +2376,7 @@ func TestCPRChannelWSS(t *testing.T) {
 			channel := fixture.channel
 			channel.Type = constant.ChannelTypeCPR
 			channel.BaseURL = common.GetPointer("https://origin.test")
-			opts := &dto.CPRChannelConfig{Profile: "test", Mode: tc.mode, SamplePermyriad: 10000, PrivateWS: tc.enabled}
+			opts := &dto.CPRChannelConfig{Profile: "test", Mode: tc.mode, SamplePermyriad: 10000, PrivateWS: tc.enabled, CacheRequests: reuse}
 			if tc.name == "outage" {
 				opts.OnUnavailable = "direct_mesh"
 			}
@@ -2373,6 +2387,14 @@ func TestCPRChannelWSS(t *testing.T) {
 				})
 			}
 			channel.SetOtherSettings(dto.ChannelOtherSettings{CPR: opts})
+			if custom {
+				other := channel.GetOtherSettings()
+				require.NotNil(t, other.AdvancedCustom)
+				other.AdvancedCustom.Routes = []dto.AdvancedCustomRoute{
+					{IncomingPath: "/v1/responses", UpstreamPath: path, Converter: "none"},
+				}
+				channel.SetOtherSettings(other)
+			}
 			require.NoError(t, channel.ValidateSettings())
 			require.NoError(t, model.DB.Model(channel).Updates(map[string]any{
 				"type": channel.Type, "base_url": *channel.BaseURL, "setting": channel.Setting, "settings": channel.OtherSettings,
@@ -2408,7 +2430,7 @@ func TestCPRChannelWSS(t *testing.T) {
 				require.NoError(t, gateway.Process.Signal(syscall.SIGTERM))
 				require.Eventually(t, func() bool { return errors.Is(p.Health(t.Context()), cprtransfer.ErrOffline) }, 5*time.Second, 30*time.Millisecond)
 			}
-			for i, modelName := range []string{"ws-billing", "ws-billing-next"} {
+			for i, modelName := range modelsForTurns {
 				payload, err := common.Marshal(map[string]any{"type": "response.create", "model": modelName, "input": text + fmt.Sprint(i+1)})
 				require.NoError(t, err)
 				require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, payload))
@@ -2445,6 +2467,26 @@ func TestCPRChannelWSS(t *testing.T) {
 			assert.EqualValues(t, 1, fixture.connections.Load())
 			assert.EqualValues(t, 2, calls.Load())
 			assertResponsesWSAccounting(t, fixture, []int{1000, 1000})
+			if reuse || custom {
+				var logs []model.Log
+				require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeConsume).Order("id").Find(&logs).Error)
+				require.Len(t, logs, 2)
+				first := gjson.Get(logs[0].Other, "admin_info.timing.attempts.0.upload")
+				second := gjson.Get(logs[1].Other, "admin_info.timing.attempts.0.upload")
+				if custom {
+					for _, upload := range []gjson.Result{first, second} {
+						assert.Equal(t, "direct-ws", upload.Get("protocol").Str)
+						assert.Equal(t, "unsupported_request", upload.Get("fallback_reason").Str)
+					}
+					return
+				}
+				assert.Equal(t, "cpr-ws", first.Get("protocol").Str)
+				assert.Equal(t, "cpr-full-zstd", first.Get("encoding").Str)
+				assert.Equal(t, "no_snapshot", first.Get("fallback_reason").Str)
+				assert.True(t, strings.HasPrefix(second.Get("encoding").Str, "cpr-delta"))
+				assert.Positive(t, second.Get("reused_bytes").Int())
+				assert.Less(t, second.Get("encoded_bytes").Int(), second.Get("original_bytes").Int())
+			}
 		})
 	}
 }
@@ -2598,14 +2640,18 @@ func TestResponsesWebSocketRiskBlockBeforeNextTurn(t *testing.T) {
 		require.NoError(t, model.DB.Exec("TRUNCATE risk_events, risk_rules").Error)
 		require.NoError(t, model.InitRiskAudit())
 	})
-	require.NoError(t, model.SaveRiskRule(model.RiskRule{Action: model.RiskBlock, ErrorCode: "cyber-policy", Enabled: true}))
+	const message = "Your session is restricted."
+	require.NoError(t, model.SaveRiskRule(model.RiskRule{Action: model.RiskBlock, ErrorCode: "cyber-policy", Enabled: true, UserMessage: message}))
 	create := []byte(`{"type":"response.create","model":"ws-billing","input":"hi"}`)
 	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, create))
-	require.Equal(t, "response.failed", readResponsesWSTestEvent(t, fixture.client)["type"])
+	failed := readResponsesWSTestEvent(t, fixture.client)
+	require.Equal(t, "response.failed", failed["type"])
+	assert.Contains(t, fmt.Sprint(failed["response"]), message)
 	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, create))
 	refusal := readResponsesWSTestEvent(t, fixture.client)
 	assert.Equal(t, "error", refusal["type"])
 	assert.Equal(t, float64(403), refusal["status"])
+	assert.Contains(t, fmt.Sprint(refusal["error"]), message)
 	fixture.closeAndWait(t)
 	assert.EqualValues(t, 1, requests.Load())
 	blocks, _, err := model.ListRiskBlocks(0, 20)

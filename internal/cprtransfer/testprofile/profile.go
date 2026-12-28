@@ -56,7 +56,7 @@ func Start(t *testing.T, origin, directAddr string) *exec.Cmd {
 	write("/receiver", map[string]any{
 		"listen": addr, "origin": origin, "origin_host": "origin.test", "transfer_host": "transfer.test:8443",
 		"server_cert": pki + "/server.pem", "server_key": pki + "/server.key", "client_ca": pki + "/ca.pem", "allowed_peer_cert": pki + "/client.pem",
-		"snapshot_bytes": 128 << 20, "chat": true, "multi_copy": true, "private_ws": true,
+		"snapshot_bytes": 128 << 20, "chat": true, "multi_copy": true, "private_ws": true, "moved_images": true,
 	})
 	write("/profiles", map[string]any{"profiles": map[string]any{"test": map[string]any{
 		"origin": "https://origin.test", "origin_dial": directAddr, "transfer": "https://transfer.test:8443", "transfer_dial": addr,

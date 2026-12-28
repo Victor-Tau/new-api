@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/cprtransfer"
 )
 
 //go:embed remote.sh
@@ -31,15 +32,19 @@ var (
 )
 
 type Metrics struct {
-	Exchanges     uint64 `json:"exchanges"`
-	OriginPosts   uint64 `json:"origin_posts"`
-	Misses        uint64 `json:"misses"`
-	Failures      uint64 `json:"failures"`
-	Transactions  uint64 `json:"transactions"`
-	Snapshots     uint64 `json:"snapshots"`
-	SnapshotBytes uint64 `json:"snapshot_bytes"`
-	ActiveUploads uint64 `json:"active_uploads"`
-	ActiveWS      uint64 `json:"active_ws"`
+	DeltaTransfers uint64 `json:"delta_transfers"`
+	FullTransfers  uint64 `json:"full_transfers"`
+	CacheHits      uint64 `json:"cache_hits"`
+	SavedBytes     uint64 `json:"saved_bytes"`
+	Exchanges      uint64 `json:"exchanges"`
+	OriginPosts    uint64 `json:"origin_posts"`
+	Misses         uint64 `json:"misses"`
+	Failures       uint64 `json:"failures"`
+	Transactions   uint64 `json:"transactions"`
+	Snapshots      uint64 `json:"snapshots"`
+	SnapshotBytes  uint64 `json:"snapshot_bytes"`
+	ActiveUploads  uint64 `json:"active_uploads"`
+	ActiveWS       uint64 `json:"active_ws"`
 }
 
 type Event struct {
@@ -48,18 +53,21 @@ type Event struct {
 }
 
 type Status struct {
-	State   string   `json:"state"`
-	SHA256  string   `json:"sha256"`
-	Version string   `json:"version"`
-	Metrics *Metrics `json:"metrics,omitempty"`
-	Logs    []Event  `json:"logs"`
+	Epoch           string                         `json:"-"`
+	Transport       *cprtransfer.TransportSettings `json:"transport,omitempty"`
+	TransportStatus string                         `json:"transport_status,omitempty"`
+	State           string                         `json:"state"`
+	SHA256          string                         `json:"sha256"`
+	Version         string                         `json:"version"`
+	Metrics         *Metrics                       `json:"metrics,omitempty"`
+	Logs            []Event                        `json:"logs"`
 }
 
 func (h Host) command(ctx context.Context, operation string) *exec.Cmd {
 	// OpenSSH sends a single command to the remote shell. Only compile-time
 	// operations may appear there, and the entire payload travels over stdin.
 	switch operation {
-	case "deploy", "update", "status":
+	case "deploy", "update", "status", "configure", "clear":
 	default:
 		return nil
 	}
@@ -131,6 +139,10 @@ func parseStatus(data string) (Status, error) {
 			if slices.Contains([]string{"active", "inactive", "failed", "missing"}, value) {
 				status.State = value
 			}
+		case "EPOCH":
+			if len(value) == 32 {
+				status.Epoch = value
+			}
 		case "SHA":
 			if digestPattern.MatchString(value) {
 				status.SHA256 = value
@@ -146,9 +158,13 @@ func parseStatus(data string) (Status, error) {
 			var m Metrics
 			var values map[string]*uint64
 			if err == nil && n != 0 && mainPID == pid && status.State == "active" && common.UnmarshalJsonStr(raw, &values) == nil &&
-				len(values) == 9 && common.UnmarshalJsonStr(raw, &m) == nil {
+				(len(values) == 9 || len(values) == 13) && common.UnmarshalJsonStr(raw, &m) == nil {
 				complete := true
-				for _, name := range []string{"exchanges", "origin_posts", "misses", "failures", "transactions", "snapshots", "snapshot_bytes", "active_uploads", "active_ws"} {
+				names := []string{"exchanges", "origin_posts", "misses", "failures", "transactions", "snapshots", "snapshot_bytes", "active_uploads", "active_ws"}
+				if len(values) == 13 {
+					names = append(names, "delta_transfers", "full_transfers", "cache_hits", "saved_bytes")
+				}
+				for _, name := range names {
 					if values[name] == nil {
 						complete = false
 						break
@@ -161,7 +177,7 @@ func parseStatus(data string) (Status, error) {
 		case "EVENT":
 			raw, event, _ := strings.Cut(value, " ")
 			at, err := strconv.ParseInt(raw, 10, 64)
-			if err == nil && at > 0 && at <= 999999999999 && slices.Contains([]string{"ready", "draining", "stopped", "cache_cleared", "deploy", "update", "success", "rolled_back", "rollback_failed", "failed"}, event) {
+			if err == nil && at > 0 && at <= 999999999999 && slices.Contains([]string{"ready", "draining", "stopped", "cache_cleared", "deploy", "update", "configure", "success", "rolled_back", "rollback_failed", "failed"}, event) {
 				status.Logs = append(status.Logs, Event{At: at, Event: event})
 			}
 		}
@@ -183,7 +199,37 @@ func (h Host) Install(ctx context.Context, action Action) string {
 	ctx, cancel := context.WithTimeout(ctx, MaxJobDuration)
 	defer cancel()
 	stdin := io.MultiReader(strings.NewReader(Digest()+"\n"+common.Version+"\n"), bytes.NewReader(binary))
-	out, err := h.run(ctx, action.Action, stdin)
+	return h.apply(ctx, action.Action, stdin)
+}
+
+func (h Host) UpdateTransport(ctx context.Context, a Action) string {
+	ctx, cancel := context.WithTimeout(ctx, MaxJobDuration)
+	defer cancel()
+	p, err := cprtransfer.ResolveGateway(a.Alias)
+	if err != nil {
+		return "preflight_failed"
+	}
+	if a.Action == "clear" {
+		_, epoch, _, err := p.RemoteTransport(ctx)
+		if err != nil {
+			return "preflight_failed"
+		}
+		return h.apply(ctx, "clear", strings.NewReader(epoch+"\n"))
+	}
+	if a.Action != "configure" || a.Transport == nil || !digestPattern.MatchString(a.SHA256) {
+		return "preflight_failed"
+	}
+	data, err := common.Marshal(a.Transport)
+	if err != nil {
+		return "preflight_failed"
+	}
+	return p.Sync(ctx, *a.Transport, func(epoch string) string {
+		return h.apply(ctx, "configure", io.MultiReader(strings.NewReader(epoch+"\n"+a.SHA256+"\n"), bytes.NewReader(data)))
+	})
+}
+
+func (h Host) apply(ctx context.Context, operation string, stdin io.Reader) string {
+	out, err := h.run(ctx, operation, stdin)
 	switch {
 	case errors.Is(err, ErrTimeout):
 		return "timeout"

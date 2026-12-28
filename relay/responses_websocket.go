@@ -91,6 +91,7 @@ type responsesWSControl struct {
 // Only the request worker reads or changes billing state. Socket readers pass
 // bounded messages to it; cancellation never performs an independent refund.
 type responsesWSCallState struct {
+	transfer *cprtransfer.WSCreate
 	turn     int
 	inbox    chan responsesWSMessage
 	controls chan responsesWSControl
@@ -108,6 +109,7 @@ type responsesWSCallState struct {
 
 type responsesWSSession struct {
 	transferEpoch  string
+	transfer       *cprtransfer.WSConnection
 	ctx            context.Context
 	cancel         context.CancelFunc
 	client         *websocket.Conn
@@ -292,7 +294,7 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 		c.Request.ContentLength = int64(len(create.Body))
 		callErr := s.runCall(c, state, create)
 		upstreamURLs = common.UpstreamAddresses(c)
-		return callErr
+		return service.RiskClientError(c, callErr)
 	})
 	if apiErr != nil && (apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden) {
 		state.closeCode = websocket.ClosePolicyViolation
@@ -312,6 +314,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	// stopErr is the error the client gets for a response a request plugin
 	// stopped while checking its text.
 	var stopErr *types.NewAPIError
+	var completed bool
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			apiErr = types.NewError(fmt.Errorf("responses websocket call panic: %v", recovered), types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
@@ -323,6 +326,9 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		if info == nil && modelName != "" {
 			info = &relaycommon.RelayInfo{OriginModelName: modelName, UsingGroup: common.GetContextKeyString(c, appconstant.ContextKeyUsingGroup), StartTime: started}
 			info.SetRequestPluginIngress(ingressSteps, ingressRecord)
+		}
+		if state.transfer != nil {
+			state.transfer.Finish(completed && apiErr == nil && stopErr == nil, common.GetRelayTiming(c).FirstOutputMS())
 		}
 		// Local encoder pressure carries no evidence about upstream health.
 		if s.transferEpoch == "" || !c.GetBool("cpr_local_busy") {
@@ -450,7 +456,11 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			if attempt != nil {
 				s.compression = attempt.WSCompression
 			}
-			s.transferEpoch = c.GetString("cpr_ws_epoch")
+			if channel.Type == appconstant.ChannelTypeCPR {
+				s.transferEpoch = c.GetString("cpr_ws_epoch")
+				conn, _ := c.Get("cpr_ws_connection")
+				s.transfer, _ = conn.(*cprtransfer.WSConnection)
+			}
 			if !s.setTarget(target) {
 				attempt.Failed()
 				return types.NewError(context.Canceled, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
@@ -523,6 +533,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			stopErr = socket.Stopped()
 		}
 		if stopErr == nil {
+			incoming.body = service.RiskClientPayload(c, incoming.body)
 			return &incoming
 		}
 		openAIErr := stopErr.ToOpenAIError(common.UpstreamAddresses(c)...)
@@ -565,6 +576,21 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				state.closeCode, state.closeReason = websocket.CloseInternalServerErr, "upstream connection closed"
 				ConsumeResponsesQuota(c, info, accumulator.Finish())
 				return nil
+			}
+			if incoming.kind == websocket.PongMessage {
+				frame, err := state.transfer.Receipt(s.ctx, incoming.body)
+				if err == nil && frame != nil {
+					err = s.writeTarget(websocket.BinaryMessage, frame)
+					if attempt != nil {
+						attempt.Upload = state.transfer.Upload
+					}
+				}
+				if err != nil {
+					attempt.Failed()
+					state.closeCode = websocket.CloseInternalServerErr
+					return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
+				}
+				continue
 			}
 			info.SetFirstResponseTime()
 			var event struct {
@@ -624,7 +650,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 						if rejection.ResponseID != "" {
 							attempt.ResponseID = common.DiagnosticToken(rejection.ResponseID)
 						}
-						if s.lockedRoute.CPRTransport {
+						if s.transfer != nil || s.lockedRoute.CPRTransport {
 							observeCPRWSHeaders(attempt, incoming.body, true)
 						}
 					}
@@ -674,7 +700,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 						if currentID != "" && strings.HasPrefix(event.Type, "response.") && common.IsRelayEvent(event.Type) {
 							attempt.ResponseID = common.DiagnosticToken(currentID)
 						}
-						if s.lockedRoute.CPRTransport && event.Type == "response.metadata" {
+						if (s.transfer != nil || s.lockedRoute.CPRTransport) && event.Type == "response.metadata" {
 							observeCPRWSHeaders(attempt, incoming.body, false)
 						}
 					}
@@ -698,6 +724,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			}
 			switch event.Type {
 			case "response.completed", "response.done", "response.incomplete", "response.failed", "response.cancelled", "response.canceled":
+				completed = event.Type == "response.completed" || event.Type == "response.done"
 				if event.Response != nil {
 					s.lastResponseID = event.Response.ID
 				}
@@ -707,6 +734,9 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				return nil
 			}
 			if stopErr == nil {
+				if currentEvent {
+					incoming.body = service.RiskClientPayload(c, incoming.body)
+				}
 				if socket != nil && incoming.kind == websocket.TextMessage {
 					socket.Event(incoming.body)
 					stopErr = socket.Stopped()
@@ -967,6 +997,24 @@ func (s *responsesWSSession) startTargetReader(target *websocket.Conn) {
 		limit = int64(appconstant.StreamScannerMaxBufferMB) << 20
 	}
 	target.SetReadLimit(limit)
+	if s.transferEpoch != "" {
+		// Only the private peer may acknowledge a snapshot or explicitly
+		// decline a delta. Serialize these controls with response processing.
+		target.SetPongHandler(func(data string) error {
+			if !strings.HasPrefix(data, "CPA1") && !strings.HasPrefix(data, "CPM1") {
+				return nil
+			}
+			if state := s.getCurrent(); state != nil {
+				select {
+				case state.inbox <- responsesWSMessage{kind: websocket.PongMessage, body: []byte(data)}:
+					return nil
+				case <-state.done:
+				case <-s.ctx.Done():
+				}
+			}
+			return cprtransfer.ErrProtocol
+		})
+	}
 	s.workers.Go(func() {
 		for {
 			kind, body, err := target.ReadMessage()
@@ -1062,7 +1110,8 @@ func (s *responsesWSSession) writeCreate(c *gin.Context, state *responsesWSCallS
 	started := time.Now()
 	kind := websocket.TextMessage
 	if s.transferEpoch != "" {
-		frame, err := cprtransfer.WSFrame(s.ctx, s.transferEpoch, payload)
+		transfer, frame, err := s.transfer.PrepareWS(s.ctx, payload)
+		state.transfer = transfer
 		if err != nil {
 			attempt.Failed()
 			// These two errors occur before the first socket write. Keep
@@ -1085,6 +1134,14 @@ func (s *responsesWSSession) writeCreate(c *gin.Context, state *responsesWSCallS
 		return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 	}
 	attempt.Written(started, int64(len(payload)), previous.Type == ojson.String && strings.TrimSpace(previous.Str) != "")
+	if attempt != nil && s.transfer != nil {
+		if state.transfer != nil {
+			attempt.Upload = state.transfer.Upload
+		} else {
+			attempt.Upload.Protocol = "direct-ws"
+			attempt.Upload.FallbackReason = s.transfer.DirectReason
+		}
+	}
 	return nil
 }
 

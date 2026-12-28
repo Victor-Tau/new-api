@@ -38,7 +38,7 @@ import { History } from './components/history'
 import { RuleEditor } from './components/rule-editor'
 import { Rules } from './components/rules'
 
-type Confirmation = Exclude<Change, { kind: 'save' }>
+type Confirmation = Extract<Change, { kind: 'delete' | 'unblock' }>
 
 export function RiskAudit() {
   const { t, i18n } = useTranslation()
@@ -46,6 +46,7 @@ export function RiskAudit() {
   const client = useQueryClient()
   const [editor, setEditor] = useState<Rule | 'new' | 'example'>()
   const [confirmation, setConfirmation] = useState<Confirmation>()
+  const [order, setOrder] = useState<Extract<Change, { kind: 'order' }>>()
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 20 })
   const audit = useQuery({
     queryKey: ['risk-audit', 'overview'],
@@ -72,13 +73,20 @@ export function RiskAudit() {
         unblock: t('Session unblocked'),
         delete: t('Rule deleted'),
         save: t('Rule saved'),
+        order: t('Rule order saved'),
       }
       toast.success(messages[change.kind])
       await refresh()
+      if (change.kind === 'order') setOrder(undefined)
     },
   })
   const pending = changes.isPending
   const rules = audit.data?.rules ?? []
+  const draft = order &&
+    order.previous.length === rules.length &&
+    order.previous.every((id, index) => rules[index].id === id)
+    ? order
+    : undefined
   const events = audit.data?.events ?? []
   const refreshing = audit.isFetching || blocks.isFetching
 
@@ -91,13 +99,16 @@ export function RiskAudit() {
             aria-label={t('Refresh')}
             size='icon'
             variant='outline'
-            onClick={() => void refresh()}
+            onClick={() => {
+              setOrder(undefined)
+              void refresh()
+            }}
             disabled={refreshing || pending}
           >
             <RefreshCw aria-hidden='true' className={refreshing ? 'motion-safe:animate-spin' : ''} />
           </Button>
           <Button
-            disabled={!audit.isSuccess || pending || rules.length >= 100}
+            disabled={!audit.isSuccess || pending || !!draft || rules.length >= 100}
             onClick={() => setEditor('new')}
           >
             <Plus aria-hidden='true' />{t('Add rule')}
@@ -131,6 +142,8 @@ export function RiskAudit() {
               {audit.isSuccess && (
                 <Rules
                   rules={rules}
+                  order={draft}
+                  onOrderChange={setOrder}
                   pending={pending}
                   onEdit={setEditor}
                   onDelete={(rule) => setConfirmation({ kind: 'delete', rule })}

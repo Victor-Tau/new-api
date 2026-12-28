@@ -106,18 +106,14 @@ func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilte
 		if !constant.IsAdvancedCustomChannel(ch.Type) {
 			return true
 		}
+		config := ch.GetOtherSettings().AdvancedCustom
 		if ch.Type == constant.ChannelTypeCPR {
-			switch filter.RequestPath {
-			case "/v1/chat/completions":
-				if common.IsOpenAIResponseOnlyModel(modelName) {
-					return false
-				}
-			case "/v1/responses":
-			default:
+			if filter.RequestPath == "/v1/models" {
 				return false
 			}
+			route, ok := config.MatchPathForModel(filter.RequestPath, modelName)
+			return ok && !(filter.RequestPath == "/v1/chat/completions" && route.IsNative() && common.IsOpenAIResponseOnlyModel(modelName))
 		}
-		config := ch.GetOtherSettings().AdvancedCustom
 		return config != nil && config.SupportsPathForModel(filter.RequestPath, modelName)
 	case dto.FilterTaskPluginIdentity:
 		if filter.TaskPluginKey == "" {

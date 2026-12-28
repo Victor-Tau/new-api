@@ -639,7 +639,7 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 		if errors.As(err, &filterErr) {
 			return common.NewMessage(filterErr.Error())
 		}
-		if errors.Is(err, model.ErrCPRChannelSettings) || errors.Is(err, model.ErrCPRProfile) {
+		if channel.Type == constant.ChannelTypeCPR || errors.Is(err, model.ErrCPRChannelSettings) || errors.Is(err, model.ErrCPRProfile) {
 			return common.NewMessage(err.Error())
 		}
 		return common.NewMessage("Invalid channel settings format: {{error}}", map[string]any{"error": err.Error()})

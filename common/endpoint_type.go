@@ -6,9 +6,9 @@ import "github.com/QuantumNous/new-api/constant"
 func GetEndpointTypesByChannelType(channelType int, modelName string) []constant.EndpointType {
 	if channelType == constant.ChannelTypeCPR {
 		if IsOpenAIResponseOnlyModel(modelName) {
-			return []constant.EndpointType{constant.EndpointTypeOpenAIResponse}
+			return []constant.EndpointType{constant.EndpointTypeOpenAIResponse, constant.EndpointTypeOpenAIAlphaSearch}
 		}
-		return []constant.EndpointType{constant.EndpointTypeOpenAIResponse, constant.EndpointTypeOpenAI}
+		return []constant.EndpointType{constant.EndpointTypeOpenAIResponse, constant.EndpointTypeOpenAI, constant.EndpointTypeOpenAIAlphaSearch}
 	}
 	// The DeepSeek Search and Fetch routing names serve only their endpoint.
 	switch modelName {

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -551,8 +553,10 @@ func TestCPRChannelManagement(t *testing.T) {
 			assert.Equal(t, "direct", ch.GetOtherSettings().CPR.Mode)
 			assert.Empty(t, channelId2Models[constant.ChannelTypeCPR])
 			assert.Equal(t, "cpr", channelOwnerName(constant.ChannelTypeCPR))
-			assert.Equal(t, string(constant.EndpointTypeOpenAIResponse), normalizeChannelTestEndpoint(ch, ""))
-			assert.False(t, common.SupportsResponsesCompact(ch.Type, constant.APITypeAdvancedCustom))
+			assert.Equal(t, string(constant.EndpointTypeOpenAIResponse), cprTestEndpoint(ch, "served-model", ""))
+			assert.True(t, common.SupportsResponsesCompact(ch.Type, constant.APITypeAdvancedCustom))
+			assert.Empty(t, cprTestEndpoint(ch, "served-model", "openai-response-compact"))
+			assert.Equal(t, "openai-alpha-search", cprTestEndpoint(ch, "served-model", "openai-alpha-search"))
 			for _, preview := range []fetchModelsRequest{
 				{ChannelID: id, Type: constant.ChannelTypeCPR, BaseURL: common.GetPointer("https://elsewhere.test")},
 				{ChannelID: id, Type: constant.ChannelTypeCPR, CPRProfile: "unknown"},
@@ -644,9 +648,11 @@ func TestCPRLocalCapacitySkipsChannelTest(t *testing.T) {
 	ch.Type = constant.ChannelTypeCPR
 	ch.BaseURL = common.GetPointer("https://origin.test")
 	ch.SetOtherSettings(dto.ChannelOtherSettings{CPR: &dto.CPRChannelConfig{Profile: "test", Mode: "private"}})
+	// Only compressible-size requests compete for the encoder now.
+	ch.ParamOverride = common.GetPointer(`{"instructions":"` + strings.Repeat("x", 40<<10) + `"}`)
 	require.NoError(t, ch.ValidateSettings())
 	require.NoError(t, model.DB.Model(ch).Updates(map[string]any{
-		"type": ch.Type, "base_url": *ch.BaseURL, "settings": ch.OtherSettings,
+		"type": ch.Type, "base_url": *ch.BaseURL, "settings": ch.OtherSettings, "param_override": *ch.ParamOverride,
 	}).Error)
 
 	health := func(status string) int {
@@ -688,4 +694,79 @@ func TestCPRLocalCapacitySkipsChannelTest(t *testing.T) {
 	assert.Zero(t, calls.Load())
 	t.Setenv("CPR_TRANSFER_PROFILES_FILE", "")
 	assert.Equal(t, before+2, health("invalid_profile"))
+}
+
+func TestCPRTestEndpointRespectsModelRoutesAndNeverAutoSearches(t *testing.T) {
+	ch := &model.Channel{
+		Type: constant.ChannelTypeCPR, BaseURL: common.GetPointer("https://origin.test"),
+		OtherSettings: `{"cpr":{"profile":"test"},"advanced_custom":{"advanced_routes":[
+			{"incoming_path":"/v1/chat/completions","upstream_path":"/v1/chat/completions","models":["chat"]},
+			{"incoming_path":"/v1/messages","upstream_path":"/v1/alpha/search","models":["search-one"]},
+			{"incoming_path":"/v1/responses/compact","upstream_path":"/v1/responses/compact","models":["compact"]},
+			{"incoming_path":"/v1/alpha/search","upstream_path":"/v1/alpha/search","models":["re:^search-"]},
+			{"incoming_path":"/v1/models","upstream_path":"/v1/models"}
+		]}}`,
+	}
+	assert.Equal(t, "openai", cprTestEndpoint(ch, "chat", ""))
+	assert.Empty(t, cprTestEndpoint(ch, "chat", "openai-response"))
+	assert.Equal(t, "openai-response-compact", cprTestEndpoint(ch, "compact", "openai-response-compact"))
+	assert.Empty(t, cprTestEndpoint(ch, "search-one", ""))
+	assert.Empty(t, cprTestEndpoint(ch, "chat", "openai-alpha-search"))
+	assert.Equal(t, "openai-alpha-search", cprTestEndpoint(ch, "search-one", "openai-alpha-search"))
+	assert.Empty(t, cprTestEndpoint(ch, "search-one", "/v1/models"))
+	ch.TestModel = common.GetPointer("search-one")
+	assert.Equal(t, channelTestSummary{}, testChannelForHealthCheck(t.Context(), ch, 0, true, 10))
+}
+
+func TestCPRManualAlphaSearchUsesMappedModelAndChecksReply(t *testing.T) {
+	if os.Getenv("CPR_TEST_GATEWAY") == "" {
+		t.Skip("requires standalone gateway")
+	}
+	require.NoError(t, i18n.Init())
+	fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, nil)
+	var calls atomic.Int32
+	fixture.httpUpstream = func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/v1/alpha/search", r.URL.Path)
+		assert.Empty(t, r.Header.Get("Content-Encoding"))
+		data, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		var body struct {
+			Model    string `json:"model"`
+			Commands struct {
+				Queries []struct {
+					Query string `json:"q"`
+				} `json:"search_query"`
+			} `json:"commands"`
+		}
+		assert.NoError(t, common.Unmarshal(data, &body))
+		assert.Equal(t, "gpt-4o", body.Model)
+		if assert.Len(t, body.Commands.Queries, 1) {
+			assert.NotEmpty(t, body.Commands.Queries[0].Query)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch calls.Add(1) {
+		case 1:
+			_, _ = io.WriteString(w, `{"results":[]}`)
+		case 2:
+			_, _ = io.WriteString(w, `{"error":{"message":"search rejected"}}`)
+		default:
+			_, _ = io.WriteString(w, `<html>error</html>`)
+		}
+	}
+	testprofile.Start(t, fixture.upstream.URL, fixture.upstream.Listener.Addr().String())
+	ch := fixture.channel
+	ch.Type = constant.ChannelTypeCPR
+	ch.BaseURL = common.GetPointer("https://origin.test")
+	ch.SetOtherSettings(dto.ChannelOtherSettings{CPR: &dto.CPRChannelConfig{Profile: "test", Mode: "private"}})
+	require.NoError(t, ch.ValidateSettings())
+	for i := 0; i < 3; i++ {
+		result := testChannel(t.Context(), ch, fixture.user.Id, "ws-billing", "openai-alpha-search", false)
+		if i == 0 {
+			require.NoError(t, result.localErr)
+			assert.Equal(t, "private", result.context.GetString("cpr_path"))
+		} else {
+			assert.Error(t, result.localErr)
+		}
+	}
+	assert.EqualValues(t, 3, calls.Load())
 }

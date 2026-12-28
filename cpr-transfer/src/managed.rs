@@ -17,6 +17,10 @@ impl Reporter {
         (runtime.is_absolute() && runtime.ends_with("new-api-cpr")).then_some(Self(runtime))
     }
 
+    pub fn started(&self, epoch: crate::wire::Id) -> io::Result<()> {
+        fs::write(self.0.join("epoch"), hex::encode(epoch))
+    }
+
     pub fn sample(&self, metrics: Value) -> io::Result<()> {
         let tmp = self.0.join("status.tmp");
         let payload = format!("{} {metrics}", std::process::id());
@@ -25,6 +29,10 @@ impl Reporter {
     }
 
     pub fn event(&self, event: &'static str) {
+        if event == "cache_cleared" {
+            // Acknowledge only after Store::clear completed.
+            let _ = fs::write(self.0.join("cleared"), b"1");
+        }
         let Ok(mut log) = OpenOptions::new()
             .create(true)
             .append(true)

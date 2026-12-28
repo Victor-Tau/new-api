@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
@@ -52,10 +54,83 @@ func normalizeChannelTestEndpoint(channel *model.Channel, endpointType string) s
 	if normalized != "" {
 		return normalized
 	}
-	if channel != nil && (channel.Type == constant.ChannelTypeCodex || channel.Type == constant.ChannelTypeCPR) {
+	if channel != nil && channel.Type == constant.ChannelTypeCodex {
 		return string(constant.EndpointTypeOpenAIResponse)
 	}
 	return normalized
+}
+
+var errCPRTestEndpoint = errors.New("No matching CPR test route for this model. Select a configured endpoint.")
+
+// Use the relay's request-path policy, including model filters and native
+// Responses-only models. Automatic health checks never initiate searches,
+// image generation or compaction.
+func cprTestEndpoint(channel *model.Channel, modelName, requested string) string {
+	endpoints := []constant.EndpointType{
+		constant.EndpointTypeOpenAIResponse,
+		constant.EndpointTypeOpenAI,
+		constant.EndpointTypeAnthropic,
+		constant.EndpointTypeGemini,
+		constant.EndpointTypeEmbeddings,
+		constant.EndpointTypeJinaRerank,
+	}
+	if requested = strings.TrimSpace(requested); requested != "" {
+		endpoint := constant.EndpointType(requested)
+		switch endpoint {
+		case constant.EndpointTypeOpenAIAlphaSearch, constant.EndpointTypeOpenAIResponseCompact, constant.EndpointTypeImageGeneration:
+		default:
+			if !lo.Contains(endpoints, endpoint) {
+				return ""
+			}
+		}
+		endpoints = []constant.EndpointType{endpoint}
+	}
+	config := channel.GetOtherSettings().AdvancedCustom
+	for _, endpoint := range endpoints {
+		info, ok := common.GetDefaultEndpointInfo(endpoint)
+		if !ok {
+			continue
+		}
+		path := strings.ReplaceAll(info.Path, "{model}", modelName)
+		route, ok := config.MatchPathForModel(path, modelName)
+		if !ok {
+			continue
+		}
+		if requested == "" {
+			switch strings.TrimPrefix(route.UpstreamPath, channel.GetBaseURL()) {
+			case "/v1/alpha/search", "/v1/images/generations", "/v1/responses/compact", "/v1/tools/search", "/v1/tools/fetch":
+				continue
+			}
+		}
+		filters := []appdto.ChannelFilter{{Kind: appdto.FilterRequestPath, RequestPath: path}}
+		if matches, _ := model.ChannelSatisfiesFilters(channel, modelName, filters); matches {
+			return string(endpoint)
+		}
+	}
+	return ""
+}
+
+// Alpha Search replies have no token usage or Chat Completions envelope.
+// Validate the actual response without invoking the billable relay handler.
+func readAlphaSearchTestReply(w *httptest.ResponseRecorder, resp *http.Response) error {
+	if resp == nil || resp.Body == nil {
+		return errors.New("Invalid Alpha Search response")
+	}
+	defer resp.Body.Close()
+	const limit = 4 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > limit {
+		return errors.New("Invalid Alpha Search response")
+	}
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 || !ojson.ValidBytes(data) || (data[0] != '{' && data[0] != '[') {
+		return errors.New("Invalid Alpha Search response")
+	}
+	_, err = w.Write(data)
+	return err
 }
 
 // providerTestEndpoints are the endpoints a task plugin channel test tries when
@@ -147,7 +222,22 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		}
 	}
 
-	endpointType = normalizeChannelTestEndpoint(channel, endpointType)
+	if channel.Type == constant.ChannelTypeCPR {
+		endpointType = cprTestEndpoint(channel, testModel, endpointType)
+		if endpointType == "" {
+			return testResult{localErr: errCPRTestEndpoint}
+		}
+		switch constant.EndpointType(endpointType) {
+		case constant.EndpointTypeOpenAIAlphaSearch, constant.EndpointTypeOpenAIResponseCompact,
+			constant.EndpointTypeEmbeddings, constant.EndpointTypeJinaRerank, constant.EndpointTypeImageGeneration:
+			isStream = false
+		}
+	} else {
+		endpointType = normalizeChannelTestEndpoint(channel, endpointType)
+		if constant.EndpointType(endpointType) == constant.EndpointTypeOpenAIAlphaSearch {
+			return testResult{localErr: errors.New("Alpha Search tests require a CPR channel")}
+		}
+	}
 
 	requestPath := "/v1/chat/completions"
 
@@ -155,6 +245,9 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	if endpointType != "" {
 		if endpointInfo, ok := common.GetDefaultEndpointInfo(constant.EndpointType(endpointType)); ok {
 			requestPath = endpointInfo.Path
+			if channel.Type == constant.ChannelTypeCPR && constant.EndpointType(endpointType) == constant.EndpointTypeGemini {
+				requestPath = strings.ReplaceAll(requestPath, "{model}", url.PathEscape(testModel))
+			}
 		}
 	} else {
 		// 如果没有指定端点类型，使用原有的自动检测逻辑
@@ -237,6 +330,8 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			relayFormat = types.RelayFormatOpenAI
 		case constant.EndpointTypeOpenAIResponse:
 			relayFormat = types.RelayFormatOpenAIResponses
+		case constant.EndpointTypeOpenAIAlphaSearch:
+			relayFormat = types.RelayFormatOpenAIAlphaSearch
 		case constant.EndpointTypeOpenAIResponseCompact:
 			relayFormat = types.RelayFormatOpenAIResponsesCompaction
 		case constant.EndpointTypeAnthropic:
@@ -365,6 +460,12 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	var convertedRequest any
 	// 根据 RelayMode 选择正确的转换函数
 	switch info.RelayMode {
+	case relayconstant.RelayModeAlphaSearch:
+		convertedRequest = map[string]any{
+			"model":    testModel,
+			"id":       "req_" + common.GetUUID(),
+			"commands": map[string]any{"search_query": []map[string]string{{"q": "OpenAI"}}},
+		}
 	case relayconstant.RelayModeEmbeddings:
 		// Embedding 请求 - request 已经是正确的类型
 		if embeddingReq, ok := request.(*dto.EmbeddingRequest); ok {
@@ -524,12 +625,21 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			}
 		}
 	}
-	usageA, respErr := adaptor.DoResponse(c, httpResp, info)
-	if respErr != nil {
-		return testResult{
-			context:     c,
-			localErr:    respErr,
-			newAPIError: respErr,
+	var usageA any
+	if info.RelayMode == relayconstant.RelayModeAlphaSearch {
+		if err = readAlphaSearchTestReply(w, httpResp); err != nil {
+			return testResult{context: c, localErr: err, newAPIError: types.NewError(err, types.ErrorCodeBadResponseBody)}
+		}
+		usageA = &dto.Usage{}
+	} else {
+		var respErr *types.NewAPIError
+		usageA, respErr = adaptor.DoResponse(c, httpResp, info)
+		if respErr != nil {
+			return testResult{
+				context:     c,
+				localErr:    respErr,
+				newAPIError: respErr,
+			}
 		}
 	}
 	usage, usageErr := coerceTestUsage(usageA, isStream, info.GetEstimatePromptTokens())
@@ -555,6 +665,9 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			localErr:    bodyErr,
 			newAPIError: types.NewOpenAIError(bodyErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError),
 		}
+	}
+	if info.RelayMode == relayconstant.RelayModeAlphaSearch {
+		info.CPRJSONCompleted = true
 	}
 	info.SetEstimatePromptTokens(usage.PromptTokens)
 
@@ -769,6 +882,8 @@ func buildTestRequest(model string, endpointType string, channel *model.Channel,
 	// 根据端点类型构建不同的测试请求
 	if endpointType != "" {
 		switch constant.EndpointType(endpointType) {
+		case constant.EndpointTypeOpenAIAlphaSearch:
+			return &dto.AlphaSearchRequest{Model: model}
 		case constant.EndpointTypeEmbeddings:
 			// 返回 EmbeddingRequest
 			return &dto.EmbeddingRequest{
@@ -940,6 +1055,10 @@ func TestChannel(c *gin.Context) {
 		requestCtx = c.Request.Context()
 	}
 	result := testChannel(requestCtx, channel, testUserID, testModel, endpointType, isStream)
+	if errors.Is(result.localErr, errCPRTestEndpoint) {
+		c.JSON(http.StatusOK, gin.H{"success": false, "error_code": "cpr_test_endpoint_unavailable", "message": result.localErr.Error()})
+		return
+	}
 	if result.cprLocalBusy(channel) {
 		c.JSON(http.StatusOK, gin.H{
 			"success":        false,
@@ -998,7 +1117,7 @@ func testChannelForHealthCheck(ctx context.Context, channel *model.Channel, test
 	milliseconds := time.Since(tik).Milliseconds()
 	// Local admission did not reach CPR. Leave the channel's availability
 	// and last measured latency unchanged.
-	if ctx.Err() != nil || result.cprLocalBusy(channel) {
+	if ctx.Err() != nil || result.cprLocalBusy(channel) || errors.Is(result.localErr, errCPRTestEndpoint) {
 		return summary
 	}
 

@@ -29,7 +29,7 @@ func TestCPRGatewayInventoryAndSSH(t *testing.T) {
 		assert.Empty(t, parseHosts([]byte(strings.Replace(entry, tc.from, tc.to, 1))), tc.to)
 	}
 	assert.Empty(t, parseHosts([]byte(entry+entry)))
-	for _, operation := range []string{"status", "deploy", "update"} {
+	for _, operation := range []string{"status", "deploy", "update", "configure", "clear"} {
 		cmd := hosts["west"].command(t.Context(), operation)
 		require.NotNil(t, cmd)
 		assert.Equal(t, "/usr/bin/ssh", cmd.Path)
@@ -43,6 +43,42 @@ func TestCPRGatewayInventoryAndSSH(t *testing.T) {
 		assert.NotContains(t, args[len(args)-1], "gateway.example.org")
 	}
 	assert.Nil(t, hosts["west"].command(t.Context(), "restart"))
+}
+
+const transportFixture = `{"allow_cache":true,"max_cache_mib":128,"ttl_seconds":60,"multi_copy":true,"moved_images":false,"chat":false,"private_ws":true}`
+
+func TestCPRGatewayTransportActions(t *testing.T) {
+	digest := strings.Repeat("f", 64)
+	configure := `{"action":"configure","alias":"west","replacement":"","sha256":"` + digest + `","transport":` + transportFixture + `}`
+	a, ok := ParseAction([]byte(configure))
+	require.True(t, ok)
+	require.NotNil(t, a.Transport)
+	assert.Equal(t, "configure", a.Action)
+	assert.Equal(t, "west", a.Alias)
+	assert.Equal(t, digest, a.SHA256)
+	settings, err := common.Marshal(a.Transport)
+	require.NoError(t, err)
+	assert.JSONEq(t, transportFixture, string(settings))
+	_, ok = ParseAction([]byte(strings.NewReplacer("128", "1", "60", "1", "true", "false").Replace(configure)))
+	assert.True(t, ok, "minimum limits and explicit false flags are valid")
+	for _, tc := range []struct{ from, to string }{
+		{digest, ""}, {"configure", "deploy"}, {"configure", "clear"},
+		{`"replacement":""`, `"replacement":"east"`},
+		{transportFixture, "null"}, {`"chat":false,`, ""},
+		{`"chat":false`, `"chat":null`}, {`"chat":false`, `"chat":"false"`},
+		{`"chat":false`, `"chat":false,"origin":"http://localhost"`},
+		{`"chat":false`, `"other":false`},
+		{"128", "0"}, {"128", "129"}, {"60", "0"}, {"60", "61"}, {"60", "1.5"},
+	} {
+		_, ok := ParseAction([]byte(strings.Replace(configure, tc.from, tc.to, 1)))
+		assert.False(t, ok, "%q replaced by %q", tc.from, tc.to)
+	}
+	const clear = `{"action":"clear","alias":"west","replacement":"","sha256":""}`
+	a, ok = ParseAction([]byte(clear))
+	require.True(t, ok)
+	assert.Equal(t, Action{Action: "clear", Alias: "west"}, a)
+	_, ok = ParseAction([]byte(strings.Replace(clear, "}", `,"transport":null}`, 1)))
+	assert.False(t, ok)
 }
 
 func TestCPRGatewayStatusProjection(t *testing.T) {
@@ -60,6 +96,30 @@ func TestCPRGatewayStatusProjection(t *testing.T) {
 	data, err := common.Marshal(status)
 	require.NoError(t, err)
 	assert.NotContains(t, string(data), "private")
+	extended := strings.TrimSuffix(sample, "}") + `,"delta_transfers":11,"full_transfers":7,"cache_hits":9,"saved_bytes":5487654321}`
+	epoch := strings.Repeat("a", 32)
+	status, err = parseStatus(strings.Replace(text, sample, extended, 1) + "EVENT 103 configure\nEVENT 104 cache_cleared\nEPOCH " + epoch + "\n")
+	require.NoError(t, err)
+	require.NotNil(t, status.Metrics)
+	assert.Equal(t, epoch, status.Epoch)
+	data, err = common.Marshal(status)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), epoch)
+	assert.EqualValues(t, 11, status.Metrics.DeltaTransfers)
+	assert.EqualValues(t, 7, status.Metrics.FullTransfers)
+	assert.EqualValues(t, 9, status.Metrics.CacheHits)
+	assert.EqualValues(t, 5487654321, status.Metrics.SavedBytes)
+	assert.EqualValues(t, 4, status.Metrics.Snapshots)
+	assert.EqualValues(t, 4800, status.Metrics.SnapshotBytes)
+	assert.Equal(t, []Event{{104, "cache_cleared"}, {103, "configure"}, {102, "ready"}, {100, "deploy"}}, status.Logs)
+	for _, tc := range []struct{ from, to string }{
+		{`"cache_hits":9,`, ""}, {"cache_hits", "unknown"}, {"5487654321", "null"}, {"5487654321", "-1"},
+	} {
+		raw := strings.Replace(extended, tc.from, tc.to, 1)
+		invalid, err := parseStatus(strings.Replace(text, sample, raw, 1))
+		require.NoError(t, err)
+		assert.Nil(t, invalid.Metrics, "partial or malformed current metrics must not count as a legacy sample")
+	}
 	for _, tc := range []struct{ from, to string }{
 		{"77 77", "77 76"}, {"STATE active", "STATE inactive"}, {"77 77", "0 0"}, {"22", "-1"}, {"exchanges", "other"}, {"22", "null"},
 	} {

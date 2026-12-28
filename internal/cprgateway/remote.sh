@@ -25,18 +25,19 @@ if [[ $1 == status ]]; then
         printf 'SHA %s\n' "$sha"
         printf 'VERSION %s\n' "$(head -c 64 "$base/version")"
         if [[ $pid != 0 && -r "$runtime/status" ]]; then
+            if [[ -r "$runtime/epoch" ]]; then printf 'EPOCH %s\n' "$(<"$runtime/epoch")"; fi
             printf 'METRICS %s ' "$pid"
             head -c 1024 "$runtime/status"
             echo
         fi
     fi
     if [[ -f "$base/events" ]]; then
-        tail -c 8192 "$base/events" | tail -n 80 | grep -E '^EVENT [0-9]{1,12} (ready|draining|stopped|cache_cleared|deploy|update|success|rolled_back|rollback_failed|failed)$' || :
+        tail -c 8192 "$base/events" | tail -n 80 | grep -E '^EVENT [0-9]{1,12} (ready|draining|stopped|cache_cleared|deploy|update|configure|success|rolled_back|rollback_failed|failed)$' || :
     fi
     exit 0
 fi
 
-[[ $1 == deploy || $1 == update ]] || result preflight_failed
+[[ $1 == deploy || $1 == update || $1 == configure || $1 == clear ]] || result preflight_failed
 [[ -r /etc/cpr-transfer/transfer.json ]] || result preflight_failed
 [[ $(loginctl show-user "$(id -u)" -p Linger --value) == yes ]] || result preflight_failed
 for required in systemd-run sha256sum flock mktemp; do
@@ -47,15 +48,40 @@ cd "$base"
 exec 9>.upload-lock
 flock -n 9 || result busy
 if systemctl --user is-active --quiet new-api-cpr-install.service; then result busy; fi
+if [[ $1 == configure || $1 == clear ]]; then
+    # The SSH alias and the mTLS profile must identify the same live process.
+    IFS= read -r epoch
+    [[ $epoch =~ ^[0-9a-f]{32}$ && -r "$runtime/epoch" && $(<"$runtime/epoch") == "$epoch" ]] || result preflight_failed
+    [[ -f "$units/$unit" && ! -L "$units/$unit" && -f cpr-transfer && ! -L cpr-transfer ]] || result preflight_failed
+    grep -Fxq '# Managed by New API CPR' "$units/$unit" || result preflight_failed
+    [[ $(systemctl --user show "$unit" -p FragmentPath --value) == "$units/$unit" ]] || result preflight_failed
+    pid=$(systemctl --user show "$unit" -p MainPID --value)
+    [[ $pid != 0 && $(systemctl --user show "$unit" -p ActiveState --value) == active ]] || result preflight_failed
+    [[ $(sha256sum "/proc/$pid/exe" | cut -d' ' -f1) == $(sha256sum cpr-transfer | cut -d' ' -f1) ]] || result preflight_failed
+    if [[ $1 == clear ]]; then
+        rm -f "$runtime/cleared"
+        systemctl --user kill "$unit" --signal=SIGUSR1 --kill-who=main || result failed
+        for i in {1..20}; do
+            if [[ -f "$runtime/cleared" && $(<"$runtime/epoch") == "$epoch" ]]; then result success; fi
+            sleep 0.1
+        done
+        result failed
+    fi
+fi
 stage=$(mktemp -d "$base/.stage.XXXXXXXX")
-trap 'rm -f -- "$stage/cpr-transfer" "$stage/version" "$stage/apply" "$stage/result"; rmdir "$stage" || :' EXIT
+trap 'rm -f -- "$stage/cpr-transfer" "$stage/version" "$stage/apply" "$stage/result" "$stage/transport"; rmdir "$stage" || :' EXIT
 IFS= read -r digest
-IFS= read -r version
-[[ $digest =~ ^[0-9a-f]{64}$ && $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][a-zA-Z0-9.-]+)?$ ]] || result preflight_failed
-cat > "$stage/cpr-transfer"
-[[ $(sha256sum "$stage/cpr-transfer" | cut -d' ' -f1) == "$digest" ]] || result failed
-chmod 700 "$stage/cpr-transfer"
-printf '%s' "$version" > "$stage/version"
+if [[ $1 == configure ]]; then
+    [[ $digest =~ ^[0-9a-f]{64}$ && $(sha256sum cpr-transfer | cut -d' ' -f1) == "$digest" ]] || result preflight_failed
+    cat > "$stage/transport"
+else
+    IFS= read -r version
+    [[ $digest =~ ^[0-9a-f]{64}$ && $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][a-zA-Z0-9.-]+)?$ ]] || result preflight_failed
+    cat > "$stage/cpr-transfer"
+    [[ $(sha256sum "$stage/cpr-transfer" | cut -d' ' -f1) == "$digest" ]] || result failed
+    chmod 700 "$stage/cpr-transfer"
+    printf '%s' "$version" > "$stage/version"
+fi
 cat > "$stage/apply" <<'APPLY'
 set -eu
 export PATH=/usr/bin:/bin LC_ALL=C
@@ -82,6 +108,20 @@ ready() {
     done
     return 1
 }
+if [[ $action == configure ]]; then
+    [[ ! -L transport.json ]] || exit 1
+    if [[ -f transport.json ]]; then cp -p transport.json "$stage/previous"; fi
+    record configure
+    mv -f "$stage/transport" transport.json
+    if systemctl --user restart "$unit" && ready "$digest"; then finish success; fi
+    if [[ -f "$stage/previous" ]]; then
+        mv -f "$stage/previous" transport.json
+    else
+        rm -f transport.json
+    fi
+    if systemctl --user restart "$unit" && ready "$digest"; then finish rolled_back; fi
+    finish rollback_failed
+fi
 # Do not claim an existing service or an unrecognised binary.
 if [[ $action == update ]]; then
     [[ -f "$file" && ! -L "$file" && -f cpr-transfer && ! -L cpr-transfer && -f version ]] || exit 1
@@ -173,7 +213,7 @@ systemd-run --user --wait --collect --quiet --unit=new-api-cpr-install.service \
 outcome=preflight_failed
 if [[ -f "$stage/result" ]]; then read -r outcome < "$stage/result"; fi
 if [[ $outcome != rollback_failed ]]; then
-    rm -f -- "$stage/"{cpr-transfer,version,apply,result,old,old-version,old-unit,unit,recent}
+    rm -f -- "$stage/"{cpr-transfer,version,apply,result,old,old-version,old-unit,unit,recent,transport,previous}
     rmdir "$stage" || :
 fi
 result "$outcome"

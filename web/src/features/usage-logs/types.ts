@@ -211,6 +211,16 @@ export interface RelayOutputTiming {
   output_events?: number
 }
 
+export interface RelayUpload {
+  encode_ms?: number
+  original_bytes?: number
+  encoded_bytes?: number
+  encoding: string
+  protocol?: string
+  reused_bytes?: number
+  fallback_reason?: string
+}
+
 export interface RelayStages {
   upstream_response_ms?: number
   upstream_api_overhead_ms?: number
@@ -240,12 +250,7 @@ export interface RelayStages {
     ws_turn?: number
     previous_response_id_present?: boolean
     response_id?: string
-    upload?: {
-      encode_ms?: number
-      original_bytes?: number
-      encoded_bytes?: number
-      encoding: string
-    }
+    upload?: RelayUpload
     status?: number
     protocol?: string
   }[]

@@ -112,6 +112,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		if newAPIError != nil {
 			service.RecordRequestPolicyTermination(c, newAPIError)
 			logger.LogError(c, common.LogText("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
+			newAPIError := service.RiskClientError(c, newAPIError)
 			if newAPIError.GetErrorCode() == types.ErrorCodeResponsesWebSocketRequired {
 				middleware.SetResponsesWebSocketUpgradeHeaders(c)
 			} else {
@@ -228,6 +229,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	relayInfo.LastError = nil
 
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
+		if retryParam.GetRetry() > 0 {
+			service.ResetRiskReply(c)
+		}
 		channelID = 0
 		errorLogged = false
 		relayInfo.StreamStatus = nil

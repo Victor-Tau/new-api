@@ -131,6 +131,14 @@ func getPricingEndpointTypesForAbility(ability AbilityWithChannel, advancedCusto
 	}
 	if config := advancedCustomConfigs[ability.ChannelId]; config != nil {
 		endpoints := config.SupportedEndpointTypesForModel(ability.Model)
+		if ability.ChannelType == constant.ChannelTypeCPR {
+			if common.IsOpenAIResponseOnlyModel(ability.Model) {
+				if chat, ok := config.MatchPathForModel("/v1/chat/completions", ability.Model); ok && chat.IsNative() {
+					endpoints = slices.DeleteFunc(endpoints, func(t constant.EndpointType) bool { return t == constant.EndpointTypeOpenAI })
+				}
+			}
+			return endpoints
+		}
 		// A task plugin channel also serves the task models of its plugin,
 		// which its relay routes may leave out.
 		if len(endpoints) > 0 || ability.ChannelType == constant.ChannelTypeAdvancedCustom {
@@ -143,7 +151,7 @@ func getPricingEndpointTypesForAbility(ability AbilityWithChannel, advancedCusto
 // pricingUsesRelayRoutes reports a channel type whose endpoints come from its
 // relay routes: Advanced Custom settings, or a task plugin's meta.relay.
 func pricingUsesRelayRoutes(channelType int) bool {
-	return channelType == constant.ChannelTypeAdvancedCustom || channelType == constant.ChannelTypeTaskPlugin
+	return channelType == constant.ChannelTypeAdvancedCustom || channelType == constant.ChannelTypeCPR || channelType == constant.ChannelTypeTaskPlugin
 }
 
 // loadPricingAdvancedCustomConfigs runs inside updatePricing while
@@ -197,7 +205,7 @@ func loadPricingAdvancedCustomConfigs(enableAbilities []AbilityWithChannel) map[
 			configs[channelID] = config
 			continue
 		}
-		if channel.Type != constant.ChannelTypeAdvancedCustom {
+		if channel.Type != constant.ChannelTypeAdvancedCustom && channel.Type != constant.ChannelTypeCPR {
 			continue
 		}
 		if config := channel.GetOtherSettings().AdvancedCustom; config != nil {

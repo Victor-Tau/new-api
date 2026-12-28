@@ -32,6 +32,33 @@ func setupRiskAudit(t *testing.T) {
 	})
 }
 
+func TestRiskAuditUpgradeKeepsLegacyPriorityAndBlocks(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	setupRiskAudit(t)
+	// Recreate the previous release's tables in this isolated PostgreSQL schema.
+	m := model.DB.Migrator()
+	require.NoError(t, m.DropColumn(&model.RiskRule{}, "SortOrder"))
+	require.NoError(t, m.DropColumn(&model.RiskRule{}, "UserMessage"))
+	require.NoError(t, m.DropColumn(&model.RiskEvent{}, "UserMessage"))
+	require.NoError(t, model.DB.Exec(`INSERT INTO risk_rules(enabled,error_code,action)
+		VALUES (true,'policy','audit'),(true,'policy','block_session')`).Error)
+	require.NoError(t, model.DB.Exec(`INSERT INTO risk_events(user_id,inbound_session_id,active,expires_at)
+		VALUES (1,'original',true,0)`).Error)
+	for range 2 {
+		require.NoError(t, model.DB.AutoMigrate(&model.RiskRule{}, &model.RiskEvent{}))
+		require.NoError(t, model.InitRiskAudit())
+		rule, ok := model.MatchRiskRule(9, 429, "policy")
+		require.True(t, ok)
+		assert.Equal(t, model.RiskBlock, rule.Action)
+		assert.Empty(t, rule.UserMessage)
+		blocked, message, err := model.RiskSessionBlock(t.Context(), 1, "original")
+		require.NoError(t, err)
+		assert.True(t, blocked)
+		assert.Empty(t, message)
+		assert.True(t, m.HasIndex(&model.RiskEvent{}, "idx_risk_active"))
+	}
+}
+
 func TestRiskAuditRelay(t *testing.T) {
 	h := newRelayHarness(t, middleware.RequestId())
 	setupRiskAudit(t)
@@ -78,10 +105,13 @@ func TestRiskAuditRelay(t *testing.T) {
 	}
 	const chat = "/v1/chat/completions"
 	require.False(t, model.RiskRulesEnabled())
-	rule := model.RiskRule{Enabled: true, ChannelID: channel.Id, StatusCode: 403, Action: model.RiskBlock, ErrorCode: "cyber-policy", DurationMinutes: 30}
+	const publicMessage = "请联系管理员确认 \"访问权限\"。"
+	rule := model.RiskRule{Enabled: true, ChannelID: channel.Id, StatusCode: 403, Action: model.RiskBlock, ErrorCode: "cyber-policy", DurationMinutes: 30, UserMessage: publicMessage}
 	require.NoError(t, model.SaveRiskRule(rule))
-	code, id, _ := send(chat, "sess1", false)
+	code, id, body := send(chat, "sess1", false)
 	require.Equal(t, 502, code)
+	assert.Equal(t, publicMessage, gjson.Get(body, "error.message").String())
+	assert.NotContains(t, body, "do not retain")
 	require.Len(t, h.upstream.captured(), 1, "a blocked request must not be retried after status mapping")
 	rules, events, err := model.ListRiskAudit()
 	require.NoError(t, err)
@@ -101,9 +131,10 @@ func TestRiskAuditRelay(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, other)
 	require.NoError(t, model.InitRiskAudit(), "reload the PostgreSQL state on restart")
-	code, _, body := send(chat, "sess1", false)
+	code, _, body = send(chat, "sess1", false)
 	assert.Equal(t, 403, code)
 	assert.Equal(t, "session_blocked", gjson.Get(body, "error.code").String())
+	assert.Contains(t, gjson.Get(body, "error.message").String(), publicMessage)
 	code, _, _ = send(chat, "sess1", true)
 	assert.Equal(t, 400, code)
 	require.Len(t, h.upstream.captured(), 1)
@@ -119,13 +150,20 @@ func TestRiskAuditRelay(t *testing.T) {
 	assert.Empty(t, events[0].InboundSessionID)
 	rule = rules[0]
 	rule.StatusCode = 0
+	rule.UserMessage = "Your session is restricted."
 	require.NoError(t, model.SaveRiskRule(rule))
-	code, _, _ = send("/v1/responses", "sess2", false)
+	code, _, body = send("/v1/responses", "sess2", false)
 	assert.Equal(t, 200, code)
-	code, _, _ = send(chat, "sess2", false)
+	assert.Contains(t, body, rule.UserMessage)
+	assert.NotContains(t, body, `"message":"stop"`)
+	code, _, body = send(chat, "sess2", false)
 	assert.Equal(t, 403, code)
+	assert.Contains(t, gjson.Get(body, "error.message").String(), rule.UserMessage)
 	require.Len(t, h.upstream.captured(), 3)
 	require.NoError(t, model.DeleteRiskRule(rule.ID))
+	code, _, body = send(chat, "sess1", false)
+	require.Equal(t, 403, code)
+	assert.Contains(t, gjson.Get(body, "error.message").String(), publicMessage, "a block keeps its original message")
 	blocks, count, err := model.ListRiskBlocks(0, 1)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, count)
@@ -176,7 +214,7 @@ func TestRiskAuditConcurrentAndExpired(t *testing.T) {
 func TestRiskAuditEscalatesOnSameChannel(t *testing.T) {
 	setupRelayRouterTestDB(t)
 	setupRiskAudit(t)
-	require.NoError(t, model.SaveRiskRule(model.RiskRule{Enabled: true, ErrorCode: "warning", Action: model.RiskAudit}))
+	require.NoError(t, model.SaveRiskRule(model.RiskRule{Enabled: true, ErrorCode: "warning", Action: model.RiskAudit, UserMessage: "custom warning"}))
 	require.NoError(t, model.SaveRiskRule(model.RiskRule{Enabled: true, ErrorCode: "cyber-policy", Action: model.RiskBlock}))
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
@@ -186,6 +224,11 @@ func TestRiskAuditEscalatesOnSameChannel(t *testing.T) {
 	warning := []byte(`{"type":"error","code":"warning"}`)
 	require.False(t, service.ObserveRiskError(c, 200, warning))
 	require.False(t, service.ObserveRiskError(c, 200, warning))
+	assert.Equal(t, "custom warning", gjson.GetBytes(service.RiskClientPayload(c, warning), "message").String())
+	delta := `{"type":"response.output_text.delta","delta":"warning"}`
+	assert.Equal(t, delta, service.RiskClientEvent(c, delta))
+	service.ResetRiskReply(c)
+	assert.Equal(t, warning, service.RiskClientPayload(c, warning))
 	require.True(t, service.ObserveRiskError(c, 200, []byte(`{"type":"response.failed","response":{"error":{"code":"cyber-policy"}}}`)))
 	require.True(t, service.ObserveRiskError(c, 200, []byte(`{"type":"error","code":"cyber-policy"}`)))
 	_, events, err := model.ListRiskAudit()
@@ -204,6 +247,7 @@ func TestRiskAuditRuleManagement(t *testing.T) {
 	engine := gin.New()
 	engine.POST("/rules", controller.SaveRiskRule)
 	engine.PUT("/rules/:id", controller.SaveRiskRule)
+	engine.PUT("/order", controller.ReorderRiskRules)
 	engine.GET("/", controller.GetRiskAudit)
 	engine.GET("/blocks", controller.GetRiskBlocks)
 	engine.DELETE("/rules/:id", controller.DeleteRiskRule)
@@ -223,10 +267,12 @@ func TestRiskAuditRuleManagement(t *testing.T) {
 		`{"error_code":"x","action":"block_session","channel_id":-2}`,
 		`{"error_code":"x","action":"other"}`,
 		`{"error_code":"x","action":"audit"}{}`,
+		`{"error_code":"x","action":"audit","user_message":"hello\u0000"}`,
+		`{"error_code":"x","action":"audit","user_message":"` + strings.Repeat("界", 513) + `"}`,
 	} {
 		request("POST", "/rules", invalid, false)
 	}
-	request("POST", "/rules", `{"error_code":"policy","action":"audit","enabled":true}`, true)
+	request("POST", "/rules", `{"error_code":"policy","action":"audit","enabled":true,"user_message":"  Try again  "}`, true)
 	request("POST", "/rules", `{"error_code":"policy","action":"block_session","channel_id":9,"status_code":403,"enabled":true}`, true)
 	for _, tc := range []struct {
 		channel, status int
@@ -238,7 +284,29 @@ func TestRiskAuditRuleManagement(t *testing.T) {
 	}
 	overview := request("GET", "/", "", true)
 	require.Len(t, overview.Get("rules").Array(), 2)
-	id := overview.Get("rules.1.id").String()
+	id := overview.Get("rules.0.id").String()
+	auditID := overview.Get("rules.1.id").String()
+	assert.Equal(t, "Try again", overview.Get("rules.1.user_message").String())
+	reorder := fmt.Sprintf(`{"previous":[%s,%s],"ids":[%s,%s]}`, id, auditID, auditID, id)
+	for _, invalid := range []string{
+		`{}`,
+		fmt.Sprintf(`{"previous":[%s,%s],"ids":[%s,%s]}`, id, auditID, auditID, auditID),
+		fmt.Sprintf(`{"previous":[%s,%s],"ids":[%s,0]}`, id, auditID, auditID),
+		fmt.Sprintf(`{"previous":[%s],"ids":[%s]}`, id, id),
+	} {
+		request("PUT", "/order", invalid, false)
+	}
+	request("PUT", "/order", reorder, true)
+	request("PUT", "/order", reorder, false) // stale order
+	for range 2 {
+		rule, ok := model.MatchRiskRule(9, 403, "policy")
+		require.True(t, ok)
+		assert.Equal(t, model.RiskAudit, rule.Action)
+		assert.Equal(t, "Try again", rule.UserMessage)
+		require.NoError(t, model.InitRiskAudit())
+	}
+	request("POST", "/rules", `{"error_code":"policy","action":"block_session","enabled":true}`, true)
+	assert.Equal(t, auditID, request("GET", "/", "", true).Get("rules.0.id").String())
 	request("PUT", "/rules/"+id, `{"error_code":"policy","action":"block_session","enabled":false}`, true)
 	rule, ok := model.MatchRiskRule(9, 403, "policy")
 	require.True(t, ok)

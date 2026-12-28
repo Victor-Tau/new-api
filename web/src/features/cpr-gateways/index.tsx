@@ -78,6 +78,8 @@ export function CprGateways() {
     remove: t('Remove'),
     deploy: t('Deploy'),
     update: t('Sync update'),
+    configure: t('Save and sync'),
+    clear: t('Clear cache'),
   }
   const command = useMutation({
     mutationFn: async (operation: GatewayCommand) => {
@@ -90,6 +92,16 @@ export function CprGateways() {
           operation.alias,
           operation.replacement,
           operation.sha256,
+          operation.transport &&
+            (operation.transport.allow_cache
+              ? t(
+                  'Request caching enabled for up to {{seconds}} seconds ({{size}} MiB)',
+                  {
+                    seconds: operation.transport.ttl_seconds,
+                    size: operation.transport.max_cache_mib,
+                  }
+                )
+              : t('Request caching disabled')),
         ]
           .filter(Boolean)
           .join(' · '),
@@ -101,13 +113,20 @@ export function CprGateways() {
     retry: false,
     onSuccess: async (submitted, operation) => {
       if (!submitted) return
-      if (operation.action === 'deploy' || operation.action === 'update') {
+      if (
+        ['deploy', 'update', 'configure', 'clear'].includes(operation.action)
+      ) {
         toast.success(t('Gateway operation submitted'))
       } else {
         toast.success(t('Server list saved'))
       }
       select(operation.replacement || operation.alias)
       await client.invalidateQueries({ queryKey: listKey })
+      if (operation.action === 'configure' || operation.action === 'clear') {
+        await client.invalidateQueries({
+          queryKey: ['cpr-probe', operation.alias],
+        })
+      }
     },
   })
   const submit = (operation: GatewayCommand) => {
@@ -117,6 +136,30 @@ export function CprGateways() {
   }
   const disabled = command.isPending || !list.isSuccess
   const removing = confirmation?.action === 'remove'
+  const clearing = confirmation?.action === 'clear'
+  const installing =
+    confirmation?.action === 'deploy' || confirmation?.action === 'update'
+  function confirmDescription() {
+    if (removing) {
+      return t(
+        'Only remove this server from the list. The remote service will keep running.'
+      )
+    }
+    if (clearing) {
+      return t(
+        'Clear snapshots and local indexes for this gateway? The next request will transfer the full body.'
+      )
+    }
+    if (confirmation?.action === 'configure') {
+      return t(
+        'Sync these settings to New API and restart the Rust gateway. Existing connections may be interrupted. Request caching can retain full requests including images and tool results.'
+      )
+    }
+    return t(
+      'Install the bundled gateway {{version}} on this server. Restarting the service interrupts existing connections.',
+      { version: inventory?.version }
+    )
+  }
 
   return (
     <>
@@ -249,20 +292,11 @@ export function CprGateways() {
             action: labels[confirmation.action],
             server: confirmation.alias,
           })}
-          desc={
-            removing
-              ? t(
-                  'Only remove this server from the list. The remote service will keep running.'
-                )
-              : t(
-                  'Install the bundled gateway {{version}} on this server. Restarting the service interrupts existing connections.',
-                  { version: inventory?.version }
-                )
-          }
-          destructive={removing}
+          desc={confirmDescription()}
+          destructive={removing || clearing}
           disabled={
             disabled ||
-            (!removing &&
+            (installing &&
               (!inventory?.available ||
                 inventory.sha256 !== confirmation.sha256))
           }

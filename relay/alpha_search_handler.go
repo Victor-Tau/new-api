@@ -26,7 +26,7 @@ func AlphaSearchHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError
 	case constant.ChannelTypeSub2API,
 		constant.ChannelTypeNewAPI,
 		constant.ChannelTypeCodex,
-		constant.ChannelTypeAdvancedCustom:
+		constant.ChannelTypeAdvancedCustom, constant.ChannelTypeCPR:
 	default:
 		// Provider plugin channels serve the paths of their relay routes.
 		if info.ApiType != constant.APITypeProviderPlugin {
@@ -71,7 +71,9 @@ func AlphaSearchHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError
 		return newAPIError
 	}
 
-	logger.LogDebug(c, "requestBody: %s", jsonData)
+	if info.ChannelType != constant.ChannelTypeCPR {
+		logger.LogDebug(c, "requestBody: %s", jsonData)
+	}
 	body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
@@ -108,6 +110,10 @@ func AlphaSearchHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError
 	c.Writer.WriteHeader(httpResp.StatusCode)
 	if _, err := io.Copy(c.Writer, httpResp.Body); err != nil {
 		return types.NewError(err, types.ErrorCodeDoRequestFailed, types.ErrOptionWithSkipRetry())
+	}
+
+	if info.CPRFinish != nil {
+		info.CPRJSONCompleted = true
 	}
 
 	// Upstream alpha search returns no usage; bill one web_search_preview call.

@@ -145,7 +145,7 @@ func TestCPRBoundaries(t *testing.T) {
 			req, err := http.NewRequest("POST", "https://origin.test/v1/responses", bytes.NewReader(data))
 			require.NoError(t, err)
 			req.Header.Set("Content-Type", "application/json")
-			assert.Equal(t, size >= 1<<20 && size <= maxRaw, eligible(req, o))
+			assert.Equal(t, size > 0 && size <= maxRaw, ineligibleReason(req, o) == "")
 			if size <= maxRaw {
 				tx := newTransaction(strings.Repeat("f", 32), scope("owner"), data)
 				f, err := tx.encode(t.Context(), data, true, [16]byte{}, nil, 0, maxEncoded)
@@ -164,7 +164,7 @@ func TestCPRBoundaries(t *testing.T) {
 		require.Error(t, err)
 	}
 	req.ContentLength = -1
-	assert.False(t, eligible(req, o))
+	assert.NotEmpty(t, ineligibleReason(req, o))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	req.ContentLength = 6
@@ -439,4 +439,144 @@ func TestCPRWSFrameRejectedBeforeEncoding(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = WSFrame(t.Context(), epoch, make([]byte, maxRaw+1))
 	require.ErrorIs(t, err, ErrWSFrameTooLarge)
+}
+
+func TestCPRSmallHTTPNoSessionUsesPrivateIdentity(t *testing.T) {
+	req, err := http.NewRequest(http.MethodPost, "https://origin.test/v1/responses", strings.NewReader(`{"model":"demo","stream":true,"input":"hi"}`))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	p := &Profile{config: config{AllowCache: true}, caps: capabilities{Epoch: strings.Repeat("f", 32), Routes: []string{"responses"}, MaxRaw: maxRaw, Cache: true}, checkAfter: time.Now().Add(time.Minute)}
+	o := Options{Channel: 921, Stream: true, Config: &dto.CPRChannelConfig{Mode: "private", SamplePermyriad: 10000, CacheRequests: true}}
+	require.True(t, TryEncoder())
+	defer EndEncoder()
+	a, err := p.Prepare(req, o)
+	require.NoError(t, err)
+	defer a.Close()
+	require.True(t, a.Private())
+	assert.Nil(t, a.writer)
+	assert.Equal(t, "no_session", a.FallbackReason)
+	f, err := a.tx.encode(t.Context(), a.rawBody, true, [16]byte{}, nil, 0, maxEncoded)
+	require.NoError(t, err)
+	assert.Zero(t, f.head[5])
+	assert.EqualValues(t, 2, f.head[4])
+	assert.Equal(t, "cpr-http", a.upload(f, "cpr-http", time.Now()).Protocol)
+}
+
+func TestCPRWSReusesShiftedImagesAndToolOutput(t *testing.T) {
+	ctx := t.Context()
+	epoch := strings.Repeat("b", 32)
+	p := &Profile{config: config{AllowCache: true}, caps: capabilities{Epoch: epoch, TTL: 60000, Cache: true, WS: true, WSDelta: true, Multi: true, MovedImages: true, MaxZstd: maxEncoded}}
+	opts := Options{Channel: 922, Config: &dto.CPRChannelConfig{Mode: "private", PrivateWS: true, MultiCopy: true, MovedImages: true, CacheRequests: true}}
+	defer Invalidate(opts.Channel)
+	session := p.WSConnection(epoch, true, opts)
+	dataURI := "data:image/jpeg;base64," + strings.Repeat("YQ==", 300)
+	result := strings.Repeat("result", 150)
+	first := []byte(`{"type":"response.create","model":"x","input":[{"type":"input_image","image_url":"` + dataURI + `","detail":"low"},{"type":"function_call_output","call_id":"a","output":"` + result + `"}]}`)
+	second := []byte(`{"type":"response.create","model":"x","input":[{"type":"function_call_output","call_id":"b","output":"` + result + `"},{"type":"input_image","image_url":"` + dataURI + `","detail":"high"}]}`)
+	create, full, err := session.PrepareWS(ctx, first)
+	require.NoError(t, err)
+	require.Zero(t, full[4])
+	require.Equal(t, "cpr-full", create.Upload.Encoding)
+	assert.Equal(t, "no_snapshot", create.Upload.FallbackReason)
+	ack := make([]byte, 40)
+	copy(ack, "CPA1")
+	copy(ack[4:], full[24:40])
+	copy(ack[20:], bytes.Repeat([]byte{1}, 16))
+	binary.BigEndian.PutUint32(ack[36:], 60000)
+	_, err = create.Receipt(ctx, ack)
+	require.NoError(t, err)
+	_, err = create.Receipt(ctx, ack)
+	require.ErrorIs(t, err, ErrProtocol)
+	create.Finish(true, 0)
+	create, delta, err := session.PrepareWS(ctx, second)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, delta[4])
+	require.Positive(t, delta[7])
+	require.Equal(t, ack[20:36], delta[72:88])
+	assert.Equal(t, "cpr-ws", create.Upload.Protocol)
+	assert.Equal(t, "cpr-delta", create.Upload.Encoding)
+	assert.EqualValues(t, len(second), *create.Upload.OriginalBytes)
+	assert.EqualValues(t, len(delta), *create.Upload.EncodedBytes)
+	assert.GreaterOrEqual(t, *create.Upload.ReusedBytes, int64(len(dataURI)+len(result)))
+	assert.NotContains(t, string(delta), dataURI)
+	assert.NotContains(t, string(delta), result)
+	assert.Less(t, len(delta), len(second)/2)
+	_, err = create.Receipt(ctx, ack)
+	require.ErrorIs(t, err, ErrProtocol)
+	create.Finish(false, 0)
+
+	other := p.WSConnection(epoch, true, opts)
+	w, packet, err := other.PrepareWS(ctx, second)
+	require.NoError(t, err)
+	assert.Zero(t, packet[4])
+	assert.NotEqual(t, full[40:72], packet[40:72])
+	w.Finish(false, 0)
+	Invalidate(opts.Channel)
+	w, packet, err = session.PrepareWS(ctx, second)
+	require.NoError(t, err)
+	assert.Zero(t, packet[4])
+	w.Finish(false, 0)
+
+	p.caps.WSDelta = false
+	legacy := p.WSConnection(epoch, true, opts)
+	w, packet, err = legacy.PrepareWS(ctx, first)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, packet[4])
+	assert.Nil(t, w.writer)
+	w.Finish(true, 0)
+}
+
+func TestCPRWSShortAppendAndMovedImagePolicy(t *testing.T) {
+	planTurns := func(first, second string, moved bool) int64 {
+		x, err := scanWS(t.Context(), []byte(first), moved)
+		require.NoError(t, err)
+		y, err := scanWS(t.Context(), []byte(second), moved)
+		require.NoError(t, err)
+		_, n := selectCopies(x, y, 16, true)
+		return int64(n)
+	}
+	history := strings.Repeat("hello ", 32)
+	assert.Positive(t, planTurns(`{"input":"`+history+`"}`, `{"input":"`+history+`next"}`, false))
+	image := "data:image/png;base64," + strings.Repeat("abcd", 100)
+	before := `{"input":[{"type":"input_image","image_url":"` + image + `"}]}`
+	after := `{"input":[{"role":"user","content":"new"},{"type":"input_image","image_url":"` + image + `"}]}`
+	assert.Zero(t, planTurns(before, after, false))
+	assert.GreaterOrEqual(t, planTurns(before, after, true), int64(len(image)))
+}
+
+func TestCPRAlphaSearchOnlyUsesNegotiatedIdentityRoute(t *testing.T) {
+	p := &Profile{config: config{AllowCache: true}, caps: capabilities{Epoch: strings.Repeat("e", 32), Routes: []string{"responses"}, MaxRaw: maxRaw, MaxZstd: maxEncoded, Cache: true}, checkAfter: time.Now().Add(time.Minute)}
+	o := Options{Session: "test", Config: &dto.CPRChannelConfig{Mode: "private", CacheRequests: true, SamplePermyriad: 10000}}
+	raw := `{"query":"` + strings.Repeat("search", 8192) + `"}`
+	prepare := func(path string) *Attempt {
+		req, err := http.NewRequest(http.MethodPost, "https://origin.test"+path, strings.NewReader(raw))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		a, err := p.Prepare(req, o)
+		require.NoError(t, err)
+		t.Cleanup(a.Close)
+		return a
+	}
+	old := prepare(alphaSearchPath)
+	assert.False(t, old.Private())
+	assert.Equal(t, "capability_unavailable", old.FallbackReason)
+	p.caps.Routes = append(p.caps.Routes, "alpha/search")
+	for _, path := range []string{"/v1/alpha/search?extra=1", "/v1/alpha/%73earch", "/custom/search"} {
+		assert.False(t, prepare(path).Private())
+	}
+	o.Manual = true
+	custom := prepare("/custom/responses")
+	assert.False(t, custom.Private())
+	assert.Equal(t, "unsupported_request", custom.FallbackReason)
+	o.Manual = false
+	require.True(t, TryEncoder())
+	defer EndEncoder()
+	a := prepare(alphaSearchPath)
+	require.True(t, a.Private())
+	require.Nil(t, a.writer)
+	f, err := a.tx.encode(t.Context(), a.rawBody, a.writer == nil, a.old.base, a.spans, 0, a.caps.MaxZstd)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, f.head[4])
+	assert.Zero(t, f.head[5])
+	assert.Equal(t, raw, string(f.data[0]))
 }

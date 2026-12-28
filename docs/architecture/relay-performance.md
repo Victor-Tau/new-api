@@ -119,7 +119,8 @@
 | `upstream_ttfb_ms`、`ws_first_frame_ms` | 从尝试开始到收到首个响应字节 | 从尝试开始到读完本轮首条匹配的上游消息，可包含 `response.metadata`。 |
 | `duration_ms` | 从尝试开始到收到响应头或出错 | 从尝试开始到首帧，首帧前失败时记录至失败。 |
 
-- 核对**请求大小与压缩**时，启用 CPR 保护的 HTTP 请求可在 `upload` 查看 `encoding`、`original_bytes`、`encoded_bytes` 和 `encode_ms`。以实际编码判断是否使用 Zstd。WS 的 `upload.original_bytes` 是本轮发出的 JSON 消息大小，不含帧头和 TLS 开销。`ws_compression` 取上游握手确认的扩展或 `none`，复用时沿用连接结果。协商成功不能证明每条消息都压缩，未知的压缩后大小留空。HTTP Zstd 开关不控制 WS。
+- 核对**请求大小与压缩**时，管理员可查看每次尝试的 `upload`。类型 65 的 `protocol` 区分私有 HTTP、私有 WS 及各自的直连路径，`encoding` 记录 FULL、DELTA、Zstd 和补全状态。`original_bytes` 为最终 JSON 字节数，`encoded_bytes` 为实际使用的消息或请求正文长度，包含私有帧头，不含 HTTP、WebSocket 和 TLS 封装。HTTP 补全单列为下一次尝试，WS 在本轮累计两帧。字节减少比例按 1 减传输大小与原始大小之比计算，短消息可能因帧头变大。差量命中率按复用的原文字节 `reused_bytes` 占原始大小的比例计算。`fallback_reason` 说明直连或未使用差量的原因，`encode_ms` 记录编码用时。
+- 直连 WS 的 `ws_compression` 只表示握手协商的扩展，未协商时显示 `none`。协商成功不能证明每条消息都压缩，未知的压缩后大小留空。私有 WS 帧使用独立编码，详情以 `upload.encoding` 为准。
 - 核对**连接与续接**时，按从 1 开始的 `ws_turn` 区分各轮。`previous_response_id_present` 只表示发送的消息是否携带非空 `previous_response_id`。连接复用和携带 ID 均不能证明上游实际省略了多少历史内容。
 - 跨网关**关联请求**时，CPR 保护路径使用明确的 `x-gateway-request-id` 记录 `gateway_request_id`。WS 合成错误可携带该标识，正常 `response.metadata` 中的 `x-request-id` 仅作为 `upstream_request_id` 展示，可能来自上游或网关。缺少明确网关 ID 时留空。WS 的 `response_id` 单独标识模型响应。
 

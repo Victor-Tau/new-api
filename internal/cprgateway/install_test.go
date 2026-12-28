@@ -107,13 +107,28 @@ if [[ $1 == daemon-reload ]]; then exit 0; fi
 case "$1" in
     enable) : > "$HOME/enabled" ;;
     disable) rm -f "$HOME/enabled" ;;
-    stop|kill) rm -f "$status" "$image" ;;
+    kill)
+        if [[ $3 == --signal=SIGUSR1 ]]; then
+            [[ $4 == --kill-who=main && -f "$image" ]] || exit 92
+            [[ ! -e "$HOME/no-clear-ack" ]] || exit 0
+            if [[ -e "$HOME/change-epoch" ]]; then echo 999 > "${status%/*}/epoch"; fi
+            echo 1 > "${status%/*}/cleared"
+        else
+            [[ $3 == --signal=SIGKILL ]] || exit 91
+            rm -f "$status" "$image"
+        fi ;;
+    stop) rm -f "$status" "$image" ;;
     start|restart)
         [[ ! -e "$HOME/start-fails" ]] || exit 1
+        if [[ -e "$HOME/reject-next" ]]; then rm "$HOME/reject-next"; exit 1; fi
         mkdir -p "$HOME/proc/42" "$HOME/run/user/1234/new-api-cpr"
         cp "$base/cpr-transfer" "$image"
         # A process can be active yet still serve the wrong executable.
         if grep -q unready "$image"; then echo stale > "$image"; fi
+        generation=0
+        if [[ -f "$HOME/generation" ]]; then generation=$(<"$HOME/generation"); fi
+        echo "$((++generation))" > "$HOME/generation"
+        printf '%032x' "$generation" > "${status%/*}/epoch"
         echo '42 {"exchanges":4,"origin_posts":3,"misses":1,"failures":0,"transactions":0,"snapshots":1,"snapshot_bytes":5,"active_uploads":0,"active_ws":0}' > "$status" ;;
     *) exit 93 ;;
 esac
@@ -231,4 +246,87 @@ func TestCPRGatewayStaleProcessSuppressesMetrics(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "failed", state.State)
 	assert.Nil(t, state.Metrics)
+	before := f.read(f.home + "/changes")
+	epoch := f.read(f.home + "/run/user/1234/new-api-cpr/epoch")
+	assert.Equal(t, "RESULT preflight_failed", f.run("clear", epoch+"\n"))
+	assert.Equal(t, before, f.read(f.home+"/changes"))
+}
+
+func (f installFixture) read(name string) string {
+	f.t.Helper()
+	data, err := os.ReadFile(name)
+	require.NoError(f.t, err)
+	return string(data)
+}
+
+func TestCPRGatewayTransportInstallAndRollback(t *testing.T) {
+	f := newInstallFixture(t)
+	f.apply("deploy", "v1.0.0", "first", "success")
+	path := f.base + "/transport.json"
+	epoch := f.home + "/run/user/1234/new-api-cpr/epoch"
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte("first")))
+	request := func(data string) string {
+		return f.read(epoch) + "\n" + digest + "\n" + data
+	}
+	before := f.read(f.home + "/changes")
+	valid := request(transportFixture)
+	for _, bad := range []string{
+		strings.Replace(valid, f.read(epoch), strings.Repeat("e", 32), 1),
+		strings.Replace(valid, digest, strings.Repeat("e", 64), 1),
+	} {
+		assert.Equal(t, "RESULT preflight_failed", f.run("configure", bad))
+	}
+	require.NoError(t, os.WriteFile(f.home+"/foreign", nil, 0600))
+	assert.Equal(t, "RESULT preflight_failed", f.run("configure", valid))
+	require.NoError(t, os.Remove(f.home+"/foreign"))
+	assert.Equal(t, before, f.read(f.home+"/changes"))
+	assert.NoFileExists(t, path)
+
+	// The first failed activation must restore the operator defaults.
+	require.NoError(t, os.WriteFile(f.home+"/reject-next", nil, 0600))
+	require.Equal(t, "RESULT rolled_back", f.run("configure", valid))
+	assert.NoFileExists(t, path)
+	f.checkActive("v1.0.0", "first")
+	require.Equal(t, "RESULT success", f.run("configure", request(transportFixture)))
+	assert.Equal(t, transportFixture, f.read(path))
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0600), info.Mode().Perm())
+	assert.Contains(t, f.run("status", ""), " configure")
+	f.checkActive("v1.0.0", "first")
+
+	// A later failed activation must restore the previous managed policy.
+	next := strings.Replace(transportFixture, "128", "16", 1)
+	require.NoError(t, os.WriteFile(f.home+"/reject-next", nil, 0600))
+	require.Equal(t, "RESULT rolled_back", f.run("configure", request(next)))
+	assert.Equal(t, transportFixture, f.read(path))
+	f.checkActive("v1.0.0", "first")
+	stages, err := filepath.Glob(f.base + "/.stage.*")
+	require.NoError(t, err)
+	assert.Empty(t, stages)
+}
+
+func TestCPRGatewayClearWaitsForCurrentProcess(t *testing.T) {
+	f := newInstallFixture(t)
+	f.apply("deploy", "v1.0.0", "first", "success")
+	runtime := f.home + "/run/user/1234/new-api-cpr"
+	epoch := f.read(runtime+"/epoch") + "\n"
+	initial, err := parseStatus(f.run("status", ""))
+	require.NoError(t, err)
+	assert.Equal(t, epoch, initial.Epoch+"\n")
+	changes := f.read(f.home + "/changes")
+	assert.Equal(t, "RESULT preflight_failed", f.run("clear", strings.Repeat("f", 32)+"\n"))
+	assert.Equal(t, changes, f.read(f.home+"/changes"))
+	require.Equal(t, "RESULT success", f.run("clear", epoch))
+	assert.FileExists(t, runtime+"/cleared")
+	f.checkActive("v1.0.0", "first")
+	// A previous acknowledgment and a signal sent to another process are
+	// insufficient to report success.
+	require.NoError(t, os.WriteFile(f.home+"/no-clear-ack", nil, 0600))
+	assert.Equal(t, "RESULT failed", f.run("clear", epoch))
+	assert.NoFileExists(t, runtime+"/cleared")
+	require.NoError(t, os.Remove(f.home+"/no-clear-ack"))
+	require.NoError(t, os.WriteFile(f.home+"/change-epoch", nil, 0600))
+	assert.Equal(t, "RESULT failed", f.run("clear", epoch))
+	f.checkActive("v1.0.0", "first")
 }

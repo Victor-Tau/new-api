@@ -17,6 +17,18 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// Probe only an exact approved origin/profile pair. No credentials, dial
+// targets or arbitrary request URLs are accepted from the form.
+func GetCPRCapabilities(c *gin.Context) {
+	profile, origin := c.Query("profile"), c.Query("origin")
+	if profile == "" || len(profile) > 64 || origin == "" || len(origin) > 2048 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	common.ApiSuccess(c, cprtransfer.ChannelOptions(c.Request.Context(), profile, origin))
+}
+
 func GetCPRHealth(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil || id <= 0 {
@@ -49,14 +61,20 @@ func GetCPRHealth(c *gin.Context) {
 
 func buildCPRModelPreviewChannel(req fetchModelsRequest) (*model.Channel, error) {
 	if req.Type != constant.ChannelTypeCPR || req.ChannelID < 0 || (req.ChannelID != 0 && strings.TrimSpace(req.Key) != "") ||
-		req.AdvancedCustom != nil || req.TaskPluginKey != "" || (req.Proxy != nil && *req.Proxy != "") ||
+		req.TaskPluginKey != "" || (req.Proxy != nil && *req.Proxy != "") ||
 		(req.HeaderOverride != nil && *req.HeaderOverride != "") {
 		return nil, common.NewMessage("Invalid CPR channel settings")
+	}
+	var routes *dto.AdvancedCustomConfig
+	if req.AdvancedCustom != nil {
+		if common.UnmarshalJsonStr(*req.AdvancedCustom, &routes) != nil || routes == nil || len(routes.Routes) == 0 {
+			return nil, model.ErrCPRChannelSettings
+		}
 	}
 	key, _, _ := strings.Cut(strings.TrimSpace(req.Key), "\n")
 	if key != "" {
 		ch := &model.Channel{Type: constant.ChannelTypeCPR, Key: key, BaseURL: req.BaseURL}
-		ch.SetOtherSettings(dto.ChannelOtherSettings{CPR: &dto.CPRChannelConfig{Profile: req.CPRProfile}})
+		ch.SetOtherSettings(dto.ChannelOtherSettings{CPR: &dto.CPRChannelConfig{Profile: req.CPRProfile}, AdvancedCustom: routes})
 		if err := ch.ValidateSettings(); err != nil {
 			return nil, err
 		}
@@ -69,10 +87,22 @@ func buildCPRModelPreviewChannel(req fetchModelsRequest) (*model.Channel, error)
 	if err != nil || ch.Type != constant.ChannelTypeCPR {
 		return nil, common.NewMessage("Invalid parameters")
 	}
-	opts := ch.GetOtherSettings().CPR
+	settings := ch.GetOtherSettings()
+	opts := settings.CPR
 	if opts == nil || (req.BaseURL != nil && *req.BaseURL != ch.GetBaseURL()) ||
 		(req.CPRProfile != "" && req.CPRProfile != opts.Profile) {
 		return nil, common.NewMessage("Changing the CPR target requires a new key")
+	}
+	if routes != nil {
+		proposed, err := common.CPRRoutes(ch.GetBaseURL(), opts, routes)
+		if err != nil {
+			return nil, model.ErrCPRChannelSettings
+		}
+		next, found := proposed.ModelListRoute()
+		saved, ok := settings.AdvancedCustom.ModelListRoute()
+		if !found || !ok || saved.UpstreamPath != next.UpstreamPath {
+			return nil, common.NewMessage("Changing the CPR target requires a new key")
+		}
 	}
 	if err := ch.ValidateSettings(); err != nil {
 		return nil, err
@@ -80,11 +110,15 @@ func buildCPRModelPreviewChannel(req fetchModelsRequest) (*model.Channel, error)
 	return ch, nil
 }
 
-// Discovery has no arbitrary route, override, proxy or redirect support.
+// Discovery uses the validated model list route and the pinned client.
 func fetchCPRModels(ch *model.Channel) ([]string, error) {
 	profile, err := ch.CPRProfile()
 	if err != nil {
 		return nil, err
+	}
+	route, ok := ch.GetOtherSettings().AdvancedCustom.ModelListRoute()
+	if !ok || !strings.HasPrefix(route.UpstreamPath, profile.Origin+"/") {
+		return nil, common.NewMessage("Configure a CPR model list route first")
 	}
 	key, _, apiErr := ch.GetNextEnabledKey()
 	if apiErr != nil || strings.TrimSpace(key) == "" {
@@ -92,7 +126,7 @@ func fetchCPRModels(ch *model.Channel) ([]string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, profile.Origin+dto.AdvancedCustomModelListPath, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, route.UpstreamPath, nil)
 	if err != nil {
 		return nil, model.ErrCPRProfile
 	}

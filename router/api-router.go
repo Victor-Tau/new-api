@@ -34,6 +34,7 @@ func SetApiRouter(router *gin.Engine) {
 		risk.GET("/", controller.GetRiskAudit)
 		risk.GET("/blocks", controller.GetRiskBlocks)
 		risk.POST("/rules", controller.SaveRiskRule)
+		risk.PUT("/order", controller.ReorderRiskRules)
 		risk.PUT("/rules/:id", controller.SaveRiskRule)
 		risk.DELETE("/rules/:id", controller.DeleteRiskRule)
 		risk.DELETE("/blocks/:id", controller.ReleaseRiskBlock)

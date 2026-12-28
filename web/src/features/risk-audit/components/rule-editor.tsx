@@ -170,6 +170,24 @@ export function RuleEditor(props: {
               )}
               <FormField
                 control={form.control}
+                name='user_message'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Message to user')}</FormLabel>
+                    <FormControl>
+                      <Input {...field} />
+                    </FormControl>
+                    <FormDescription>
+                      {block
+                        ? t('Shown for this error and later requests from the blocked session. Leave blank for the default messages.')
+                        : t('Shown if this error is returned to the user. Leave blank to keep the original message.')}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
                 name='enabled'
                 render={({ field }) => (
                   <FormItem className='flex items-center justify-between border-t pt-4'>

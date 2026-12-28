@@ -30,12 +30,18 @@ func checkCPRTarget(a Adaptor, info *relaycommon.RelayInfo, target *url.URL, hos
 		return dto.AdvancedCustomRoute{}, nil
 	}
 	if info.ChannelType == constant.ChannelTypeCPR {
-		if !ok || target == nil || !provider.CPRRoute().SupportsCPRZstd() ||
-			info.ChannelOtherSettings.CPR == nil || info.ChannelSetting.Proxy != "" ||
-			target.RawQuery != "" || target.ForceQuery || target.Fragment != "" ||
-			provider.CPRRoute().UpstreamPath != info.ChannelBaseUrl+target.EscapedPath() {
+		if !ok || target == nil || info.ChannelOtherSettings.CPR == nil || info.ChannelSetting.Proxy != "" ||
+			info.ChannelSetting.TLSInsecureSkipVerify || common.TLSInsecureSkipVerify ||
+			target.Scheme != scheme || target.User != nil || target.RawQuery != "" || target.ForceQuery || target.Fragment != "" ||
+			(host != "" && host != target.Host) || "https://"+target.Host != info.ChannelBaseUrl ||
+			!common.IsCPRPath(target.EscapedPath()) || provider.CPRRoute().UpstreamPath != info.ChannelBaseUrl+target.EscapedPath() {
 			return dto.AdvancedCustomRoute{}, types.NewError(errors.New("invalid CPR transport target"), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 		}
+		route := provider.CPRRoute()
+		// A custom path still uses the pinned client and delivery protections.
+		// Only native generation paths accept direct Zstd encoding.
+		route.CPRTransport = true
+		return route, nil
 	}
 	if !ok {
 		return dto.AdvancedCustomRoute{}, nil

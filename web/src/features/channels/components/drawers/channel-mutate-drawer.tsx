@@ -52,7 +52,7 @@ import {
   useCallback,
   useRef,
 } from 'react'
-import { type SubmitErrorHandler, useForm } from 'react-hook-form'
+import { type SubmitErrorHandler, useForm, useFormState } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -73,6 +73,11 @@ import { MultiSelect } from '@/components/multi-select'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
 import {
   Form,
   FormControl,
@@ -173,6 +178,9 @@ import {
 import {
   CHANNEL_FORM_DEFAULT_VALUES,
   CPR_DEFAULTS,
+  CPR_DEFAULT_ROUTES,
+  hasValidAdvancedCustomModelListRoute,
+  parseAdvancedCustomConfig,
   parseChannelOtherSettings,
   CHANNEL_TYPE_ADVANCED_CUSTOM,
   channelFormSchema,
@@ -218,10 +226,9 @@ import {
 import type { Channel } from '../../types'
 import { ChannelPluginExtensions } from '../channel-plugin-extensions'
 import { ChannelQuickOptions } from '../channel-quick-options'
-import { ChannelTypeLogo } from '../channel-type-badge'
 import { ChannelRequestFilters } from '../channel-request-filters'
+import { ChannelTypeLogo } from '../channel-type-badge'
 import { useChannels } from '../channels-provider'
-import { CPRChannelSettings } from './cpr-settings'
 import { AdvancedCustomEditorDialog } from '../dialogs/advanced-custom-editor-dialog'
 import { ConfigureModelsDialog } from '../dialogs/configure-models-dialog'
 import {
@@ -256,6 +263,7 @@ import {
 import { ChannelPluginConfigFields } from './channel-plugin-config-fields'
 import { ChannelProviderPicker } from './channel-provider-picker'
 import { ChannelRequestPluginsField } from './channel-request-plugins-field'
+import { CPRChannelSettings } from './cpr-settings'
 import { PluginCredentialPanel } from './plugin-credential-panel'
 import {
   ChannelApiAccessSection,
@@ -415,7 +423,7 @@ function channelConfigurationBlockClassName(
 }
 
 function CardHeading(props: {
-  title: string
+  title: ReactNode
   icon?: ReactNode
   iconTone?: IconBadgeTone
   status?: ChannelConfigurationStatus
@@ -434,6 +442,55 @@ function CardHeading(props: {
         <ChannelConfigurationStatusIndicator status={props.status} />
       )}
     </div>
+  )
+}
+
+function RequestCard(props: {
+  title: string
+  icon: ReactNode
+  iconTone?: IconBadgeTone
+  status: ChannelConfigurationStatus
+  children: ReactNode
+}) {
+  const { submitCount } = useFormState<ChannelFormValues>()
+  const [panel, setPanel] = useState({ open: false, submitCount: -1 })
+  // Reveal errors on each submission, then let the user close the card again.
+  if (props.status === 'error' && panel.submitCount !== submitCount) {
+    setPanel({ open: true, submitCount })
+  }
+
+  return (
+    <Collapsible
+      role='group'
+      aria-label={props.title}
+      open={panel.open}
+      onOpenChange={(open) => setPanel({ open, submitCount })}
+      className={channelConfigurationBlockClassName(props.status)}
+    >
+      <CardHeading
+        icon={props.icon}
+        iconTone={props.iconTone}
+        status={props.status}
+        title={
+          <CollapsibleTrigger
+            type='button'
+            className='hover:text-primary focus-visible:ring-ring flex min-h-8 w-full items-center justify-between gap-2 rounded-md text-left focus-visible:ring-2 focus-visible:outline-none'
+          >
+            {props.title}
+            <ChevronDown
+              aria-hidden='true'
+              className={cn(
+                'text-muted-foreground size-4 shrink-0 transition-transform',
+                panel.open && 'rotate-180'
+              )}
+            />
+          </CollapsibleTrigger>
+        }
+      />
+      <CollapsibleContent keepMounted>
+        <div className='flex flex-col gap-4 pt-4'>{props.children}</div>
+      </CollapsibleContent>
+    </Collapsible>
   )
 }
 
@@ -688,6 +745,7 @@ export function ChannelMutateDrawer({
   const currentSettings = formValues.settings
   const currentCPRProfile = isCPR ? formValues.cpr?.profile.trim() : undefined
   const currentAdvancedCustom = formValues.advanced_custom
+  const cprOrigin = isCPR ? currentBaseUrl ?? '' : undefined
   const currentHeaderOverride = formValues.header_override
   const currentProxy = formValues.proxy
   const currentHttpProtocol = formValues.http_protocol
@@ -785,8 +843,8 @@ export function ChannelMutateDrawer({
   )
 
   const advancedCustomStats = useMemo(
-    () => getAdvancedCustomStats(currentAdvancedCustom),
-    [currentAdvancedCustom]
+    () => getAdvancedCustomStats(currentAdvancedCustom, cprOrigin),
+    [currentAdvancedCustom, cprOrigin]
   )
   const advancedCustomRouteTypeLabels =
     advancedCustomStats.routeTypeLabels.slice(
@@ -802,13 +860,10 @@ export function ChannelMutateDrawer({
       : undefined
 
   // Get all models list
-  const allModelsList = useMemo(
-    () => {
-      if (isCPR) return []
-      return allModelsData?.data?.map((model) => model.id).filter(Boolean) || []
-    },
-    [allModelsData, isCPR]
-  )
+  const allModelsList = useMemo(() => {
+    if (isCPR) return []
+    return allModelsData?.data?.map((model) => model.id).filter(Boolean) || []
+  }, [allModelsData, isCPR])
 
   // Get basic models for the current channel type
   const basicModels = useMemo(() => {
@@ -931,13 +986,13 @@ export function ChannelMutateDrawer({
         form.setValue('key', '', { shouldDirty: true })
         form.setValue('base_url', '', { shouldDirty: true })
         form.setValue('cpr', { ...CPR_DEFAULTS }, { shouldDirty: true })
+        form.setValue('advanced_custom', enteringCPR ? CPR_DEFAULT_ROUTES : '', { shouldDirty: true })
         form.clearErrors(['base_url', 'key', 'cpr'])
       }
       if (enteringCPR) {
         form.setValue('openai_organization', '')
         form.setValue('other', '')
         form.setValue('header_override', '')
-        form.setValue('advanced_custom', '')
         form.setValue('proxy', '')
         form.setValue('tls_insecure_skip_verify', false)
         form.setValue('http_protocol', 'auto')
@@ -1359,23 +1414,25 @@ export function ChannelMutateDrawer({
   // Only the server may reuse a saved key, after checking the target.
   const previewModels =
     !isEditing ||
-    ((currentType === CHANNEL_TYPE_ADVANCED_CUSTOM || isCPR) && canEditSensitive)
+    ((currentType === CHANNEL_TYPE_ADVANCED_CUSTOM || isCPR) &&
+      canEditSensitive)
   const canDiscoverModels = previewModels ? canEditSensitive : canOperateChannel
   // A plugin channel lists models when its plugin has relay routes. A plugin
   // that logs in has no credential before the channel is saved.
-  const modelFetchable =
-    MODEL_FETCHABLE_TYPES.has(currentType) ||
-    (boundTaskPlugin?.provider === true && (isEditing || !pluginLogin))
-  const previewKey = isEditing && (!isCPR || !currentKey?.trim())
-    ? undefined
-    : currentKey
+  const modelFetchable = isCPR
+    ? advancedCustomStats.valid && hasValidAdvancedCustomModelListRoute(parseAdvancedCustomConfig(currentAdvancedCustom))
+    : MODEL_FETCHABLE_TYPES.has(currentType) ||
+      (boundTaskPlugin?.provider === true && (isEditing || !pluginLogin))
+  const previewKey =
+    isEditing && (!isCPR || !currentKey?.trim()) ? undefined : currentKey
   const previewRequest = useMemo<ChannelModelDiscoveryRequest>(
     () => ({
       kind: 'preview',
       data: {
         type: currentType,
         key: previewKey,
-        channel_id: isEditing && !previewKey ? channelId || undefined : undefined,
+        channel_id:
+          isEditing && !previewKey ? channelId || undefined : undefined,
         cpr_profile: currentCPRProfile,
         task_plugin_key:
           currentType === CHANNEL_TYPE_TASK_PLUGIN
@@ -1384,7 +1441,7 @@ export function ChannelMutateDrawer({
         base_url: isCPR
           ? (currentBaseUrl ?? '').trim().replace(/\/+$/, '')
           : currentBaseUrl || '',
-        advanced_custom: isCPR ? undefined : currentAdvancedCustom,
+        advanced_custom: currentAdvancedCustom,
         header_override: isCPR ? undefined : currentHeaderOverride,
         proxy: isCPR ? undefined : currentProxy,
       },
@@ -2895,21 +2952,12 @@ export function ChannelMutateDrawer({
   )
 
   const overrideFields = (
-    <div
-      role='group'
-      aria-label={t('Override Rules')}
-      className={channelConfigurationBlockClassName(
-        configuration.blocks.overrideRules,
-        'flex flex-col gap-4'
-      )}
+    <RequestCard
+      title={t('Override Rules')}
+      status={configuration.blocks.overrideRules}
+      icon={<Code className='size-4' />}
+      iconTone='chart-4'
     >
-      <SubHeading
-        title={t('Override Rules')}
-        status={configuration.blocks.overrideRules}
-        icon={<Code className='h-3.5 w-3.5' />}
-        iconTone='chart-4'
-      />
-
       <FormField
         control={form.control}
         name='status_code_mapping'
@@ -3109,7 +3157,9 @@ export function ChannelMutateDrawer({
                         void confirmEnablePassthrough('headers').then(
                           (confirmed) => {
                             if (!confirmed) return
-                            field.onChange(JSON.stringify({ '*': true }, null, 2))
+                            field.onChange(
+                              JSON.stringify({ '*': true }, null, 2)
+                            )
                           }
                         )
                       }}
@@ -3155,7 +3205,7 @@ export function ChannelMutateDrawer({
           />
         )}
       </fieldset>
-    </div>
+    </RequestCard>
   )
 
   // A plugin channel without relay routes relays no client fields.
@@ -3164,20 +3214,12 @@ export function ChannelMutateDrawer({
     (currentType !== CHANNEL_TYPE_TASK_PLUGIN ||
       boundTaskPlugin?.provider === true)
   const fieldPassthroughFields = fieldPassthroughSupported && (
-    <div
-      role='group'
-      aria-label={t('Field passthrough controls')}
-      className={channelConfigurationBlockClassName(
-        configuration.blocks.fieldPassthrough,
-        'flex flex-col gap-4'
-      )}
+    <RequestCard
+      title={t('Field passthrough controls')}
+      status={configuration.blocks.fieldPassthrough}
+      icon={<SlidersHorizontal className='size-4' />}
+      iconTone='chart-4'
     >
-      <CardHeading
-        title={t('Field passthrough controls')}
-        status={configuration.blocks.fieldPassthrough}
-        icon={<SlidersHorizontal className='h-4 w-4' />}
-        iconTone='chart-4'
-      />
       <fieldset disabled={sensitiveLocked} className='disabled:opacity-60'>
         <div className='divide-border space-y-0 divide-y border-y'>
           <FormField
@@ -3395,7 +3437,7 @@ export function ChannelMutateDrawer({
           )}
         </div>
       </fieldset>
-    </div>
+    </RequestCard>
   )
 
   const modelsSection = (
@@ -4517,7 +4559,9 @@ export function ChannelMutateDrawer({
                     </FormControl>
                     {isCPR && (
                       <FormDescription>
-                        {t('Enter the exact HTTPS origin approved for this profile. Changing the origin or profile requires a new key.')}
+                        {t(
+                          'Enter the exact HTTPS origin approved for this profile. Changing the origin or profile requires a new key.'
+                        )}
                       </FormDescription>
                     )}
                     {!isCPR && currentType !== CHANNEL_TYPE_TASK_PLUGIN && (
@@ -4594,7 +4638,7 @@ export function ChannelMutateDrawer({
               <CPRChannelSettings disabled={sensitiveLocked || isSubmitting} />
             )}
 
-            {currentType === CHANNEL_TYPE_ADVANCED_CUSTOM && (
+            {(currentType === CHANNEL_TYPE_ADVANCED_CUSTOM || isCPR) && (
               <FormField
                 control={form.control}
                 name='advanced_custom'
@@ -4636,6 +4680,7 @@ export function ChannelMutateDrawer({
                         type='button'
                         variant='outline'
                         size='sm'
+                        disabled={sensitiveLocked || isSubmitting}
                         onClick={() => setAdvancedCustomEditorOpen(true)}
                       >
                         <Route className='mr-2 h-4 w-4' />
@@ -5126,19 +5171,11 @@ export function ChannelMutateDrawer({
         request={
           <>
             {overrideFields}
-            <div
-              role='group'
-              aria-label={t('Request processing')}
-              className={channelConfigurationBlockClassName(
-                configuration.blocks.requestProcessing,
-                'space-y-4'
-              )}
+            <RequestCard
+              status={configuration.blocks.requestProcessing}
+              title={t('Request processing')}
+              icon={<Settings className='size-4' />}
             >
-              <CardHeading
-                status={configuration.blocks.requestProcessing}
-                title={t('Request processing')}
-                icon={<Settings className='size-4' />}
-              />
               <fieldset
                 disabled={sensitiveLocked}
                 className='space-y-4 disabled:opacity-60'
@@ -5158,27 +5195,19 @@ export function ChannelMutateDrawer({
                 {systemPromptFields}
                 {systemPromptOverrideFields}
               </fieldset>
-            </div>
+            </RequestCard>
             {(currentType !== CHANNEL_TYPE_TASK_PLUGIN ||
               boundTaskPlugin?.provider === true) && (
-              <div
-                role='group'
-                aria-label={t('Force service tier')}
-                className={channelConfigurationBlockClassName(
-                  configuration.blocks.serviceTier,
-                  'space-y-4'
-                )}
+              <RequestCard
+                title={t('Force service tier')}
+                icon={<Gauge className='size-4' />}
+                status={configuration.blocks.serviceTier}
               >
-                <CardHeading
-                  title={t('Force service tier')}
-                  icon={<Gauge className='size-4' />}
-                  status={configuration.blocks.serviceTier}
-                />
                 <ServiceTierSetting
                   models={upstreamModels}
                   disabled={sensitiveLocked || isSubmitting}
                 />
-              </div>
+              </RequestCard>
             )}
             {fieldPassthroughFields}
           </>
@@ -5545,9 +5574,15 @@ export function ChannelMutateDrawer({
       {advancedCustomEditorOpen && !sensitiveLocked && (
         <AdvancedCustomEditorDialog
           open={advancedCustomEditorOpen}
+          cprOrigin={cprOrigin}
           value={formValues.advanced_custom || ''}
           onOpenChange={setAdvancedCustomEditorOpen}
           onSave={(nextValue) => {
+            if (isCPR && !hasValidAdvancedCustomModelListRoute(parseAdvancedCustomConfig(nextValue))) {
+              form.setValue('upstream_model_update_check_enabled', false, { shouldDirty: true })
+              form.setValue('upstream_model_update_auto_sync_enabled', false, { shouldDirty: true })
+              form.clearErrors('upstream_model_update_check_enabled')
+            }
             form.setValue('advanced_custom', nextValue, {
               shouldDirty: true,
               shouldValidate: true,

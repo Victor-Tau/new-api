@@ -97,9 +97,6 @@ func ChannelType2APIType(channelType int) (int, bool) {
 }
 
 func SupportsResponsesCompact(channelType, apiType int) bool {
-	if channelType == constant.ChannelTypeCPR {
-		return false
-	}
 	switch apiType {
 	case constant.APITypeOpenAI,
 		constant.APITypeCodex,

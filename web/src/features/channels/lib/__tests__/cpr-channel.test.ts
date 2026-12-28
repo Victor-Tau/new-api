@@ -24,6 +24,7 @@ import {
   MODEL_FETCHABLE_TYPES,
 } from '../../constants'
 import { channelSchema } from '../../types'
+import { CPR_DEFAULT_ROUTES } from '../advanced-custom'
 import {
   CHANNEL_FORM_DEFAULT_VALUES,
   CPR_DEFAULTS,
@@ -85,7 +86,9 @@ describe('CPR channel', () => {
     'https://cpr.example.test/#',
     'https://admin@cpr.example.test',
   ])('rejects an invalid HTTPS origin %s', (url) => {
-    expect(channelFormSchema.safeParse({ ...draft, base_url: url }).success).toBe(false)
+    expect(
+      channelFormSchema.safeParse({ ...draft, base_url: url }).success
+    ).toBe(false)
   })
 
   test.each([
@@ -124,14 +127,20 @@ describe('CPR channel', () => {
       response_time: 0,
       balance_updated_time: 0,
       setting: '{"responses_websocket_enabled":true}',
-      settings: JSON.stringify({ cpr, upstream_model_update_check_enabled: true }),
+      settings: JSON.stringify({
+        cpr,
+        upstream_model_update_check_enabled: true,
+      }),
     })
     const values = transformChannelToFormDefaults(channel)
     expect(values.key).toBe('')
     expect(values.cpr).toEqual(cpr)
     const update = transformFormDataToUpdatePayload(values, channel.id)
     expect(update).not.toHaveProperty('key')
-    for (const payload of [update, transformFormDataToCreatePayload(values).channel]) {
+    for (const payload of [
+      update,
+      transformFormDataToCreatePayload(values).channel,
+    ]) {
       expect(JSON.parse(payload.settings ?? '')).toMatchObject({
         cpr,
         upstream_model_update_check_enabled: true,
@@ -141,7 +150,7 @@ describe('CPR channel', () => {
     expect(JSON.parse(other.settings ?? '')).not.toHaveProperty('cpr')
   })
 
-  test('a CPR draft never serializes custom routes, header or TLS overrides', () => {
+  test('a CPR draft starts with protected native routes and ignores stale provider settings', () => {
     const payload = transformFormDataToUpdatePayload(
       {
         ...draft,
@@ -155,11 +164,100 @@ describe('CPR channel', () => {
       3
     )
     expect(payload.header_override).toBe('')
-    expect(JSON.parse(payload.settings ?? '')).not.toHaveProperty('advanced_custom')
+    const routes = JSON.parse(payload.settings ?? '').advanced_custom
+    expect(routes).toEqual(JSON.parse(CPR_DEFAULT_ROUTES))
+    expect(routes.advanced_routes).toEqual(
+      [
+        '/v1/responses',
+        '/v1/chat/completions',
+        '/v1/alpha/search',
+        '/v1/models',
+      ].map((path) => ({
+        incoming_path: path,
+        upstream_path: path,
+        converter: 'none',
+        auth: {
+          type: 'header',
+          name: 'Authorization',
+          value: 'Bearer {api_key}',
+        },
+      }))
+    )
     const setting = JSON.parse(payload.setting ?? '')
     expect(setting.proxy).toBe('')
     expect(setting).not.toHaveProperty('tls_insecure_skip_verify')
     expect(setting).not.toHaveProperty('http_protocol')
     expect(setting).not.toHaveProperty('http2_connection_shards')
+  })
+
+  test('custom model splits and conversions survive creating, editing and copying a CPR channel', () => {
+    const routes = [
+      {
+        incoming_path: '/v1/messages',
+        upstream_path: '/v1/responses',
+        models: ['model-a'],
+        converter: 'claude_messages_to_openai_responses',
+      },
+      {
+        incoming_path: '/v1/messages',
+        upstream_path: 'https://cpr.example.test/other',
+        converter: 'none',
+      },
+    ]
+    const input = {
+      ...draft,
+      advanced_custom: JSON.stringify({ advanced_routes: routes }),
+    }
+    const created = transformFormDataToCreatePayload(
+      channelFormSchema.parse(input)
+    ).channel
+    const channel = channelSchema.parse({
+      ...draft,
+      settings: created.settings,
+      id: 3,
+      group: 'VIP0',
+      created_time: 0,
+      test_time: 0,
+      response_time: 0,
+      balance_updated_time: 0,
+    })
+    const values = transformChannelToFormDefaults(channel)
+    for (const payload of [
+      created,
+      transformFormDataToUpdatePayload(values, 3),
+      transformFormDataToCreatePayload(values).channel,
+    ]) {
+      const config = JSON.parse(payload.settings ?? '').advanced_custom
+      expect(config.advanced_routes).toMatchObject(routes)
+      expect(config.advanced_routes[0].auth.value).toBe('Bearer {api_key}')
+    }
+    expect(
+      channelFormSchema.safeParse({
+        ...input,
+        upstream_model_update_check_enabled: true,
+      }).success
+    ).toBe(false)
+  })
+
+  test.each([
+    { upstream_path: 'https://other.test/v1/responses' },
+    { upstream_path: '//other.test/v1/responses' },
+    { upstream_path: '/v1/../unsafe' },
+    { upstream_path: '/v1/chat?other=1' },
+    { upstream_path: '/v1/%2e%2e/other' },
+    { incoming_path: '/v1/realtime' },
+    { incoming_path: '/v1/codex/models' },
+    { auth: { type: 'none' } },
+    { auth: { type: 'header', name: 'X-Secret', value: '{api_key}' } },
+    { cpr_transport: true },
+  ])('rejects incompatible CPR routes %o', (changes) => {
+    const config = JSON.parse(CPR_DEFAULT_ROUTES)
+    Object.assign(config.advanced_routes[0], changes)
+    expect(
+      channelFormSchema.safeParse({
+        ...draft,
+        advanced_custom: JSON.stringify(config),
+      }).success
+    ).toBe(false)
   })
 })

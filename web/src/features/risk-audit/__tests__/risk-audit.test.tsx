@@ -17,19 +17,26 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 
 import { RiskAudit } from '..'
+import type { Rule } from '../api'
 
 afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function renderPage() {
+function renderPage(rules: Rule[] = []) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
@@ -52,13 +59,15 @@ function renderPage() {
         data: {
           success: true,
           data: {
-            rules: [],
-            events: [{
-              ...event,
-              action: 'missing_session',
-              inbound_session_id: '',
-              status_code: 0,
-            }],
+            rules,
+            events: [
+              {
+                ...event,
+                action: 'missing_session',
+                inbound_session_id: '',
+                status_code: 0,
+              },
+            ],
           },
         },
       }
@@ -68,16 +77,24 @@ function renderPage() {
     }
     throw new Error('Unexpected request')
   })
-  render(<QueryClientProvider client={client}><RiskAudit /></QueryClientProvider>)
+  render(
+    <QueryClientProvider client={client}>
+      <RiskAudit />
+    </QueryClientProvider>
+  )
   return userEvent.setup()
 }
 
 test('the cyber-policy example is editable and validates before creating a rule', async () => {
   const user = renderPage()
-  const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true } })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true } })
   await user.click(await screen.findByRole('button', { name: /cyber-policy/ }))
   const dialog = within(await screen.findByRole('dialog'))
-  expect(dialog.getByLabelText('Upstream error code')).toHaveValue('cyber-policy')
+  expect(dialog.getByLabelText('Upstream error code')).toHaveValue(
+    'cyber-policy'
+  )
   expect(dialog.getByRole('radio', { name: 'Block session' })).toBeChecked()
   expect(post).not.toHaveBeenCalled()
   const status = dialog.getByLabelText('HTTP status')
@@ -90,6 +107,14 @@ test('the cyber-policy example is editable and validates before creating a rule'
   fireEvent.change(dialog.getByLabelText('Block duration (minutes)'), {
     target: { value: '60' },
   })
+  const message = dialog.getByLabelText('Message to user')
+  fireEvent.change(message, { target: { value: '界'.repeat(513) } })
+  await user.click(save)
+  await waitFor(() => expect(message).toHaveAttribute('aria-invalid', 'true'))
+  expect(post).not.toHaveBeenCalled()
+  fireEvent.change(message, {
+    target: { value: '  Please contact support.  ' },
+  })
   await user.click(save)
   await waitFor(() =>
     expect(post).toHaveBeenCalledWith('/api/risk-audit/rules', {
@@ -99,13 +124,88 @@ test('the cyber-policy example is editable and validates before creating a rule'
       status_code: 403,
       action: 'block_session',
       duration_minutes: 60,
+      user_message: 'Please contact support.',
     })
+  )
+})
+
+const firstRule: Rule = {
+  id: 5,
+  error_code: 'policy',
+  enabled: true,
+  action: 'audit',
+  channel_id: 0,
+  status_code: 0,
+  duration_minutes: 0,
+  user_message: 'Contact support.',
+}
+
+const secondRule: Rule = {
+  ...firstRule,
+  id: 3,
+  action: 'block_session',
+  enabled: false,
+  user_message: '',
+}
+
+test('the saved priority is shown as-is and the drag handle supports arrow keys and cancellation', async () => {
+  const user = renderPage([firstRule, secondRule])
+  const handle = await screen.findByRole('button', {
+    name: 'Drag #5 to reorder',
+  })
+  expect(screen.getByRole('button', { name: 'Move #5 up' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Move #3 down' })).toBeDisabled()
+  handle.focus()
+  await user.keyboard('{ArrowDown}')
+  expect(screen.getByRole('button', { name: 'Move #3 up' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Add rule' })).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(screen.getByRole('button', { name: 'Move #5 up' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Add rule' })).toBeEnabled()
+})
+
+test('saving the order includes disabled rules and a failed save preserves the draft', async () => {
+  const user = renderPage([firstRule, secondRule])
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: false, message: 'Conflict' } })
+  await user.click(await screen.findByRole('button', { name: 'Move #3 up' }))
+  const save = screen.getByRole('button', { name: 'Save order' })
+  await user.click(save)
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith('/api/risk-audit/order', {
+      previous: [5, 3],
+      ids: [3, 5],
+    })
+  )
+  await waitFor(() => expect(save).toBeEnabled())
+  expect(screen.getByRole('button', { name: 'Move #5 down' })).toBeDisabled()
+})
+
+test('editing an audit rule can clear its custom message', async () => {
+  const user = renderPage([firstRule])
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  await user.click(await screen.findByRole('button', { name: 'Edit rule #5' }))
+  const dialog = within(await screen.findByRole('dialog'))
+  const message = dialog.getByLabelText('Message to user')
+  expect(message).toHaveValue('Contact support.')
+  await user.clear(message)
+  await user.click(dialog.getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/risk-audit/rules/5',
+      expect.objectContaining({ user_message: '' })
+    )
   )
 })
 
 test('an absent session is logged and lifting a block requires confirmation', async () => {
   const user = renderPage()
-  const remove = vi.spyOn(api, 'delete').mockResolvedValue({ data: { success: true } })
+  const remove = vi
+    .spyOn(api, 'delete')
+    .mockResolvedValue({ data: { success: true } })
   await user.click(await screen.findByRole('tab', { name: /Recent events/ }))
   expect(await screen.findByText('No session to block')).toBeVisible()
   expect(screen.getByText('— · Channel #8')).toBeVisible()
@@ -117,5 +217,7 @@ test('an absent session is logged and lifting a block requires confirmation', as
   const dialog = within(await screen.findByRole('alertdialog'))
   expect(remove).not.toHaveBeenCalled()
   await user.click(dialog.getByRole('button', { name: 'Unblock' }))
-  await waitFor(() => expect(remove).toHaveBeenCalledWith('/api/risk-audit/blocks/42'))
+  await waitFor(() =>
+    expect(remove).toHaveBeenCalledWith('/api/risk-audit/blocks/42')
+  )
 })

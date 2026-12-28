@@ -41,6 +41,22 @@ fn number(v: &str) -> Checked<usize> {
 }
 
 impl Frame {
+    pub fn parse_ws(packet: &[u8], epoch: Id, now: u64, multi: bool) -> Checked<(Self, usize)> {
+        let mut header: [u8; HEADER] = packet.get(..HEADER).ok_or(BAD)?.try_into().unwrap();
+        let offset = HEADER + header[7] as usize;
+        let copies = if header[7] == 0 {
+            None
+        } else {
+            if !multi {
+                return Err(BAD);
+            }
+            header[7] = 0;
+            Some(std::str::from_utf8(packet.get(HEADER..offset).ok_or(BAD)?).map_err(|_| BAD)?)
+        };
+        let frame = Self::parse(&header, packet.len() - offset + HEADER, epoch, now, copies)?;
+        Ok((frame, offset))
+    }
+
     pub fn parse(
         header: &[u8],
         total: usize,
@@ -140,6 +156,10 @@ impl Frame {
             return Err(BAD);
         }
         Ok(frame)
+    }
+
+    pub fn identity_no_store(&self) -> bool {
+        self.no_store && !self.compressed
     }
 
     pub fn delta(&self) -> bool {
@@ -312,6 +332,22 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(restored.as_ref(), b"cdab");
+        let expires = u64::from_be_bytes(frame[88..96].try_into().unwrap());
+        let mut packet = frame.clone();
+        packet[7] = 5;
+        packet.extend_from_slice(b"0,2,0");
+        let (parsed, offset) = Frame::parse_ws(&packet, [b'E'; 16], expires - 1, true).unwrap();
+        assert_eq!(
+            parsed
+                .restore(&packet[offset..], Some(b"abcd"), || false)
+                .unwrap()
+                .unwrap()
+                .as_ref(),
+            b"cdab"
+        );
+        assert!(Frame::parse_ws(&packet, [b'E'; 16], expires - 1, false).is_err());
+        packet[7] = 6;
+        assert!(Frame::parse_ws(&packet, [b'E'; 16], expires - 1, true).is_err());
         for invalid in [
             "0,2,1",
             "0,3,0",

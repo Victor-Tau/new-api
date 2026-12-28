@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -178,7 +179,7 @@ func TestInferencePresetSettingsAndDatabaseRoundTrip(t *testing.T) {
 				assert.Equal(t, mode == "private", cfg.CPR.MovedImages)
 				assert.Equal(t, mode == "private", cfg.CPR.MultiCopy)
 				assert.NotContains(t, loaded.OtherSettings, "advanced_custom")
-				for _, path := range []string{"/v1/chat/completions", "/v1/responses"} {
+				for _, path := range []string{"/v1/chat/completions", "/v1/responses", "/v1/alpha/search"} {
 					route, ok := cfg.AdvancedCustom.MatchPath(path)
 					require.True(t, ok)
 					assert.Equal(t, "https://origin.test"+path, route.UpstreamPath)
@@ -348,4 +349,33 @@ func TestCPRChannelFailsClosed(t *testing.T) {
 	other := valid
 	other.Type = constant.ChannelTypeOpenAI
 	assert.Error(t, other.ValidateSettings())
+}
+
+func TestCPRCustomRoutes(t *testing.T) {
+	testprofile.Write(t)
+	ch := Channel{Type: constant.ChannelTypeCPR, BaseURL: common.GetPointer("https://origin.test"), OtherSettings: `{"cpr":{"profile":"test"},"advanced_custom":{"advanced_routes":[{"incoming_path":"/v1/alpha/search","upstream_path":"/custom/search","models":["search-a"]},{"incoming_path":"/v1/models","upstream_path":"/custom/catalog"}]}}`}
+	require.NoError(t, ch.ValidateSettings())
+	ch.SetOtherSettings(ch.GetOtherSettings())
+	require.NoError(t, ch.ValidateSettings())
+	cfg := ch.GetOtherSettings().AdvancedCustom
+	r, ok := cfg.MatchPathForModel("/v1/alpha/search", "search-a")
+	require.True(t, ok)
+	assert.Equal(t, "https://origin.test/custom/search", r.UpstreamPath)
+	require.NotNil(t, r.Auth)
+	assert.Equal(t, "Bearer {api_key}", r.Auth.Value)
+	for _, tc := range []struct {
+		path, model string
+		ok          bool
+	}{{"/v1/alpha/search", "search-a", true}, {"/v1/alpha/search", "other", false}, {"/v1/models", "search-a", false}, {"/v1/responses", "search-a", false}} {
+		ok, _ := ChannelSatisfiesFilters(&ch, tc.model, []filterdto.ChannelFilter{{Kind: filterdto.FilterRequestPath, RequestPath: tc.path}})
+		assert.Equal(t, tc.ok, ok)
+	}
+	for _, target := range []string{"//bad", "https://origin.test.evil.test/x", "/a/../b", "/a%2fb", "/x?key=1", "/a#b", "https://elsewhere.test/v1/responses"} {
+		invalid := ch
+		invalid.OtherSettings = strings.Replace(ch.OtherSettings, "/custom/search", target, 1)
+		require.Error(t, invalid.ValidateSettings(), target)
+	}
+	cfg.Routes[0].Auth.Name = "X-Other"
+	ch.SetOtherSettings(dto.ChannelOtherSettings{CPR: &dto.CPRChannelConfig{Profile: "test"}, AdvancedCustom: cfg})
+	require.Error(t, ch.ValidateSettings())
 }
