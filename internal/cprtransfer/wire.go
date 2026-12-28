@@ -79,7 +79,11 @@ func (b *bounded) Write(p []byte) (int, error) {
 
 func compress(ctx context.Context, parts [][]byte, limit int) ([]byte, error) {
 	dst := &bounded{limit: limit}
-	enc, err := zstd.NewWriter(dst, zstd.WithEncoderConcurrency(1), zstd.WithLowerEncoderMem(true), zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithWindowSize(1<<20))
+	enc, err := zstd.NewWriter(dst,
+		zstd.WithEncoderConcurrency(1), zstd.WithLowerEncoderMem(true),
+		zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithWindowSize(1<<20),
+		zstd.WithAllLitEntropyCompression(true),
+	)
 	if err != nil {
 		return nil, err
 	}

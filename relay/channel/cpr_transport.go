@@ -63,6 +63,14 @@ const (
 	cprMaxEncodedBytes = 4 << 20
 )
 
+// Keep the legacy protected route's encoder settings independent of the
+// dedicated CPR channel. Base64 images have few repeated strings but a
+// small alphabet, so entropy coding still pays off on literal-only blocks.
+type cprEncodingPolicy struct {
+	maxBytes         int64
+	compressLiterals bool
+}
+
 type cancellableBody struct {
 	ctx context.Context
 	src io.Reader
@@ -78,16 +86,21 @@ func (r cancellableBody) Read(p []byte) (int, error) {
 // Encode from a separate cursor. Joining the writer before returning is
 // essential: an overflow, disk error or cancellation may stop the reader early.
 func encodeCPRBody(ctx context.Context, req *http.Request) (common.BodyStorage, error) {
-	return encodeCPRBodyLimit(ctx, req, cprMaxEncodedBytes)
+	return encodeCPRBodyWithPolicy(ctx, req, cprEncodingPolicy{maxBytes: cprMaxEncodedBytes})
 }
-func encodeCPRBodyLimit(ctx context.Context, req *http.Request, encodedLimit int64) (common.BodyStorage, error) {
+
+func encodeCPRBodyWithPolicy(ctx context.Context, req *http.Request, policy cprEncodingPolicy) (common.BodyStorage, error) {
 	src, err := req.GetBody()
 	if err != nil {
 		return nil, err
 	}
 	defer src.Close()
 	reader, writer := io.Pipe()
-	encoder, err := zstd.NewWriter(writer, zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithEncoderConcurrency(1), zstd.WithLowerEncoderMem(true))
+	opts := []zstd.EOption{zstd.WithEncoderLevel(zstd.SpeedFastest), zstd.WithEncoderConcurrency(1), zstd.WithLowerEncoderMem(true)}
+	if policy.compressLiterals {
+		opts = append(opts, zstd.WithAllLitEntropyCompression(true))
+	}
+	encoder, err := zstd.NewWriter(writer, opts...)
 	if err != nil {
 		reader.Close()
 		writer.Close()
@@ -105,7 +118,7 @@ func encodeCPRBodyLimit(ctx context.Context, req *http.Request, encodedLimit int
 		}
 		writer.CloseWithError(err)
 	}()
-	storage, err := common.CreateBodyStorageFromReader(reader, req.ContentLength, min(req.ContentLength-1, encodedLimit))
+	storage, err := common.CreateBodyStorageFromReader(reader, req.ContentLength, min(req.ContentLength-1, policy.maxBytes))
 	reader.Close()
 	<-done
 	if ctx.Err() != nil {
@@ -123,9 +136,10 @@ func encodeCPRBodyLimit(ctx context.Context, req *http.Request, encodedLimit int
 // Prepare a single attempt after all JSON edits, before signing. A zero
 // limit disables compression without disabling delivery protection.
 func prepareCPRUpload(ctx context.Context, req *http.Request, limit int64) (*common.UpstreamUpload, common.BodyStorage, error) {
-	return prepareCPRUploadLimit(ctx, req, limit, cprMaxEncodedBytes)
+	return prepareCPRUploadWithPolicy(ctx, req, limit, cprEncodingPolicy{maxBytes: cprMaxEncodedBytes})
 }
-func prepareCPRUploadLimit(ctx context.Context, req *http.Request, limit, encodedLimit int64) (*common.UpstreamUpload, common.BodyStorage, error) {
+
+func prepareCPRUploadWithPolicy(ctx context.Context, req *http.Request, limit int64, policy cprEncodingPolicy) (*common.UpstreamUpload, common.BodyStorage, error) {
 	upload := &common.UpstreamUpload{Encoding: "identity"}
 	if req.ContentLength > 0 || req.Body == nil || req.Body == http.NoBody {
 		upload.EncodedBytes = common.GetPointer(req.ContentLength)
@@ -148,7 +162,7 @@ func prepareCPRUploadLimit(ctx context.Context, req *http.Request, limit, encode
 		return upload, nil, nil
 	}
 	start := time.Now()
-	storage, err := encodeCPRBodyLimit(ctx, req, encodedLimit)
+	storage, err := encodeCPRBodyWithPolicy(ctx, req, policy)
 	upload.EncodeMS = common.GetPointer(float64(time.Since(start).Microseconds()) / 1000)
 	if err != nil {
 		if cause := ctx.Err(); cause != nil {

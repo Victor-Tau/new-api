@@ -832,20 +832,34 @@ func TestCPRDirectUploadBudgets(t *testing.T) {
 	image := make([]byte, 17<<20)
 	_, err := rand.NewChaCha8([32]byte{3, 5, 8}).Read(image)
 	require.NoError(t, err)
-	for _, n := range []int{6 << 20, 17 << 20} {
-		body := base64.StdEncoding.AppendEncode([]byte(`{"input":"data:image/png;base64,`), image[:n])
+	for _, sample := range []struct {
+		name string
+		n    int
+		text string
+	}{
+		{"image", 6 << 20, ""},
+		{"mixed", 6 << 20, strings.Repeat("source line ", 100000)},
+		{"oversize", 17 << 20, ""},
+	} {
+		prefix := `{"input":"data:image/png;base64,`
+		if sample.text != "" {
+			prefix = `{"text":"` + sample.text + `","input":"data:image/png;base64,`
+		}
+		body := base64.StdEncoding.AppendEncode([]byte(prefix), image[:sample.n])
 		body = append(body, '"', '}')
 		for _, capBytes := range []int64{4 << 20, 16 << 20} {
 			req, err := http.NewRequest("POST", "https://origin.test/v1/responses", bytes.NewReader(body))
 			require.NoError(t, err)
 			req.Header.Set("Content-Type", "application/json")
-			up, storage, err := prepareCPRUploadLimit(t.Context(), req, cprDecodedLimit, capBytes)
+			up, storage, err := prepareCPRUploadWithPolicy(t.Context(), req, cprDecodedLimit, cprEncodingPolicy{maxBytes: capBytes, compressLiterals: true})
 			require.NoError(t, err)
 			var source io.Reader = req.Body
-			if int64(n) < capBytes {
+			if int64(sample.n) < capBytes {
 				require.NotNil(t, storage)
 				require.Equal(t, "zstd", up.Encoding)
 				require.LessOrEqual(t, req.ContentLength, capBytes)
+				require.Greater(t, req.ContentLength, int64(4<<20))
+				require.Less(t, req.ContentLength, int64(len(body))*9/10)
 				dec, err := zstd.NewReader(req.Body, zstd.WithDecoderConcurrency(1))
 				require.NoError(t, err)
 				source = dec
@@ -862,7 +876,7 @@ func TestCPRDirectUploadBudgets(t *testing.T) {
 			if storage != nil {
 				require.NoError(t, storage.Close())
 			}
-			t.Logf("CPR direct raw=%d limit=%d encoding=%s sent=%d", len(body), capBytes, up.Encoding, req.ContentLength)
+			t.Logf("CPR direct %s raw=%d limit=%d encoding=%s sent=%d", sample.name, len(body), capBytes, up.Encoding, req.ContentLength)
 		}
 	}
 }

@@ -465,7 +465,7 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		var storage common2.BodyStorage
 		if profile != nil {
 			if limit != 0 && req.ContentLength >= cprZstdThreshold && attempt.TryDirectEncoder() {
-				upload, storage, err = prepareCPRUploadLimit(c.Request.Context(), req, limit, 16<<20)
+				upload, storage, err = prepareCPRUploadWithPolicy(c.Request.Context(), req, limit, cprEncodingPolicy{maxBytes: 16 << 20, compressLiterals: true})
 				cprtransfer.EndEncoder()
 			} else {
 				upload, storage, err = prepareCPRUpload(c.Request.Context(), req, 0)

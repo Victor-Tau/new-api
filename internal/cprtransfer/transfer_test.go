@@ -280,6 +280,17 @@ func TestCPRPrivateFailClosed(t *testing.T) {
 	}
 }
 
+type cancelAfterBlock struct {
+	io.Reader
+	cancel context.CancelFunc
+}
+
+func (r cancelAfterBlock) Read(b []byte) (int, error) {
+	n, err := r.Reader.Read(b)
+	r.cancel()
+	return n, err
+}
+
 func TestCPRAdmissionCancellation(t *testing.T) {
 	req, err := http.NewRequest("POST", "https://origin.test/v1/responses", bytes.NewReader(bytes.Repeat([]byte("x"), 10<<20)))
 	require.NoError(t, err)
@@ -302,6 +313,22 @@ func TestCPRAdmissionCancellation(t *testing.T) {
 	assert.False(t, fallback.Private())
 	assert.False(t, fallback.TryDirectEncoder())
 	concurrent.Close()
+	// While a 10 MiB upload still owns the first slot, stop reading a 20 MiB
+	// request in the second slot. The next request must be admitted immediately.
+	partialCtx, stop := context.WithCancel(t.Context())
+	defer stop()
+	partial := req.WithContext(partialCtx)
+	partial.ContentLength = 20 << 20
+	partial.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(cancelAfterBlock{bytes.NewReader(make([]byte, block)), stop}), nil
+	}
+	_, err = p.Prepare(partial, o)
+	require.ErrorIs(t, err, context.Canceled)
+	next, err := p.Prepare(req, o)
+	require.NoError(t, err)
+	require.True(t, next.Private())
+	require.Nil(t, next.writer)
+	next.Close()
 	a.Close()
 	a.Finish(false, 0)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -366,7 +393,21 @@ func TestCPRPrivateCompressionBudget(t *testing.T) {
 	image := make([]byte, 17<<20)
 	_, err := rand.NewChaCha8([32]byte{11, 9}).Read(image)
 	require.NoError(t, err)
-	body := base64.StdEncoding.AppendEncode([]byte(`{"input":"data:image/png;base64,`), image)
+	prefix := []byte(`{"input":"data:image/png;base64,`)
+	small := base64.StdEncoding.AppendEncode(prefix, image[:6<<20])
+	small = append(small, '"', '}')
+	first := newTransaction(strings.Repeat("a", 32), scope("test"), small)
+	encoded, err := first.encode(t.Context(), small, true, [16]byte{}, nil, 0, maxEncoded)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, encoded.head[5])
+	require.Less(t, encoded.size, len(small)*9/10)
+	dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
+	require.NoError(t, err)
+	defer dec.Close()
+	restored, err := dec.DecodeAll(encoded.data[0], nil)
+	require.NoError(t, err)
+	require.True(t, bytes.Equal(small, restored))
+	body := base64.StdEncoding.AppendEncode(prefix, image)
 	body = append(body, '"', '}')
 	require.Less(t, len(body), maxRaw)
 	tx := newTransaction(strings.Repeat("a", 32), scope("test"), body)

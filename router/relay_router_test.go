@@ -577,6 +577,11 @@ func TestChatBusyRetryRefundsReservation(t *testing.T) {
 }
 
 func TestCPRNativeRelay(t *testing.T) {
+	// Type 58 must keep its own protected direct transport and Zstd behavior
+	// even if a type 65 manifest is invalid and the dedicated encoder is busy.
+	t.Setenv("CPR_TRANSFER_PROFILES_FILE", t.TempDir()+"/missing.json")
+	require.True(t, cprtransfer.TryEncoder())
+	defer cprtransfer.EndEncoder()
 	oldTrust, oldRetries, oldCount := operation_setting.GetQuotaSetting().TrustQuotaUSD, common.RetryTimes, constant.CountToken
 	operation_setting.GetQuotaSetting().TrustQuotaUSD, common.RetryTimes, constant.CountToken = 0, 2, true
 	t.Cleanup(func() {
