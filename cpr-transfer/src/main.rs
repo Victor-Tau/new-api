@@ -1,5 +1,6 @@
 mod config;
 mod gateway;
+mod managed;
 mod state;
 mod wire;
 mod ws;

@@ -165,6 +165,7 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 					return
 				}
 
+				blocked := service.ObserveRiskError(c, 0, message)
 				// quota is what a response.done was charged.
 				quota := 0
 				if realtimeEvent.Type == dto.RealtimeEventTypeResponseDone {
@@ -214,6 +215,10 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 					return
 				}
 
+				if blocked {
+					close(targetClosed)
+					return
+				}
 				select {
 				case receiveChan <- message:
 				default:

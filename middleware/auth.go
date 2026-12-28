@@ -655,6 +655,9 @@ func TokenAuth() func(c *gin.Context) {
 		if err != nil {
 			return
 		}
+		if c.GetString(RouteTagKey) != "old_api" && !checkRiskSession(c) {
+			return
+		}
 		c.Next()
 	}
 }

@@ -150,6 +150,14 @@ export function SidebarModulesSection({
         title: t('Redeem codes'),
         description: t('Create and review invite or credit codes.'),
       },
+      risk_audit: {
+        title: t('Risk audit'),
+        description: t('Review upstream errors and manage session blocks.'),
+      },
+      cpr_gateways: {
+        title: t('Rust gateways'),
+        description: t('Manage remote CPR gateways over SSH.'),
+      },
       user: {
         title: t('Users'),
         description: t('Administer user accounts and roles.'),

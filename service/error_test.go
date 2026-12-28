@@ -158,3 +158,26 @@ func withDebugEnabled(t *testing.T, enabled bool) {
 		common.DebugEnabled = oldDebug
 	})
 }
+
+func TestRiskAuditStructuredErrorsOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw, code string
+		status, want    int
+	}{
+		{"original status", `{"error":{"code":"cyber-policy","status":429}}`, "cyber-policy", 403, 403},
+		{"stream rejection", `{"type":"error","status":403,"error":{"code":"cyber-policy"}}`, "cyber-policy", 200, 403},
+		{"nested failure", `{"type":"response.failed","response":{"error":{"code":"blocked"}}}`, "blocked", 0, 0},
+		{"top-level failure", `{"code":999}`, "999", 422, 422},
+		{"typed rejection", `{"error":{"type":"forbidden"}}`, "forbidden", 401, 401},
+		{"message text", `{"error":{"message":"cyber-policy"}}`, "", 403, 403},
+		{"model output", `{"type":"response.output_text.delta","delta":"cyber-policy","code":"cyber-policy"}`, "", 200, 200},
+		{"not JSON", "cyber-policy", "", 502, 502},
+		{"incomplete", `{"error":{"code":"cyber-policy"}`, "", 502, 502},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, status := upstreamRiskCode(tc.status, []byte(tc.raw))
+			require.Equal(t, tc.code, code)
+			require.Equal(t, tc.want, status)
+		})
+	}
+}

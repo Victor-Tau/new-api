@@ -18,13 +18,12 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
-import { CopyButton } from '@/components/copy-button'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatBytes, formatNumber, formatUseTime } from '@/lib/format'
 
 import type { RelayOutputTiming, RelayStages } from '../../types'
 import { UsageCount } from '../token-metrics-cell'
-import { DetailRow, DetailSection } from './log-detail-layout'
+import { DetailRow, DetailSection, IdentifierRow } from './log-detail-layout'
 
 function DurationRow(props: { label: string; ms?: number }) {
   const { t, i18n } = useTranslation()
@@ -41,27 +40,6 @@ function DurationRow(props: { label: string; ms?: number }) {
         ) : (
           exact
         )
-      }
-      mono
-    />
-  )
-}
-
-function IdentifierRow(props: { label: string; value?: string }) {
-  const { t } = useTranslation()
-  if (!props.value) return null
-  return (
-    <DetailRow
-      label={props.label}
-      value={
-        <span className='flex min-w-0 items-start gap-1'>
-          <span className='min-w-0 break-all'>{props.value}</span>
-          <CopyButton
-            value={props.value}
-            aria-label={t('Copy {{field}}', { field: props.label })}
-            className='size-6'
-          />
-        </span>
       }
       mono
     />

@@ -11,13 +11,13 @@ RELEASE_COMMIT ?= $(shell git rev-parse HEAD)
 RELEASE_TIME ?= $(shell date -u +%FT%TZ)
 export RELEASE_VERSION RELEASE_COMMIT RELEASE_TIME
 
-.PHONY: all build-tokenkit-rust build-linux-amd64 build-web build-all-web start-api dev dev-api dev-api-rebuild dev-web reset-setup test
+.PHONY: all build-tokenkit-rust build-cpr-gateway build-linux-amd64 build-web build-all-web start-api dev dev-api dev-api-rebuild dev-web reset-setup test
 
 all: build-all-web start-api
 
 # These targets compile source, including development servers and Go tests.
 .PHONY: require-actions
-build-web build-tokenkit-rust build-linux-amd64 start-api dev-api-rebuild dev-web test: | require-actions
+build-web build-tokenkit-rust build-cpr-gateway build-linux-amd64 start-api dev-api-rebuild dev-web test: | require-actions
 require-actions:
 	@test "$$GITHUB_ACTIONS" = true || { echo "Push your branch and use GitHub Actions. See docs/deployment/local-development.md." >&2; exit 1; }
 
@@ -31,13 +31,19 @@ build-all-web: build-web
 build-tokenkit-rust:
 	@cd tokenkit/rust && cargo build --release --locked --target-dir target
 
+build-cpr-gateway:
+	@cd cpr-transfer && RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --release --target x86_64-unknown-linux-gnu --target-dir target
+	@mkdir -p internal/cprgateway/dist
+	@cp cpr-transfer/target/x86_64-unknown-linux-gnu/release/cpr-transfer internal/cprgateway/dist/cpr-transfer
+	@readelf -l internal/cprgateway/dist/cpr-transfer | awk '/INTERP/ {exit 1} /Program Headers/ {found=1} END {if (!found) exit 1}'
+
 build-linux-amd64:
 	@git check-ref-format "refs/tags/$$RELEASE_VERSION" || { echo "Set RELEASE_VERSION to a valid release tag"; exit 1; }
-	@$(MAKE) build-tokenkit-rust
+	@$(MAKE) build-tokenkit-rust build-cpr-gateway
 	@mkdir -p build
 	@GOWORK=off go mod download github.com/MoeForge/moejs
 	@profile=$$(GOWORK=off go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo && \
-		GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=1 GOWORK=off go build -tags tokenkit_rust,netgo,osusergo -trimpath -pgo="$$profile" \
+		GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=1 GOWORK=off go build -tags tokenkit_rust,netgo,osusergo,cpr_gateway -trimpath -pgo="$$profile" \
 			-ldflags "-s -w -extldflags=-static -X github.com/QuantumNous/new-api/common.Version=$$RELEASE_VERSION -X github.com/QuantumNous/new-api/internal/update.Commit=$$RELEASE_COMMIT -X github.com/QuantumNous/new-api/internal/update.BuildTime=$$RELEASE_TIME -X github.com/QuantumNous/new-api/internal/update.PublicKey=$$RELEASE_PUBLIC_KEY" \
 			-o "build/new-api-$$RELEASE_VERSION" .
 	@cd build && sha256sum "new-api-$$RELEASE_VERSION" > checksums-linux.txt

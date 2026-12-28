@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -230,7 +231,9 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 			s.sendError(c, envelope.EventID, streamID, types.NewErrorWithStatusCode(errors.New("another response.create is already in progress on this websocket connection"), types.ErrorCodeInvalidRequest, http.StatusConflict, types.ErrOptionWithSkipRetry()))
 			continue
 		}
-		requestID := fmt.Sprintf("%s-ws-%d", s.requestID, s.nextEventIndex)
+		// A 46-byte request ID plus "-ws-" and at most 13 base36 digits
+		// fits the 64-byte request ID limit for logs and wallet settlements.
+		requestID := s.requestID + "-ws-" + strconv.FormatUint(uint64(s.nextEventIndex), 36)
 		s.nextEventIndex++
 		s.workers.Go(func() { s.runRequest(state, message, envelope, streamID, requestID) })
 	}
@@ -614,6 +617,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 						}
 						continue
 					}
+					service.ObserveRiskError(c, rejection.Status, incoming.body)
 					attempt.FirstFrame(incoming.received)
 					timing.RecordEventAt(incoming.received)
 					if attempt != nil {
@@ -656,6 +660,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				currentEvent = !interruptAck && event.Type != "" && (event.ResponseID == "" ||
 					event.ResponseID != s.lastResponseID && (responseID == "" || event.ResponseID == responseID))
 				if currentEvent {
+					service.ObserveRiskError(c, 0, incoming.body)
 					attempt.FirstFrame(incoming.received)
 					if timing != nil && common.IsRelayEvent(event.Type) {
 						timing.RecordEventAt(incoming.received)

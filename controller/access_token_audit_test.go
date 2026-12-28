@@ -1099,10 +1099,12 @@ func TestIndependentAuditLogStores(t *testing.T) {
 			}
 			initAuditLogDB(t)
 			initAuditLogDB(t)
+			require.True(t, model.LOG_DB.Migrator().HasColumn(&model.Log{}, "InboundSessionID"))
 			if upgrade {
 				var old model.Log
 				require.NoError(t, model.LOG_DB.Where("request_id = ?", "legacy-split-request").Take(&old).Error)
 				assert.Equal(t, "retained historical login", old.Content)
+				assert.Empty(t, old.InboundSessionID)
 			}
 			require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", 1).Update("access_token", "independent-pat").Error)
 			model.RecordAuditLog(nil, model.AuditLog{ActorRole: common.RoleAdminUser, UserId: 1, Username: "independent", Category: model.AuditCategoryAccessToken, TokenRef: model.AccessTokenFingerprint("independent-pat"), Ip: "192.0.2.8", Success: false, Status: 403})

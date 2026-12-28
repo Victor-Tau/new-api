@@ -63,6 +63,9 @@ func abortResponsesWebSocketRequired(c *gin.Context, modelName string, channel *
 
 func Distribute() func(c *gin.Context) {
 	return func(c *gin.Context) {
+		if strings.HasPrefix(c.Request.URL.Path, "/pg/") && !checkRiskSession(c) {
+			return
+		}
 		var channel *model.Channel
 		if common.GetContextKeyTime(c, constant.ContextKeyRequestStartTime).IsZero() {
 			common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())

@@ -168,8 +168,11 @@ impl Lab {
             process.kill().unwrap();
             process.wait().unwrap();
         }
+        let runtime = self.home.join("new-api-cpr");
+        fs::create_dir_all(&runtime).unwrap();
         self.child = Some(
             Command::new(env!("CARGO_BIN_EXE_cpr-transfer"))
+                .env("RUNTIME_DIRECTORY", &runtime)
                 .current_dir(&self.home)
                 .args(["--config", "config.json"])
                 .spawn()
@@ -178,7 +181,17 @@ impl Lab {
         timeout(Duration::from_secs(5), async {
             loop {
                 if TcpStream::connect(self.address).await.is_ok() {
-                    break;
+                    let pid = self.child.as_ref().unwrap().id().to_string();
+                    let sample = fs::read_to_string(runtime.join("status")).unwrap_or_default();
+                    if let Some((writer, data)) = sample.split_once(' ')
+                        && writer == pid
+                    {
+                        let metrics: Value = serde_json::from_str(data).unwrap();
+                        assert_eq!(metrics["origin_posts"], 0);
+                        assert_eq!(metrics["active_ws"], 0);
+                        assert_eq!(metrics.as_object().unwrap().len(), 9);
+                        break;
+                    }
                 }
                 assert!(self.child.as_mut().unwrap().try_wait().unwrap().is_none());
                 sleep(Duration::from_millis(10)).await;

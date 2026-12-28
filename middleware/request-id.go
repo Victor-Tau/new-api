@@ -17,6 +17,7 @@ func RequestId() func(c *gin.Context) {
 		}
 		id := common.NewRequestId()
 		c.Set(common.RequestIdKey, id)
+		common.CaptureInboundSessionID(c)
 		ctx := context.WithValue(c.Request.Context(), common.RequestIdKey, id)
 		c.Request = c.Request.WithContext(ctx)
 		c.Header(common.RequestIdKey, id)

@@ -37,6 +37,7 @@ var responsesWSRequestEngine = sync.OnceValue(func() *gin.Engine {
 	engine.POST("/v1/responses", func(c *gin.Context) {
 		state := c.Request.Context().Value(responsesWSRequestContextKey{}).(*responsesWSRequestState)
 		c.Set(common.RequestIdKey, state.requestID)
+		common.CaptureInboundSessionID(c)
 		// A connection can serve many turns. Give each one its own clock and
 		// attempts, including the time spent in the per-turn middleware.
 		common.StartRelayTiming(c)

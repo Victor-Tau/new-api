@@ -57,3 +57,6 @@ Thumbs.db
 
 # Persistent Docker update state and signed binaries.
 /updates/
+/internal/cprgateway/dist/
+/cpr-transfer/target/
+/cpr-ssh/

@@ -22,6 +22,8 @@ const (
 	MsgRateLimitReached      = "rate_limit.reached"
 	MsgRateLimitTotalReached = "rate_limit.total_reached"
 	MsgRelayBusy             = "relay.busy"
+	MsgRiskInvalidSession    = "relay.invalid_inbound_session"
+	MsgRiskSessionBlocked    = "relay.session_blocked"
 	MsgRelayUserConcurrency  = "relay.user_concurrency"
 
 	MsgDistributorInvalidRequest               = "distributor.invalid_request"

@@ -58,6 +58,7 @@ type Log struct {
 	Group             string `json:"group" gorm:"index"`
 	Ip                string `json:"ip" gorm:"index;default:''"`
 	RequestId         string `json:"request_id,omitempty" gorm:"type:varchar(64);index:idx_logs_request_id;default:''"`
+	InboundSessionID  string `json:"inbound_session_id,omitempty" gorm:"type:varchar(256)"`
 	UpstreamRequestId string `json:"upstream_request_id,omitempty" gorm:"type:varchar(128);index:idx_logs_upstream_request_id;default:''"`
 	Other             string `json:"other"`
 }
@@ -167,7 +168,8 @@ func (log *Log) formatForViewer(visibility logOtherVisibility) {
 }
 
 func GetLogByTokenId(tokenId int) (logs []*Log, err error) {
-	err = LOG_DB.Model(&Log{}).Where("token_id = ?", tokenId).Order("id desc").Limit(common.MaxRecentItems).Find(&logs).Error
+	// A shared API token does not grant access to another client's session ID.
+	err = LOG_DB.Model(&Log{}).Omit("inbound_session_id").Where("token_id = ?", tokenId).Order("id desc").Limit(common.MaxRecentItems).Find(&logs).Error
 	formatUserLogs(logs, 0)
 	return logs, err
 }
@@ -326,6 +328,7 @@ func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string,
 		Group:             group,
 		Ip:                c.ClientIP(),
 		RequestId:         requestId,
+		InboundSessionID:  common.InboundSessionID(c),
 		UpstreamRequestId: upstreamRequestId,
 		Other:             otherStr,
 	}
@@ -385,6 +388,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		Group:             params.Group,
 		Ip:                c.ClientIP(),
 		RequestId:         requestId,
+		InboundSessionID:  common.InboundSessionID(c),
 		UpstreamRequestId: upstreamRequestId,
 		Other:             otherStr,
 	}

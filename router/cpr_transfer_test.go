@@ -56,8 +56,10 @@ func TestCPRTransferRelay(t *testing.T) {
 		common.RetryTimes, constant.CountToken, quota.TrustQuotaUSD = beforeRetries, countTokens, trust
 	})
 	var exchanges atomic.Int32
-	h := newRelayHarness(t, middleware.RequestId(), func(c *gin.Context) {
+	h := newRelayHarness(t, func(c *gin.Context) {
 		c.Request.Header.Set("Session-Id", "synthetic-session")
+		c.Next()
+	}, middleware.RequestId(), func(c *gin.Context) {
 		c.Request.Header.Set("X-Cprt-Result", "miss_not_sent")
 		c.Next()
 		if timing := common.GetRelayTiming(c); timing != nil {
@@ -240,6 +242,9 @@ func TestCPRTransferRelay(t *testing.T) {
 		require.Equal(t, 200, result.status, result.body)
 		require.Positive(t, result.quota)
 		require.Equal(t, result.quota, result.log.Quota)
+		assert.Equal(t, "synthetic-session", result.log.InboundSessionID)
+		assert.True(t, strings.HasPrefix(result.log.RequestId, "newapi_"))
+		assert.Equal(t, result.log.RequestId, result.header.Get(common.RequestIdKey))
 		require.Contains(t, result.body, "hi")
 		for k := range result.header {
 			assert.False(t, strings.HasPrefix(strings.ToLower(k), "x-cprt-"))

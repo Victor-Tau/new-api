@@ -435,6 +435,7 @@ func newResponsesWSFixtureForClient(t *testing.T, secure bool, userAgent, expres
 	fixture.gatewayURL = gateway.URL
 	t.Cleanup(gateway.Close)
 	headers := http.Header{"Authorization": []string{"Bearer sk-" + token.Key}}
+	headers.Set("Session_id", "handshake-session")
 	if userAgent != "" {
 		headers.Set("User-Agent", userAgent)
 	}
@@ -832,6 +833,7 @@ func TestResponsesWebSocketReusesConnectionAndSettlesEachRequest(t *testing.T) {
 	assert.Equal(t, "responses-ws-billing-ws-0", logs[0].RequestId)
 	assert.Equal(t, "responses-ws-billing-ws-2", logs[1].RequestId)
 	for index, expectedQuota := range []int{1000, 2000} {
+		assert.Equal(t, "handshake-session", logs[index].InboundSessionID)
 		assert.Equal(t, expectedQuota, logs[index].Quota)
 		assert.Equal(t, 1000, logs[index].PromptTokens)
 		assert.Equal(t, 10, logs[index].CompletionTokens)
@@ -1259,6 +1261,7 @@ func TestResponsesWebSocketInitialUpstreamRejectionRefundsReservation(t *testing
 			require.Len(t, failures, 1)
 			assert.Equal(t, fixture.channel.Id, failures[0].ChannelId)
 			assert.Equal(t, "responses-ws-billing-ws-0", failures[0].RequestId)
+			assert.Equal(t, "handshake-session", failures[0].InboundSessionID)
 			assert.Equal(t, "ws-billing", failures[0].ModelName)
 			assert.Equal(t, "default", failures[0].Group)
 			assert.True(t, failures[0].IsStream)
@@ -1290,13 +1293,14 @@ func TestResponsesNoChannelWritesErrorLog(t *testing.T) {
 	request, err := http.NewRequest(http.MethodPost, fixture.gatewayURL+"/v1/responses", strings.NewReader(`{"model":"unavailable","input":"hello"}`))
 	require.NoError(t, err)
 	request.Header.Set("Authorization", "Bearer sk-"+fixture.token.Key)
+	request.Header.Set("X-Session-Id", "http-session")
 	request.Header.Set("Content-Type", "application/json")
 	response, err := (&http.Client{Timeout: 3 * time.Second}).Do(request)
 	require.NoError(t, err)
 	require.NoError(t, response.Body.Close())
 	assert.Equal(t, http.StatusNotFound, response.StatusCode)
 	httpRequestID := response.Header.Get(common.RequestIdKey)
-	require.NotEmpty(t, httpRequestID)
+	require.True(t, strings.HasPrefix(httpRequestID, "newapi_"))
 
 	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"unavailable","input":"hello"}`)))
 	assert.Equal(t, float64(http.StatusNotFound), readResponsesWSTestEvent(t, fixture.client)["status"])
@@ -1307,6 +1311,7 @@ func TestResponsesNoChannelWritesErrorLog(t *testing.T) {
 	require.NoError(t, model.LOG_DB.Where("token_id = ?", fixture.token.Id).Order("id").Find(&logs).Error)
 	require.Len(t, logs, 2)
 	for i, requestID := range []string{httpRequestID, "responses-ws-billing-ws-0"} {
+		assert.Equal(t, []string{"http-session", "handshake-session"}[i], logs[i].InboundSessionID)
 		assert.Equal(t, model.LogTypeError, logs[i].Type)
 		assert.Equal(t, fixture.user.Id, logs[i].UserId)
 		assert.Equal(t, requestID, logs[i].RequestId)
@@ -2573,4 +2578,39 @@ func TestCPRChannelGeneration(t *testing.T) {
 	require.Nil(t, outcome.newAPIError)
 	assert.Equal(t, "private", outcome.context.GetString("cpr_path"))
 	assert.EqualValues(t, 1, calls.Load())
+}
+
+func TestResponsesWebSocketRiskBlockBeforeNextTurn(t *testing.T) {
+	var requests atomic.Int32
+	fixture := newResponsesWSBillingTest(t, `tier("request", fixed(0.002))`, func(ws *websocket.Conn, _ *http.Request) {
+		for {
+			if _, _, err := ws.ReadMessage(); err != nil {
+				return
+			}
+			requests.Add(1)
+			if err := ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.failed","response":{"id":"r1","status":"failed","error":{"code":"cyber-policy","message":"policy"}}}`)); err != nil {
+				return
+			}
+		}
+	})
+	require.NoError(t, model.DB.AutoMigrate(&model.RiskRule{}, &model.RiskEvent{}))
+	t.Cleanup(func() {
+		require.NoError(t, model.DB.Exec("TRUNCATE risk_events, risk_rules").Error)
+		require.NoError(t, model.InitRiskAudit())
+	})
+	require.NoError(t, model.SaveRiskRule(model.RiskRule{Action: model.RiskBlock, ErrorCode: "cyber-policy", Enabled: true}))
+	create := []byte(`{"type":"response.create","model":"ws-billing","input":"hi"}`)
+	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, create))
+	require.Equal(t, "response.failed", readResponsesWSTestEvent(t, fixture.client)["type"])
+	require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, create))
+	refusal := readResponsesWSTestEvent(t, fixture.client)
+	assert.Equal(t, "error", refusal["type"])
+	assert.Equal(t, float64(403), refusal["status"])
+	fixture.closeAndWait(t)
+	assert.EqualValues(t, 1, requests.Load())
+	blocks, _, err := model.ListRiskBlocks(0, 20)
+	require.NoError(t, err)
+	require.Len(t, blocks, 1)
+	assert.Equal(t, "handshake-session", blocks[0].InboundSessionID)
+	assert.Equal(t, fixture.user.Id, blocks[0].UserID)
 }

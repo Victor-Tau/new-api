@@ -43,7 +43,9 @@ jobs:
           bun install --frozen-lockfile
           bun run typecheck
           git diff --relative --name-only --diff-filter=ACMR -z 107c40f82 HEAD -- "*.ts" "*.tsx" | xargs -0 -r bunx --no-install oxlint -c .oxlintrc.json --
-          bun run test src/features/channels src/features/setup --maxWorkers=2
+          bun run test src/features/channels src/features/setup src/features/usage-logs \
+            src/features/risk-audit src/features/cpr-gateways src/features/auth/secure-verification \
+            src/components/__tests__/command-menu.test.tsx src/hooks/__tests__/sidebar-config.test.tsx --maxWorkers=2
   postgres:
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -64,7 +66,7 @@ jobs:
         env:
           TEST_POSTGRES_VERSION: '9.6'
         run: |
-          bash scripts/with-test-postgres.sh go test -v -count=1 -run '^(TestPostgresConfiguration|TestOptionUniquenessUsesCurrentSchema|TestMigrationSchemaStability)$' ./model
+          bash scripts/with-test-postgres.sh go test -v -count=1 -run '^(TestPostgresConfiguration|TestOptionUniquenessUsesCurrentSchema|TestMigrationSchemaStability|TestRiskAudit.*|TestInboundSessionLogVisibilityAndRequestSearch)$' ./model ./router
       - name: Check the standalone plugin module
         if: always() && !cancelled()
         run: cd pluginkit && go build ./... && go test ./...
@@ -132,11 +134,13 @@ jobs:
               openssl x509 -req -in "$peer.csr" -CA ca.pem -CAkey ca.key -CAcreateserial -days 1 -out "$peer.pem" -extfile ext
             done
           )
-          (cd cpr-transfer && cargo build --locked --release)
-          export CPR_TEST_GATEWAY="$PWD/cpr-transfer/target/release/cpr-transfer"
+          make build-cpr-gateway
+          export CPR_TEST_GATEWAY="$PWD/internal/cprgateway/dist/cpr-transfer"
+          go test -tags cpr_gateway -count=1 -v -p 1 -run 'TestCPRGateway' ./internal/cprgateway ./controller
+          go build -tags cpr_gateway -o "$RUNNER_TEMP/new-api-check" .
           export CPR_TEST_PERFORMANCE=1
           getconf CLK_TCK
-          go test -count=1 -v -p 1 -run 'TestCPR|TestChannelRequest|TestChannelReaderResponses|TestJSONModelRoutingUsesReadersForDiskBodies|TestApplyChannelPinPreservesOriginTasksAndRetryMode|TestSelectResponsesWSChannel|TestRestoreConnectionContext|TestFilterCandidateIDs|TestChannelSatisfiesFilters|TestReplyChecksThroughTheRelay|TestReplyStops|TestReplyFailures|TestReplayableBodiesOverOneStorageKeepOwnCursors|TestRequestPluginsYieldToTheChannel|TestStreamScannerHandler|TestStreamWriteDeadlineUnblocksStalledClient|TestStreamWriteBudget|TestResponsesWebSocket|TestResponsesWSRequestRunner|TestSGLangChannelProtocols|TestApplyUpstreamBodyMetadata|TestStreamCancelBeforeHeaders|TestChatBusyRetryRefundsReservation|TestOaiResponsesStreamHandler|TestResponsesCancelDuringUpload|TestRelayLogKeepsAttempt|TestUpstreamGetBody|TestResponsesStreamOutcomesPreserveAccounting' ./common ./middleware ./model ./relay ./relay/channel ./relay/channel/openai ./relay/channel/advancedcustom ./relay/helper ./relay/requestplugin ./controller ./router
+          go test -count=1 -v -p 1 -run 'TestRiskAudit|TestInboundSession|TestCPR|TestChannelRequest|TestChannelReaderResponses|TestJSONModelRoutingUsesReadersForDiskBodies|TestApplyChannelPinPreservesOriginTasksAndRetryMode|TestSelectResponsesWSChannel|TestRestoreConnectionContext|TestFilterCandidateIDs|TestChannelSatisfiesFilters|TestReplyChecksThroughTheRelay|TestReplyStops|TestReplyFailures|TestReplayableBodiesOverOneStorageKeepOwnCursors|TestRequestPluginsYieldToTheChannel|TestStreamScannerHandler|TestStreamWriteDeadlineUnblocksStalledClient|TestStreamWriteBudget|TestResponsesWebSocket|TestResponsesWSRequestRunner|TestSGLangChannelProtocols|TestApplyUpstreamBodyMetadata|TestStreamCancelBeforeHeaders|TestChatBusyRetryRefundsReservation|TestOaiResponsesStreamHandler|TestResponsesCancelDuringUpload|TestRelayLogKeepsAttempt|TestUpstreamGetBody|TestResponsesStreamOutcomesPreserveAccounting' ./common ./middleware ./model ./relay ./relay/channel ./relay/channel/openai ./relay/channel/advancedcustom ./relay/helper ./relay/requestplugin ./controller ./router
   race:
     runs-on: ubuntu-latest
     steps:

@@ -202,6 +202,20 @@ describe('audit log sidebar entry', () => {
   })
 })
 
+it('legacy admin settings include both root tools and allow independent hiding', () => {
+  const config = parseSidebarModulesAdmin('{"admin":{"enabled":true,"user":true}}')
+  expect(config.admin.risk_audit).toBe(true)
+  expect(config.admin.cpr_gateways).toBe(true)
+  config.admin.risk_audit = false
+  const { result } = sidebarFor(config)
+  const tools = result.current.find((group) => group.id === 'admin')?.items ?? []
+  expect(tools.map((item) => item.title)).not.toContain('Risk audit')
+  expect(tools.find((item) => item.title === 'Rust gateways')).toMatchObject({
+    url: '/cpr-gateways',
+    requiredRole: ROLE.SUPER_ADMIN,
+  })
+})
+
 describe('model pricing badge', () => {
   function issue(modelName: string, pluginKey: string): ModelPricingIssue {
     return {

@@ -1,6 +1,8 @@
 # English translations
 
 # Errors returned to AI clients
+relay.invalid_inbound_session: "Invalid or conflicting inbound session ID."
+relay.session_blocked: "This session is blocked by the risk policy. Contact the administrator."
 relay.busy: "The gateway is busy. Please try again later."
 relay.user_concurrency: "Too many concurrent requests for this account. Please try again later."
 common.database_error: "Database error, please contact the administrator"

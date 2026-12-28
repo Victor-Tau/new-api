@@ -147,6 +147,7 @@ func TestRelayCompletionLogIncludesEarlyRejection(t *testing.T) {
 	})
 	request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader("private body"))
 	request.Header.Set("Authorization", "private credential")
+	request.Header.Set("Session-Id", "private-session")
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, request)
 	access, raw, found := strings.Cut(logs.String(), "\n[RELAY] ")
@@ -155,10 +156,12 @@ func TestRelayCompletionLogIncludesEarlyRejection(t *testing.T) {
 	var summary map[string]any
 	require.NoError(t, common.UnmarshalJsonStr(raw, &summary))
 	assert.Equal(t, recorder.Header().Get(common.RequestIdKey), summary["request_id"])
+	assert.True(t, strings.HasPrefix(recorder.Header().Get(common.RequestIdKey), "newapi_"))
 	assert.Equal(t, "queue_full", summary["rejection"])
 	assert.EqualValues(t, 503, summary["http_status"])
 	assert.EqualValues(t, 0, summary["attempt_count"])
 	assert.Contains(t, summary, "gateway_total_ms")
 	assert.NotContains(t, summary, "upstream_status")
 	assert.NotContains(t, raw, "private")
+	assert.NotContains(t, access, "private-session")
 }

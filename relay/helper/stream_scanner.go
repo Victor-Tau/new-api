@@ -444,6 +444,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 				continue
 			}
 			if data != "[DONE]" {
+				service.ObserveRiskError(c, resp.StatusCode, common.StringToByteSlice(data))
 				if firstEvent != nil && data != "ping" && common.IsRelayEvent(ojson.Get(data, "type").String()) {
 					firstEvent.RecordEvent()
 					firstEvent = nil

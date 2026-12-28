@@ -1,5 +1,6 @@
 use crate::{
     config::Config,
+    managed::Reporter,
     state::{Binding, Store, now_ms, random_id},
     wire::{Checked, Frame, HEADER, Id, MAX_RAW, MAX_ZSTD},
     ws,
@@ -101,6 +102,12 @@ pub async fn run() -> anyhow::Result<()> {
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut purge = signal(SignalKind::user_defined1())?;
     let mut cleanup = tokio::time::interval(Duration::from_millis(250));
+    let reporter = Reporter::from_service();
+    let mut sample = tokio::time::interval(Duration::from_secs(2));
+    if let Some(report) = &reporter {
+        report.sample(service.metrics())?;
+        report.event("ready");
+    }
     let (drain, _) = watch::channel(false);
     let mut tasks = JoinSet::new();
     let sockets = Arc::new(Semaphore::new(8));
@@ -109,7 +116,17 @@ pub async fn run() -> anyhow::Result<()> {
         tokio::select! {
             _ = stop.recv() => break,
             _ = interrupt.recv() => break,
-            _ = purge.recv() => service.store.lock().unwrap().clear(),
+            _ = purge.recv() => {
+                service.store.lock().unwrap().clear();
+                if let Some(report) = &reporter {
+                    report.event("cache_cleared");
+                }
+            }
+            _ = sample.tick(), if reporter.is_some() => {
+                if let Some(report) = &reporter {
+                    let _ = report.sample(service.metrics());
+                }
+            }
             _ = cleanup.tick() => service.store.lock().unwrap().cleanup(now_ms(), Instant::now()),
             Some(_) = tasks.join_next(), if !tasks.is_empty() => {},
             accepted = listener.accept() => {
@@ -162,11 +179,17 @@ pub async fn run() -> anyhow::Result<()> {
         }
     }
     drop(listener);
+    if let Some(report) = &reporter {
+        report.event("draining");
+    }
     let _ = drain.send(true);
     let _ = timeout(Duration::from_secs(115), async {
         while tasks.join_next().await.is_some() {}
     })
     .await;
+    if let Some(report) = &reporter {
+        report.event("stopped");
+    }
     Ok(())
 }
 
@@ -369,6 +392,17 @@ impl Gateway {
         Ok(reply)
     }
 
+    fn metrics(&self) -> serde_json::Value {
+        let (transactions, snapshots, bytes) = self.store.lock().unwrap().stats();
+        json!({
+            "transactions":transactions, "snapshots":snapshots, "snapshot_bytes":bytes,
+            "exchanges":self.exchanges.load(Relaxed), "origin_posts":self.forwards.load(Relaxed),
+            "misses":self.misses.load(Relaxed), "failures":self.failures.load(Relaxed),
+            "active_uploads":2-self.uploads.available_permits(),
+            "active_ws":2-self.websockets.available_permits(),
+        })
+    }
+
     fn read_only(&self, path: &str) -> Checked<Reply> {
         let cfg = &self.config;
         let value = match path {
@@ -386,16 +420,7 @@ impl Gateway {
                 })
             }
             "/livez" | "/readyz" => json!({"ready":true}),
-            "/metrics" => {
-                let (transactions, snapshots, bytes) = self.store.lock().unwrap().stats();
-                json!({
-                    "transactions":transactions, "snapshots":snapshots, "snapshot_bytes":bytes,
-                    "exchanges":self.exchanges.load(Relaxed), "origin_posts":self.forwards.load(Relaxed),
-                    "misses":self.misses.load(Relaxed), "failures":self.failures.load(Relaxed),
-                    "active_uploads":2-self.uploads.available_permits(),
-                    "active_ws":2-self.websockets.available_permits(),
-                })
-            }
+            "/metrics" => self.metrics(),
             _ => return Err("bad_route"),
         };
         Ok(Response::builder()

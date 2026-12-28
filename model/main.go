@@ -220,6 +220,9 @@ func migrateDB() error {
 
 	err := DB.AutoMigrate(
 		&Channel{},
+		&CPRGateway{},
+		&RiskRule{},
+		&RiskEvent{},
 		&Token{},
 		&User{},
 		&UserSession{},

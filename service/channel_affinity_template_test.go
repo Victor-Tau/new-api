@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,10 +13,13 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/cachex"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
+	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -259,6 +263,42 @@ func TestGetPreferredChannelByAffinity_RequestHeaderKeySource(t *testing.T) {
 	require.Equal(t, "request_header", meta.KeySourceType)
 	require.Equal(t, "X-Affinity-Key", meta.KeySourceKey)
 	require.Equal(t, buildChannelAffinityKeyHint(affinityValue), meta.KeyHint)
+}
+
+func TestChannelAffinityCacheFailuresOnlyLogFingerprint(t *testing.T) {
+	const session = "private-session-value"
+	server := miniredis.RunT(t)
+	server.SetError("ERR failed with " + session)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	previous := getChannelAffinityCache()
+	setting := operation_setting.GetChannelAffinitySetting()
+	saved := *setting
+	writer := gin.DefaultErrorWriter
+	t.Cleanup(func() {
+		gin.DefaultErrorWriter = writer
+		*setting = saved
+		channelAffinityCache = previous
+		require.NoError(t, client.Close())
+	})
+	channelAffinityCache = cachex.NewHybridCache[int](cachex.HybridCacheConfig[int]{
+		Namespace: channelAffinityCacheNamespace, Redis: client, RedisCodec: cachex.IntCodec{},
+	})
+	setting.Enabled = true
+	setting.Rules = []operation_setting.ChannelAffinityRule{{
+		Name: "session", ModelRegex: []string{"^model$"},
+		KeySources: []operation_setting.ChannelAffinityKeySource{{Type: "request_header", Key: "Session-Id"}},
+	}}
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	ctx.Request.Header.Set("Session-Id", session)
+	var output bytes.Buffer
+	gin.DefaultErrorWriter = &output
+	_, found := GetPreferredChannelByAffinity(ctx, "model", "default")
+	require.False(t, found)
+	RecordChannelAffinity(ctx, 1)
+	assert.False(t, ClearCurrentChannelAffinityCache(ctx))
+	assert.NotContains(t, output.String(), session)
+	assert.Equal(t, 3, strings.Count(output.String(), affinityFingerprint(session)))
 }
 
 func TestClearCurrentChannelAffinityCache(t *testing.T) {

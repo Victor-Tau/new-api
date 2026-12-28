@@ -17,7 +17,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
 
+import { CopyButton } from '@/components/copy-button'
 import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { Label } from '@/components/ui/label'
 import { cn } from '@/lib/utils'
@@ -46,6 +48,27 @@ export function DetailRow(props: {
         {props.value}
       </span>
     </div>
+  )
+}
+
+export function IdentifierRow(props: { label: string; value?: string }) {
+  const { t } = useTranslation()
+  if (!props.value) return null
+  return (
+    <DetailRow
+      label={props.label}
+      value={
+        <span className='flex min-w-0 items-start gap-1'>
+          <span className='min-w-0 break-all'>{props.value}</span>
+          <CopyButton
+            value={props.value}
+            aria-label={t('Copy {{field}}', { field: props.label })}
+            className='size-6'
+          />
+        </span>
+      }
+      mono
+    />
   )
 }
 

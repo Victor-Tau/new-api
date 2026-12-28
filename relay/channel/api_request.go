@@ -18,6 +18,7 @@ import (
 	appconstant "github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/internal/cprtransfer"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -644,6 +645,11 @@ func DialWebSocket(a Adaptor, c *gin.Context, info *common.RelayInfo, attempt *c
 		if resp != nil {
 			statusCode = resp.StatusCode
 			if resp.Body != nil {
+				if model.RiskRulesEnabled() {
+					if body, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<10)); readErr == nil {
+						service.ObserveRiskError(c, statusCode, body)
+					}
+				}
 				_ = resp.Body.Close()
 			}
 		}

@@ -25,6 +25,7 @@ export type VerificationMethod =
   | 'oauth'
   | 'session'
 export type SecurityProofScope =
+  | 'cpr.gateway'
   | 'system.update'
   | 'channel.key.read'
   | 'passkey.register'
@@ -53,6 +54,15 @@ export type SecurityProofScope =
 export type AdminUserManageAction = 'disable' | 'enable' | 'promote' | 'demote'
 
 export type VerificationOperation =
+  | {
+      scope: 'cpr.gateway'
+      context: {
+        action: 'add' | 'edit' | 'remove' | 'deploy' | 'update'
+        alias: string
+        replacement: string
+        sha256: string
+      }
+    }
   | {
       scope: 'system.update'
       context: {
@@ -102,6 +112,7 @@ export type VerificationOperation =
   | {
       scope: Exclude<
         SecurityProofScope,
+        | 'cpr.gateway'
         | 'system.update'
         | 'channel.key.read'
         | 'account.binding.bind'

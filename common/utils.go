@@ -275,7 +275,7 @@ var requestIdPrefix = func() string {
 }()
 
 func NewRequestId() string {
-	return GetTimeString() + requestIdPrefix + GetRandomString(8)
+	return "newapi_" + GetTimeString() + requestIdPrefix + GetRandomString(8)
 }
 
 func Max(a int, b int) int {

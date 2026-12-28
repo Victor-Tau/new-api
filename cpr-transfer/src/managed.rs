@@ -1,0 +1,41 @@
+//! The dedicated systemd user unit owns this private runtime directory.
+//! Only lifecycle markers and the existing aggregate counters leave the process.
+use crate::state::now_ms;
+use serde_json::Value;
+use std::{
+    fs::{self, OpenOptions},
+    io::{self, Write},
+    os::unix::fs::OpenOptionsExt,
+    path::PathBuf,
+};
+
+pub struct Reporter(PathBuf);
+
+impl Reporter {
+    pub fn from_service() -> Option<Self> {
+        let runtime = PathBuf::from(std::env::var_os("RUNTIME_DIRECTORY")?);
+        (runtime.is_absolute() && runtime.ends_with("new-api-cpr")).then_some(Self(runtime))
+    }
+
+    pub fn sample(&self, metrics: Value) -> io::Result<()> {
+        let tmp = self.0.join("status.tmp");
+        let payload = format!("{} {metrics}", std::process::id());
+        fs::write(&tmp, payload)?;
+        fs::rename(tmp, self.0.join("status"))
+    }
+
+    pub fn event(&self, event: &'static str) {
+        let Ok(mut log) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open("events")
+        else {
+            return;
+        };
+        if log.metadata().is_ok_and(|m| m.len() > 16384) {
+            let _ = log.set_len(0);
+        }
+        let _ = writeln!(log, "EVENT {} {event}", now_ms() / 1000);
+    }
+}

@@ -27,6 +27,8 @@ services:
       - ./data:/data
       - ./logs:/app/logs
       - ./updates:/updates
+      # Optional dedicated SSH inventory, private keys and verified known_hosts for remote CPR gateways.
+      # - /etc/new-api/cpr-ssh:/etc/new-api/cpr-ssh:ro
     environment:
       - SESSION_SECRET=${SESSION_SECRET:?Set SESSION_SECRET in .env}
       - SQL_DSN=postgresql://root:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/new-api # ⚠️ IMPORTANT: Change the password in production!

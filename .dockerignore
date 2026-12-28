@@ -18,3 +18,6 @@ docs
 /updates
 .env
 .env.*
+/internal/cprgateway/dist/
+/cpr-transfer/target/
+/cpr-ssh/

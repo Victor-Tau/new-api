@@ -19,6 +19,14 @@ curl --fail-with-body http://localhost:3000/v1/models \
   -H "Authorization: Bearer ${NEW_API_KEY}"
 ```
 
+## 请求与会话标识
+
+每次请求会收到 `X-Oneapi-Request-Id` 响应头。New API 新生成的值以 `newapi_` 开头，Responses WebSocket 的每一轮使用带轮次后缀的独立 ID。已有记录和上游返回的请求 ID 保持原样。
+
+要按会话识别多轮调用，客户端可在 HTTP 请求或 WebSocket 握手中提供 `Session-Id`，也接受 `Session_id` 和 `X-Session-Id`。推荐使用连字符，避免中间代理丢弃含下划线的头。只使用不含个人信息的独立会话标识，禁止填写令牌、Cookie 或登录凭据。值区分大小写，最多 256 字节，不能含空白、逗号及不可打印字符。不同头的值如有冲突，系统不会任选一个入库。
+
+消费和错误日志开启时，入站会话 ID 原值按日志保存策略写入 PostgreSQL 的 `logs.inbound_session_id`。本人与有查看权限的管理员可在请求 ID 下查看和复制。共享 API 令牌的日志查询不返回该字段。缺失时不从请求体、亲和键、对话 ID 或登录会话推断。启用[风险审计](./channel-settings.md#风险审计)后，命中事件会在主库单独保留。
+
 ## 端点
 
 | 接口 | 端点 |
@@ -47,6 +55,7 @@ curl --fail-with-body http://localhost:3000/v1/models \
 | 状态码 | 含义 |
 | --- | --- |
 | `401` | 令牌无效，或所属用户已删除 |
+| `403` | `session_blocked` 表示当前账户的该入站会话已被封禁，请联系管理员 |
 | `404` | 可用分组中没有配置该模型 |
 | `426` | 匹配的渠道只接受 Responses WebSocket |
 | `429` | 触发限流 |

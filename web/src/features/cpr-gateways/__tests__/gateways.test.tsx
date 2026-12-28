@@ -1,0 +1,144 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, expect, test, vi } from 'vitest'
+
+import { api } from '@/lib/api'
+
+import { CprGateways } from '..'
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  window.sessionStorage.clear()
+})
+
+const digest = 'a'.repeat(64)
+function openPage(options: { available?: boolean; busy?: boolean; missing?: boolean } = {}) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const replies: Record<string, unknown> = {
+    '/api/cpr-gateways/': {
+      available: options.available ?? true,
+      version: 'v1.0.2',
+      sha256: digest,
+      aliases: ['gateway-west', 'gateway-east'],
+      gateways: [{
+        alias: 'gateway-west',
+        busy: options.busy ?? false,
+        last_action: '',
+        last_result: '',
+        last_at: 0,
+      }],
+    },
+    '/api/cpr-gateways/gateway-west': options.missing
+      ? { state: 'missing', sha256: '', version: '', logs: [] }
+      : {
+          state: 'active',
+          sha256: 'b'.repeat(64),
+          version: 'v1.0.1',
+          metrics: {
+            exchanges: 412,
+            origin_posts: 389,
+            transactions: 8,
+            snapshots: 3,
+            snapshot_bytes: 1024,
+            active_uploads: 0,
+            active_ws: 0,
+            misses: 5,
+            failures: 1,
+          },
+          logs: [{ at: 1800000000, event: 'cache_cleared' }],
+        },
+    '/api/verify/methods': {
+      scope: 'cpr.gateway',
+      methods: [{ method: 'password', available: true }],
+      oauth_providers: [],
+      password_encryption_enabled: false,
+    },
+  }
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (!(url in replies)) throw new Error('Unexpected request')
+    return { data: { success: true, data: replies[url] } }
+  })
+  render(<QueryClientProvider client={client}><CprGateways /></QueryClientProvider>)
+  return userEvent.setup()
+}
+
+test('an update binds verification and the command to the same host and package', async () => {
+  const user = openPage()
+  const post = vi.spyOn(api, 'post')
+    .mockResolvedValueOnce({ data: { success: true, data: {
+      proof_token: 'one-use-proof',
+      expires_at: Math.floor(Date.now() / 1000) + 120,
+      method: 'password',
+      scope: 'cpr.gateway',
+    } } })
+    .mockResolvedValueOnce({ status: 202, data: { success: true } })
+  expect(await screen.findByText('412')).toBeVisible()
+  expect(screen.getByText('Cache cleared')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Sync update' }))
+  const confirm = within(await screen.findByRole('alertdialog'))
+  expect(confirm.getByText(/v1\.0\.2/)).toBeVisible()
+  await user.click(confirm.getByRole('button', { name: 'Sync update' }))
+  expect(post).not.toHaveBeenCalled()
+  await user.type(
+    await screen.findByLabelText('Password', { selector: 'input' }),
+    'test-only'
+  )
+  await user.click(screen.getByRole('button', { name: 'Verify' }))
+  const context = { alias: 'gateway-west', action: 'update', replacement: '', sha256: digest }
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(2))
+  expect(post).toHaveBeenNthCalledWith(
+    1, '/api/verify', expect.objectContaining({ scope: 'cpr.gateway', context }), expect.anything()
+  )
+  expect(post).toHaveBeenNthCalledWith(
+    2, '/api/cpr-gateways/', context, { headers: { 'X-Security-Proof': 'one-use-proof' } }
+  )
+})
+
+test('only unused SSH aliases can be selected and cancelling verification sends no command', async () => {
+  const user = openPage({ missing: true })
+  const post = vi.spyOn(api, 'post')
+  expect(await screen.findByRole('button', { name: 'Deploy' })).toBeEnabled()
+  await user.click(screen.getByRole('button', { name: 'Add server' }))
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(dialog.queryByRole('option', { name: 'gateway-west' })).toBeNull()
+  await user.selectOptions(dialog.getByRole('combobox'), 'gateway-east')
+  await user.click(dialog.getByRole('button', { name: 'Save' }))
+  const input = await screen.findByLabelText('Password', { selector: 'input' })
+  expect(input).toBeVisible()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(post).not.toHaveBeenCalled()
+})
+
+test('an unavailable package leaves statistics readable and disables installation', async () => {
+  openPage({ available: false })
+  expect(await screen.findByText('412')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Sync update' })).toBeDisabled()
+})
+
+test('a busy gateway cannot be modified or probed while its command runs', async () => {
+  openPage({ busy: true })
+  expect(await screen.findByRole('button', { name: 'Remove' })).toBeDisabled()
+  expect(vi.mocked(api.get).mock.calls.map(([url]) => url)).not.toContain(
+    '/api/cpr-gateways/gateway-west'
+  )
+})

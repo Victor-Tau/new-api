@@ -37,6 +37,8 @@ import { Search } from '../search'
 
 const adminEntries = ['Channels', 'Models', 'Users', 'Redemption Codes']
 const superAdminEntries = [
+  'Risk audit',
+  'Rust gateways',
   'System Info',
   'Plugins',
   'Request processing',
@@ -128,6 +130,8 @@ test('super admins find Request processing right after Plugins', async () => {
   const entries = await searchEntriesFor(ROLE.SUPER_ADMIN)
 
   expect(entries).toEqual(expect.arrayContaining(superAdminEntries))
+  expect(entries.indexOf('Risk audit')).toBe(entries.indexOf('Users') + 1)
+  expect(entries.indexOf('Redemption Codes')).toBe(entries.indexOf('Risk audit') + 1)
   expect(entries.indexOf('Request processing')).toBe(
     entries.indexOf('Plugins') + 1
   )

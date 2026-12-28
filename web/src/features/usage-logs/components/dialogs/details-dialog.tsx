@@ -106,7 +106,7 @@ import {
   RequestPluginRecord,
 } from '../request-plugin-record'
 import { UsageCount } from '../token-metrics-cell'
-import { DetailRow, DetailSection } from './log-detail-layout'
+import { DetailRow, DetailSection, IdentifierRow } from './log-detail-layout'
 
 // Maps a channel-update changed-field token (as recorded by the backend audit)
 // to its i18n label key for display in the audit details.
@@ -717,6 +717,10 @@ export function DetailsDialog(props: DetailsDialogProps) {
               mono
             />
           )}
+          <IdentifierRow
+            label={t('Inbound session ID')}
+            value={props.log.inbound_session_id}
+          />
           {props.log.upstream_request_id && (
             <DetailRow
               label={t('Upstream Request ID')}

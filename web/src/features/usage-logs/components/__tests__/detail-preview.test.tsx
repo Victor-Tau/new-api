@@ -23,6 +23,7 @@ import {
   useReactTable,
 } from '@tanstack/react-table'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { afterAll, afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -119,6 +120,7 @@ beforeEach(async () => {
   )
 })
 afterEach(() => {
+  vi.restoreAllMocks()
   client.clear()
   useSystemConfigStore.getState().setConfig(previousConfig)
 })
@@ -143,6 +145,35 @@ function renderPreview(
   return screen.getByRole('button', { name: /./ })
 }
 
+test.each([false, true])(
+  'shows and copies the full inbound session ID below the request ID (admin=%s)',
+  async (isAdmin) => {
+    const user = userEvent.setup()
+    const writeText = vi
+      .spyOn(navigator.clipboard, 'writeText')
+      .mockResolvedValue()
+    const sessionId = 'a'.repeat(256)
+    const trigger = renderPreview({ model_price: 0.25 }, isAdmin, 2, {
+      request_id: 'newapi_local',
+      inbound_session_id: sessionId,
+      upstream_request_id: 'remote',
+    })
+    await user.click(trigger)
+    const dialog = within(await screen.findByRole('dialog'))
+    const identifiers = dialog.getAllByText(/^(newapi_local|a{256}|remote)$/)
+    expect(identifiers.map((node) => node.textContent)).toEqual([
+      'newapi_local',
+      sessionId,
+      'remote',
+    ])
+    expect(dialog.getByText(sessionId)).toBeVisible()
+    await user.click(
+      dialog.getByRole('button', { name: 'Copy Inbound session ID' })
+    )
+    expect(writeText).toHaveBeenCalledWith(sessionId)
+  }
+)
+
 test('keeps log details open when the parent refreshes with unchanged data', async () => {
   const other = { model_price: 0.25 }
   const wrapper = ({ children }: { children: React.ReactNode }) => (
@@ -155,6 +186,7 @@ test('keeps log details open when the parent refreshes with unchanged data', asy
   })
   fireEvent.click(screen.getByRole('button', { name: 'Per-call · $0.25' }))
   expect(await screen.findByRole('dialog')).toBeVisible()
+  expect(screen.queryByText('Inbound session ID')).not.toBeInTheDocument()
   rerender(<DetailPreview other={other} isAdmin />)
   expect(screen.getByRole('dialog')).toBeVisible()
 })
