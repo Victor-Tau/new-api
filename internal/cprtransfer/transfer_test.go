@@ -300,18 +300,28 @@ func TestCPRAdmissionCancellation(t *testing.T) {
 	defer Invalidate(o.Channel)
 	a, err := p.Prepare(req, o)
 	require.NoError(t, err)
+	defer a.Close()
 	require.NotNil(t, a.writer)
 	concurrent, err := p.Prepare(req, o)
 	require.NoError(t, err)
+	defer concurrent.Close()
 	require.True(t, concurrent.Private())
 	require.Nil(t, concurrent.writer)
 	_, err = p.Prepare(req, o)
 	assert.ErrorIs(t, err, ErrBusy)
-	o.Config.OnUnavailable = "direct_mesh"
-	fallback, err := p.Prepare(req, o)
+	// The full channel configuration is part of the cache scope. Keep the
+	// original policy intact for the concurrent requests below.
+	bypass, cfg := o, *o.Config
+	cfg.OnUnavailable = "direct_mesh"
+	bypass.Config = &cfg
+	fallback, err := p.Prepare(req, bypass)
 	require.NoError(t, err)
-	assert.False(t, fallback.Private())
-	assert.False(t, fallback.TryDirectEncoder())
+	defer fallback.Close()
+	require.False(t, fallback.Private())
+	if fallback.TryDirectEncoder() {
+		EndEncoder()
+		t.Fatal("fallback unexpectedly obtained a third upload slot")
+	}
 	concurrent.Close()
 	// While a 10 MiB upload still owns the first slot, stop reading a 20 MiB
 	// request in the second slot. The next request must be admitted immediately.
@@ -326,6 +336,7 @@ func TestCPRAdmissionCancellation(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	next, err := p.Prepare(req, o)
 	require.NoError(t, err)
+	defer next.Close()
 	require.True(t, next.Private())
 	require.Nil(t, next.writer)
 	next.Close()
