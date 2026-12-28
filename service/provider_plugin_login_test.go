@@ -157,6 +157,7 @@ func TestPluginLoginDevice(t *testing.T) {
 	f := newLoginFixture(t, "login-device", "device")
 	f.server.devicePend.Store(1)
 
+	beforeStart := time.Now().Unix()
 	started := f.start(t)
 
 	require.Equal(t, "device", started.Step.Type)
@@ -165,25 +166,50 @@ func TestPluginLoginDevice(t *testing.T) {
 	assert.Equal(t, 1, started.Step.Interval)
 	assert.InDelta(t, time.Now().Add(10*time.Minute).Unix(), started.Step.ExpiresAt, 5)
 
+	// The stored deadline has second precision. Check the scheduled interval
+	// before moving the fixture away from the second boundary for each poll.
+	setDeadline := func(offset time.Duration, scheduledSince int64) {
+		t.Helper()
+		row := flowRow(t, started.Flow)
+		var payload pluginLoginPayload
+		require.NoError(t, common.UnmarshalJsonStr(row.Payload, &payload))
+		if scheduledSince != 0 {
+			require.Equal(t, 1, payload.Interval)
+			require.GreaterOrEqual(t, payload.NextPollAt, scheduledSince+1)
+			require.LessOrEqual(t, payload.NextPollAt, time.Now().Unix()+1)
+		}
+		payload.NextPollAt = time.Now().Add(offset).Unix()
+		payload.Seq++
+		encoded, err := common.Marshal(payload)
+		require.NoError(t, err)
+		match := model.AuthFlowMatch{Purpose: model.AuthFlowPurposePluginLogin, UserId: loginAdmin.UserID, SessionId: loginAdmin.SessionID}
+		updated, err := model.UpdateAuthFlowPayload(started.Flow, match, row.Payload, string(encoded))
+		require.NoError(t, err)
+		require.True(t, updated)
+	}
+
 	poll := PluginLoginInput{Poll: true}
+	setDeadline(time.Minute, beforeStart)
 	early, err := ContinuePluginLogin(context.Background(), loginAdmin, f.channel.Id, started.Flow, poll)
 	require.NoError(t, err)
 	assert.Equal(t, "pending", early.Step.Type)
 	assert.Equal(t, 1, early.Step.Interval)
 	assert.Zero(t, f.server.devicePolls.Load(), "a poll that comes too early does not reach the plugin")
 
-	time.Sleep(1100 * time.Millisecond)
+	setDeadline(-time.Second, 0)
+	beforePoll := time.Now().Unix()
 	pending, err := ContinuePluginLogin(context.Background(), loginAdmin, f.channel.Id, started.Flow, poll)
 	require.NoError(t, err)
 	assert.Equal(t, "pending", pending.Step.Type)
 	assert.EqualValues(t, 1, f.server.devicePolls.Load())
 
+	setDeadline(time.Minute, beforePoll)
 	early, err = ContinuePluginLogin(context.Background(), loginAdmin, f.channel.Id, started.Flow, poll)
 	require.NoError(t, err)
 	assert.Equal(t, "pending", early.Step.Type)
 	assert.EqualValues(t, 1, f.server.devicePolls.Load())
 
-	time.Sleep(1100 * time.Millisecond)
+	setDeadline(-time.Second, 0)
 	done, err := ContinuePluginLogin(context.Background(), loginAdmin, f.channel.Id, started.Flow, poll)
 	require.NoError(t, err)
 	assert.Equal(t, "done", done.Step.Type)
