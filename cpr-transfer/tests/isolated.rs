@@ -533,7 +533,64 @@ async fn exercise() {
         .unwrap();
     req.headers_mut()
         .insert("authorization", AUTH.parse().unwrap());
-    let (mut socket, _) = client_async(req, tls).await.unwrap();
+    let (mut socket, _) = client_async(req.clone(), tls).await.unwrap();
+
+    let extra = ws_origin.clone();
+    let second = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (tcp, _) = extra.accept().await.unwrap();
+            let mut native = accept_async(tcp).await.unwrap();
+            let msg = native.next().await.unwrap().unwrap();
+            native.send(msg).await.unwrap();
+            let _ = native.next().await;
+        }
+    });
+    let tls = ws_lab.tls("client", b"http/1.1").await.unwrap();
+    let (mut idle, _) = client_async(req.clone(), tls).await.unwrap();
+    for authorized in [false, true] {
+        let mut request = req.clone();
+        if !authorized {
+            request.headers_mut().remove("authorization");
+        }
+        let tls = ws_lab.tls("client", b"http/1.1").await.unwrap();
+        let Err(tokio_tungstenite::tungstenite::Error::Http(reply)) =
+            client_async(request, tls).await
+        else {
+            panic!("full gateway must send an HTTP response")
+        };
+        if authorized {
+            assert_eq!(reply.status(), 503);
+            assert_eq!(reply.headers()["x-cprt-code"], "ws_session_busy");
+            assert_eq!(reply.headers()["x-cprt-result"], "rejected");
+        } else {
+            assert_eq!(reply.status(), 403);
+            assert!(!reply.headers().contains_key("x-cprt-code"));
+        }
+    }
+    for i in 0..2 {
+        idle.send(Message::Text("alive".into())).await.unwrap();
+        assert_eq!(
+            idle.next().await.unwrap().unwrap().to_text().unwrap(),
+            "alive"
+        );
+        idle.close(None).await.unwrap();
+        loop {
+            let m: Value =
+                serde_json::from_slice(&query(&mut health, get("/metrics")).await.2).unwrap();
+            assert_eq!(m["ws_session_busy"], 1);
+            assert_eq!(m["peak_ws"], 2);
+            assert_eq!(m["ws_handshake_failures"], 4);
+            if m["active_ws"] == 1 {
+                break;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+        if i == 0 {
+            let tls = ws_lab.tls("client", b"http/1.1").await.unwrap();
+            idle = client_async(req.clone(), tls).await.unwrap().0;
+        }
+    }
+    second.await.unwrap();
 
     // Keep both HTTP uploads waiting for origin headers while the already
     // established WSS connection delivers a create. Release only after echo.
@@ -567,6 +624,15 @@ async fn exercise() {
     let metrics: Value =
         serde_json::from_slice(&query(&mut health, get("/metrics")).await.2).unwrap();
     assert_eq!(metrics["active_uploads"], 2);
+    let (status, headers, empty) = query(
+        &mut health,
+        post(packet("full_hex", &ws_epoch, 18, expires), "ok"),
+    )
+    .await;
+    assert_eq!(status, 503);
+    assert_eq!(headers["x-cprt-code"], "remote_upload_busy");
+    assert_eq!(headers["x-cprt-result"], "rejected");
+    assert!(empty.is_empty());
     assert_eq!(metrics["active_ws"], 1);
     let create = br#"{"type":"response.create","model":"demo","input":"ping"}"#;
     let mut binary = packet("full_hex", &ws_epoch, 10, expires);
