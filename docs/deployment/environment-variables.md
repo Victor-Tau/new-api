@@ -18,7 +18,7 @@ cp deploy/.env.example .env
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `CPR_TRANSFER_PROFILES_FILE` | 空 | [独立 CPR 渠道](../guides/channel-settings.md#独立-cpr-渠道)的只读 JSON 配置清单。仅类型 65 读取，不改变其他渠道的请求限制 |
+| `CPR_TRANSFER_PROFILES_FILE` | 空 | [独立 CPR 渠道](../guides/channel-settings.md#独立-cpr-渠道)的只读 JSON 配置清单。仅类型 65 读取，不改变其他渠道的请求限制。[远程 Rust 网关](./deployment.md#远程-rust-网关)另用只读 SSH 清单，远端的 `RUNTIME_DIRECTORY` 由 systemd 用户服务设置，无需在应用环境中配置 |
 | `HOST` | 空 | 监听地址，空表示所有网卡 |
 | `PORT` | `3000` | 监听端口，优先于 `--port` |
 | `SHUTDOWN_TIMEOUT_SECONDS` | `120` | 收到停止信号后等待 HTTP 请求结束的秒数。容器停止宽限期还需为后台任务、退款和记账额外预留至少 50 秒 |

@@ -17,17 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import {
-  flexRender,
-  getCoreRowModel,
-  useReactTable,
-} from '@tanstack/react-table'
+import { flexRender } from '@tanstack/react-table'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { afterAll, afterEach, beforeEach, expect, test, vi } from 'vitest'
 
+import { useDataTable } from '@/components/data-table'
 import en from '@/i18n/locales/en.json'
 import zh from '@/i18n/locales/zh.json'
 import {
@@ -81,10 +78,15 @@ function DetailPreview(props: {
   type?: number
   fields?: Partial<UsageLog>
 }) {
-  const table = useReactTable({
+  const { table } = useDataTable<UsageLog>({
     data: [{ ...makeLog(props.other, props.type), ...props.fields }],
     columns: useCommonLogsColumns(props.isAdmin, false),
-    getCoreRowModel: getCoreRowModel(),
+    autoResetPageIndex: false,
+    manualFiltering: true,
+    manualSorting: true,
+    withPaginationRowModel: false,
+    columnVisibilityStorageKey: false,
+    columnSizingStorageKey: false,
   })
   const cell = table
     .getRowModel()
@@ -173,6 +175,34 @@ test.each([false, true])(
     expect(writeText).toHaveBeenCalledWith(sessionId)
   }
 )
+
+test.each([
+  ['en', 'A risk rule blocked this session. Retries stopped.', 'Risk rule'],
+  ['zh', '命中风险封禁规则，停止重试', '风险规则'],
+])('a risk block explains why retries stopped in %s', async (language, reason, source) => {
+  i18n.addResourceBundle('zh', 'translation', zh.translation)
+  await i18n.changeLanguage(language)
+  const trigger = renderPreview({
+    model_price: 0.25,
+    admin_info: {
+      request_policy: [
+        {
+          attempt: 1,
+          elapsed_ms: 12,
+          decision: {
+            action: 'stop',
+            reason: 'risk_session_blocked',
+            source: 'risk_rule',
+          },
+        },
+      ],
+    },
+  })
+  fireEvent.click(trigger)
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(dialog.getByText(reason)).toBeVisible()
+  expect(dialog.getByText(`${i18n.t('Source')}: ${source}`)).toBeVisible()
+})
 
 test('keeps log details open when the parent refreshes with unchanged data', async () => {
   const other = { model_price: 0.25 }

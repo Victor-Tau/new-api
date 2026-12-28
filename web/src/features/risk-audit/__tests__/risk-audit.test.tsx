@@ -53,7 +53,12 @@ function renderPage() {
           success: true,
           data: {
             rules: [],
-            events: [{ ...event, action: 'missing_session', inbound_session_id: '' }],
+            events: [{
+              ...event,
+              action: 'missing_session',
+              inbound_session_id: '',
+              status_code: 0,
+            }],
           },
         },
       }
@@ -103,9 +108,11 @@ test('an absent session is logged and lifting a block requires confirmation', as
   const remove = vi.spyOn(api, 'delete').mockResolvedValue({ data: { success: true } })
   await user.click(await screen.findByRole('tab', { name: /Recent events/ }))
   expect(await screen.findByText('No session to block')).toBeVisible()
+  expect(screen.getByText('— · Channel #8')).toBeVisible()
   expect(screen.queryByRole('button', { name: 'Unblock' })).toBeNull()
   await user.click(screen.getByRole('tab', { name: /Active blocks/ }))
   expect(await screen.findByText('sample-session')).toBeVisible()
+  expect(screen.getByText('HTTP 403 · Channel #8')).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Unblock' }))
   const dialog = within(await screen.findByRole('alertdialog'))
   expect(remove).not.toHaveBeenCalled()

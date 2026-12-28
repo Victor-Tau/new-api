@@ -31,6 +31,29 @@ docker load -i new-api-docker-v0.2.0-linux-amd64.tar.gz
 
 主库和独立日志库均只支持 PostgreSQL。使用外部主库时，先创建数据库，在 `.env` 中设置 `SQL_DSN`。移除网关 `environment` 中的内置 `SQL_DSN` 行及 `depends_on` 中的 `postgres` 项，再移除内置 `postgres` 服务，保留已有数据卷。默认日志与主库共用连接池。如要分开存储，先创建独立的日志库，再在 `.env` 中设置 `LOG_SQL_DSN`。两个地址都须以 `postgres://` 或 `postgresql://` 开头，详见[数据库配置](./environment-variables.md#数据库)。
 
+### 远程 Rust 网关
+
+超级管理员在「Rust 网关管理」查看和维护已登记的 CPR 私有传输服务。首次使用需要带有 OpenSSH 客户端的本版 Docker 镜像。只在线替换旧镜像内的应用无法安装系统依赖，请先换用本版镜像并保留数据卷。后续应用在线升级或回退会同时更换内嵌网关包，远端服务由管理员逐台确认同步。
+
+1. 在 Linux x86_64 远端准备专用非 root 账号、可写且允许执行文件的主目录、Bash、GNU coreutils、grep、flock 和支持用户服务的 systemd。该账号应已开通免密 SSH 公钥登录，启用 linger，并能使用 `systemctl --user` 和 `systemd-run --user --wait --collect`。建议专用账号只承载这一个服务，限制登录来源、禁止密钥转发和端口转发，无需 sudo。
+2. 将[网关配置](../../cpr-transfer/README.md#独立运行)预置到远端 `/etc/cpr-transfer/transfer.json`，使用证书和密钥的绝对路径。由运维保管文件并为服务账号授予只读权限。检查端口、私网防火墙、CPR 回环地址、客户端证书固定值和服务端域名。已有手动安装的系统级服务应先安排切换，避免占用同一端口。控制台不接管其他服务。
+3. 在 New API 宿主机准备专用目录 `/etc/new-api/cpr-ssh/`，放入免密专用私钥、事先通过可信渠道核对过指纹的 `known_hosts` 和 `config`。按实际 HostName 登记主机公钥，非默认端口使用 `[主机名]:端口`。目录和私钥仅允许容器内运行账号读取，私钥权限设为 0600。不要挂载整份个人 SSH 配置、个人密钥目录或 SSH agent。配置示例如下。
+
+   ```sshconfig
+   Host gateway-west
+       HostName transfer.internal.example
+       User cpr-deploy
+       Port 22
+       IdentityFile /etc/new-api/cpr-ssh/west_ed25519
+   ```
+
+   每台主机对应一个唯一 Host。别名由 1 至 64 个字母、数字、点、下划线或连字符组成，以字母或数字开头。每节只允许上述四个配置项，Port 可省略，私钥文件必须直接放在该目录下。配置文件上限 64 KiB。遇到重复、通配符、外部引用、代理命令等无效配置时，整个别名清单不可用。
+4. 在 Compose 的 `services.new-api.volumes` 添加 `/etc/new-api/cpr-ssh:/etc/new-api/cpr-ssh:ro` 并重建容器。通过浏览器以超级管理员身份登录，添加已配置的服务器别名，检查 SSH 探测结果并选择「部署」。所有变更均要求独立的二次验证。更新时核对目标版本与 SHA-256，选择「同步更新」。每次只运行一个安装任务。更换别名或移除记录只影响本地清单，远端服务继续运行。
+
+首次部署创建用户单元 `new-api-cpr.service`，二进制位于 `~/.local/lib/new-api-cpr/cpr-transfer`。程序只发送本次应用发布包中的 Linux amd64 网关，校验上传文件和就绪进程的摘要，保留远端配置与 mTLS。更新会重启服务，建议先排空流量，长连接可能中断，快照随进程重置。健康检查失败会尝试恢复旧程序和单元。SSH 超时或服务端重启时请先重新探测，远端安装单元可能仍在完成切换。若回退失败，运维应在该账号下检查 `systemctl --user status new-api-cpr.service` 和 `journalctl --user -u new-api-cpr.service`，核对证书、端口和配置，再同步已确认的版本。
+
+页面只展示最近 80 条安装与运行事件及当前进程的聚合统计。指标与网关 `/metrics` 共用数据源，每两秒写入用户私有运行目录，按进程 ID 核对。累计计数从进程启动时计算。详情不返回原始日志、SSH 命令输出、密钥、请求或响应内容。部署不会自动修改[类型 65 渠道和传输配置](../guides/channel-settings.md#独立-cpr-渠道)。
+
 ### 从旧版迁移
 
 **升级前确认主库和独立日志库均已使用 PostgreSQL。** 使用其他数据库的旧实例需要先停写、备份并导出数据，在隔离环境迁入 PostgreSQL，校验记录数量、主键序列、用户余额、渠道配置和历史日志。网关的自动迁移只处理表结构，无法跨数据库搬运数据。切换连接后若意外看到初始化向导，请停服核对连接目标，避免在空库重新初始化。保留旧库和备份，直到确认迁移成功。

@@ -13,7 +13,7 @@ import (
 // Check after authenticating the user, before selecting a channel, charging
 // or forwarding. Responses WS re-enters TokenAuth on every response.create.
 func checkRiskSession(c *gin.Context) bool {
-	if !model.RiskBlocksActive() {
+	if !model.RiskBlocksActive(c.GetInt("id")) {
 		return true
 	}
 	if common.InvalidInboundSessionID(c) {

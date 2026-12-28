@@ -85,7 +85,9 @@ export function History(props: { rows: AuditEvent[]; blocks?: BlockActions }) {
         <div className='max-w-64 space-y-1'>
           <TruncatedCell tabIndex={0}>{row.original.error_code}</TruncatedCell>
           <div className='text-muted-foreground' data-table-text='secondary'>
-            HTTP {row.original.status_code} · {t('Channel #{{id}}', { id: row.original.channel_id })}
+            {row.original.status_code ? `HTTP ${row.original.status_code}` : '—'}
+            {' · '}
+            {t('Channel #{{id}}', { id: row.original.channel_id })}
           </div>
         </div>
       ),
@@ -151,6 +153,14 @@ export function History(props: { rows: AuditEvent[]; blocks?: BlockActions }) {
     pagination: blocks?.pagination,
     onPaginationChange: blocks?.onPaginationChange,
     manualPagination: !!blocks,
+    ensurePageInRange: (pageCount) => {
+      if (blocks && blocks.pagination.pageIndex >= Math.max(pageCount, 1)) {
+        blocks.onPaginationChange({
+          ...blocks.pagination,
+          pageIndex: Math.max(0, pageCount - 1),
+        })
+      }
+    },
     columnFilters: [],
     columnVisibilityStorageKey: false,
     columnSizingStorageKey: false,

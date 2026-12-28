@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -95,6 +96,7 @@ func TestRiskAuditRelay(t *testing.T) {
 	assert.Equal(t, h.userID, event.UserID)
 	assert.Equal(t, channel.Id, event.ChannelID)
 	assert.EqualValues(t, 1800, event.ExpiresAt-event.CreatedAt)
+	assert.False(t, model.RiskBlocksActive(h.userID+1))
 	other, err := model.RiskSessionBlocked(t.Context(), h.userID+1, "sess1")
 	require.NoError(t, err)
 	assert.False(t, other)
@@ -130,6 +132,7 @@ func TestRiskAuditRelay(t *testing.T) {
 	require.Len(t, blocks, 1)
 	assert.Equal(t, "sess2", blocks[0].InboundSessionID)
 	require.NoError(t, model.ReleaseRiskBlock(event.ID, 19))
+	assert.True(t, model.RiskBlocksActive(h.userID), "the user's other session is still blocked")
 	common.RetryTimes = 0
 	code, _, _ = send(chat, "sess1", false)
 	assert.Equal(t, 502, code)
@@ -218,4 +221,63 @@ func TestRiskAuditRuleManagement(t *testing.T) {
 	request("DELETE", "/rules/"+id, "", true)
 	request("DELETE", "/rules/"+id, "", false)
 	request("GET", "/blocks?page_size=-1", "", false)
+}
+
+func TestRiskAuditRequiresRootLogin(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	setupRiskAudit(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.UserAccessToken{}, &model.UserSession{}, &model.AuditLog{}))
+	engine := gin.New()
+	SetApiRouter(engine)
+	for _, tc := range []struct {
+		name string
+		role int
+		pat  bool
+		want int
+	}{
+		{"anonymous", 0, false, 401}, {"admin", common.RoleAdminUser, false, 403},
+		{"rootpat", common.RoleRootUser, true, 403}, {"root", common.RoleRootUser, false, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var token string
+			if tc.role != 0 {
+				user := model.User{Username: tc.name, AffCode: tc.name, Role: tc.role, Group: "default", Status: common.UserStatusEnabled, AuthVersion: 1}
+				require.NoError(t, model.DB.Create(&user).Error)
+				require.NoError(t, model.PublishUserAuthCache(user.Id))
+				if tc.pat {
+					suffix, err := common.GenerateRandomCharsKey(43)
+					require.NoError(t, err)
+					token = model.AccessTokenPrefix + suffix
+					pat := model.UserAccessToken{Name: tc.name, TokenHash: model.AccessTokenFingerprint(token), TokenHint: model.AccessTokenHint(token)}
+					require.NoError(t, pat.SetScopes([]string{"log:read"}))
+					require.NoError(t, model.CreateUserAccessToken(user.Id, &pat, service.AccessTokenMaxPerUser))
+				} else {
+					bundle, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", "test")
+					require.NoError(t, err)
+					token = bundle.AccessToken
+				}
+			}
+			for _, method := range []string{"GET", "POST"} {
+				path := "/api/risk-audit/"
+				if method == "POST" {
+					path += "rules"
+				}
+				req := httptest.NewRequest(method, path, strings.NewReader(`{"error_code":"policy","action":"audit","enabled":true}`))
+				req.Header.Set("Content-Type", "application/json")
+				if token != "" {
+					req.Header.Set("Authorization", "Bearer "+token)
+				}
+				rec := httptest.NewRecorder()
+				engine.ServeHTTP(rec, req)
+				require.Equal(t, tc.want, rec.Code, rec.Body.String())
+				assert.Contains(t, rec.Header().Get("Cache-Control"), "no-store")
+				if rec.Code == 200 {
+					assert.True(t, gjson.Get(rec.Body.String(), "success").Bool())
+				}
+			}
+		})
+	}
+	rules, _, err := model.ListRiskAudit()
+	require.NoError(t, err)
+	assert.Len(t, rules, 1)
 }

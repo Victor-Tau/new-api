@@ -40,6 +40,12 @@ taskset -c 0,1 target/debug/cpr-transfer --config deploy/transfer.json
 
 配置缺失、含未知字段、证书不可读或监听失败都会停止启动。证书轮换应先更新信任，再排空旧进程并替换叶证书和固定身份。服务每次启动生成新 epoch，旧快照和旧事务不再可用。不要在同一 profile 后轮询多个实例。
 
+## 远程管理
+
+[远程 Rust 网关管理](../docs/deployment/deployment.md#远程-rust-网关)使用专用 systemd 用户服务 `new-api-cpr.service`。用户管理器为服务创建私有的 `RuntimeDirectory=new-api-cpr`。在该模式下，进程初始化配置、TLS 和监听器后，每两秒向运行目录原子写入一次进程号和九项聚合指标。启动、清缓存、排空和停止事件与部署结果写入专用工作目录下的 `events` 文件。运行事件只含时间与固定事件名。控制台只接受当前主进程的指标，旧进程的样本不参与展示。独立运行不需要该目录，双向 TLS 的探针入口保持不变。
+
+管理接口按 [OWASP ASVS 5.0.0 的 1.2.5](https://owasp.org/www-project-application-security-verification-standard/) 限定命令及参数，参考[敏感操作授权指南](https://cheatsheetseries.owasp.org/cheatsheets/Transaction_Authorization_Cheat_Sheet.html)将一次性验证绑定到操作、服务器别名、替换目标和发布包摘要。SSH 仅使用公钥，启用 [BatchMode 和严格主机校验](https://man.openbsd.org/ssh_config.5)，仅读取专用目录中的主机清单、已核对的主机公钥和指定密钥。
+
 ## 传输与恢复
 
 - 仅 TLS 1.3。HTTP/2 使用 ALPN `h2`。`GET /transfer/v1/capabilities` 显示 epoch、路由、编码、限额和能力。`GET /livez`、`/readyz`、`/metrics` 使用相同的双向认证，均不回源。就绪仅表示本机接收器可用。聚合指标不含凭据、摘要、快照标识或提示词。

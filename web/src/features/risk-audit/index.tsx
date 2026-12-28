@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, RefreshCw } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -60,13 +60,6 @@ export function RiskAudit() {
     gcTime: 0,
   })
   const total = blocks.data?.total
-  useEffect(() => {
-    if (total === undefined) return
-    const last = Math.max(0, Math.ceil(total / pagination.pageSize) - 1)
-    if (pagination.pageIndex > last) {
-      setPagination({ ...pagination, pageIndex: last })
-    }
-  }, [pagination, total])
 
   const refresh = () => client.invalidateQueries({ queryKey: ['risk-audit'] })
   const changes = useMutation({

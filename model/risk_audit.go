@@ -57,7 +57,7 @@ var (
 	// rules only after commit. The deadline avoids SQL on the default path.
 	riskWrites   sync.Mutex
 	riskRules    atomic.Pointer[[]RiskRule]
-	riskDeadline atomic.Int64
+	riskAccounts sync.Map // user ID -> latest active deadline, no session IDs
 )
 
 func (r *RiskRule) validate() error {
@@ -85,10 +85,13 @@ func activeBlocks(tx *gorm.DB, now int64) *gorm.DB {
 	return tx.Model(&RiskEvent{}).Where("active = true AND (expires_at = 0 OR expires_at > ?)", now)
 }
 
-func lastBlockDeadline(tx *gorm.DB) (int64, error) {
-	var deadline int64
-	err := activeBlocks(tx, time.Now().Unix()).Select("COALESCE(MAX(CASE WHEN expires_at = 0 THEN ? ELSE expires_at END), 0)", int64(math.MaxInt64)).Scan(&deadline).Error
-	return deadline, err
+type riskAccount struct {
+	UserID   int
+	Deadline int64
+}
+
+func riskDeadlines(tx *gorm.DB) *gorm.DB {
+	return activeBlocks(tx, time.Now().Unix()).Select("user_id, MAX(CASE WHEN expires_at = 0 THEN ? ELSE expires_at END) AS deadline", int64(math.MaxInt64)).Group("user_id")
 }
 
 func InitRiskAudit() error {
@@ -98,11 +101,14 @@ func InitRiskAudit() error {
 	if err != nil {
 		return err
 	}
-	deadline, err := lastBlockDeadline(DB)
-	if err != nil {
+	var accounts []riskAccount
+	if err := riskDeadlines(DB).Scan(&accounts).Error; err != nil {
 		return err
 	}
-	riskDeadline.Store(deadline)
+	riskAccounts.Clear()
+	for _, a := range accounts {
+		riskAccounts.Store(a.UserID, a.Deadline)
+	}
 	riskRules.Store(&rules)
 	return nil
 }
@@ -178,9 +184,13 @@ func editRiskRules(edit func(*gorm.DB) *gorm.DB) error {
 func ReleaseRiskBlock(id, actor int) error {
 	riskWrites.Lock()
 	defer riskWrites.Unlock()
-	var deadline int64
+	var block RiskEvent
+	var remaining riskAccount
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		now := time.Now().Unix()
+		if err := activeBlocks(tx, now).Select("user_id").First(&block, id).Error; err != nil {
+			return err
+		}
 		result := activeBlocks(tx, now).Where("id = ?", id).Updates(map[string]any{"active": false, "released_at": now, "released_by": actor})
 		if result.Error != nil {
 			return result.Error
@@ -188,12 +198,14 @@ func ReleaseRiskBlock(id, actor int) error {
 		if result.RowsAffected != 1 {
 			return gorm.ErrRecordNotFound
 		}
-		var err error
-		deadline, err = lastBlockDeadline(tx)
-		return err
+		return riskDeadlines(tx).Where("user_id = ?", block.UserID).Scan(&remaining).Error
 	})
 	if err == nil {
-		riskDeadline.Store(deadline)
+		if remaining.Deadline == 0 {
+			riskAccounts.Delete(block.UserID)
+		} else {
+			riskAccounts.Store(block.UserID, remaining.Deadline)
+		}
 	}
 	return err
 }
@@ -203,13 +215,22 @@ func RiskRulesEnabled() bool {
 	return rules != nil && len(*rules) > 0
 }
 
-func RiskBlocksActive() bool {
-	deadline := riskDeadline.Load()
-	return deadline != 0 && deadline > time.Now().Unix()
+// Only users with a live block need a database lookup. Neither an unrelated
+// user's session header nor their latency depends on another account's ban.
+func RiskBlocksActive(userID int) bool {
+	deadline, ok := riskAccounts.Load(userID)
+	if !ok {
+		return false
+	}
+	if deadline.(int64) > time.Now().Unix() {
+		return true
+	}
+	riskAccounts.CompareAndDelete(userID, deadline)
+	return false
 }
 
 func RiskSessionBlocked(ctx context.Context, userID int, session string) (bool, error) {
-	if session == "" || userID <= 0 || !RiskBlocksActive() {
+	if session == "" || userID <= 0 || !RiskBlocksActive(userID) {
 		return false, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -281,7 +302,9 @@ func RecordRiskEvent(rule RiskRule, event RiskEvent) error {
 		if until == 0 {
 			until = math.MaxInt64
 		}
-		riskDeadline.Store(max(riskDeadline.Load(), until))
+		current, _ := riskAccounts.Load(event.UserID)
+		previous, _ := current.(int64)
+		riskAccounts.Store(event.UserID, max(previous, until))
 	}
 	return err
 }

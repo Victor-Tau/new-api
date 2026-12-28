@@ -41,10 +41,20 @@ jobs:
         run: |
           grep -Ex 'Cpus_allowed_list:[[:space:]]*0-1' /proc/self/status
           bun install --frozen-lockfile
-          bun run typecheck
-          git diff --relative --name-only --diff-filter=ACMR -z 107c40f82 HEAD -- "*.ts" "*.tsx" | xargs -0 -r bunx --no-install oxlint -c .oxlintrc.json --
+      - name: Check console types
+        working-directory: web
+        run: bun run typecheck
+      - name: Lint changed console files
+        working-directory: web
+        if: always() && !cancelled()
+        run: git diff --relative --name-only --diff-filter=ACMR -z 107c40f82 HEAD -- "*.ts" "*.tsx" | xargs -0 -r bunx --no-install oxlint -c .oxlintrc.json --
+      - name: Exercise management and log details
+        working-directory: web
+        if: always() && !cancelled()
+        run: |
           bun run test src/features/channels src/features/setup src/features/usage-logs \
             src/features/risk-audit src/features/cpr-gateways src/features/auth/secure-verification \
+            src/features/system-settings/request-policies src/features/system-settings/maintenance \
             src/components/__tests__/command-menu.test.tsx src/hooks/__tests__/sidebar-config.test.tsx --maxWorkers=2
   postgres:
     runs-on: ubuntu-latest

@@ -27,6 +27,8 @@
 
 | 特性 | 说明 | 主要代码 |
 | --- | --- | --- |
+| 入站会话与风险审计 | 记录客户端会话标识，按上游结构化错误码记录或封禁同一用户的会话 | `common/inbound_session.go`、`service/risk_audit.go`、`model/risk_audit.go`、`web/src/features/risk-audit/` |
+| 远程 Rust 网关管理 | 超级管理员用预配置的 SSH 别名维护类型 65 的独立传输服务 | `internal/cprgateway/`、`cpr-transfer/`、`web/src/features/cpr-gateways/` |
 | Rust 文本计数 | [TokenKit](../../tokenkit/README.md#rust-分词) 加速 GPT 与 o 系列分词以及其他模型的文本估算，保留纯 Go 回退 | `tokenkit/rust/`、`tokenkit/count_rust.go` |
 | Codex 模型目录 | `GET /v1/codex/models`，只返回当前令牌可用的渠道模型 | `controller/codex_models.go` |
 | 强制服务等级 | 渠道可为全部或指定的上游模型强制设置 `service_tier`，并选择是否加收费用 | `relay/service_tier.go` |

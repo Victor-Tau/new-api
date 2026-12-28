@@ -13,6 +13,8 @@ export function policyLabel(t: TFunction, value: string): string {
       return t('Task failed')
     case 'strict_session':
       return t('Session behavior prevents switching channels')
+    case 'risk_session_blocked':
+      return t('A risk rule blocked this session. Retries stopped.')
     case 'attempt_budget_exhausted':
       return t('Total attempt budget exhausted')
     case 'channel_error':
@@ -48,6 +50,8 @@ export function policyLabel(t: TFunction, value: string): string {
       return t('Global and channel settings')
     case 'session_rule':
       return t('Session rule')
+    case 'risk_rule':
+      return t('Risk rule')
     case 'system':
       return t('System constraint')
     case 'routing':
