@@ -6,12 +6,13 @@
 
 ## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.3.2...main)
 
-- **升级前必读** 主库和独立日志库仅支持 PostgreSQL。请先备份并迁移其他数据库的数据，核对余额、渠道及日志后再升级。`SQL_DSN` 必填，`LOG_SQL_DSN` 留空时复用主库。程序不会自动跨库迁移，详见[数据库配置](./docs/deployment/environment-variables.md)。
+- **升级前必读** 本版仅支持通过 Linux amd64 Docker 镜像升级，应用内在线安装已关闭。主库和独立日志库仅支持 PostgreSQL。请先备份并迁移其他数据库的数据，核对余额、渠道及日志后再升级。`SQL_DSN` 必填，`LOG_SQL_DSN` 留空时复用主库。程序不会自动跨库迁移，详见[数据库配置](./docs/deployment/environment-variables.md)。
+- **回退注意事项** 回退至 v0.3.2 前，请先停用并撤下类型 65 渠道，停用依赖请求过滤或会话封禁的渠道。旧版不会执行这些限制。
 - **请求标识** 新生成的 New API 请求 ID 统一以 `newapi_` 开头。请同步调整按旧格式解析 ID 的外部工具。使用日志在请求 ID 下显示[入站会话 ID](./docs/guides/api-endpoints.md#请求与会话标识)，请勿把登录凭据用作会话标识。历史日志和上游 ID 保持原样。
-- **风险审计** 超级管理员可按[上游错误码](./docs/guides/channel-settings.md#风险审计)记录事件或封禁同一用户的入站会话，可选渠道、状态码和时长。默认没有规则。回退旧版后已有封禁不再生效。
-- **远程 Rust 网关** 超级管理员可查看已登记服务器的运行日志和统计，通过免密 SSH 部署或同步本版 CPR 网关。首次使用请按[网关说明](./cpr-transfer/README.md)准备 SSH 主机清单、远端配置及证书。旧镜像需要更新并挂载专用 SSH 目录。
+- **风险审计** 超级管理员可按[上游错误码](./docs/guides/channel-settings.md#风险审计)记录事件或封禁同一用户的入站会话，可选渠道、状态码和时长。默认没有规则。
+- **远程 Rust 网关** 超级管理员可查看已登记服务器的运行日志和统计，通过免密 SSH 部署或同步本版 CPR 网关。首次使用请按[网关说明](./docs/deployment/deployment.md#远程-rust-网关)准备 SSH 主机清单、远端配置及证书，并挂载专用 SSH 目录。
 - **渠道请求过滤** 所有渠道都可独立选择[请求类型和 User-Agent 关键词](./docs/guides/channel-settings.md#渠道请求过滤)，默认不限制。可仅接收 SSE，也可组合选择同步、SSE 和 WebSocket。白名单和黑名单均忽略大小写。重试和 WebSocket 续轮同样检查规则。
-- **独立 CPR 渠道** 新增[类型 65](./docs/guides/channel-settings.md#独立-cpr-渠道)，支持固定私网直连、仅统计和独立 Rust 网关传输，默认直连、缓存关闭。只读清单 `CPR_TRANSFER_PROFILES_FILE` 和专属传输配额仅对类型 65 生效，保留原渠道的请求处理方式。回退旧版前需先停用并撤下新类型。
+- **独立 CPR 渠道** 新增[类型 65](./docs/guides/channel-settings.md#独立-cpr-渠道)，支持固定私网直连、仅统计和独立 Rust 网关传输，默认直连、缓存关闭。只读清单 `CPR_TRANSFER_PROFILES_FILE` 和专属传输配额仅对类型 65 生效，保留原渠道的请求处理方式。
 - **CPR 可用性** 类型 65 支持压缩缺少重复片段的 Base64 图片。私有 WSS 在本地编码繁忙时保留连接。控制台串行批测 CPR 模型，本地繁忙的结果不计入失败或批删。网关离线时仍可查看本地统计和发送前拒绝数。
 
 ## [v0.3.2](https://github.com/Victor-Tau/new-api/compare/v0.3.1...v0.3.2) - 2026-12-27
