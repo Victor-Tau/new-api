@@ -133,6 +133,14 @@ jobs:
           touch web/dist/index.html
           (cd relaykit && go build ./... && go test ./dto)
           go test ./internal/cprtransfer/...
+      - name: Compare identical upload waves with v0.5.2
+        run: |
+          old=$(mktemp -d)
+          git archive v0.5.2 | tar -x -C "$old"
+          cp internal/cprtransfer/admission_load_test.go "$old/internal/cprtransfer/"
+          for tree in "$old" "$PWD"; do
+            (cd "$tree" && CPR_ADMISSION_LOAD=1 go test -run '^TestCPRHTTPAdmissionLoad$' -count=1 -v ./internal/cprtransfer)
+          done
       - name: Verify published policies with the v0.5.0 Docker updater
         run: |
           tmp=$(mktemp -d)

@@ -443,6 +443,7 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		attempt, err = profile.Prepare(req, cprOptions(c, info))
 		if err != nil {
 			if errors.Is(err, cprtransfer.ErrBusy) {
+				common2.GetRelayTiming(c).Reject(cprtransfer.CapacityReason(err))
 				info.PerformanceBusinessRejection = true
 				c.Set("cpr_local_busy", true)
 				c.Header("Retry-After", "1")
@@ -468,16 +469,12 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		}
 		var storage common2.BodyStorage
 		if profile != nil {
-			if limit != 0 && req.ContentLength >= cprZstdThreshold && attempt.TryDirectEncoder() {
-				upload, storage, err = prepareCPRUploadWithPolicy(c.Request.Context(), req, limit, cprEncodingPolicy{maxBytes: 16 << 20, compressLiterals: true})
-				cprtransfer.EndEncoder()
-			} else {
-				upload, storage, err = prepareCPRUpload(c.Request.Context(), req, 0)
-			}
+			upload, storage, err = prepareCPRUploadWithPolicy(c.Request.Context(), req, limit, cprEncodingPolicy{
+				maxBytes: 16 << 20, compressLiterals: true, attempt: attempt,
+			})
 			if upload != nil {
-				upload.Protocol, upload.FallbackReason = "direct-http", attempt.FallbackReason
+				attempt.DirectUpload(upload, req.ContentLength)
 			}
-			attempt.DirectBytes(req.ContentLength)
 		} else {
 			upload, storage, err = prepareCPRUpload(c.Request.Context(), req, limit)
 		}
@@ -625,34 +622,7 @@ func DialWebSocket(a Adaptor, c *gin.Context, info *common.RelayInfo, attempt *c
 	}
 	if info.ChannelMeta != nil && info.ChannelType == appconstant.ChannelTypeCPR {
 		common2.SetContextKey(c, appconstant.ContextKeyCPRAttempt, true)
-		p, err := protectedProfile(info, targetHeader)
-		if err != nil {
-			return nil, cprFailure(c, http.StatusServiceUnavailable)
-		}
-		cfg := info.ChannelOtherSettings.CPR
-		session := cprtransfer.Session(c.Request.Header)
-		if session == "" {
-			session = info.RequestId
-		}
-		usePrivate := cfg.Mode == "private" && cfg.PrivateWS && (cfg.SamplePermyriad == 10000 || cprtransfer.Sample(session, cfg.SamplePermyriad))
-		// The receiver exposes only the canonical Responses socket. A
-		// custom path must stay on the validated direct endpoint.
-		standardPath := targetURL.EscapedPath() == "/v1/responses"
-		d, raw, epoch, err := p.WebSocket(c.Request.Context(), usePrivate && standardPath, cfg.OnUnavailable == "direct_mesh")
-		if err != nil {
-			return nil, cprFailure(c, http.StatusServiceUnavailable)
-		}
-		c.Set("cpr_ws_generation", p.Generation)
-		c.Set("cpr_ws_epoch", epoch)
-		conn := p.WSConnection(epoch, usePrivate, cprOptions(c, info))
-		if !standardPath {
-			raw = toWebSocketURL(p.Origin) + targetURL.EscapedPath()
-			if usePrivate {
-				conn.DirectReason = "unsupported_request"
-			}
-		}
-		c.Set("cpr_ws_connection", conn)
-		dialer, fullRequestURL = *d, raw
+		return dialCPRWebSocket(c, info, attempt, targetURL.EscapedPath(), targetHeader)
 	}
 	started := time.Now()
 	targetConn, resp, err := dialer.DialContext(c.Request.Context(), fullRequestURL, targetHeader)
@@ -661,21 +631,23 @@ func DialWebSocket(a Adaptor, c *gin.Context, info *common.RelayInfo, attempt *c
 		statusCode := http.StatusInternalServerError
 		if resp != nil {
 			statusCode = resp.StatusCode
-			if resp.Body != nil {
-				if model.RiskRulesEnabled() {
-					if body, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<10)); readErr == nil {
-						service.ObserveRiskError(c, statusCode, body)
-					}
-				}
-				_ = resp.Body.Close()
-			}
-		}
-		if info.ChannelMeta != nil && info.ChannelType == appconstant.ChannelTypeCPR {
-			return nil, cprFailure(c, statusCode)
+			observeHandshakeFailure(c, resp)
 		}
 		return nil, types.NewErrorWithStatusCode(fmt.Errorf("dial failed to %s: %w", common.SanitizeURLForLog(fullRequestURL), err), types.ErrorCodeDoRequestFailed, statusCode)
 	}
 	return targetConn, nil
+}
+
+func observeHandshakeFailure(c *gin.Context, resp *http.Response) {
+	if resp.Body == nil {
+		return
+	}
+	defer resp.Body.Close()
+	if model.RiskRulesEnabled() {
+		if body, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<10)); readErr == nil {
+			service.ObserveRiskError(c, resp.StatusCode, body)
+		}
+	}
 }
 
 // toWebSocketURL maps an http(s) endpoint to ws(s). Realtime adaptors already
@@ -770,6 +742,9 @@ func dispatchRequest(c *gin.Context, req *http.Request, info *common.RelayInfo, 
 	} else {
 		if profile != nil {
 			req.GetBody = nil
+			if attempt != nil {
+				attempt.TrackBody(req)
+			}
 		}
 		resp, err = common2.GetRelayTiming(c).DoUpstream(&relayClient, req, info.ChannelId, upload)
 	}
@@ -782,6 +757,11 @@ func dispatchRequest(c *gin.Context, req *http.Request, info *common.RelayInfo, 
 			return nil, types.NewErrorWithStatusCode(cause, "request_cancelled", http.StatusRequestTimeout, types.ErrOptionWithSkipRetry())
 		}
 		if profile != nil {
+			if errors.Is(err, cprtransfer.ErrRemoteUploadBusy) {
+				info.PerformanceBusinessRejection = true
+				c.Header("Retry-After", "1")
+				return nil, cprCapacityFailure(c)
+			}
 			return nil, cprFailure(c, http.StatusBadGateway)
 		}
 		// A url.Error quotes the request URL, whose query may carry a

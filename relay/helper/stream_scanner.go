@@ -366,14 +366,19 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	sr := newStreamResult(info.StreamStatus)
 	// Keep the audit reply paired with the frame being delivered. The
 	// scanner can read several later errors before this handler runs.
-	handleData := func(data string) {
-		service.ObserveRiskError(c, resp.StatusCode, common.StringToByteSlice(data))
-		sr.reset()
-		dataHandler(data, sr)
+	type frame struct {
+		data    string
+		receipt common.ResponseReceipt
 	}
-	var dataChan chan string
+	handleData := func(event frame) {
+		service.ObserveRiskError(c, resp.StatusCode, common.StringToByteSlice(event.data))
+		sr.reset()
+		sr.Receipt = event.receipt
+		dataHandler(event.data, sr)
+	}
+	var dataChan chan frame
 	if !cfg.inline || pingEnabled {
-		dataChan = make(chan string, 10)
+		dataChan = make(chan frame, 10)
 		wg.Add(1)
 		gopool.Go(func() {
 			defer func() {
@@ -417,6 +422,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		for readErr == nil {
 			var data string
 			data, readErr = readSSELine(reader, lineLimit)
+			received := time.Now()
 			if readErr != nil && data == "" {
 				break
 			}
@@ -452,8 +458,9 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 				continue
 			}
 			if data != "[DONE]" {
+				event := frame{data: data, receipt: common.ResponseReceipt{Received: received}}
 				if firstEvent != nil && data != "ping" && common.IsRelayEvent(ojson.Get(data, "type").String()) {
-					firstEvent.RecordEvent()
+					event.receipt.First = firstEvent.RecordEventAt(received)
 					firstEvent = nil
 				}
 				if info.IsFirstResponsePending() && (cfg.isFirstResponse == nil || cfg.isFirstResponse(data)) {
@@ -462,14 +469,14 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 				info.ReceivedResponseCount++
 
 				if dataChan == nil {
-					handleData(data)
+					handleData(event)
 					if sr.IsStopped() {
 						return
 					}
 					continue
 				}
 				select {
-				case dataChan <- data:
+				case dataChan <- event:
 				case <-ctx.Done():
 					return
 				case <-stopChan:

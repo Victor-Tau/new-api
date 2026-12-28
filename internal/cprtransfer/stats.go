@@ -12,6 +12,7 @@ type sample struct {
 	eligible, private   bool
 	refill, failed, hit bool
 	preflightRejected   bool
+	directReason        string
 	output              float64
 	session             digest
 }
@@ -100,6 +101,7 @@ func Stats(id int) map[string]any {
 	recent.Lock()
 	defer recent.Unlock()
 	sessions := map[digest]bool{}
+	directByReason := map[string]int{}
 	var raw, wire, reusable, privateWire int64
 	var observedRaw, observedWire, estimated int64
 	var output float64
@@ -111,6 +113,9 @@ func Stats(id int) map[string]any {
 			continue
 		}
 		n++
+		if s.directReason != "" {
+			directByReason[s.directReason]++
+		}
 		if s.session != (digest{}) {
 			sessions[s.session] = true
 		}
@@ -156,6 +161,13 @@ func Stats(id int) map[string]any {
 		}
 	}
 	return map[string]any{
+		"direct_by_reason": directByReason,
+		"process_resources": map[string]any{
+			"http_admission_wait_ms": httpAdmissionWait.Milliseconds(),
+			"upload_buffer":          buffers.snapshot(), "encoder": jobs.snapshot(),
+			"remote_upload_busy": remoteUploadRejected.Load(),
+			"ws":                 wsCapacityMetrics(),
+		},
 		"requests":                n,
 		"eligible":                eligible,
 		"sessions":                len(sessions),

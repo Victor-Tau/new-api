@@ -13,7 +13,6 @@ type WSAttemptDetails struct {
 	WSFirstFrameMS            *float64 `json:"ws_first_frame_ms,omitempty"`
 	WSCompression             string   `json:"ws_compression,omitempty"`
 	PreviousResponseIDPresent *bool    `json:"previous_response_id_present,omitempty"`
-	ResponseID                string   `json:"response_id,omitempty"`
 }
 
 // The serial request worker owns this handle. Reader goroutines only pass
@@ -27,7 +26,7 @@ func (t *RelayTiming) BeginWSAttempt(channelID, turn int, reused bool, compressi
 	if t == nil {
 		return nil
 	}
-	now := time.Now()
+	now := t.beginAttempt()
 	t.appendAttempt(UpstreamTiming{
 		ChannelID: channelID, Protocol: "WS", StartMS: milliseconds(now.Sub(t.start)), Reused: GetPointer(reused),
 		WSAttemptDetails: WSAttemptDetails{WSTurn: turn, WSCompression: compression},

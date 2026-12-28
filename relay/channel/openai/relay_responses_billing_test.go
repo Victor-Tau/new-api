@@ -69,6 +69,7 @@ type responsesLifecycleWriter struct {
 	flushErr          error
 	writes            int
 	needle            string
+	firstFlush        time.Time
 }
 
 func (w *responsesLifecycleWriter) Write(p []byte) (int, error) {
@@ -91,6 +92,9 @@ func (w *responsesLifecycleWriter) Flush() {
 		return
 	}
 	<-w.body.waiting
+	if w.firstFlush.IsZero() {
+		w.firstFlush = time.Now()
+	}
 	if w.cancel != nil {
 		w.cancel()
 	}
@@ -582,6 +586,104 @@ func TestOaiResponsesStreamHandlerRewritesSGLangCreatedAtToInt(t *testing.T) {
 	assert.NotContains(t, w.Body.String(), `1786588600.0`)
 }
 
+func TestOaiResponsesStreamHandlerUpstreamTimingBeforeBlockedFlush(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	// Block creation's flush until the scanner has read the entire response.
+	// The in-progress frame has arrived but its handler cannot yet run.
+	sse := `data: {"type":"response.created","response":{"id":"active"}}
+
+data: {"type":"response.queued","response":{"id":"active"}}
+
+data: {"type":"response.in_progress","response":{"id":"active"}}
+
+data: {"type":"response.completed","response":{"id":"active","status":"completed","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}
+
+`
+	body := &responsesLifecycleBody{data: strings.NewReader(sse), waiting: make(chan struct{}), closed: make(chan struct{}), readErr: io.EOF}
+	writer := &responsesLifecycleWriter{ResponseRecorder: httptest.NewRecorder(), body: body, needle: "response.created"}
+	c, _ := gin.CreateTestContext(writer)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	common.StartRelayTiming(c)
+	info := &relaycommon.RelayInfo{DisablePing: true, IsStream: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-test"}}
+	_, apiErr := OaiResponsesStreamHandler(c, info, &http.Response{StatusCode: http.StatusOK, Body: body})
+	require.Nil(t, apiErr)
+	require.False(t, writer.firstFlush.IsZero())
+	timing := common.GetRelayTiming(c)
+	output, _ := timing.Snapshot()
+	require.NotNil(t, output.UpstreamInProgressMS)
+	assert.LessOrEqual(t, *output.UpstreamInProgressMS, timing.GatewayTotalMS(writer.firstFlush))
+}
+
+func TestOaiResponsesStreamHandlerUpstreamTimingLifecycle(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	for _, tc := range []struct {
+		name                              string
+		events                            []string
+		firstCreated, created, processing bool
+	}{
+		{
+			name: "metadata then matching queued and processing",
+			events: []string{
+				`{"type":"response.metadata"}`,
+				`{"type":"response.created","response":{"id":"resp_1","status":"queued"}}`,
+				`{"type":"response.queued","response":{"id":"resp_1"}}`,
+				`{"type":"response.in_progress","response":{"id":"resp_1"}}`,
+				`{"type":"response.in_progress","response":{"id":"resp_1"}}`,
+			},
+			firstCreated: true, created: true, processing: true,
+		},
+		{
+			name: "status alone and mismatched events never mark processing",
+			events: []string{
+				`{"type":"response.queued","response":{"id":"resp_1"}}`,
+				`{"type":"response.created","response":{"id":"resp_1","status":"in_progress"}}`,
+				`{"type":"response.in_progress","response":{"id":"resp_late"}}`,
+				`{"type":"response.in_progress","response":{"id":"resp_1"},"response_id":"resp_late"}`,
+				`{"type":"response.in_progress"}`,
+			},
+			created: true,
+		},
+		{
+			name:       "processing can be observed without a creation event",
+			events:     []string{`{"type":"response.in_progress","response":{"id":"resp_1"}}`},
+			processing: true,
+		},
+		{
+			name: "failure closes lifecycle before late events",
+			events: []string{
+				`{"type":"response.failed","response":{"id":"resp_1"}}`,
+				`{"type":"response.created","response":{"id":"resp_1"}}`,
+				`{"type":"response.in_progress","response":{"id":"resp_1"}}`,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := "data: " + strings.Join(tc.events, "\n\ndata: ") + "\n\ndata: [DONE]\n\n"
+			c, _, resp, info := newResponsesChatTestContext(t, stream, true)
+			c.Request.URL.Path = "/v1/responses"
+			common.StartRelayTiming(c)
+			_, apiErr := OaiResponsesStreamHandler(c, info, resp)
+			require.Nil(t, apiErr)
+			output, _ := common.GetRelayTiming(c).Snapshot()
+			require.NotNil(t, output.FirstEventMS)
+			assert.Equal(t, tc.firstCreated, output.FirstEventIsCreated)
+			assert.Equal(t, tc.created, output.UpstreamCreatedMS != nil)
+			assert.Equal(t, tc.processing, output.UpstreamInProgressMS != nil)
+			if tc.firstCreated {
+				assert.Equal(t, output.FirstEventMS, output.UpstreamCreatedMS)
+			}
+			assert.Nil(t, output.FirstTextMS)
+			assert.Nil(t, output.FirstOutputWaitMS)
+		})
+	}
+}
+
 func TestOaiResponsesStreamHandlerUpstreamTiming(t *testing.T) {
 	oldTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 30
@@ -644,7 +746,7 @@ func TestOaiResponsesStreamHandlerUpstreamTiming(t *testing.T) {
 			assert.Contains(t, recorder.Body.String(), tc.frames[0])
 
 			timing := common.GetRelayTiming(c)
-			timing.ObserveResponse("responsesapi.websocket_timing", "", []byte(`{"timing_metrics":{"engine_service_total_ms":999}}`))
+			timing.ObserveResponseAt("responsesapi.websocket_timing", "", []byte(`{"timing_metrics":{"engine_service_total_ms":999}}`), common.ResponseReceipt{Received: time.Now()})
 			output, admin := timing.Snapshot()
 			assert.Equal(t, tc.engine, admin.UpstreamEngineMS)
 			assert.Equal(t, tc.overhead, admin.UpstreamAPIOverheadMS)
@@ -652,7 +754,11 @@ func TestOaiResponsesStreamHandlerUpstreamTiming(t *testing.T) {
 			assert.Nil(t, output.FirstOutputWaitMS)
 			data, err := common.Marshal(output)
 			require.NoError(t, err)
-			assert.NotContains(t, string(data), "upstream_")
+			assert.NotContains(t, string(data), "upstream_engine_ms")
+			assert.NotContains(t, string(data), "upstream_response_ms")
+			assert.NotContains(t, string(data), "upstream_api_overhead_ms")
+			assert.NotContains(t, string(data), "resp_1")
+			assert.Contains(t, string(data), "upstream_created_ms")
 		})
 	}
 }

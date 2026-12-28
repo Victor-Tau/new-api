@@ -3,46 +3,102 @@ package common
 import (
 	"math"
 	"strings"
+	"time"
 
 	"github.com/MoeForge/moego/ojson"
 )
 
-// resetResponseTiming starts a new upstream attempt or a replacement response.
-// The caller holds t.mu. Previously published snapshot values stay immutable.
-func (t *RelayTiming) resetResponseTiming(id string) {
-	t.responseID = strings.Clone(DiagnosticToken(id))
+// beginAttempt detaches the prior response while preserving the request clock
+// and the immutable measurements retained by earlier attempts and log snapshots.
+func (t *RelayTiming) beginAttempt() time.Time {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.output = RelayOutputTiming{Transport: t.output.Transport}
+	t.lastOutput = time.Time{}
+	t.responseID = ""
 	t.responseEnded = false
 	t.UpstreamResponseMS = nil
 	t.UpstreamAPIOverheadMS = nil
 	t.UpstreamEngineMS = nil
+	t.attemptStarted = time.Now()
+	return t.attemptStarted
 }
 
-// ObserveResponse reads provider-reported durations from a decoded native
-// Responses event. The ID belongs to the event's response object. No raw event
-// content is retained. Ordinary text and tool deltas skip parsing and locking.
-func (t *RelayTiming) ObserveResponse(kind, responseID string, raw []byte) {
-	if t == nil {
+// ResponseReceipt follows the actual upstream frame through the SSE queue.
+// The handler validates the event before publishing the reader's timestamp.
+type ResponseReceipt struct {
+	Received time.Time
+	First    bool
+}
+
+// ObserveResponseAt uses only decoded native Responses events. The response
+// object and any envelope ID must agree. Skip parsing and locking for deltas.
+func (t *RelayTiming) ObserveResponseAt(kind, responseID string, raw []byte, receipt ResponseReceipt) {
+	if t == nil || receipt.Received.Before(t.start) {
 		return
 	}
 	switch kind {
-	case "response.created", "responsesapi.websocket_timing", "response.completed",
-		"response.done", "response.incomplete", "response.failed", "response.cancelled", "response.canceled", "error":
+	case "response.created", "response.queued", "response.in_progress",
+		"responsesapi.websocket_timing", "response.completed", "response.done",
+		"response.incomplete", "response.failed", "response.cancelled", "response.canceled", "response.error", "error":
 	default:
 		return
 	}
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if kind == "response.created" {
-		t.resetResponseTiming(responseID)
-		return
-	}
-	if t.responseEnded || (responseID != "" && t.responseID != "" && t.responseID != responseID) {
+	if receipt.Received.Before(t.attemptStarted) || t.responseEnded {
 		return
 	}
 	if kind == "responsesapi.websocket_timing" {
 		if t.responseID != "" {
 			t.observeResponseMetrics(raw)
+		}
+		return
+	}
+	if envelope := ojson.GetBytesNoCopy(raw, "response_id"); envelope.Exists() {
+		if envelope.Type != ojson.String || responseID != "" && responseID != envelope.Str {
+			return
+		}
+		responseID = envelope.Str
+	}
+	if responseID != "" && t.responseID != "" && responseID != t.responseID {
+		return
+	}
+	if t.responseID == "" && responseID != "" {
+		id := DiagnosticToken(responseID)
+		if id == "" {
+			return
+		}
+		// A late event can arrive after retry selection, while the new
+		// response is still unbound. Never adopt a prior attempt's ID.
+		for i := 0; i+1 < len(t.Attempts); i++ {
+			if t.Attempts[i].ResponseID == id {
+				return
+			}
+		}
+		t.responseID = strings.Clone(id)
+		if n := len(t.Attempts); n > 0 {
+			t.Attempts[n-1].ResponseID = t.responseID
+		}
+	}
+	switch kind {
+	case "response.queued":
+		return
+	case "response.created", "response.in_progress":
+		if responseID == "" {
+			return
+		}
+		offset := milliseconds(receipt.Received.Sub(t.start))
+		if kind == "response.created" && t.output.UpstreamCreatedMS == nil {
+			t.output.UpstreamCreatedMS = &offset
+			t.output.FirstEventIsCreated = receipt.First
+		}
+		if kind == "response.in_progress" && t.output.UpstreamInProgressMS == nil {
+			t.output.UpstreamInProgressMS = &offset
+		}
+		if n := len(t.Attempts); n > 0 {
+			t.Attempts[n-1].ResponseLifecycle = t.output.ResponseLifecycle
 		}
 		return
 	}

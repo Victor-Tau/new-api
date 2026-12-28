@@ -2195,6 +2195,8 @@ func TestCPRResponsesWSPerTurnTiming(t *testing.T) {
 		{
 			`{"type":"response.metadata","headers":{"x-request-id":"req_first","x-private":"not-for-logs"}}`,
 			`{"type":"response.created","response":{"id":"resp_1"}}`,
+			`{"type":"response.queued","response":{"id":"resp_1"}}`,
+			`{"type":"response.in_progress","response":{"id":"resp_1"}}`,
 			`{"type":"response.reasoning_summary_text.delta","delta":"visible-summary"}`,
 			`{"type":"response.output_item.added","item":{"type":"function_call","name":"read","call_id":"call_1"}}`,
 			`{"type":"responsesapi.websocket_timing","timing_metrics":{"response_id":"resp_1","engine_service_total_ms":42.75}}`,
@@ -2202,7 +2204,7 @@ func TestCPRResponsesWSPerTurnTiming(t *testing.T) {
 		},
 		{
 			`{"type":"response.metadata","headers":{"x-request-id":"invalid id"}}`,
-			`{"type":"response.created","response":{"id":"resp_2"}}`,
+			`{"type":"response.created","response":{"id":"resp_2","status":"in_progress"}}`,
 			`{"type":"responsesapi.websocket_timing","response_id":"resp_1","timing_metrics":{"engine_service_total_ms":999}}`,
 			`{"type":"response.output_text.delta","delta":"visible-answer"}`,
 			`{"type":"response.completed","response":{"id":"resp_2","status":"completed","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`,
@@ -2218,6 +2220,11 @@ func TestCPRResponsesWSPerTurnTiming(t *testing.T) {
 				return
 			}
 			sizes <- len(message)
+			if gjson.GetBytes(message, "previous_response_id").Exists() {
+				if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.in_progress","response":{"id":"resp_1"}}`))) {
+					return
+				}
+			}
 			for _, data := range turn {
 				if !assert.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(data))) {
 					return
@@ -2248,6 +2255,10 @@ func TestCPRResponsesWSPerTurnTiming(t *testing.T) {
 		admin := record.Get("admin_info.timing")
 		require.Equal(t, "ws", output.Get("transport").Str)
 		assert.True(t, output.Get("first_event_ms").Exists())
+		assert.True(t, output.Get("first_event_is_created").Bool())
+		assert.Equal(t, output.Get("first_event_ms").Raw, output.Get("upstream_created_ms").Raw)
+		assert.Equal(t, i == 0, output.Get("upstream_in_progress_ms").Exists())
+		assert.Equal(t, output.Get("upstream_in_progress_ms").Raw, admin.Get("attempts.0.upstream_in_progress_ms").Raw)
 		assert.True(t, output.Get("first_output_wait_ms").Exists())
 		assert.EqualValues(t, 1, output.Get("output_events").Int())
 		assert.EqualValues(t, 1, admin.Get("attempt_count").Int())
@@ -2310,6 +2321,9 @@ func TestCPRChannelWSS(t *testing.T) {
 		{"private delta", "private", true, true, nil},
 		{"custom path", "private", true, false, nil},
 		{"outage", "private", true, false, nil},
+		{"capacity direct", "private", true, false, nil},
+		{"capacity reject", "private", true, false, nil},
+		{"capacity previous", "private", true, false, nil},
 		{"private revoked", "private", true, true, nil},
 		{"private key rotation", "private", true, true, nil},
 		{"private trust rotation", "private", true, true, nil},
@@ -2334,6 +2348,10 @@ func TestCPRChannelWSS(t *testing.T) {
 			}
 			text := strings.Repeat("synthetic-", 110000)
 			fixture := newResponsesWSFixtureForClient(t, false, "Acme-Studio/2.1", `tier("request", fixed(0.002))`, func(ws *websocket.Conn, r *http.Request) {
+				if r.Header.Get("Authorization") == "Bearer idle" {
+					_, _, _ = ws.ReadMessage()
+					return
+				}
 				assert.Equal(t, tc.viaRust, r.TLS == nil)
 				assert.Equal(t, path, r.URL.Path)
 				assert.Equal(t, "Bearer upstream-first", r.Header.Get("Authorization"))
@@ -2393,7 +2411,7 @@ func TestCPRChannelWSS(t *testing.T) {
 			channel.Type = constant.ChannelTypeCPR
 			channel.BaseURL = common.GetPointer("https://origin.test")
 			opts := &dto.CPRChannelConfig{Profile: "test", Mode: tc.mode, SamplePermyriad: 10000, PrivateWS: tc.enabled, CacheRequests: reuse, ForwardHeaders: tc.forwardHeaders}
-			if tc.name == "outage" {
+			if tc.name == "outage" || tc.name == "capacity direct" || tc.name == "capacity previous" {
 				opts.OnUnavailable = "direct_mesh"
 			}
 			if tc.name == "private UA change" {
@@ -2446,6 +2464,34 @@ func TestCPRChannelWSS(t *testing.T) {
 				require.NoError(t, gateway.Process.Signal(syscall.SIGTERM))
 				require.Eventually(t, func() bool { return errors.Is(p.Health(t.Context()), cprtransfer.ErrOffline) }, 5*time.Second, 30*time.Millisecond)
 			}
+			capacity := strings.HasPrefix(tc.name, "capacity ")
+			if capacity {
+				p, err := channel.CPRProfile()
+				require.NoError(t, err)
+				d, raw, epoch, err := p.WebSocket(t.Context(), true, false)
+				require.NoError(t, err)
+				require.NotEmpty(t, epoch)
+				for range 2 {
+					idle, _, err := d.DialContext(t.Context(), raw, http.Header{"Authorization": {"Bearer idle"}})
+					require.NoError(t, err)
+					defer idle.Close()
+				}
+				if tc.name != "capacity direct" {
+					create := map[string]string{"type": "response.create", "model": "ws-billing", "input": "synthetic"}
+					if tc.name == "capacity previous" {
+						create["previous_response_id"] = "prior"
+					}
+					require.NoError(t, fixture.client.WriteJSON(create))
+					event := readResponsesWSTestEvent(t, fixture.client)
+					require.Equal(t, "error", event["type"])
+					assert.EqualValues(t, http.StatusServiceUnavailable, event["status"])
+					require.NoError(t, common.WaitForBillingWorkers(t.Context()))
+					assert.Zero(t, calls.Load())
+					assert.EqualValues(t, 2, fixture.connections.Load())
+					assertResponsesWSAccounting(t, fixture, nil)
+					return
+				}
+			}
 			for i, modelName := range modelsForTurns {
 				payload, err := common.Marshal(map[string]any{"type": "response.create", "model": modelName, "input": text + fmt.Sprint(i+1)})
 				require.NoError(t, err)
@@ -2486,7 +2532,22 @@ func TestCPRChannelWSS(t *testing.T) {
 				assert.EqualValues(t, http.StatusForbidden, rejected["status"])
 			}
 			fixture.closeAndWait(t)
-			assert.EqualValues(t, 1, fixture.connections.Load())
+			if capacity {
+				assert.EqualValues(t, 3, fixture.connections.Load())
+				var logs []model.Log
+				require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeConsume).Order("id").Find(&logs).Error)
+				require.Len(t, logs, 2)
+				attempts := gjson.Get(logs[0].Other, "admin_info.timing.attempts").Array()
+				require.Len(t, attempts, 2)
+				assert.EqualValues(t, 503, attempts[0].Get("status").Int())
+				assert.False(t, attempts[0].Get("upstream_write_ms").Exists())
+				assert.Equal(t, "ws_session_busy", attempts[0].Get("upload.fallback_reason").Str)
+				assert.Equal(t, "direct-ws", attempts[1].Get("upload.protocol").Str)
+				assert.Equal(t, "ws_session_busy", attempts[1].Get("upload.fallback_reason").Str)
+				assert.Equal(t, "direct-ws", gjson.Get(logs[1].Other, "admin_info.timing.attempts.0.upload.protocol").Str)
+			} else {
+				assert.EqualValues(t, 1, fixture.connections.Load())
+			}
 			assert.EqualValues(t, 2, calls.Load())
 			assertResponsesWSAccounting(t, fixture, []int{1000, 1000})
 			if reuse || custom {

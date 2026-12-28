@@ -22,19 +22,6 @@ const (
 	wsEncoderWait = 250 * time.Millisecond
 )
 
-var jobs = make(chan struct{}, 1)
-var buffers = make(chan struct{}, 2)
-
-func TryEncoder() bool {
-	select {
-	case jobs <- struct{}{}:
-		return true
-	default:
-		return false
-	}
-}
-func EndEncoder() { <-jobs }
-
 type transaction struct {
 	epoch, tx [16]byte
 	key       digest

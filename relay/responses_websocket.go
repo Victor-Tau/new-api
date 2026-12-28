@@ -91,6 +91,7 @@ type responsesWSControl struct {
 // Only the request worker reads or changes billing state. Socket readers pass
 // bounded messages to it; cancellation never performs an independent refund.
 type responsesWSCallState struct {
+	received time.Time
 	transfer *cprtransfer.WSCreate
 	turn     int
 	inbox    chan responsesWSMessage
@@ -174,6 +175,7 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 
 	for {
 		_, message, err := client.ReadMessage()
+		received := time.Now()
 		if err != nil {
 			return nil
 		}
@@ -223,6 +225,7 @@ func ResponsesWebSocketHelper(c *gin.Context, client *websocket.Conn, runner Res
 			continue
 		}
 		state := &responsesWSCallState{
+			received: received,
 			turn:     s.nextEventIndex + 1,
 			inbox:    make(chan responsesWSMessage),
 			controls: make(chan responsesWSControl, 1),
@@ -278,7 +281,7 @@ func (s *responsesWSSession) runRequest(state *responsesWSCallState, message []b
 		s.stateMu.Unlock()
 		s.clientWriteMu.Unlock()
 	}()
-	request := s.request.Clone(s.ctx)
+	request := s.request.Clone(common.WithWebSocketTurnStart(s.ctx, state.received))
 	request.Body = io.NopCloser(bytes.NewReader(message))
 	request.ContentLength = int64(len(message))
 	request.Header.Set("Content-Type", "application/json")
@@ -439,6 +442,10 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			adaptor := GetAdaptor(info.ApiType)
 			adaptor.Init(info)
 			attempt = timing.BeginWSAttempt(channelID, state.turn, false, "")
+			if channel.Type == appconstant.ChannelTypeCPR && attempt != nil {
+				previous := ojson.GetBytesNoCopy(payload, "previous_response_id")
+				attempt.PreviousResponseIDPresent = common.GetPointer(previous.Exists() && previous.Raw != "null" && previous.Raw != `""`)
+			}
 			target, dialErr := relaychannel.DialWebSocket(adaptor, c, info, attempt)
 			if dialErr != nil {
 				attempt.Failed()
@@ -561,6 +568,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	idle := time.NewTimer(timeout)
 	defer idle.Stop()
 	accepted := false
+	warmup := bytes.Equal(bytes.TrimSpace(create.Generate), []byte("false"))
 	var pendingControl []byte
 	var sentControl []byte
 	awaitingInterruptAck := false
@@ -684,26 +692,26 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 					}
 					return rejected
 				}
-				currentEvent = !interruptAck && event.Type != "" && (event.ResponseID == "" ||
-					event.ResponseID != s.lastResponseID && (responseID == "" || event.ResponseID == responseID))
+				var currentID string
+				if event.Response != nil {
+					currentID = event.Response.ID
+				}
+				currentEvent = !interruptAck && event.Type != "" &&
+					(currentID == "" || responseID == "" || currentID == responseID) &&
+					(event.ResponseID == "" || event.ResponseID != s.lastResponseID &&
+						(responseID == "" || event.ResponseID == responseID) && (currentID == "" || event.ResponseID == currentID))
 				if currentEvent {
 					service.ObserveRiskError(c, 0, incoming.body)
 					attempt.FirstFrame(incoming.received)
-					if timing != nil && common.IsRelayEvent(event.Type) {
-						timing.RecordEventAt(incoming.received)
+					receipt := common.ResponseReceipt{Received: incoming.received}
+					if common.IsRelayEvent(event.Type) {
+						receipt.First = timing.RecordEventAt(incoming.received)
 					}
-					var currentID string
-					if event.Response != nil {
-						currentID = event.Response.ID
+					if !warmup || event.Type != "response.in_progress" {
+						timing.ObserveResponseAt(event.Type, currentID, incoming.body, receipt)
 					}
-					timing.ObserveResponse(event.Type, currentID, incoming.body)
-					if attempt != nil {
-						if currentID != "" && strings.HasPrefix(event.Type, "response.") && common.IsRelayEvent(event.Type) {
-							attempt.ResponseID = common.DiagnosticToken(currentID)
-						}
-						if (s.transfer != nil || s.lockedRoute.CPRTransport) && event.Type == "response.metadata" {
-							observeCPRWSHeaders(attempt, incoming.body, false)
-						}
+					if attempt != nil && (s.transfer != nil || s.lockedRoute.CPRTransport) && event.Type == "response.metadata" {
+						observeCPRWSHeaders(attempt, incoming.body, false)
 					}
 				}
 				if !interruptAck && strings.HasPrefix(event.Type, "response.") {
@@ -712,8 +720,8 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 						service.RecordChannelAffinity(c, s.lockedChannelID)
 					}
 					accepted = true
-					if event.Response != nil && event.Response.ID != "" {
-						responseID = event.Response.ID
+					if currentEvent && currentID != "" {
+						responseID = currentID
 						if event.Type == "response.created" {
 							s.stateMu.Lock()
 							state.responseID = responseID
@@ -1118,7 +1126,11 @@ func (s *responsesWSSession) writeCreate(c *gin.Context, state *responsesWSCallS
 			// These two errors occur before the first socket write. Keep
 			// the connection and let the request worker refund this turn.
 			switch err {
-			case cprtransfer.ErrBusy:
+			case cprtransfer.ErrBusy, cprtransfer.ErrEncoderBusy:
+				common.GetRelayTiming(c).Reject("encoder_busy")
+				if attempt != nil {
+					attempt.Upload = &common.UpstreamUpload{Protocol: "cpr-ws", FallbackReason: "encoder_busy", Resource: "encoder"}
+				}
 				c.Set("cpr_local_busy", true)
 				return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgRelayBusy)), middleware.ChatOverloadCode, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 			case cprtransfer.ErrWSFrameTooLarge:

@@ -1,6 +1,7 @@
 package common
 
 import (
+	"context"
 	"math"
 	"net/http"
 	"net/http/httptrace"
@@ -15,16 +16,23 @@ const RelayTimingKey = "relay_timing"
 
 // Durations are milliseconds with microsecond resolution. A nil measurement
 // means the stage never ran, unlike a measured duration of zero.
+type ResponseLifecycle struct {
+	UpstreamCreatedMS    *float64 `json:"upstream_created_ms,omitempty"`
+	UpstreamInProgressMS *float64 `json:"upstream_in_progress_ms,omitempty"`
+}
+
 type RelayOutputTiming struct {
-	Transport         string   `json:"transport,omitempty"`
-	FirstReasoningMS  *float64 `json:"first_reasoning_ms,omitempty"`
-	FirstOutputWaitMS *float64 `json:"first_output_wait_ms,omitempty"`
-	ElapsedMS         float64  `json:"elapsed_ms"`
-	FirstEventMS      *float64 `json:"first_event_ms,omitempty"`
-	FirstTextMS       *float64 `json:"first_text_ms,omitempty"`
-	FirstToolCallMS   *float64 `json:"first_tool_call_ms,omitempty"`
-	StreamMaxGapMS    *float64 `json:"stream_max_gap_ms,omitempty"`
-	OutputEvents      int      `json:"output_events,omitempty"`
+	ResponseLifecycle
+	FirstEventIsCreated bool     `json:"first_event_is_created,omitempty"`
+	Transport           string   `json:"transport,omitempty"`
+	FirstReasoningMS    *float64 `json:"first_reasoning_ms,omitempty"`
+	FirstOutputWaitMS   *float64 `json:"first_output_wait_ms,omitempty"`
+	ElapsedMS           float64  `json:"elapsed_ms"`
+	FirstEventMS        *float64 `json:"first_event_ms,omitempty"`
+	FirstTextMS         *float64 `json:"first_text_ms,omitempty"`
+	FirstToolCallMS     *float64 `json:"first_tool_call_ms,omitempty"`
+	StreamMaxGapMS      *float64 `json:"stream_max_gap_ms,omitempty"`
+	OutputEvents        int      `json:"output_events,omitempty"`
 }
 
 type RelayStages struct {
@@ -54,9 +62,12 @@ type UpstreamUpload struct {
 	Protocol       string   `json:"protocol,omitempty"`
 	ReusedBytes    *int64   `json:"reused_bytes,omitempty"`
 	FallbackReason string   `json:"fallback_reason,omitempty"`
+	Resource       string   `json:"resource,omitempty"`
 }
 
 type UpstreamTiming struct {
+	ResponseLifecycle
+	ResponseID        string          `json:"response_id,omitempty"`
 	Upload            *UpstreamUpload `json:"upload,omitempty"`
 	GatewayRequestID  string          `json:"gateway_request_id,omitempty"`
 	UpstreamRequestID string          `json:"upstream_request_id,omitempty"`
@@ -76,16 +87,29 @@ type UpstreamTiming struct {
 // the scanner and writer goroutines and are joined before logging.
 type RelayTiming struct {
 	RelayStages
-	start         time.Time
-	mu            sync.Mutex
-	output        RelayOutputTiming
-	lastOutput    time.Time
-	responseID    string
-	responseEnded bool
+	start          time.Time
+	mu             sync.Mutex
+	output         RelayOutputTiming
+	lastOutput     time.Time
+	responseID     string
+	responseEnded  bool
+	attemptStarted time.Time
+}
+
+type webSocketTurnStartKey struct{}
+
+// WithWebSocketTurnStart carries the local time at which ReadMessage returned.
+// The HTTP-shaped turn handler runs after envelope parsing and scheduling.
+func WithWebSocketTurnStart(ctx context.Context, received time.Time) context.Context {
+	return context.WithValue(ctx, webSocketTurnStartKey{}, received)
 }
 
 func StartRelayTiming(c *gin.Context) {
-	t := &RelayTiming{start: time.Now()}
+	start, _ := c.Request.Context().Value(webSocketTurnStartKey{}).(time.Time)
+	if start.IsZero() {
+		start = time.Now()
+	}
+	t := &RelayTiming{start: start}
 	switch encoding := c.GetHeader("Content-Encoding"); encoding {
 	case "", "identity":
 		t.RequestEncoding = "identity"
@@ -178,15 +202,19 @@ func (t *RelayTiming) RecordEvent() {
 
 // RecordEventAt uses the reader's timestamp once the decoded event has been
 // matched to the current turn. Ignore late messages predating this turn.
-func (t *RelayTiming) RecordEventAt(received time.Time) {
+// The result identifies this particular event, even if two receipts round
+// to the same microsecond.
+func (t *RelayTiming) RecordEventAt(received time.Time) bool {
 	if t == nil || received.Before(t.start) {
-		return
+		return false
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.output.FirstEventMS == nil {
-		t.output.FirstEventMS = GetPointer(milliseconds(received.Sub(t.start)))
+	if t.output.FirstEventMS != nil || received.Before(t.attemptStarted) {
+		return false
 	}
+	t.output.FirstEventMS = GetPointer(milliseconds(received.Sub(t.start)))
+	return true
 }
 
 // RecordReasoning observes visible reasoning only. It does not reset text/tool
@@ -287,10 +315,7 @@ func (t *RelayTiming) DoUpstream(client *http.Client, req *http.Request, channel
 	if t == nil {
 		return client.Do(req)
 	}
-	t.mu.Lock()
-	t.resetResponseTiming("")
-	t.mu.Unlock()
-	start := time.Now()
+	start := t.beginAttempt()
 	attempt := UpstreamTiming{ChannelID: channelID, StartMS: milliseconds(start.Sub(t.start)), Upload: upload}
 	var mu sync.Mutex
 	var connected time.Time
@@ -348,4 +373,23 @@ func (t *RelayTiming) appendAttempt(attempt UpstreamTiming) {
 		t.Attempts = slices.Delete(t.Attempts, 0, 1)
 	}
 	t.Attempts = append(t.Attempts, attempt)
+}
+
+// SetUploadResult attaches a validated control response to its own exchange.
+// Replace the descriptor to keep previously captured snapshots immutable.
+func (t *RelayTiming) SetUploadResult(upload *UpstreamUpload, reason, resource string) {
+	if t == nil || upload == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i := range t.Attempts {
+		if t.Attempts[i].Upload == upload {
+			result := *upload
+			result.FallbackReason, result.Resource = reason, resource
+			result.ReusedBytes = GetPointer(int64(0))
+			t.Attempts[i].Upload = &result
+			return
+		}
+	}
 }

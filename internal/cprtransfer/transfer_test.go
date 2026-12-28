@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -318,7 +319,7 @@ func TestCPRAdmissionCancellation(t *testing.T) {
 	require.NoError(t, err)
 	defer fallback.Close()
 	require.False(t, fallback.Private())
-	if fallback.TryDirectEncoder() {
+	if fallback.TryDirectEncoder(t.Context()) {
 		EndEncoder()
 		t.Fatal("fallback unexpectedly obtained a third upload slot")
 	}
@@ -346,8 +347,8 @@ func TestCPRAdmissionCancellation(t *testing.T) {
 	cancel()
 	_, err = p.Prepare(req.WithContext(ctx), o)
 	require.ErrorIs(t, err, context.Canceled)
-	assert.Empty(t, buffers)
-	assert.Empty(t, jobs)
+	assert.Empty(t, buffers.slots)
+	assert.Empty(t, jobs.slots)
 }
 
 // Exhaust the application's temporary-file allowance, never the host
@@ -375,8 +376,8 @@ func TestCPRStorageQuota(t *testing.T) {
 	attempt, err := p.Prepare(req, opts)
 	require.Nil(t, attempt)
 	require.ErrorIs(t, err, syscall.ENOSPC)
-	require.Empty(t, buffers)
-	require.Empty(t, jobs)
+	require.Empty(t, buffers.slots)
+	require.Empty(t, jobs.slots)
 	req.GetBody = body.NewReader
 	a, err := p.Prepare(req, opts)
 	require.NoError(t, err)
@@ -595,4 +596,218 @@ func TestCPRStatefulHTTPKeepsPrivateTransportWithoutRetention(t *testing.T) {
 		assert.Nil(t, a.writer)
 		a.Close()
 	}
+}
+
+func TestCPRLocalCapacityIsAttributedToTheContendedResource(t *testing.T) {
+	p := &Profile{caps: capabilities{Epoch: strings.Repeat("a", 32), Routes: []string{"responses"}, MaxRaw: maxRaw, MaxZstd: maxEncoded}, checkAfter: time.Now().Add(time.Minute)}
+	o := Options{Stream: true, Config: &dto.CPRChannelConfig{Mode: "private", SamplePermyriad: 10000, OnUnavailable: "direct_mesh"}}
+	request := func(n int) *http.Request {
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://origin.test/v1/responses", strings.NewReader(strings.Repeat("x", n)))
+		require.NoError(t, err)
+		r.Header.Set("Content-Type", "application/json")
+		t.Cleanup(func() { r.Body.Close() })
+		return r
+	}
+	require.True(t, TryEncoder())
+	defer EndEncoder()
+	small := request(minCompress - 1)
+	large := request(minCompress)
+	first, err := p.Prepare(small, o)
+	require.NoError(t, err)
+	defer first.Close()
+	require.True(t, first.Private())
+	fallback, err := p.Prepare(large, o)
+	require.NoError(t, err)
+	require.False(t, fallback.Private())
+	assert.Equal(t, "encoder_busy", fallback.FallbackReason)
+	fallback.Close()
+	second, err := p.Prepare(small, o)
+	require.NoError(t, err)
+	defer second.Close()
+	require.True(t, second.Private())
+	for _, r := range []*http.Request{small, large} {
+		fallback, err := p.Prepare(r, o)
+		require.NoError(t, err)
+		require.False(t, fallback.Private())
+		assert.Equal(t, "upload_buffer_busy", fallback.FallbackReason)
+		fallback.Close()
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+	defer cancel()
+	_, err = p.Prepare(small.WithContext(ctx), o)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	o.Manual = true
+	_, err = p.Prepare(small, o)
+	require.ErrorIs(t, err, ErrBusy)
+}
+
+func TestCPRWSRequiresUnambiguousPrivateCapacityResponse(t *testing.T) {
+	before := wsCapacityMetrics()
+	epoch := strings.Repeat("a", 32)
+	h := make(http.Header)
+	h.Set("Cache-Control", "no-store")
+	h.Set("Content-Length", "0")
+	h.Set("X-Cprt-Result", "rejected")
+	h.Set("X-Cprt-Code", "ws_session_busy")
+	r := http.Response{StatusCode: 503, ProtoMajor: 1, ProtoMinor: 1, Header: h, Body: http.NoBody}
+	assert.False(t, WSBusyResponse(epoch, nil))
+	assert.False(t, WSBusyResponse("", &r))
+	for _, key := range []string{"X-Cprt-Result", "X-Cprt-Code", "Cache-Control", "Content-Length"} {
+		invalid := r
+		invalid.Header = h.Clone()
+		invalid.Header.Del(key)
+		assert.False(t, WSBusyResponse(epoch, &invalid), key)
+		invalid.Header = h.Clone()
+		invalid.Header.Add(key, h.Get(key))
+		assert.False(t, WSBusyResponse(epoch, &invalid), key)
+	}
+	for _, alter := range []func(*http.Response){
+		func(r *http.Response) { r.StatusCode = 401 },
+		func(r *http.Response) { r.ProtoMinor = 0 },
+		func(r *http.Response) { r.ContentLength = 1 },
+		func(r *http.Response) { r.TransferEncoding = []string{"chunked"} },
+		func(r *http.Response) { r.Header.Set("X-Cprt-Tx", "untrusted") },
+		func(r *http.Response) { r.Header.Set("X-Cprt-Result", "origin") },
+		func(r *http.Response) { r.Header.Set("X-Cprt-Code", "remote_upload_busy") },
+	} {
+		invalid := r
+		invalid.Header = h.Clone()
+		alter(&invalid)
+		assert.False(t, WSBusyResponse(epoch, &invalid))
+	}
+	assert.True(t, WSBusyResponse(epoch, &r))
+	RecordWSFallback(true)
+	RecordWSFallback(false)
+	after := wsCapacityMetrics()
+	for _, key := range []string{"ws_busy", "ws_fallback_connected", "ws_fallback_failed"} {
+		assert.Equal(t, before[key]+1, after[key], key)
+	}
+}
+
+func TestCPRPrivateWaitsForBriefHeaderContention(t *testing.T) {
+	// In a virtual clock, 33 ms after the third admission starts, the
+	// transport releases the first request. Both body sizes stay private.
+	synctest.Test(t, func(t *testing.T) {
+		old := buffers.slots
+		buffers.slots = make(chan struct{}, cap(old))
+		defer func() { buffers.slots = old }()
+		p := &Profile{caps: capabilities{Epoch: strings.Repeat("d", 32), Routes: []string{"responses"}, MaxRaw: maxRaw, MaxZstd: maxEncoded}, checkAfter: time.Now().Add(time.Minute)}
+		opts := Options{Stream: true, Config: &dto.CPRChannelConfig{Mode: "private", SamplePermyriad: 10000, OnUnavailable: "direct_mesh"}}
+		prepare := func(size int) *Attempt {
+			r, err := http.NewRequest(http.MethodPost, "https://origin.test/v1/responses", strings.NewReader(strings.Repeat("a", size)))
+			require.NoError(t, err)
+			defer r.Body.Close()
+			r.Header.Set("Content-Type", "application/json")
+			a, err := p.Prepare(r, opts)
+			require.NoError(t, err)
+			require.True(t, a.Private())
+			return a
+		}
+		for _, size := range []int{1024, 289937} {
+			first, second := prepare(1024), prepare(1024)
+			start := time.Now()
+			time.AfterFunc(33*time.Millisecond, first.Close)
+			next := prepare(size)
+			assert.Equal(t, 33*time.Millisecond, time.Since(start))
+			assert.Equal(t, size >= minCompress, next.prepared.head[5] == 1)
+			next.Close()
+			second.Close()
+			require.Empty(t, buffers.slots)
+			require.Empty(t, jobs.slots)
+		}
+	})
+}
+
+func TestCPRUploadLeaseSurvivesEarlyResponse(t *testing.T) {
+	a := &Attempt{}
+	require.True(t, a.TryDirectEncoder(t.Context()))
+	EndEncoder()
+	req, err := http.NewRequest(http.MethodPost, "https://origin.test", strings.NewReader("still writing"))
+	require.NoError(t, err)
+	a.TrackBody(req)
+	a.Close()
+	a.Close()
+	require.Equal(t, 1, buffers.snapshot()["current"])
+	got, err := io.ReadAll(req.Body)
+	require.NoError(t, err)
+	assert.Equal(t, "still writing", string(got))
+	require.NoError(t, req.Body.Close())
+	require.NoError(t, req.Body.Close())
+	assert.Zero(t, buffers.snapshot()["current"])
+	assert.Empty(t, buffers.slots)
+}
+
+func TestCPRPrivateCapacityRejectDoesNotReplayOrTrip(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, err := io.Copy(io.Discard, r.Body)
+		assert.NoError(t, err)
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Length", "0")
+		w.Header().Set("X-Cprt-Result", "rejected")
+		w.Header().Set("X-Cprt-Code", "remote_upload_busy")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	p := &Profile{config: config{Transfer: server.URL}, private: server.Client(), caps: capabilities{Epoch: strings.Repeat("e", 32), Routes: []string{"responses"}, MaxRaw: maxRaw, MaxFrame: maxRaw + headerSize}, checkAfter: time.Now().Add(time.Minute)}
+	o := Options{Stream: true, Config: &dto.CPRChannelConfig{Mode: "private", SamplePermyriad: 10000, OnUnavailable: "direct_mesh"}}
+	r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://origin.test/v1/responses", strings.NewReader("{}"))
+	require.NoError(t, err)
+	r.Header.Set("Content-Type", "application/json")
+	a, err := p.Prepare(r, o)
+	require.NoError(t, err)
+	before := remoteUploadRejected.Load()
+	timing := &common.RelayTiming{}
+	_, err = a.Send(r, timing)
+	a.Close()
+	require.ErrorIs(t, err, ErrRemoteUploadBusy)
+	assert.Nil(t, p.lastErr)
+	assert.EqualValues(t, 1, calls.Load())
+	assert.Equal(t, before+1, remoteUploadRejected.Load())
+	_, stages := timing.Snapshot()
+	require.Len(t, stages.Attempts, 1)
+	assert.Equal(t, 503, stages.Attempts[0].Status)
+	require.NotNil(t, stages.Attempts[0].Upload)
+	assert.Equal(t, "remote_upload_busy", stages.Attempts[0].Upload.FallbackReason)
+	assert.Equal(t, "remote_upload", stages.Attempts[0].Upload.Resource)
+}
+
+func TestCPRRejectAmbiguousCapacitySignals(t *testing.T) {
+	h := make(http.Header)
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Cprt-Result", "rejected")
+	h.Set("X-Cprt-Code", "remote_upload_busy")
+	for _, key := range []string{"X-Cprt-Tx", "X-Cprt-Result", "X-Cprt-Code", "Cache-Control"} {
+		r := &http.Response{StatusCode: 503, ProtoMajor: 2, Header: h.Clone(), Body: http.NoBody}
+		r.Header.Add(key, "origin")
+		assert.False(t, remoteUploadBusy(r))
+	}
+	r := &http.Response{StatusCode: 503, ProtoMajor: 2, Header: h, Body: io.NopCloser(strings.NewReader("error"))}
+	assert.False(t, remoteUploadBusy(r))
+	r.Body = http.NoBody
+	r.Trailer = h
+	assert.False(t, remoteUploadBusy(r))
+	r.Trailer = nil
+	h.Set("X-Cprt-Code", "busy")
+	assert.False(t, remoteUploadBusy(r))
+	h.Set("X-Cprt-Code", "remote_upload_busy")
+	h.Set("X-Cprt-Result", "origin")
+	assert.False(t, remoteUploadBusy(r))
+}
+
+func TestCPRRefillFallsBackToFullIdentityWhenEncoderRemainsOccupied(t *testing.T) {
+	require.True(t, TryEncoder())
+	defer EndEncoder()
+	data := bytes.Repeat([]byte("input"), minCompress)
+	a := &Attempt{caps: capabilities{MaxZstd: maxEncoded}, rawBody: data, tx: newTransaction(strings.Repeat("d", 32), scope("refill"), data)}
+	f, err := a.refillFrame(t.Context())
+	require.NoError(t, err)
+	require.EqualValues(t, 0, f.head[5])
+	require.EqualValues(t, 1, f.head[6])
+	assert.Equal(t, data, bytes.Join(f.data, nil))
+	assert.Equal(t, "encoder", a.resource)
+	assert.Equal(t, 1, jobs.snapshot()["current"])
 }

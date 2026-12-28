@@ -35,6 +35,13 @@ func TestFormatUserLogsStripsQuotaSaturation(t *testing.T) {
 	require.Contains(t, parsed, "model_price")
 }
 
+func TestUserConsumeLogOnlyExposesPublicTimeline(t *testing.T) {
+	const public = `{"timing":{"upstream_created_ms":0,"upstream_in_progress_ms":11}}`
+	logs := []*Log{{Type: LogTypeConsume, Other: `{"timing":{"upstream_created_ms":0,"upstream_in_progress_ms":11},"admin_info":{"timing":{"attempts":[{"response_id":"model","gateway_request_id":"gateway","upstream_request_id":"provider","upload":{"encoded_bytes":42}}]}}}`}}
+	formatUserLogs(logs, 0)
+	assert.JSONEq(t, public, logs[0].Other)
+}
+
 func TestUserConsumeLogHidesStoredStreamConnectionErrors(t *testing.T) {
 	logs := []*Log{{Type: LogTypeConsume, Other: `{"stream_status":{"status":"error","end_reason":"scanner_error","end_error":"read tcp backend.test:8080: i/o timeout","errors":["dial tcp backend.test:8080: i/o timeout","Overloaded"]}}`}}
 	formatUserLogs(logs, 0)

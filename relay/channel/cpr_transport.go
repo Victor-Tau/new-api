@@ -13,6 +13,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/cprtransfer"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
@@ -91,6 +92,7 @@ const (
 // dedicated CPR channel. Base64 images have few repeated strings but a
 // small alphabet, so entropy coding still pays off on literal-only blocks.
 type cprEncodingPolicy struct {
+	attempt          *cprtransfer.Attempt
 	maxBytes         int64
 	compressLiterals bool
 }
@@ -185,6 +187,15 @@ func prepareCPRUploadWithPolicy(ctx context.Context, req *http.Request, limit in
 		req.Header.Get("Content-MD5") != "" || req.Header.Get("Content-Digest") != "" || req.Header.Get("Digest") != "" {
 		return upload, nil, nil
 	}
+	if policy.attempt != nil {
+		if !policy.attempt.TryDirectEncoder(ctx) {
+			if cause := ctx.Err(); cause != nil {
+				return nil, nil, types.NewErrorWithStatusCode(cause, "request_cancelled", http.StatusRequestTimeout, types.ErrOptionWithSkipRetry())
+			}
+			return upload, nil, nil
+		}
+		defer cprtransfer.EndEncoder()
+	}
 	start := time.Now()
 	storage, err := encodeCPRBodyWithPolicy(ctx, req, policy)
 	upload.EncodeMS = common.GetPointer(float64(time.Since(start).Microseconds()) / 1000)
@@ -195,6 +206,9 @@ func prepareCPRUploadWithPolicy(ctx context.Context, req *http.Request, limit in
 		return nil, nil, types.NewError(err, types.ErrorCodeDoRequestFailed, types.ErrOptionWithSkipRetry(), types.ErrOptionWithHideErrMsg("request encoding failed"))
 	}
 	if storage == nil {
+		if policy.attempt != nil {
+			policy.attempt.Close()
+		}
 		return upload, nil, nil
 	}
 	body, err := storage.NewReader()

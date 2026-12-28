@@ -103,11 +103,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			sr.Stop(nil)
 			return
 		}
-		responseID := ""
-		if streamResponse.Response != nil {
-			responseID = streamResponse.Response.ID
-		}
-		timing.ObserveResponse(streamResponse.Type, responseID, common.StringToByteSlice(data))
+		observeResponsesReceipt(timing, &streamResponse, data, sr.Receipt)
 		if streamResponse.Response != nil {
 			data = string(rewriteSGLangResponsesCreatedAt(info, []byte(data), "response.created_at", streamResponse.Response.CreatedAt))
 		}
@@ -125,6 +121,14 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
 	info.StreamStatus.RequireTerminal()
 	return accumulator.Finish(), nil
+}
+
+func observeResponsesReceipt(timing *common.RelayTiming, event *dto.ResponsesStreamResponse, data string, receipt common.ResponseReceipt) {
+	var id string
+	if event.Response != nil {
+		id = event.Response.ID
+	}
+	timing.ObserveResponseAt(event.Type, id, common.StringToByteSlice(data), receipt)
 }
 
 func rewriteSGLangResponsesCreatedAt(info *relaycommon.RelayInfo, payload []byte, path string, createdAt dto.IntValue) []byte {

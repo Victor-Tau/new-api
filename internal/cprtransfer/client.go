@@ -57,35 +57,19 @@ type Attempt struct {
 	tx             transaction
 	old            index
 	spans          []span
-	held           bool
+	lease          *uploadLease
+	prepared       *frame
+	preparedMS     float64
+	resource       string
 	FallbackReason string
 }
 
-func (a *Attempt) Close() {
-	if a.held {
-		<-buffers
-		a.held = false
-	}
-	a.rawBody = nil
+func (a *Attempt) Private() bool { return a.rawBody != nil }
+func (a *Attempt) DirectUpload(upload *common.UpstreamUpload, n int64) {
+	a.wire = n
+	a.directReason = a.FallbackReason
+	upload.Protocol, upload.FallbackReason, upload.Resource = "direct-http", a.FallbackReason, a.resource
 }
-
-// Direct compression borrows the same two upload slots as private
-// transfers. When both are occupied, send the original direct body once.
-func (a *Attempt) TryDirectEncoder() bool {
-	select {
-	case buffers <- struct{}{}:
-		a.held = true
-	default:
-		return false
-	}
-	if !TryEncoder() {
-		a.Close()
-		return false
-	}
-	return true
-}
-func (a *Attempt) Private() bool       { return a.rawBody != nil }
-func (a *Attempt) DirectBytes(n int64) { a.wire = n }
 
 const alphaSearchPath = "/v1/alpha/search"
 
@@ -225,21 +209,18 @@ func (p *Profile) Prepare(req *http.Request, o Options) (*Attempt, error) {
 		}
 		cacheOK = cacheOK && caps.Cache
 	}
-	select {
-	case buffers <- struct{}{}:
-		a.held = true
-	default:
-	}
 	needCPU := !search && req.ContentLength >= minCompress
-	if !a.held || needCPU && !TryEncoder() {
-		a.Close()
+	if err := a.acquire(ctx, needCPU, httpAdmissionWait); err != nil {
+		if !errors.Is(err, ErrBusy) {
+			return nil, err
+		}
 		if observe || (cfg.OnUnavailable == "direct_mesh" && !o.Manual) {
 			if private {
-				a.FallbackReason = "encoder_busy"
+				a.FallbackReason = CapacityReason(err)
 			}
 			return a, nil
 		}
-		return nil, ErrBusy
+		return nil, err
 	}
 	if needCPU {
 		defer EndEncoder()
@@ -300,6 +281,16 @@ func (p *Profile) Prepare(req *http.Request, o Options) (*Attempt, error) {
 	} else {
 		a.rawBody = b
 		a.tx = newTransaction(a.caps.Epoch, a.key, b)
+		// Keep the encoder from planning through actual compression. Never
+		// release it between these stages and then queue again during Send.
+		start := time.Now()
+		a.prepared, err = a.tx.encode(ctx, b, a.writer == nil, a.old.base, a.spans, 0, a.caps.MaxZstd)
+		a.preparedMS = float64(time.Since(start).Microseconds()) / 1000
+		if err != nil {
+			release(a.key, a.writer, index{}, 0, false)
+			a.Close()
+			return nil, err
+		}
 	}
 	return a, nil
 }
@@ -366,23 +357,52 @@ func trustedMiss(resp *http.Response, base [16]byte) bool {
 	return n == 0 && err == io.EOF && len(resp.Trailer) == 0
 }
 
+// Capacity is checked before the private receiver reads a frame. It has
+// no transaction ID yet. Accept only its exact empty HTTP/2 control reply
+// on the pinned private client, and never use it to replay the request.
+func remoteUploadBusy(resp *http.Response) bool {
+	if !capacityResponse(resp, "remote_upload_busy") || resp.ProtoMajor != 2 {
+		return false
+	}
+	n, err := io.ReadFull(resp.Body, make([]byte, 1))
+	return n == 0 && err == io.EOF && len(resp.Trailer) == 0
+}
+
+func (a *Attempt) refillFrame(ctx context.Context) (*frame, error) {
+	limit := a.caps.MaxZstd
+	if limit > 0 && len(a.rawBody) >= minCompress {
+		switch err := acquireEncoder(ctx, httpAdmissionWait); {
+		case err == nil:
+			defer EndEncoder()
+		case errors.Is(err, ErrEncoderBusy):
+			// A trusted MISS permits a FULL with identity literals. Honor
+			// MaxFrame below even if the uncompressed body is too large.
+			limit = 0
+			a.resource = "encoder"
+		default:
+			return nil, err
+		}
+	}
+	return a.tx.encode(ctx, a.rawBody, false, a.old.base, nil, 1, limit)
+}
+
 func (a *Attempt) exchange(req *http.Request, timing *common.RelayTiming, tx transaction, n byte) (*http.Response, error) {
 	ctx := req.Context()
 	started := time.Now()
-	needCPU := a.caps.MaxZstd > 0 && len(a.rawBody) >= minCompress
-	if needCPU {
-		select {
-		case jobs <- struct{}{}:
-		case <-ctx.Done():
-			return nil, ctx.Err()
+	f := a.prepared
+	a.prepared = nil
+	if n == 1 {
+		var err error
+		f, err = a.refillFrame(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !a.mayRefill() {
+			return nil, ErrProtocol
 		}
 	}
-	f, err := tx.encode(ctx, a.rawBody, a.writer == nil, a.old.base, a.spans, n, a.caps.MaxZstd)
-	if needCPU {
-		EndEncoder()
-	}
-	if err != nil {
-		return nil, err
+	if f == nil {
+		return nil, ErrProtocol
 	}
 	if f.size > a.caps.MaxFrame || time.Now().UnixMilli() >= tx.expires {
 		return nil, ErrProtocol
@@ -401,18 +421,32 @@ func (a *Attempt) exchange(req *http.Request, timing *common.RelayTiming, tx tra
 	}
 	outer.ContentLength = int64(f.size)
 	upload := a.upload(f, "cpr-http", started)
+	if n == 0 {
+		upload.EncodeMS = common.GetPointer(a.preparedMS)
+	} else {
+		upload.Resource = a.resource
+	}
+	a.TrackBody(outer)
 	resp, err := timing.DoUpstream(a.profile.private, outer, a.id, upload)
 	if err != nil {
 		return nil, err
 	}
 	a.wire += outer.ContentLength
 	if !tx.verified(resp, n) {
-		resp.Body.Close()
+		defer resp.Body.Close()
+		if remoteUploadBusy(resp) {
+			remoteUploadRejected.Add(1)
+			timing.SetUploadResult(upload, "remote_upload_busy", "remote_upload")
+			return nil, ErrRemoteUploadBusy
+		}
 		return nil, ErrProtocol
 	}
 	if single(resp.Header, "Result", "miss_not_sent") {
-		upload.ReusedBytes = common.GetPointer(int64(0))
-		upload.FallbackReason = "cache_miss"
+		if n != 0 || len(a.spans) == 0 || !trustedMiss(resp, a.old.base) {
+			resp.Body.Close()
+			return nil, ErrProtocol
+		}
+		timing.SetUploadResult(upload, "cache_miss", "")
 	}
 	return resp, nil
 }
@@ -436,14 +470,14 @@ func (a *Attempt) Send(req *http.Request, timing *common.RelayTiming) (*http.Res
 	for n := byte(0); n < 2; n++ {
 		resp, err := a.exchange(req, timing, tx, n)
 		if err != nil {
-			if req.Context().Err() == nil {
+			if req.Context().Err() == nil && !errors.Is(err, ErrRemoteUploadBusy) {
 				a.profile.trip(ErrProtocol)
 			}
 			return nil, err
 		}
 		h := resp.Header
 		if !single(h, "Result", "origin") {
-			refill := n == 0 && len(a.spans) > 0 && trustedMiss(resp, a.old.base) && req.Context().Err() == nil && time.Now().UnixMilli() < tx.expires
+			refill := single(h, "Result", "miss_not_sent") && req.Context().Err() == nil && time.Now().UnixMilli() < tx.expires
 			resp.Body.Close()
 			if !refill || !a.mayRefill() {
 				a.profile.trip(ErrProtocol)

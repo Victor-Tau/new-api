@@ -73,9 +73,11 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 	var finalResponse *dto.OpenAIResponsesResponse
 	var streamErr *types.NewAPIError
 
+	timing := common.GetRelayTiming(c)
 	scanner := helper.NewStreamScanner(resp.Body)
 	scanner.Split(bufio.ScanLines)
 	for scanner.Scan() {
+		receipt := common.ResponseReceipt{Received: time.Now()}
 		line := scanner.Text()
 		if len(line) < 6 || line[:5] != "data:" {
 			continue
@@ -95,6 +97,10 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 			streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 			break
 		}
+		if common.IsRelayEvent(streamResp.Type) {
+			receipt.First = timing.RecordEventAt(receipt.Received)
+		}
+		observeResponsesReceipt(timing, &streamResp, data, receipt)
 		service.ObserveRiskError(c, resp.StatusCode, common.StringToByteSlice(data))
 		if streamResp.Response != nil {
 			info.ObserveResponseModel(streamResp.Response.Model)
@@ -276,6 +282,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	}
 
 	cpr := info.CPRFinish != nil
+	timing := common.GetRelayTiming(c)
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		if streamErr != nil {
 			stopStream(sr, streamErr)
@@ -289,6 +296,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			return
 		}
 
+		observeResponsesReceipt(timing, &streamResp, data, sr.Receipt)
 		if streamResp.Response != nil {
 			info.ObserveResponseModel(streamResp.Response.Model)
 		}

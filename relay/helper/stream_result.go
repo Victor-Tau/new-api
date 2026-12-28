@@ -3,6 +3,7 @@ package helper
 import (
 	"errors"
 
+	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
@@ -11,6 +12,7 @@ import (
 // to record soft errors, signal fatal stops, or mark normal completion.
 // StreamScannerHandler checks IsStopped() after each callback invocation.
 type StreamResult struct {
+	Receipt common.ResponseReceipt
 	status  *relaycommon.StreamStatus
 	stopped bool
 	done    bool

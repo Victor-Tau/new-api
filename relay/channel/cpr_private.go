@@ -98,3 +98,12 @@ func cprFailure(c *gin.Context, status int) *types.NewAPIError {
 	}
 	return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgRelayCPRUnavailable)), types.ErrorCodeDoRequestFailed, status, types.ErrOptionWithSkipRetry())
 }
+
+// A verified rejection occurs before delivery. Never use this message for
+// an interrupted handshake or an ordinary upstream 503.
+func cprCapacityFailure(c *gin.Context) *types.NewAPIError {
+	if c.Request.Context().Err() != nil {
+		return cprFailure(c, http.StatusRequestTimeout)
+	}
+	return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgRelayBusy)), types.ErrorCodeDoRequestFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+}

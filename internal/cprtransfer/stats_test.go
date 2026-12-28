@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -40,7 +41,7 @@ func TestCPRObservedBytesCompareTheSameCompletedRequests(t *testing.T) {
 		a, err := p.Prepare(req, o)
 		require.NoError(t, err)
 		require.False(t, a.Private())
-		a.DirectBytes(wire)
+		a.DirectUpload(&common.UpstreamUpload{}, wire)
 		a.Finish(true, 600)
 		late = a.sample
 		a.Close()

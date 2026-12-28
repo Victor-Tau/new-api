@@ -128,14 +128,10 @@ func (c *WSConnection) PrepareWS(ctx context.Context, b []byte) (*WSCreate, []by
 	}
 	started := time.Now()
 	if len(b) >= minCompress {
-		select {
-		case jobs <- struct{}{}:
-			defer EndEncoder()
-		case <-ctx.Done():
-			return nil, nil, ctx.Err()
-		case <-time.After(wsEncoderWait):
-			return nil, nil, ErrBusy
+		if err := acquireEncoder(ctx, wsEncoderWait); err != nil {
+			return nil, nil, err
 		}
+		defer EndEncoder()
 	}
 	a := &Attempt{
 		Pending: &Pending{sample: sample{id: c.channel, raw: int64(len(b)), eligible: true, private: true}},
@@ -227,14 +223,10 @@ func (w *WSCreate) Receipt(ctx context.Context, p []byte) ([]byte, error) {
 		}
 		started := time.Now()
 		if len(w.rawBody) >= minCompress {
-			select {
-			case jobs <- struct{}{}:
-				defer EndEncoder()
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(wsEncoderWait):
-				return nil, ErrBusy
+			if err := acquireEncoder(ctx, wsEncoderWait); err != nil {
+				return nil, err
 			}
+			defer EndEncoder()
 		}
 		w.refill, w.hit, w.spans = true, false, nil
 		w.reusable, w.FallbackReason = 0, "cache_miss"

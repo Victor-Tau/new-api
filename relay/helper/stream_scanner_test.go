@@ -1034,6 +1034,67 @@ func TestRelayOutputTiming(t *testing.T) {
 	})
 }
 
+func TestRelayWebSocketEventTimingPreservesReadTimeAndAttempt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _, _ := setupStreamTest(t, nil)
+		common.StartRelayTiming(c)
+		timing := common.GetRelayTiming(c)
+		timing.StartWebSocket()
+		timing.BeginWSAttempt(7, 1, false, "")
+		created := common.ResponseReceipt{Received: time.Now(), First: timing.RecordEventAt(time.Now())}
+		time.Sleep(11 * time.Millisecond)
+		processing := common.ResponseReceipt{Received: time.Now()}
+		time.Sleep(time.Second) // The handler runs after the reader.
+		timing.ObserveResponseAt("response.created", "first", nil, created)
+		timing.ObserveResponseAt("response.created", "first", nil, processing)
+		timing.ObserveResponseAt("response.in_progress", "first", nil, processing)
+		timing.ObserveResponseAt("response.in_progress", "first", nil, common.ResponseReceipt{Received: time.Now()})
+		before, _ := timing.Snapshot()
+		assert.Equal(t, common.GetPointer(0.0), before.UpstreamCreatedMS)
+		assert.True(t, before.FirstEventIsCreated)
+		assert.Equal(t, common.GetPointer(11.0), before.UpstreamInProgressMS)
+
+		timing.BeginWSAttempt(8, 1, false, "")
+		timing.ObserveResponseAt("response.in_progress", "first", nil, processing)
+		timing.ObserveResponseAt("response.in_progress", "second", nil, common.ResponseReceipt{Received: time.Now()})
+		output, admin := timing.Snapshot()
+		assert.Nil(t, output.UpstreamCreatedMS)
+		assert.False(t, output.FirstEventIsCreated)
+		assert.Equal(t, common.GetPointer(1011.0), output.UpstreamInProgressMS)
+		require.Len(t, admin.Attempts, 2)
+		assert.Equal(t, before.UpstreamCreatedMS, admin.Attempts[0].UpstreamCreatedMS)
+		assert.Equal(t, before.UpstreamInProgressMS, admin.Attempts[0].UpstreamInProgressMS)
+		assert.Nil(t, admin.Attempts[1].UpstreamCreatedMS)
+		assert.Equal(t, output.UpstreamInProgressMS, admin.Attempts[1].UpstreamInProgressMS)
+	})
+}
+
+func TestRelayWebSocketEventTimingBoundsAttemptsAndUsesTurnIngress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _, _ := setupStreamTest(t, nil)
+		c.Request = c.Request.WithContext(common.WithWebSocketTurnStart(c.Request.Context(), time.Now()))
+		time.Sleep(4 * time.Millisecond)
+		common.StartRelayTiming(c)
+		timing := common.GetRelayTiming(c)
+		timing.StartWebSocket()
+		for channel := 1; channel <= 10; channel++ {
+			timing.BeginWSAttempt(channel, 2, false, "")
+			timing.ObserveResponseAt("response.created", fmt.Sprintf("resp_%d", channel), nil, common.ResponseReceipt{Received: time.Now()})
+			time.Sleep(time.Millisecond)
+		}
+		output, admin := timing.Snapshot()
+		require.Equal(t, 10, admin.AttemptCount)
+		require.Len(t, admin.Attempts, 8)
+		assert.Equal(t, common.GetPointer(13.0), output.UpstreamCreatedMS)
+		assert.Equal(t, 14.0, output.ElapsedMS)
+		for i, attempt := range admin.Attempts {
+			assert.Equal(t, i+3, attempt.ChannelID)
+			assert.Equal(t, fmt.Sprintf("resp_%d", i+3), attempt.ResponseID)
+			assert.Equal(t, common.GetPointer(float64(i+6)), attempt.UpstreamCreatedMS)
+		}
+	})
+}
+
 func TestRelayWebSocketEventTiming(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, _, _ := setupStreamTest(t, nil)
@@ -1154,13 +1215,18 @@ func TestRelayLogKeepsAttemptSnapshotsAndOmitsRequestData(t *testing.T) {
 		require.NoError(t, resp.Body.Close())
 	}
 	do("/first", 8)
-	timing.ObserveResponse("response.created", "resp_1", nil)
-	timing.ObserveResponse("responsesapi.websocket_timing", "", []byte(`{"timing_metrics":{"engine_service_total_ms":42.5}}`))
+	timing.ObserveResponseAt("response.created", "resp_1", nil, common.ResponseReceipt{Received: time.Now()})
+	timing.ObserveResponseAt("responsesapi.websocket_timing", "", []byte(`{"timing_metrics":{"engine_service_total_ms":42.5}}`), common.ResponseReceipt{Received: time.Now()})
 	failed := model.NewLogOther()
 	service.AppendRelayLogAdminInfo(c, nil, failed)
 	do("/second", 9)
-	_, admin := timing.Snapshot()
+	timing.ObserveResponseAt("response.in_progress", "resp_1", nil, common.ResponseReceipt{Received: time.Now()})
+	output, admin := timing.Snapshot()
+	assert.Nil(t, output.UpstreamCreatedMS)
+	assert.Nil(t, output.UpstreamInProgressMS)
 	require.Len(t, admin.Attempts, 2)
+	assert.Equal(t, "resp_1", admin.Attempts[0].ResponseID)
+	assert.Empty(t, admin.Attempts[1].ResponseID)
 	assert.Nil(t, admin.UpstreamEngineMS)
 	assert.Contains(t, failed.JSONString(), `"upstream_engine_ms":42.5`)
 	assert.Empty(t, admin.Attempts[0].GatewayRequestID)
