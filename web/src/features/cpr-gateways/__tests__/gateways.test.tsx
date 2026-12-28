@@ -221,6 +221,10 @@ test('an empty inventory allows setup and blocks registration until the client f
   await user.click(dialog.getByRole('button', { name: 'Check configuration' }))
   expect(await dialog.findByRole('button', { name: 'Save' })).toBeEnabled()
   await user.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(
+    screen.getByRole('button', { name: 'Passwordless SSH requirements' })
+  ).toHaveAttribute('aria-expanded', 'true')
   expect(post).not.toHaveBeenCalled()
 })
 

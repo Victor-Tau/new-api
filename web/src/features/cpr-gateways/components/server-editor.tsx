@@ -45,8 +45,13 @@ import { SetupWizard } from './setup-wizard'
 
 export function ServerRequirements(props: { expanded: boolean }) {
   const { t } = useTranslation()
+  const [open, setOpen] = useState(props.expanded)
   return (
-    <Collapsible className='rounded-xl border' defaultOpen={props.expanded}>
+    <Collapsible
+      className='rounded-xl border'
+      open={open}
+      onOpenChange={setOpen}
+    >
       <CollapsibleTrigger
         render={
           <Button

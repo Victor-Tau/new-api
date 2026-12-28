@@ -125,7 +125,7 @@ cat >transfer.json <<'JSON'
   "snapshot_bytes":0, "private_ws":true, "chat":true
 }
 JSON
-tar cf - ca.pem server.pem client.pem transfer.json deploy.pub | remote tar -C /etc/cpr-transfer -xf -
+tar cf - ca.pem server.pem client.pem transfer.json deploy.pub | remote tar --no-same-owner -C /etc/cpr-transfer -xf -
 remote bash -se <<'INSTALL'
 cd /etc/cpr-transfer
 openssl verify -CAfile ca.pem server.pem client.pem
@@ -133,7 +133,7 @@ useradd --create-home --user-group --shell /bin/bash cpr-deploy
 install -d -m700 -o cpr-deploy -g cpr-deploy /home/cpr-deploy/.ssh
 sed 's/^/restrict /' deploy.pub > authorized_keys
 install -m600 -o cpr-deploy -g cpr-deploy authorized_keys /home/cpr-deploy/.ssh/authorized_keys
-chgrp cpr-deploy . server.key *.pem transfer.json
+chown root:cpr-deploy . server.key *.pem transfer.json
 chmod 750 .
 chmod 640 server.key *.pem transfer.json
 loginctl enable-linger cpr-deploy
