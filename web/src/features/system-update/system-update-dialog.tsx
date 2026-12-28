@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { CircleArrowUp01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useQuery } from '@tanstack/react-query'
-import { lazy, Suspense, type ReactElement } from 'react'
+import { lazy, Suspense, useId, type ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
@@ -78,11 +78,16 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
   })
   const info = status.data
   const state = info?.state
+  const noticeId = useId()
+  const rollbackNoticeId =
+    state?.previous && state.rollback_blocked ? noticeId : undefined
   const phase = state?.phase
   const restarting = phase === 'restarting' || phase === 'starting'
   const working = phase === 'downloading' || restarting
   const error = update.snapshot?.error
   const releaseUrl = release ? getSystemReleaseUrl(release) : undefined
+  const showReleaseNotice =
+    update.hasUpdate && (!state?.pending || state.pending === release?.tag_name)
   return (
     <Dialog
       open={props.open}
@@ -114,6 +119,7 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
           <UpdateControls
             update={update}
             info={info}
+            rollbackNoticeId={rollbackNoticeId}
             working={working}
             statusError={status.isError}
           />
@@ -138,15 +144,38 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
             {t('Only the root administrator can install updates.')}
           </p>
         )}
-        {update.hasUpdate && release?.docker_only && !state?.pending && (
-          <Alert className='bg-warning/10 border-0'>
-            <AlertDescription>
-              {t(
-                'This version requires a Docker image upgrade. See the release notes.'
-              )}
-            </AlertDescription>
-          </Alert>
+        {rollbackNoticeId && (
+          <p id={rollbackNoticeId} className='text-muted-foreground text-sm'>
+            {t(
+              'This version does not support rolling back to the previous version.'
+            )}
+          </p>
         )}
+        {showReleaseNotice &&
+          (update.belowMinimum || update.legacyDockerOnly) && (
+            <Alert className='bg-warning/10 border-0'>
+              <AlertDescription>
+                {update.belowMinimum
+                  ? t(
+                      'Update to {{version}} or later before installing this release online.',
+                      { version: release?.minimum_version }
+                    )
+                  : t(
+                      'This version requires a Docker image upgrade. See the release notes.'
+                    )}
+              </AlertDescription>
+            </Alert>
+          )}
+        {showReleaseNotice &&
+          !update.belowMinimum &&
+          release?.rollback_safe === false && (
+            <p className='text-muted-foreground text-sm'>
+              {t(
+                'Back up the database before installing {{version}}. You cannot roll back to the current version after this update.',
+                { version: release.tag_name }
+              )}
+            </p>
+          )}
         {!update.online && (
           <Alert>
             <AlertDescription>

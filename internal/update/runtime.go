@@ -16,10 +16,11 @@ import (
 // Only the Docker entrypoint starts a managed worker. No Docker API or host
 // filesystem access is needed. Both processes use the same persistent volume.
 var (
-	root      = "/updates"
-	Managed   bool
-	operation sync.Mutex
-	Restart   = make(chan struct{}, 1)
+	root                   = "/updates"
+	Managed                bool
+	operation              sync.Mutex
+	Restart                = make(chan struct{}, 1)
+	ErrRollbackUnsupported = errors.New("manual rollback is not supported")
 )
 
 type Event struct {
@@ -28,13 +29,14 @@ type Event struct {
 }
 
 type State struct {
-	Events   []Event `json:"events,omitempty"`
-	Progress int64   `json:"progress,omitempty"`
-	Active   string  `json:"active"`
-	Previous string  `json:"previous,omitempty"`
-	Pending  string  `json:"pending,omitempty"`
-	Phase    string  `json:"phase"`
-	ID       string  `json:"id,omitempty"`
+	Events          []Event `json:"events,omitempty"`
+	Progress        int64   `json:"progress,omitempty"`
+	Active          string  `json:"active"`
+	Previous        string  `json:"previous,omitempty"`
+	RollbackBlocked bool    `json:"rollback_blocked,omitempty"`
+	Pending         string  `json:"pending,omitempty"`
+	Phase           string  `json:"phase"`
+	ID              string  `json:"id,omitempty"`
 }
 
 type Action struct {
@@ -74,15 +76,47 @@ func Status() (State, error) {
 	if common.Unmarshal(b, &s) != nil || !ValidTag(s.Active) || (s.Pending != "" && !ValidTag(s.Pending)) || (s.Previous != "" && !ValidTag(s.Previous)) {
 		return State{}, errors.New("invalid update state")
 	}
-	// An older worker may have staged a prerelease before the switch to
-	// official releases. It must not block the next supported download.
-	if s.Phase == "ready" && semver.Prerelease(s.Pending) != "" {
+	// Legacy workers can leave a prerelease staged or swap Previous and
+	// Active on rollback. Neither should become a downgrade via restart.
+	if s.Phase == "ready" && !s.validUpgrade() {
 		s.Phase, s.Pending, s.Events = "idle", "", nil
 	}
+	s.refreshRollback()
 	if s.Phase == "downloading" {
 		s.Progress = downloadPercent.Load()
 	}
 	return s, nil
+}
+
+func (s *State) refreshRollback() {
+	if semver.Compare(s.Previous, s.Active) >= 0 {
+		s.Previous = ""
+	}
+	// An older Docker supervisor rewrites state.json without new fields.
+	// Derive permission from the active signed release on every read, so
+	// missing or damaged metadata blocks only rollback, never an upgrade.
+	s.RollbackBlocked = false
+	if s.Previous != "" {
+		m, err := localManifest(filepath.Join(root, s.Active), s.Active)
+		s.RollbackBlocked = err != nil || !m.canRollBackTo(s.Previous)
+	}
+}
+
+func isUpgrade(active, target string) bool {
+	return ValidTag(target) && semver.Prerelease(target) == "" &&
+		semver.Major(target) == semver.Major(active) && semver.Compare(target, active) > 0
+}
+
+func (s State) validUpgrade() bool {
+	if !isUpgrade(s.Active, s.Pending) {
+		return false
+	}
+	m, err := localManifest(filepath.Join(root, s.Pending), s.Pending)
+	return err == nil && semver.Compare(s.Active, m.Minimum) >= 0
+}
+
+func (s State) canRollback(target string) bool {
+	return s.Previous != "" && target == s.Previous && !s.RollbackBlocked
 }
 
 func (s *State) save() error {
@@ -128,7 +162,7 @@ func Start(a Action) (State, error) {
 	}
 	s.ID = common.GetRandomString(20)
 	if a.Action == "download" {
-		if s.Phase == "ready" || semver.Major(a.Target) != semver.Major(s.Active) || semver.Compare(a.Target, s.Active) <= 0 {
+		if s.Phase == "ready" || !isUpgrade(s.Active, a.Target) {
 			return State{}, errors.New("invalid target")
 		}
 		downloadPercent.Store(0)
@@ -142,8 +176,8 @@ func Start(a Action) (State, error) {
 		return s, nil
 	}
 	if a.Action == "rollback" {
-		if s.Previous == "" || a.Target != s.Previous {
-			return State{}, errors.New("invalid rollback")
+		if !s.canRollback(a.Target) {
+			return State{}, ErrRollbackUnsupported
 		}
 		s.Events = nil
 		s.Pending = s.Previous
@@ -194,5 +228,6 @@ func Ready() error {
 		return errors.New("worker version does not match signed target")
 	}
 	s.Previous, s.Active, s.Pending, s.Phase = s.Active, s.Pending, "", "succeeded"
+	s.refreshRollback()
 	return s.save()
 }

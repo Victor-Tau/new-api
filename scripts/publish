@@ -20,14 +20,16 @@ def semver(tag):
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("tag")
 parser.add_argument("--check", action="store_true")
-parser.add_argument("--minimum-version")
+parser.add_argument("--minimum-version", help="Oldest compatible source for online installation (default: v0.4.0)")
 parser.add_argument("--stage", action="store_true", help="Wait for deployment confirmation before publishing a stable release")
-parser.add_argument("--rollback-safe", action="store_true", help="Allow in-app upgrades after verifying database rollback compatibility")
+parser.add_argument("--rollback-safe", action="store_true", help="Allow manual rollback after verifying compatibility with previous versions")
 args = parser.parse_args()
 info = pathlib.Path("release/version.json")
 previous = json.loads(info.read_text())["version"]
 tag = args.tag if args.tag.startswith("v") else "v" + args.tag
-minimum = args.minimum_version or previous
+# v0.4.0 introduced the PostgreSQL-only deployment and the current Docker
+# runtime. Do not move the installation floor just because we shipped a patch.
+minimum = args.minimum_version or "v0.4.0"
 if args.stage and "-" in tag:
     raise SystemExit("Staging requires a stable version")
 if semver(tag) <= semver(previous) or semver(minimum) > semver(tag):
@@ -41,7 +43,7 @@ if not sep or not rest.split("\n## [",1)[0].strip():
 if git("branch","--show-current") != "main" or git("tag","--list",tag):
     raise SystemExit("Use an unused tag on main")
 git("merge-base","--is-ancestor",previous,"HEAD")
-print(f"{previous} -> {tag}, minimum {minimum}, rollback safe = {args.rollback_safe}, staged = {args.stage}")
+print(f"{previous} -> {tag}, online from {minimum}, manual rollback = {args.rollback_safe}, staged = {args.stage}")
 if args.check:
     raise SystemExit(0)
 if git("status","--porcelain","--untracked-files=no"):
@@ -52,7 +54,11 @@ if git("ls-remote","origin",f"refs/tags/{tag}"):
     raise SystemExit("Tag already exists on origin")
 date = datetime.datetime.now(datetime.timezone.utc).date()
 log.write_text(prefix + f"## [未发布]({base}{tag}...main)\n\n## [{tag}]({base}{previous}...{tag}) - {date}" + rest)
-metadata = dict(version=tag,minimum_version=minimum,rollback_safe=args.rollback_safe)
+# Format 1 Docker supervisors require rollback_safe on every worker launch.
+# Keep startup recovery possible until Ready. Only the new worker decides
+# whether to allow a manual downgrade once it has started serving traffic.
+metadata = dict(version=tag, minimum_version=minimum, rollback_safe=True,
+                manual_rollback_safe=args.rollback_safe)
 if args.stage:
     metadata["staged"] = True
 info.write_text(json.dumps(metadata,indent=2)+"\n")

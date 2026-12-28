@@ -47,6 +47,15 @@ func Supervise(args []string) error {
 		tag := s.Active
 		trial := s.Phase == "restarting"
 		if trial {
+			// A restart may have been queued by a previous worker. Recheck
+			// against the active release, not the Docker image's version.
+			if !s.validUpgrade() && !s.canRollback(s.Pending) {
+				s.Pending, s.Phase = "", "failed"
+				if err = s.save(); err != nil {
+					return err
+				}
+				continue
+			}
 			tag = s.Pending
 			s.Phase = "starting"
 			if err = s.save(); err != nil {

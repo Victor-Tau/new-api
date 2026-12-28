@@ -38,6 +38,14 @@ const updateSnapshotSchema = z
       snapshot.lastCheckedAt <= snapshot.lastAttemptAt &&
       snapshot.lastAttemptAt <= Date.now()
   )
+  // Older servers used docker_only for releases that could not roll back.
+  // Recheck those entries before using a cached installation restriction.
+  .refine(
+    ({ release }) =>
+      !release?.docker_only ||
+      !!release.minimum_version ||
+      release.rollback_safe !== undefined
+  )
 
 export type SystemUpdateSnapshot = z.infer<typeof updateSnapshotSchema>
 

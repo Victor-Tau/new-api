@@ -47,14 +47,16 @@ func ValidTag(tag string) bool {
 }
 
 type Release struct {
-	DockerOnly bool `json:"docker_only,omitempty"`
-	checked    bool
-	Tag        string `json:"tag_name"`
-	Published  string `json:"published_at"`
-	Body       string `json:"body"`
-	Draft      bool   `json:"draft"`
-	Prerelease bool   `json:"prerelease"`
-	Assets     []struct {
+	DockerOnly   bool   `json:"docker_only,omitempty"`
+	Minimum      string `json:"minimum_version,omitempty"`
+	RollbackSafe *bool  `json:"rollback_safe,omitempty"`
+	checked      bool
+	Tag          string `json:"tag_name"`
+	Published    string `json:"published_at"`
+	Body         string `json:"body"`
+	Draft        bool   `json:"draft"`
+	Prerelease   bool   `json:"prerelease"`
+	Assets       []struct {
 		Name string `json:"name"`
 	} `json:"assets,omitempty"`
 }
@@ -150,6 +152,8 @@ func Check(ctx context.Context, fresh bool) (*Release, error) {
 				}
 				r.Assets = nil
 				r.DockerOnly = false
+				r.Minimum = ""
+				r.RollbackSafe = nil
 				if assets["release.json"] && assets["release.sig"] && assets["new-api-"+r.Tag] {
 					catalog.entries = append(catalog.entries, r)
 				}
@@ -170,7 +174,10 @@ func Check(ctx context.Context, fresh bool) (*Release, error) {
 		if err != nil {
 			return nil, err
 		}
-		r.DockerOnly = !m.Rollback || semver.Compare(common.Version, m.Minimum) < 0
+		r.Minimum = m.Minimum
+		r.DockerOnly = semver.Compare(common.Version, m.Minimum) < 0
+		manual := m.canRollBackTo(common.Version)
+		r.RollbackSafe = &manual
 		r.checked = true
 	}
 	result := *r
@@ -178,12 +185,21 @@ func Check(ctx context.Context, fresh bool) (*Release, error) {
 }
 
 type manifest struct {
-	Version  string `json:"version"`
-	Platform string `json:"platform"`
-	SHA256   string `json:"sha256"`
-	Minimum  string `json:"minimum_version"`
-	Rollback bool   `json:"rollback_safe"`
-	Format   int    `json:"format"`
+	Version        string `json:"version"`
+	Platform       string `json:"platform"`
+	SHA256         string `json:"sha256"`
+	Minimum        string `json:"minimum_version"`
+	Rollback       bool   `json:"rollback_safe"`
+	ManualRollback *bool  `json:"manual_rollback_safe,omitempty"`
+	Format         int    `json:"format"`
+}
+
+// Older format 1 releases used a single flag for both startup recovery
+// and manual rollback. New workers enforce the additional signed restriction.
+func (m manifest) canRollBackTo(previous string) bool {
+	return m.Rollback && (m.ManualRollback == nil || *m.ManualRollback) &&
+		semver.Major(previous) == semver.Major(m.Version) &&
+		semver.Compare(previous, m.Minimum) >= 0 && semver.Compare(previous, m.Version) < 0
 }
 
 func verifyManifest(tag string, body, signature []byte) (manifest, error) {
@@ -206,24 +222,25 @@ func verifyManifest(tag string, body, signature []byte) (manifest, error) {
 	return m, nil
 }
 
-func verifiedBinary(dir, tag string) (string, error) {
+func localManifest(dir, tag string) (manifest, error) {
 	if !ValidTag(tag) {
-		return "", errors.New("invalid version")
+		return manifest{}, errors.New("invalid version")
 	}
 	body, err := os.ReadFile(filepath.Join(dir, "release.json"))
 	if err != nil {
-		return "", err
+		return manifest{}, err
 	}
 	signature, err := os.ReadFile(filepath.Join(dir, "release.sig"))
 	if err != nil {
-		return "", err
+		return manifest{}, err
 	}
-	m, err := verifyManifest(tag, body, signature)
+	return verifyManifest(tag, body, signature)
+}
+
+func verifiedBinary(dir, tag string) (string, error) {
+	m, err := localManifest(dir, tag)
 	if err != nil {
 		return "", err
-	}
-	if !m.Rollback {
-		return "", errors.New("release requires a Docker image upgrade")
 	}
 	path := filepath.Join(dir, "new-api")
 	f, err := os.Open(path)
@@ -256,9 +273,6 @@ func download(ctx context.Context, tag string) error {
 	m, body, sig, err := fetchManifest(ctx, tag)
 	if err != nil {
 		return err
-	}
-	if !m.Rollback {
-		return errors.New("release requires a Docker image upgrade")
 	}
 	if semver.Compare(common.Version, m.Minimum) < 0 {
 		return errors.New("intermediate release required")

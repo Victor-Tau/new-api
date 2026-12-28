@@ -163,6 +163,14 @@ export function useSystemUpdate() {
       : null
   const comparison = compareSystemVersions(currentVersion, release?.tag_name)
   const hasUpdate = comparison === -1
+  // Evaluate cached requirements against the running version. A newer
+  // catalog may still set docker_only for compatibility with older clients.
+  const belowMinimum =
+    compareSystemVersions(currentVersion, release?.minimum_version) === -1
+  const legacyDockerOnly =
+    release?.docker_only === true &&
+    !release.minimum_version &&
+    release.rollback_safe === undefined
   const isIgnored = useSyncExternalStore(subscribeSystemUpdatePreferences, () =>
     Boolean(
       user &&
@@ -193,6 +201,8 @@ export function useSystemUpdate() {
     release,
     comparison,
     hasUpdate,
+    belowMinimum,
+    legacyDockerOnly,
     isIgnored,
     shouldNotify: isAdmin && hasUpdate && !isIgnored,
     setIgnored,

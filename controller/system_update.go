@@ -72,6 +72,10 @@ func StartSystemUpdate(c *gin.Context) {
 		cancelRollback()
 	}
 	common.SysLog(fmt.Sprintf("system update user=%d action=%s target=%s accepted=%t", c.GetInt("id"), action.Action, action.Target, err == nil))
+	if errors.Is(err, update.ErrRollbackUnsupported) {
+		common.ApiErrorT(c, "This version does not support rolling back to the previous version.")
+		return
+	}
 	if err != nil {
 		common.ApiErrorMsg(c, "Update unavailable. Check the current version and try again.")
 		return

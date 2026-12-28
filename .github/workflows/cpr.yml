@@ -54,7 +54,7 @@ jobs:
         run: |
           bun run test src/features/channels src/features/setup src/features/usage-logs \
             src/features/risk-audit src/features/cpr-gateways src/features/auth/secure-verification \
-            src/features/system-settings/request-policies src/features/system-settings/maintenance \
+            src/features/system-settings/request-policies src/features/system-settings/maintenance src/features/system-update \
             src/components/__tests__/command-menu.test.tsx src/hooks/__tests__/sidebar-config.test.tsx --maxWorkers=2
   postgres:
     runs-on: ubuntu-latest
@@ -98,6 +98,42 @@ jobs:
           touch web/dist/index.html
           (cd relaykit && go build ./... && go test ./dto)
           go test ./internal/cprtransfer/...
+      - name: Verify published policies with the v0.5.0 Docker updater
+        run: |
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          (
+            export GIT_ALLOW_PROTOCOL=file GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+            export GIT_AUTHOR_NAME=Fixture GIT_COMMITTER_NAME=Fixture
+            export GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_COMMITTER_EMAIL=fixture@example.invalid
+            git init --bare -b main "$tmp/origin.git"
+            git clone --local "$tmp/origin.git" "$tmp/sim"
+            git archive v0.5.1 -- CHANGELOG.md release/version.json | tar x -C "$tmp/sim"
+            cp scripts/publish "$tmp/sim/"
+            cd "$tmp/sim"
+            test "$(git remote get-url --push origin)" = "$tmp/origin.git"
+            git add .
+            git commit -m 'Seed previous release'
+            git tag v0.5.1
+            simulate_release() {
+              sed -i '/^## \[未发布\]/a - Test release' CHANGELOG.md
+              git commit -am 'Prepare test release'
+              git push origin main
+              ./publish --check "$@"
+              ./publish "$@"
+              git --git-dir="$tmp/origin.git" show "refs/tags/$1:release/version.json" > "$tmp/$1.json"
+            }
+            simulate_release v0.5.2
+            simulate_release v0.5.3 --rollback-safe
+            jq -e '.rollback_safe == true and .manual_rollback_safe == true' "$tmp/v0.5.3.json"
+          )
+          mkdir "$tmp/legacy"
+          git archive v0.5.0 | tar x -C "$tmp/legacy"
+          cp internal/update/legacy_test.go "$tmp/legacy/internal/update/"
+          cd "$tmp/legacy"
+          LEGACY_RELEASE_POLICY="$tmp/v0.5.2.json" go test -tags legacy_update -count=1 -v \
+            -run '^TestLegacyPublishedPolicy$' ./internal/update | tee "$tmp/legacy.log"
+          grep -F -- '--- PASS: TestLegacyPublishedPolicy ' "$tmp/legacy.log"
       - name: Verify channel settings and migrations on PostgreSQL
         shell: taskset -c 0,1 bash scripts/with-test-postgres.sh bash --noprofile --norc -eo pipefail {0}
         run: |

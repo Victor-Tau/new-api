@@ -79,6 +79,7 @@ export type UpdateState = {
   progress?: number
   active: string
   previous?: string
+  rollback_blocked?: boolean
   pending?: string
   phase:
     | 'idle'

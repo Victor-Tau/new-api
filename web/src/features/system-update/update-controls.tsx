@@ -49,6 +49,7 @@ type Command = {
 export function UpdateControls(props: {
   update: ReturnType<typeof useSystemUpdate>
   info?: UpdateInfo
+  rollbackNoticeId?: string
   statusError: boolean
   working: boolean
 }) {
@@ -66,6 +67,9 @@ export function UpdateControls(props: {
   const phase = state?.phase
   const pending = phase === 'ready' ? state?.pending : undefined
   const previous = state?.previous
+  const rollbackUnavailable =
+    confirmation?.action === 'rollback' &&
+    (state?.rollback_blocked || confirmation.target !== previous)
   const target = update.hasUpdate ? update.release?.tag_name : undefined
   const submit = useMutation({
     mutationFn: async (operation: Command) => {
@@ -144,7 +148,8 @@ export function UpdateControls(props: {
         <Button
           variant='outline'
           className='max-w-full min-w-0'
-          disabled={disabled}
+          disabled={disabled || state?.rollback_blocked}
+          aria-describedby={props.rollbackNoticeId}
           onClick={() =>
             setConfirmation({ action: 'rollback', target: previous })
           }
@@ -178,7 +183,12 @@ export function UpdateControls(props: {
         !restarting &&
         (showDownload ? (
           <Button
-            disabled={disabled || update.release?.docker_only || !target}
+            disabled={
+              disabled ||
+              update.belowMinimum ||
+              update.legacyDockerOnly ||
+              !target
+            }
             onClick={() =>
               target && submit.mutate({ action: 'download', target })
             }
@@ -211,19 +221,25 @@ export function UpdateControls(props: {
         ))}
       <ConfirmDialog
         open={!!confirmation}
-        disabled={disabled}
+        disabled={disabled || rollbackUnavailable}
         onOpenChange={(open) => {
           if (!open) setConfirmation(undefined)
         }}
         title={t('Restart into {{version}}?', {
           version: confirmation?.target,
         })}
-        desc={t(
-          'Back up the database first. Requests may be interrupted. The page will reload when the service is ready. Rolling back the application does not restore the database.'
-        )}
+        desc={
+          confirmation?.action === 'rollback' && state?.rollback_blocked
+            ? t(
+                'This version does not support rolling back to the previous version.'
+              )
+            : t(
+                'Back up the database first. Requests may be interrupted. The page will reload when the service is ready. Rolling back the application does not restore the database.'
+              )
+        }
         confirmText={t('Restart service')}
         handleConfirm={() => {
-          if (confirmation) submit.mutate(confirmation)
+          if (confirmation && !rollbackUnavailable) submit.mutate(confirmation)
           setConfirmation(undefined)
         }}
       />

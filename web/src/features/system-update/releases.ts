@@ -25,6 +25,8 @@ export const systemReleaseSchema = z.object({
   published_at: z.iso.datetime().nullable().optional(),
   prerelease: z.boolean(),
   docker_only: z.boolean().optional(),
+  minimum_version: z.string().trim().optional(),
+  rollback_safe: z.boolean().optional(),
 })
 
 export type SystemRelease = z.infer<typeof systemReleaseSchema>

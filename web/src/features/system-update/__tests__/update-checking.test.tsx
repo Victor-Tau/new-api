@@ -677,6 +677,19 @@ describe('update cache and scheduling', () => {
   })
 
   test('restores a successful result from storage without requesting it again on reload', async () => {
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify([
+            {
+              ...release,
+              docker_only: true,
+              minimum_version: 'v1.0.35',
+              rollback_safe: false,
+            },
+          ])
+        )
+    )
     const first = renderHook(useSystemUpdate, { wrapper: Wrapper })
     await waitFor(() => expect(first.result.current.hasUpdate).toBe(true))
     first.unmount()
@@ -690,6 +703,25 @@ describe('update cache and scheduling', () => {
     client.setQueryData(STATUS_QUERY_KEY, { version: 'v1.0.35' })
     const second = renderHook(useSystemUpdate, { wrapper: Wrapper })
     expect(second.result.current.hasUpdate).toBe(true)
+    expect(second.result.current.release?.rollback_safe).toBe(false)
+    expect(second.result.current.release?.minimum_version).toBe('v1.0.35')
+    expect(second.result.current.belowMinimum).toBe(false)
+    expect(second.result.current.legacyDockerOnly).toBe(false)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  test('rechecks a cached Docker restriction from an older server', async () => {
+    const now = Date.now()
+    useSystemUpdateStore.getState().setSnapshot({
+      release: { ...release, docker_only: true },
+      lastCheckedAt: now,
+      lastAttemptAt: now,
+      error: null,
+    })
+    await useSystemUpdateStore.persist.rehydrate()
+    const hook = renderHook(useSystemUpdate, { wrapper: Wrapper })
+    await waitFor(() => expect(hook.result.current.hasUpdate).toBe(true))
+    expect(hook.result.current.legacyDockerOnly).toBe(false)
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
@@ -858,7 +890,7 @@ describe('update cache and scheduling', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 })
-test('root downloads a verified release and must confirm before restarting', async () => {
+test('root can download a release without rollback support and confirm the restart', async () => {
   const user = userEvent.setup()
   useAuthStore
     .getState()
@@ -875,13 +907,15 @@ test('root downloads a verified release and must confirm before restarting', asy
         password_encryption_enabled: false,
       }
     }
-    if (url === '/api/system-update/releases') data = [release]
+    if (url === '/api/system-update/releases') {
+      data = [{ ...release, rollback_safe: false, docker_only: true }]
+    }
     if (url === '/api/system-update/status') {
       data = {
         managed: true,
         enabled: true,
         version: 'v1.0.35',
-        state: { phase, pending },
+        state: { phase, pending, previous: 'v1.0.34', rollback_blocked: true },
       }
     }
     return { data: { success: true, data } }
@@ -909,6 +943,16 @@ test('root downloads a verified release and must confirm before restarting', asy
       name: /System updates, current version/,
     })
   )
+  const rollback = await screen.findByRole('button', {
+    name: 'Roll back to v1.0.34',
+  })
+  expect(rollback).toBeDisabled()
+  expect(rollback).toHaveAccessibleDescription(
+    'This version does not support rolling back to the previous version.'
+  )
+  expect(
+    await screen.findByText(/Back up the database before installing v1\.0\.36/)
+  ).toBeVisible()
   await user.click(
     await screen.findByRole('button', { name: 'Download update' })
   )
@@ -929,7 +973,7 @@ test('root downloads a verified release and must confirm before restarting', asy
   await user.click(within(confirm).getByRole('button', { name: 'Cancel' }))
   expect(post).toHaveBeenCalledTimes(2)
 })
-test('shows the release notes but prevents an incompatible online install', async () => {
+test('honors a Docker-only response from a legacy server', async () => {
   useAuthStore
     .getState()
     .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
@@ -948,6 +992,93 @@ test('shows the release notes but prevents an incompatible online install', asyn
   )
   expect(screen.getByRole('button', { name: 'Download update' })).toBeDisabled()
   await screen.findByText(release.body)
+})
+test('a minimum version blocks only the incompatible install and explains how to proceed', async () => {
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  fetchMock.mockImplementation(
+    async () =>
+      new Response(
+        JSON.stringify([
+          {
+            ...release,
+            tag_name: 'v1.0.38',
+            minimum_version: 'v1.0.37',
+            docker_only: true,
+            rollback_safe: false,
+          },
+        ])
+      )
+  )
+  render(<SystemUpdateAction presentation='version' />, { wrapper: Wrapper })
+  await userEvent.click(
+    await screen.findByRole('button', { name: /New version available/ })
+  )
+  await screen.findByText(
+    'Update to v1.0.37 or later before installing this release online.'
+  )
+  expect(
+    await screen.findByRole('button', { name: 'Download update' })
+  ).toBeDisabled()
+  expect(screen.queryByText(/requires a Docker image upgrade/)).toBeNull()
+  expect(
+    screen.queryByText(/Back up the database before installing/)
+  ).toBeNull()
+})
+
+test('a rollback restriction received during confirmation leaves the pending restart available', async () => {
+  const user = userEvent.setup()
+  useAuthStore
+    .getState()
+    .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  fetchMock.mockImplementation(
+    async () =>
+      new Response(JSON.stringify([{ ...release, rollback_safe: false }]))
+  )
+  render(<SystemUpdateAction presentation='version' />, { wrapper: Wrapper })
+  await user.click(
+    await screen.findByRole('button', { name: /New version available/ })
+  )
+  await screen.findByText('Docker')
+  const refresh = (blocked: boolean) => {
+    act(() =>
+      client.setQueryData(['system-update-status'], {
+        managed: true,
+        enabled: true,
+        version: 'v1.0.35',
+        state: {
+          phase: 'ready',
+          previous: 'v1.0.34',
+          pending: release.tag_name,
+          rollback_blocked: blocked,
+        },
+      })
+    )
+  }
+  refresh(false)
+  await user.click(
+    await screen.findByRole('button', { name: 'Roll back to v1.0.34' })
+  )
+  const confirm = within(await screen.findByRole('alertdialog'))
+  refresh(true)
+  await waitFor(() =>
+    expect(
+      confirm.getByRole('button', { name: 'Restart service' })
+    ).toBeDisabled()
+  )
+  expect(
+    confirm.getByText(
+      'This version does not support rolling back to the previous version.'
+    )
+  ).toBeVisible()
+  await user.click(confirm.getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+  await user.click(
+    await screen.findByRole('button', { name: 'Restart service' })
+  )
+  const restart = within(await screen.findByRole('alertdialog'))
+  expect(restart.getByRole('button', { name: 'Restart service' })).toBeEnabled()
 })
 test('an administrator sees only the official release and cannot select a channel or install', async () => {
   const user = userEvent.setup()
