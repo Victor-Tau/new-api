@@ -16,6 +16,7 @@ import (
 	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/plugins"
@@ -24,7 +25,6 @@ import (
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -33,8 +33,7 @@ import (
 func setupTaskPluginControllerTest(t *testing.T) {
 	t.Helper()
 	originalDB := model.DB
-	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
+	database := testdb.Open(t)
 	require.NoError(t, database.AutoMigrate(&model.TaskPlugin{}, &model.Channel{}, &model.Ability{}, &model.Task{}, &model.Option{}))
 	model.DB = database
 	t.Cleanup(func() { model.DB = originalDB })
@@ -333,22 +332,17 @@ export function parseTaskResult() { return {}; }
 	assert.True(t, ok)
 }
 
-// The shipped alibaba plugin is already larger than a MySQL TEXT column
-// (64 KiB), so storing it through the model path the upload endpoint uses and
-// reading it back unchanged proves the source and icon columns are not
-// truncated. Set TEST_TASK_DB_DIALECT plus TEST_MYSQL_DSN or TEST_POSTGRES_DSN
-// to run the same contract against a real MySQL or PostgreSQL server.
-func TestTaskPluginSourceAboveMySQLTextLimitRoundTrips(t *testing.T) {
-	database, _ := openTaskDialectDatabase(t, &model.TaskPlugin{})
+func TestTaskPluginLargeSourceAndIconRoundTrip(t *testing.T) {
+	database := openTaskTestDatabase(t, &model.TaskPlugin{})
 	originalDB := model.DB
 	model.DB = database
 	t.Cleanup(func() { model.DB = originalDB })
 
 	source, err := plugins.Source("alibaba")
 	require.NoError(t, err)
-	require.Greater(t, len(source), 65535, "fixture must exceed the MySQL TEXT limit")
+	require.Greater(t, len(source), 65535, "fixture must exercise a payload of at least 64 KiB")
 	icon := "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(strings.Repeat(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`, 2048)))
-	require.Greater(t, len(icon), 65535, "icon fixture must exceed the MySQL TEXT limit")
+	require.Greater(t, len(icon), 65535, "icon fixture must exercise a payload of at least 64 KiB")
 
 	plugin := model.TaskPlugin{Key: "alibaba", APIVersion: 1, Version: "roundtrip", Source: model.LongText(source), SourceHash: "hash", Enabled: true}
 	require.NoError(t, model.SaveTaskPlugin(&plugin))
@@ -951,7 +945,6 @@ func TestActivateTaskPluginRefreshesRuntimeSyncState(t *testing.T) {
 // serving plugin cannot charge, read after the registry sync.
 func TestTaskPluginChangesReportPricingIssuesOfServingPlugin(t *testing.T) {
 	setupTaskPluginControllerTest(t)
-	// Pricing reads need the production key-column quoting.
 	previousLogDB := model.LOG_DB
 	t.Cleanup(func() { model.LOG_DB = previousLogDB })
 	t.Setenv("LOG_SQL_DSN", "")
@@ -1009,7 +1002,6 @@ func TestTaskPluginChangesReportPricingIssuesOfServingPlugin(t *testing.T) {
 // installed version stops declaring the model or the plugin is gone.
 func TestSwitchedOffPluginPricesAreNotPricingIssues(t *testing.T) {
 	setupTaskPluginFactoryDisableTest(t)
-	// Pricing reads need the production key-column quoting.
 	previousLogDB := model.LOG_DB
 	t.Cleanup(func() { model.LOG_DB = previousLogDB })
 	t.Setenv("LOG_SQL_DSN", "")
@@ -2212,10 +2204,6 @@ export function outbound() { return {action: "continue"}; }`, jsplugin.Options{}
 
 func TestUploadTaskPluginAppliesMarketplaceKeyRulesAndCountsCommunityInstalls(t *testing.T) {
 	setupTaskPluginFactoryDisableTest(t)
-	// The install count runs beside the request; :memory: needs one connection.
-	sqlDB, err := model.DB.DB()
-	require.NoError(t, err)
-	sqlDB.SetMaxOpenConns(1)
 	received := make(chan map[string]string, 8)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body := map[string]string{}

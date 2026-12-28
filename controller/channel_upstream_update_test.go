@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -557,34 +556,29 @@ func TestChannelModelMappingValidation(t *testing.T) {
 }
 
 func TestDetectChannelUpstreamModelUpdatesKeepsAliasesUntilConfirmed(t *testing.T) {
-	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
-		t.Run(dialect.kind, func(t *testing.T) {
-			if dialect.env != "" && os.Getenv(dialect.env) == "" {
-				t.Skip("set " + dialect.env + " to run this database")
-			}
-			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				assert.Equal(t, "/v1/models", r.URL.Path)
-				_, _ = w.Write([]byte(`{"data":[{"id":"live-target"}]}`))
-			}))
-			t.Cleanup(upstream.Close)
-			channel := newAdvancedCustomModelListChannel(upstream.URL, "test-key", "/v1/models", nil)
-			channel.Models = "live-alias,stale-alias"
-			channel.ModelMapping = common.GetPointer(`{"live-alias":"live-target","stale-alias":"gone-target"}`)
-			require.NoError(t, db.Create(channel).Error)
+	t.Run("postgres", func(t *testing.T) {
+		db := modelManagementDB(t)
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "/v1/models", r.URL.Path)
+			_, _ = w.Write([]byte(`{"data":[{"id":"live-target"}]}`))
+		}))
+		t.Cleanup(upstream.Close)
+		channel := newAdvancedCustomModelListChannel(upstream.URL, "test-key", "/v1/models", nil)
+		channel.Models = "live-alias,stale-alias"
+		channel.ModelMapping = common.GetPointer(`{"live-alias":"live-target","stale-alias":"gone-target"}`)
+		require.NoError(t, db.Create(channel).Error)
 
-			settings := channel.GetOtherSettings()
-			settings.UpstreamModelUpdateAutoSyncEnabled = true
-			changed, added, err := checkAndPersistChannelUpstreamModelUpdates(channel, &settings, true, true)
-			require.NoError(t, err)
-			assert.False(t, changed)
-			assert.Zero(t, added)
-			stored, err := model.GetChannelById(channel.Id, true)
-			require.NoError(t, err)
-			assert.Equal(t, "live-alias,stale-alias", stored.Models)
-			assert.Equal(t, []string{"stale-alias"}, stored.GetOtherSettings().UpstreamModelUpdateLastRemovedModels)
-		})
-	}
+		settings := channel.GetOtherSettings()
+		settings.UpstreamModelUpdateAutoSyncEnabled = true
+		changed, added, err := checkAndPersistChannelUpstreamModelUpdates(channel, &settings, true, true)
+		require.NoError(t, err)
+		assert.False(t, changed)
+		assert.Zero(t, added)
+		stored, err := model.GetChannelById(channel.Id, true)
+		require.NoError(t, err)
+		assert.Equal(t, "live-alias,stale-alias", stored.Models)
+		assert.Equal(t, []string{"stale-alias"}, stored.GetOtherSettings().UpstreamModelUpdateLastRemovedModels)
+	})
 }
 
 func TestCollectPendingUpstreamModelChangesFromModels_WithIgnoredRegexPatterns(t *testing.T) {

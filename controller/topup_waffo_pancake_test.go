@@ -102,10 +102,9 @@ func TestGetWaffoPancakePayMoney(t *testing.T) {
 
 func TestPancakeOrderLookupRetry(t *testing.T) {
 	oldDB, oldLog, oldRedis := model.DB, model.LOG_DB, common.RedisEnabled
-	oldMain, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
 	t.Cleanup(func() {
 		model.DB, model.LOG_DB, common.RedisEnabled = oldDB, oldLog, oldRedis
-		common.SetDatabaseTypes(oldMain, oldLogType)
+
 		_ = model.PurgeSubscriptionPlanCache()
 	})
 	db := setupModelListControllerTestDB(t)

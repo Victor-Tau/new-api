@@ -362,7 +362,7 @@ func TestTokenCacheInitPreservesLiveQuotaAndFenceBlocksStaleSnapshot(t *testing.
 }
 
 func TestQuotaScriptsRecoverAfterFlush(t *testing.T) {
-	setupUsageWrites(t, "sqlite")
+	setupUsageWrites(t)
 	useUserCacheMiniRedis(t)
 	user := createReserveTestUser(t, 100)
 	token := createReserveTestToken(t, 100)

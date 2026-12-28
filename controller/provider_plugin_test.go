@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -152,185 +151,180 @@ export const native = {
 	common.RetryTimes, operation_setting.SelfUseModeEnabled = 1, false
 	t.Cleanup(func() { common.RetryTimes, operation_setting.SelfUseModeEnabled = previousRetry, previousSelfUse })
 	service.InitHttpClient()
-	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
-		t.Run(dialect.kind, func(t *testing.T) {
-			if dialect.env != "" && os.Getenv(dialect.env) == "" {
-				t.Skip("set " + dialect.env + " to run this database")
+	t.Run("postgres", func(t *testing.T) {
+		db := modelManagementDB(t)
+		require.NoError(t, db.AutoMigrate(&model.SystemTask{}))
+		require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"chat":1,"audio":1,"hidden":1}`))
+		var calls atomic.Int32
+		upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			assert.Equal(t, http.MethodGet, r.Method)
+			assert.Equal(t, "/base/voices", r.URL.Path)
+			assert.Empty(t, r.Header.Get("Api-Key"))
+			assert.Empty(t, r.Header.Get("Cookie"))
+			if r.Header.Get("Authorization") == "Bearer primary" {
+				http.Error(w, "private failure", 503)
+				return
 			}
-			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
-			require.NoError(t, db.AutoMigrate(&model.SystemTask{}))
-			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"chat":1,"audio":1,"hidden":1}`))
-			var calls atomic.Int32
-			upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls.Add(1)
-				assert.Equal(t, http.MethodGet, r.Method)
-				assert.Equal(t, "/base/voices", r.URL.Path)
-				assert.Empty(t, r.Header.Get("Api-Key"))
-				assert.Empty(t, r.Header.Get("Cookie"))
-				if r.Header.Get("Authorization") == "Bearer primary" {
-					http.Error(w, "private failure", 503)
-					return
-				}
-				assert.Equal(t, "Bearer fallback", r.Header.Get("Authorization"))
-				switch r.URL.Query().Get("mode") {
-				case "list":
-					_, _ = io.WriteString(w, `{"items":["voice1"],"private":true}`)
-				case "large":
-					_, _ = io.WriteString(w, `{"items":["`+strings.Repeat("x", 1<<20)+`"]}`)
-				case "redirect":
-					http.Redirect(w, r, "/redirected", 302)
-				default:
-					http.Error(w, "private failure", 400)
-				}
-			}))
-			t.Cleanup(upstream.Close)
-			client := service.GetHttpClient()
-			transport := client.Transport
-			client.Transport = upstream.Client().Transport
-			t.Cleanup(func() { client.Transport = transport })
-			for _, row := range []struct {
-				plugin, group, project, models, key string
-				priority                            int64
-			}{
-				{"catalog", "default", "demo", "chat,audio,unpriced", "primary", 2},
-				{"catalog", "default", "demo", "chat", "fallback", 1},
-				{"catalog", "default", "other", "hidden", "foreign", 3},
-				{"catalog", "private", "demo", "hidden", "foreign", 3},
-				{"other", "default", "demo", "hidden", "foreign", 3},
-			} {
-				channel := model.Channel{Type: constant.ChannelTypeTaskPlugin, Status: common.ChannelStatusEnabled,
-					Group: row.group, Models: row.models, Key: row.key, Priority: &row.priority,
-					BaseURL:       common.GetPointer(upstream.URL + "/base"),
-					OtherSettings: fmt.Sprintf(`{"plugin_config":{"project":%q}}`, row.project)}
-				channel.SetSetting(dto.ChannelSettings{TaskPluginKey: row.plugin, UAFilterMode: "denylist", UAKeywords: []string{"blocked"}})
-				require.NoError(t, db.Create(&channel).Error)
-				require.NoError(t, channel.AddAbilities(db))
+			assert.Equal(t, "Bearer fallback", r.Header.Get("Authorization"))
+			switch r.URL.Query().Get("mode") {
+			case "list":
+				_, _ = io.WriteString(w, `{"items":["voice1"],"private":true}`)
+			case "large":
+				_, _ = io.WriteString(w, `{"items":["`+strings.Repeat("x", 1<<20)+`"]}`)
+			case "redirect":
+				http.Redirect(w, r, "/redirected", 302)
+			default:
+				http.Error(w, "private failure", 400)
 			}
-			for _, tc := range []struct {
-				route   int
-				mode    string
-				limited bool
-				status  int
-				calls   int32
-				body    string
-			}{
-				{0, "models", false, 200, 0, `[{"id":"audio","supportsChat":false},{"id":"chat","supportsChat":true}]`},
-				{1, "list", false, 200, 2, `{"voices":["voice1"],"status":200}`},
-				{1, "list", true, 403, 0, ""},
-				{1, "blocked", false, 404, 0, ""},
-				{1, "redirect", false, 502, 2, ""},
-				{1, "large", false, 502, 2, ""},
-				{1, "failure", false, 502, 2, ""},
-			} {
-				calls.Store(0)
-				rec := httptest.NewRecorder()
-				c, _ := gin.CreateTestContext(rec)
-				route := plugin.Meta.Routes[tc.route]
-				path := strings.Replace(route.Path, ":project", "demo", 1)
-				c.Request = httptest.NewRequest(http.MethodGet, path+"?mode="+tc.mode, nil)
-				c.Request.Header.Set("User-Agent", "Client/"+tc.mode)
-				c.Request.Header.Set("Api-Key", "client-key")
-				c.Request.Header.Set("Cookie", "client-cookie")
-				c.Params = gin.Params{{Key: "s1", Value: "demo"}}
-				common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
-				common.SetContextKey(c, constant.ContextKeyTokenModelLimitEnabled, tc.limited)
-				c.Set(jsplugin.ContextKeyPinnedRoute, jsplugin.PinnedRoute{Plugin: plugin, Route: route})
-				ReadPluginResource(c)
-				require.Equal(t, tc.status, rec.Code, "%s %s", tc.mode, rec.Body.String())
-				assert.Equal(t, tc.calls, calls.Load(), tc.mode)
-				if tc.body != "" {
-					assert.JSONEq(t, tc.body, rec.Body.String())
-				} else {
-					assert.NotContains(t, rec.Body.String(), "private")
-				}
+		}))
+		t.Cleanup(upstream.Close)
+		client := service.GetHttpClient()
+		transport := client.Transport
+		client.Transport = upstream.Client().Transport
+		t.Cleanup(func() { client.Transport = transport })
+		for _, row := range []struct {
+			plugin, group, project, models, key string
+			priority                            int64
+		}{
+			{"catalog", "default", "demo", "chat,audio,unpriced", "primary", 2},
+			{"catalog", "default", "demo", "chat", "fallback", 1},
+			{"catalog", "default", "other", "hidden", "foreign", 3},
+			{"catalog", "private", "demo", "hidden", "foreign", 3},
+			{"other", "default", "demo", "hidden", "foreign", 3},
+		} {
+			channel := model.Channel{Type: constant.ChannelTypeTaskPlugin, Status: common.ChannelStatusEnabled,
+				Group: row.group, Models: row.models, Key: row.key, Priority: &row.priority,
+				BaseURL:       common.GetPointer(upstream.URL + "/base"),
+				OtherSettings: fmt.Sprintf(`{"plugin_config":{"project":%q}}`, row.project)}
+			channel.SetSetting(dto.ChannelSettings{TaskPluginKey: row.plugin, UAFilterMode: "denylist", UAKeywords: []string{"blocked"}})
+			require.NoError(t, db.Create(&channel).Error)
+			require.NoError(t, channel.AddAbilities(db))
+		}
+		for _, tc := range []struct {
+			route   int
+			mode    string
+			limited bool
+			status  int
+			calls   int32
+			body    string
+		}{
+			{0, "models", false, 200, 0, `[{"id":"audio","supportsChat":false},{"id":"chat","supportsChat":true}]`},
+			{1, "list", false, 200, 2, `{"voices":["voice1"],"status":200}`},
+			{1, "list", true, 403, 0, ""},
+			{1, "blocked", false, 404, 0, ""},
+			{1, "redirect", false, 502, 2, ""},
+			{1, "large", false, 502, 2, ""},
+			{1, "failure", false, 502, 2, ""},
+		} {
+			calls.Store(0)
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			route := plugin.Meta.Routes[tc.route]
+			path := strings.Replace(route.Path, ":project", "demo", 1)
+			c.Request = httptest.NewRequest(http.MethodGet, path+"?mode="+tc.mode, nil)
+			c.Request.Header.Set("User-Agent", "Client/"+tc.mode)
+			c.Request.Header.Set("Api-Key", "client-key")
+			c.Request.Header.Set("Cookie", "client-cookie")
+			c.Params = gin.Params{{Key: "s1", Value: "demo"}}
+			common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+			common.SetContextKey(c, constant.ContextKeyTokenModelLimitEnabled, tc.limited)
+			c.Set(jsplugin.ContextKeyPinnedRoute, jsplugin.PinnedRoute{Plugin: plugin, Route: route})
+			ReadPluginResource(c)
+			require.Equal(t, tc.status, rec.Code, "%s %s", tc.mode, rec.Body.String())
+			assert.Equal(t, tc.calls, calls.Load(), tc.mode)
+			if tc.body != "" {
+				assert.JSONEq(t, tc.body, rec.Body.String())
+			} else {
+				assert.NotContains(t, rec.Body.String(), "private")
 			}
+		}
 
-			common.MemoryCacheEnabled = true
-			t.Cleanup(func() { common.MemoryCacheEnabled = false; model.InitChannelCache() })
-			t.Run("concurrent key status update", func(t *testing.T) {
-				channel := insertPluginChannel(t, "catalog", upstream.URL+"/base", "fallback\nspare", true)
-				model.InitChannelCache()
-				var workers sync.WaitGroup
-				workers.Go(func() {
-					assert.True(t, model.UpdateChannelStatus(channel.Id, "spare", common.ChannelStatusAutoDisabled, "unavailable"))
-				})
-				status, body, err := fetchPluginResource(t.Context(), plugin, channel, "/voices?mode=list")
-				workers.Wait()
-				require.NoError(t, err)
-				assert.Equal(t, http.StatusOK, status)
-				assert.JSONEq(t, `{"items":["voice1"],"private":true}`, string(body))
+		common.MemoryCacheEnabled = true
+		t.Cleanup(func() { common.MemoryCacheEnabled = false; model.InitChannelCache() })
+		t.Run("concurrent key status update", func(t *testing.T) {
+			channel := insertPluginChannel(t, "catalog", upstream.URL+"/base", "fallback\nspare", true)
+			model.InitChannelCache()
+			var workers sync.WaitGroup
+			workers.Go(func() {
+				assert.True(t, model.UpdateChannelStatus(channel.Id, "spare", common.ChannelStatusAutoDisabled, "unavailable"))
 			})
-
-			key := "read-refresh-" + dialect.kind
-			login, err := jsplugin.DefaultRegistry.Register(strings.ReplaceAll(loginPluginSource, "%KEY%", key), jsplugin.Options{})
+			status, body, err := fetchPluginResource(t.Context(), plugin, channel, "/voices?mode=list")
+			workers.Wait()
 			require.NoError(t, err)
-			t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(key) })
-			for _, tc := range []struct {
-				name    string
-				expired bool
-				change  map[string]any
-			}{
-				{"proactive refresh", true, nil},
-				{"refresh on 401", false, nil},
-				{"destination changed during refresh", true, map[string]any{"base_url": "https://new.example.invalid"}},
-				{"project changed during retry", false, map[string]any{"settings": `{"plugin_config":{"project":"other"}}`}},
-			} {
-				t.Run(tc.name, func(t *testing.T) {
-					var id atomic.Int64
-					var renewals, reads atomic.Int32
-					vendor := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-						w.Header().Set("Content-Type", "application/json")
-						if r.URL.Path == "/oauth/token" {
-							renewals.Add(1)
-							if tc.change != nil {
-								// A concurrent edit and login replace the binding and key
-								// while the refresh hook is away from the channel lock.
-								result := db.Model(&model.Channel{}).Where("id = ?", id.Load()).Updates(tc.change)
-								assert.NoError(t, result.Error)
-								assert.EqualValues(t, 1, result.RowsAffected)
-							}
-							_, _ = io.WriteString(w, `{"token":"fresh"}`)
-							return
+			assert.Equal(t, http.StatusOK, status)
+			assert.JSONEq(t, `{"items":["voice1"],"private":true}`, string(body))
+		})
+
+		key := "read-refresh-postgres"
+		login, err := jsplugin.DefaultRegistry.Register(strings.ReplaceAll(loginPluginSource, "%KEY%", key), jsplugin.Options{})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(key) })
+		for _, tc := range []struct {
+			name    string
+			expired bool
+			change  map[string]any
+		}{
+			{"proactive refresh", true, nil},
+			{"refresh on 401", false, nil},
+			{"destination changed during refresh", true, map[string]any{"base_url": "https://new.example.invalid"}},
+			{"project changed during retry", false, map[string]any{"settings": `{"plugin_config":{"project":"other"}}`}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var id atomic.Int64
+				var renewals, reads atomic.Int32
+				vendor := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					if r.URL.Path == "/oauth/token" {
+						renewals.Add(1)
+						if tc.change != nil {
+							// A concurrent edit and login replace the binding and key
+							// while the refresh hook is away from the channel lock.
+							result := db.Model(&model.Channel{}).Where("id = ?", id.Load()).Updates(tc.change)
+							assert.NoError(t, result.Error)
+							assert.EqualValues(t, 1, result.RowsAffected)
 						}
-						if r.Header.Get("Authorization") == "Bearer old" {
-							assert.False(t, tc.expired)
-							w.WriteHeader(http.StatusUnauthorized)
-							return
-						}
-						reads.Add(1)
-						assert.Equal(t, "Bearer fresh", r.Header.Get("Authorization"))
-						_, _ = io.WriteString(w, `{"items":[]}`)
-					}))
-					t.Cleanup(vendor.Close)
-					client.Transport = vendor.Client().Transport
-					t.Cleanup(func() { client.Transport = upstream.Client().Transport })
-					credential := jsplugin.Credential{Plugin: key, Data: json.RawMessage(`{"token":"old"}`), AccountID: "acct-rotated",
-						Headers: map[string]string{"Authorization": "Bearer old"}}
-					if tc.expired {
-						credential.ExpiresAt = 1
-					}
-					old, err := credential.Line()
-					require.NoError(t, err)
-					if tc.change != nil {
-						tc.change["key"] = pluginCredentialLine(t, key, "rotated")
-					}
-					channel := insertPluginChannel(t, key, vendor.URL, old, false)
-					id.Store(int64(channel.Id))
-					model.InitChannelCache()
-					status, _, err := fetchPluginResource(t.Context(), login, channel, "/voices")
-					assert.EqualValues(t, 1, renewals.Load())
-					if tc.change != nil {
-						require.Error(t, err)
-						assert.Zero(t, reads.Load())
+						_, _ = io.WriteString(w, `{"token":"fresh"}`)
 						return
 					}
-					require.NoError(t, err)
-					assert.Equal(t, http.StatusOK, status)
-					assert.EqualValues(t, 1, reads.Load())
-				})
-			}
-		})
-	}
+					if r.Header.Get("Authorization") == "Bearer old" {
+						assert.False(t, tc.expired)
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+					reads.Add(1)
+					assert.Equal(t, "Bearer fresh", r.Header.Get("Authorization"))
+					_, _ = io.WriteString(w, `{"items":[]}`)
+				}))
+				t.Cleanup(vendor.Close)
+				client.Transport = vendor.Client().Transport
+				t.Cleanup(func() { client.Transport = upstream.Client().Transport })
+				credential := jsplugin.Credential{Plugin: key, Data: json.RawMessage(`{"token":"old"}`), AccountID: "acct-rotated",
+					Headers: map[string]string{"Authorization": "Bearer old"}}
+				if tc.expired {
+					credential.ExpiresAt = 1
+				}
+				old, err := credential.Line()
+				require.NoError(t, err)
+				if tc.change != nil {
+					tc.change["key"] = pluginCredentialLine(t, key, "rotated")
+				}
+				channel := insertPluginChannel(t, key, vendor.URL, old, false)
+				id.Store(int64(channel.Id))
+				model.InitChannelCache()
+				status, _, err := fetchPluginResource(t.Context(), login, channel, "/voices")
+				assert.EqualValues(t, 1, renewals.Load())
+				if tc.change != nil {
+					require.Error(t, err)
+					assert.Zero(t, reads.Load())
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, http.StatusOK, status)
+				assert.EqualValues(t, 1, reads.Load())
+			})
+		}
+	})
 }
 
 func TestAddChannelWithoutKeyForALoginPlugin(t *testing.T) {
@@ -777,223 +771,215 @@ func TestFetchModelsOfAProviderChannel(t *testing.T) {
 	}
 }
 
-// TestProviderChannelManagementDatabaseMatrix runs the channel writes and
-// queries the provider part adds on every configured database: set
-// TEST_MYSQL_DSN or TEST_POSTGRES_DSN (URL form) to include them.
 func TestProviderChannelManagementDatabaseMatrix(t *testing.T) {
-	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
-		t.Run(dialect.kind, func(t *testing.T) {
-			if dialect.env != "" && os.Getenv(dialect.env) == "" {
-				t.Skip("set " + dialect.env + " to run this database")
+	t.Run("postgres", func(t *testing.T) {
+		db := modelManagementDB(t)
+		require.NoError(t, db.AutoMigrate(&model.CasbinRule{}, &model.AuthzRole{}, &model.AuthFlow{}, &model.Log{}))
+		require.NoError(t, authz.Init(db))
+		service.InitHttpClient()
+		pluginKey := "matrix-postgres"
+		_, err := jsplugin.DefaultRegistry.Register(strings.ReplaceAll(loginPluginSource, "%KEY%", pluginKey), jsplugin.Options{})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(pluginKey) })
+		server := newRevokeServer(t)
+		ids := func(response channelAPIResponse) []int {
+			var data struct {
+				IDs []int `json:"ids"`
 			}
-			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
-			require.NoError(t, db.AutoMigrate(&model.CasbinRule{}, &model.AuthzRole{}, &model.AuthFlow{}, &model.Log{}))
-			require.NoError(t, authz.Init(db))
-			service.InitHttpClient()
-			pluginKey := "matrix-" + dialect.kind
-			_, err := jsplugin.DefaultRegistry.Register(strings.ReplaceAll(loginPluginSource, "%KEY%", pluginKey), jsplugin.Options{})
+			require.NoError(t, json.Unmarshal(response.Data, &data))
+			return data.IDs
+		}
+		addBody := func(mode, key string) string {
+			return fmt.Sprintf(`{"mode":%q,"channel":{"type":61,"name":"matrix","key":%s,"models":"relay-model","group":"default","base_url":%q,"setting":"{\"task_plugin_key\":\"%s\"}"}}`,
+				mode, key, server.URL, pluginKey)
+		}
+
+		response, raw := callChannelAPI(t, AddChannel, http.MethodPost, "/api/channel", addBody("single", "null"))
+		require.True(t, response.Success, raw)
+		keyless := ids(response)
+		require.Len(t, keyless, 1)
+		stored, err := model.GetChannelById(keyless[0], true)
+		require.NoError(t, err)
+		assert.Empty(t, stored.Key)
+		assert.Equal(t, common.ChannelStatusAutoDisabled, stored.Status)
+
+		response, raw = callChannelAPI(t, AddChannel, http.MethodPost, "/api/channel", addBody("batch", `"sk-1\nsk-2\nsk-3"`))
+		require.True(t, response.Success, raw)
+		batch := ids(response)
+		require.Len(t, batch, 3)
+		for index, id := range batch {
+			stored, err := model.GetChannelById(id, true)
 			require.NoError(t, err)
-			t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(pluginKey) })
-			server := newRevokeServer(t)
-			ids := func(response channelAPIResponse) []int {
-				var data struct {
-					IDs []int `json:"ids"`
-				}
-				require.NoError(t, json.Unmarshal(response.Data, &data))
-				return data.IDs
-			}
-			addBody := func(mode, key string) string {
-				return fmt.Sprintf(`{"mode":%q,"channel":{"type":61,"name":"matrix","key":%s,"models":"relay-model","group":"default","base_url":%q,"setting":"{\"task_plugin_key\":\"%s\"}"}}`,
-					mode, key, server.URL, pluginKey)
-			}
+			assert.Equal(t, fmt.Sprintf("sk-%d", index+1), stored.Key, "each returned id is the channel of its key")
+		}
 
-			response, raw := callChannelAPI(t, AddChannel, http.MethodPost, "/api/channel", addBody("single", "null"))
-			require.True(t, response.Success, raw)
-			keyless := ids(response)
-			require.Len(t, keyless, 1)
-			stored, err := model.GetChannelById(keyless[0], true)
-			require.NoError(t, err)
-			assert.Empty(t, stored.Key)
-			assert.Equal(t, common.ChannelStatusAutoDisabled, stored.Status)
+		conversion, err := model.PreviewModelPricingConversion("relay-model", model.PricingValues{})
+		require.NoError(t, err)
+		assert.NotEqual(t, "Task pricing must be converted manually using the task usage schema.", conversion.UnsupportedReason)
 
-			response, raw = callChannelAPI(t, AddChannel, http.MethodPost, "/api/channel", addBody("batch", `"sk-1\nsk-2\nsk-3"`))
-			require.True(t, response.Success, raw)
-			batch := ids(response)
-			require.Len(t, batch, 3)
-			for index, id := range batch {
-				stored, err := model.GetChannelById(id, true)
-				require.NoError(t, err)
-				assert.Equal(t, fmt.Sprintf("sk-%d", index+1), stored.Key, "each returned id is the channel of its key")
-			}
+		deleted := insertPluginChannel(t, pluginKey, server.URL, pluginCredentialLine(t, pluginKey, "batch-deleted"), false)
+		disabled := insertPluginChannel(t, pluginKey, server.URL, pluginCredentialLine(t, pluginKey, "disabled-deleted"), false)
+		require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", disabled.Id).Update("status", common.ChannelStatusManuallyDisabled).Error)
 
-			conversion, err := model.PreviewModelPricingConversion("relay-model", model.PricingValues{})
-			require.NoError(t, err)
-			assert.NotEqual(t, "Task pricing must be converted manually using the task usage schema.", conversion.UnsupportedReason)
+		response, raw = callChannelAPI(t, DeleteChannelBatch, http.MethodPost, "/api/channel/batch", fmt.Sprintf(`{"ids":[%d]}`, deleted.Id))
+		require.True(t, response.Success, raw)
+		response, raw = callChannelAPI(t, DeleteDisabledChannel, http.MethodDelete, "/api/channel/disabled", "")
+		require.True(t, response.Success, raw)
 
-			deleted := insertPluginChannel(t, pluginKey, server.URL, pluginCredentialLine(t, pluginKey, "batch-deleted"), false)
-			disabled := insertPluginChannel(t, pluginKey, server.URL, pluginCredentialLine(t, pluginKey, "disabled-deleted"), false)
-			require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", disabled.Id).Update("status", common.ChannelStatusManuallyDisabled).Error)
+		assert.Eventually(t, func() bool { return len(server.tokens()) == 2 }, 5*time.Second, 10*time.Millisecond)
+		assert.ElementsMatch(t, []string{"/revoke batch-deleted", "/revoke disabled-deleted"}, server.tokens())
+		var remaining []int
+		require.NoError(t, db.Model(&model.Channel{}).Order("id").Pluck("id", &remaining).Error)
+		assert.Equal(t, batch, remaining, "the keyless channel waiting for a login was disabled, so it went too")
 
-			response, raw = callChannelAPI(t, DeleteChannelBatch, http.MethodPost, "/api/channel/batch", fmt.Sprintf(`{"ids":[%d]}`, deleted.Id))
-			require.True(t, response.Success, raw)
-			response, raw = callChannelAPI(t, DeleteDisabledChannel, http.MethodDelete, "/api/channel/disabled", "")
-			require.True(t, response.Success, raw)
-
-			assert.Eventually(t, func() bool { return len(server.tokens()) == 2 }, 5*time.Second, 10*time.Millisecond)
-			assert.ElementsMatch(t, []string{"/revoke batch-deleted", "/revoke disabled-deleted"}, server.tokens())
-			var remaining []int
-			require.NoError(t, db.Model(&model.Channel{}).Order("id").Pluck("id", &remaining).Error)
-			assert.Equal(t, batch, remaining, "the keyless channel waiting for a login was disabled, so it went too")
-
-			// Each write runs against a refresh of the channel's first
-			// credential: while the refresh waits on the vendor, after it
-			// stored the rotated credential, or reading the channel before
-			// the refresh stored it and writing after. The rotated
-			// credential and the write's change both survive.
-			manageKeys := func(t *testing.T, channel *model.Channel, action string) {
-				response, raw := callChannelAPI(t, ManageMultiKeys, http.MethodPost, "/api/channel/multi_key/manage", fmt.Sprintf(`{"channel_id":%d,"action":%q,"key_index":1}`, channel.Id, action))
+		// Each write runs against a refresh of the channel's first
+		// credential: while the refresh waits on the vendor, after it
+		// stored the rotated credential, or reading the channel before
+		// the refresh stored it and writing after. The rotated
+		// credential and the write's change both survive.
+		manageKeys := func(t *testing.T, channel *model.Channel, action string) {
+			response, raw := callChannelAPI(t, ManageMultiKeys, http.MethodPost, "/api/channel/multi_key/manage", fmt.Sprintf(`{"channel_id":%d,"action":%q,"key_index":1}`, channel.Id, action))
+			assert.True(t, response.Success, raw)
+		}
+		for _, race := range []struct {
+			name  string
+			write func(t *testing.T, channel *model.Channel)
+			// rest is the key after the rotated credential.
+			rest  []string
+			check func(t *testing.T, stored *model.Channel)
+		}{
+			{name: "an edit that sends the key back", write: func(t *testing.T, channel *model.Channel) {
+				// The key as the client read it, before the write.
+				response, raw := callChannelAPI(t, UpdateChannel, http.MethodPut, "/api/channel", fmt.Sprintf(`{"id":%d,"name":"renamed","key":%q}`, channel.Id, channel.Key))
 				assert.True(t, response.Success, raw)
-			}
-			for _, race := range []struct {
-				name  string
-				write func(t *testing.T, channel *model.Channel)
-				// rest is the key after the rotated credential.
-				rest  []string
-				check func(t *testing.T, stored *model.Channel)
-			}{
-				{name: "an edit that sends the key back", write: func(t *testing.T, channel *model.Channel) {
-					// The key as the client read it, before the write.
-					response, raw := callChannelAPI(t, UpdateChannel, http.MethodPut, "/api/channel", fmt.Sprintf(`{"id":%d,"name":"renamed","key":%q}`, channel.Id, channel.Key))
-					assert.True(t, response.Success, raw)
-				}, rest: []string{"sk-static"}, check: func(t *testing.T, stored *model.Channel) {
-					assert.Equal(t, "renamed", stored.Name)
-				}},
-				{name: "an edit that appends a key", write: func(t *testing.T, channel *model.Channel) {
-					response, raw := callChannelAPI(t, UpdateChannel, http.MethodPut, "/api/channel", fmt.Sprintf(`{"id":%d,"key":"sk-new","key_mode":"append"}`, channel.Id))
-					assert.True(t, response.Success, raw)
-				}, rest: []string{"sk-static", "sk-new"}},
-				{name: "a key disabled by hand", write: func(t *testing.T, channel *model.Channel) {
-					manageKeys(t, channel, "disable_key")
-				}, rest: []string{"sk-static"}, check: func(t *testing.T, stored *model.Channel) {
-					assert.Equal(t, common.ChannelStatusManuallyDisabled, stored.ChannelInfo.MultiKeyStatusList[1])
-				}},
-				{name: "a key deleted", write: func(t *testing.T, channel *model.Channel) {
-					manageKeys(t, channel, "delete_key")
-				}, rest: []string{}, check: func(t *testing.T, stored *model.Channel) {
-					assert.Equal(t, 1, stored.ChannelInfo.MultiKeySize)
-				}},
-				{name: "a key status write", write: func(t *testing.T, channel *model.Channel) {
-					model.UpdateChannelStatus(channel.Id, "sk-static", common.ChannelStatusAutoDisabled, "upstream rejected the key")
-				}, rest: []string{"sk-static"}, check: func(t *testing.T, stored *model.Channel) {
-					assert.Equal(t, common.ChannelStatusAutoDisabled, stored.ChannelInfo.MultiKeyStatusList[1])
-				}},
-			} {
-				for _, order := range []string{"during the vendor call", "after the refresh", "read before the refresh stored"} {
-					t.Run(race.name+"/"+order, func(t *testing.T) {
-						var arrivedOnce, releaseOnce sync.Once
-						arrived, release := make(chan struct{}), make(chan struct{})
-						vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-							arrivedOnce.Do(func() { close(arrived) })
-							<-release
-							w.Header().Set("Content-Type", "application/json")
-							_, _ = io.WriteString(w, `{"token":"rotated"}`)
-						}))
-						t.Cleanup(vendor.Close)
-						releaseVendor := func() { releaseOnce.Do(func() { close(release) }) }
-						t.Cleanup(releaseVendor)
-						old := pluginCredentialLine(t, pluginKey, "old")
-						channel := insertPluginChannel(t, pluginKey, vendor.URL, old+"\nsk-static", true)
-						await := func(done <-chan struct{}, failure string) {
-							t.Helper()
-							select {
-							case <-done:
-							case <-time.After(10 * time.Second):
-								require.FailNow(t, failure)
-							}
+			}, rest: []string{"sk-static"}, check: func(t *testing.T, stored *model.Channel) {
+				assert.Equal(t, "renamed", stored.Name)
+			}},
+			{name: "an edit that appends a key", write: func(t *testing.T, channel *model.Channel) {
+				response, raw := callChannelAPI(t, UpdateChannel, http.MethodPut, "/api/channel", fmt.Sprintf(`{"id":%d,"key":"sk-new","key_mode":"append"}`, channel.Id))
+				assert.True(t, response.Success, raw)
+			}, rest: []string{"sk-static", "sk-new"}},
+			{name: "a key disabled by hand", write: func(t *testing.T, channel *model.Channel) {
+				manageKeys(t, channel, "disable_key")
+			}, rest: []string{"sk-static"}, check: func(t *testing.T, stored *model.Channel) {
+				assert.Equal(t, common.ChannelStatusManuallyDisabled, stored.ChannelInfo.MultiKeyStatusList[1])
+			}},
+			{name: "a key deleted", write: func(t *testing.T, channel *model.Channel) {
+				manageKeys(t, channel, "delete_key")
+			}, rest: []string{}, check: func(t *testing.T, stored *model.Channel) {
+				assert.Equal(t, 1, stored.ChannelInfo.MultiKeySize)
+			}},
+			{name: "a key status write", write: func(t *testing.T, channel *model.Channel) {
+				model.UpdateChannelStatus(channel.Id, "sk-static", common.ChannelStatusAutoDisabled, "upstream rejected the key")
+			}, rest: []string{"sk-static"}, check: func(t *testing.T, stored *model.Channel) {
+				assert.Equal(t, common.ChannelStatusAutoDisabled, stored.ChannelInfo.MultiKeyStatusList[1])
+			}},
+		} {
+			for _, order := range []string{"during the vendor call", "after the refresh", "read before the refresh stored"} {
+				t.Run(race.name+"/"+order, func(t *testing.T) {
+					var arrivedOnce, releaseOnce sync.Once
+					arrived, release := make(chan struct{}), make(chan struct{})
+					vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						arrivedOnce.Do(func() { close(arrived) })
+						<-release
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = io.WriteString(w, `{"token":"rotated"}`)
+					}))
+					t.Cleanup(vendor.Close)
+					releaseVendor := func() { releaseOnce.Do(func() { close(release) }) }
+					t.Cleanup(releaseVendor)
+					old := pluginCredentialLine(t, pluginKey, "old")
+					channel := insertPluginChannel(t, pluginKey, vendor.URL, old+"\nsk-static", true)
+					await := func(done <-chan struct{}, failure string) {
+						t.Helper()
+						select {
+						case <-done:
+						case <-time.After(10 * time.Second):
+							require.FailNow(t, failure)
 						}
-						// current is the channel as a client reads it before the write.
-						current := func() *model.Channel {
-							stored, err := model.GetChannelById(channel.Id, true)
-							require.NoError(t, err)
-							return stored
-						}
-
-						refreshed := make(chan struct{})
-						var refreshErr error
-						go func() {
-							defer close(refreshed)
-							_, refreshErr = service.RefreshPluginCredential(context.Background(), channel.Id, 0, old)
-						}()
-						await(arrived, "the refresh never reached the vendor")
-						switch order {
-						case "during the vendor call":
-							// The refresh holds no channel lock while it waits.
-							client := current()
-							wrote := make(chan struct{})
-							go func() {
-								defer close(wrote)
-								race.write(t, client)
-							}()
-							await(wrote, "the write waited for the refresh")
-							select {
-							case <-refreshed:
-								require.FailNow(t, "the refresh ended before the vendor answered")
-							default:
-							}
-							releaseVendor()
-							await(refreshed, "the refresh did not end")
-						case "after the refresh":
-							releaseVendor()
-							await(refreshed, "the refresh did not end")
-							race.write(t, current())
-						case "read before the refresh stored":
-							client := current()
-							// The write's first read of the channel waits while
-							// the vendor answers and the refresh stores its
-							// result. A write that read the channel under the
-							// lock the refresh writes with holds the refresh
-							// back instead, until the write resumes.
-							read, resume := make(chan struct{}), make(chan struct{})
-							var held atomic.Bool
-							require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:hold_channel_read", func(tx *gorm.DB) {
-								// Only the first read waits; the refresh's reads go on.
-								if tx.Statement.Table == "channels" && held.CompareAndSwap(false, true) {
-									close(read)
-									<-resume
-								}
-							}))
-							t.Cleanup(func() { _ = db.Callback().Query().Remove("test:hold_channel_read") })
-							wrote := make(chan struct{})
-							go func() {
-								defer close(wrote)
-								race.write(t, client)
-							}()
-							await(read, "the write never read the channel")
-							releaseVendor()
-							select {
-							case <-refreshed:
-							case <-time.After(300 * time.Millisecond):
-							}
-							close(resume)
-							await(wrote, "the write did not end")
-							await(refreshed, "the refresh did not end")
-							require.NoError(t, db.Callback().Query().Remove("test:hold_channel_read"))
-						}
-						require.NoError(t, refreshErr)
-
+					}
+					// current is the channel as a client reads it before the write.
+					current := func() *model.Channel {
 						stored, err := model.GetChannelById(channel.Id, true)
 						require.NoError(t, err)
-						lines := strings.Split(stored.Key, "\n")
-						credential, ok := jsplugin.ParseCredential(lines[0])
-						require.True(t, ok, stored.Key)
-						assert.JSONEq(t, `{"token":"rotated"}`, string(credential.Data), "the write kept the rotated credential")
-						assert.Equal(t, race.rest, lines[1:])
-						if race.check != nil {
-							race.check(t, stored)
+						return stored
+					}
+
+					refreshed := make(chan struct{})
+					var refreshErr error
+					go func() {
+						defer close(refreshed)
+						_, refreshErr = service.RefreshPluginCredential(context.Background(), channel.Id, 0, old)
+					}()
+					await(arrived, "the refresh never reached the vendor")
+					switch order {
+					case "during the vendor call":
+						// The refresh holds no channel lock while it waits.
+						client := current()
+						wrote := make(chan struct{})
+						go func() {
+							defer close(wrote)
+							race.write(t, client)
+						}()
+						await(wrote, "the write waited for the refresh")
+						select {
+						case <-refreshed:
+							require.FailNow(t, "the refresh ended before the vendor answered")
+						default:
 						}
-					})
-				}
+						releaseVendor()
+						await(refreshed, "the refresh did not end")
+					case "after the refresh":
+						releaseVendor()
+						await(refreshed, "the refresh did not end")
+						race.write(t, current())
+					case "read before the refresh stored":
+						client := current()
+						// The write's first read of the channel waits while
+						// the vendor answers and the refresh stores its
+						// result. A write that read the channel under the
+						// lock the refresh writes with holds the refresh
+						// back instead, until the write resumes.
+						read, resume := make(chan struct{}), make(chan struct{})
+						var held atomic.Bool
+						require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:hold_channel_read", func(tx *gorm.DB) {
+							// Only the first read waits; the refresh's reads go on.
+							if tx.Statement.Table == "channels" && held.CompareAndSwap(false, true) {
+								close(read)
+								<-resume
+							}
+						}))
+						t.Cleanup(func() { _ = db.Callback().Query().Remove("test:hold_channel_read") })
+						wrote := make(chan struct{})
+						go func() {
+							defer close(wrote)
+							race.write(t, client)
+						}()
+						await(read, "the write never read the channel")
+						releaseVendor()
+						select {
+						case <-refreshed:
+						case <-time.After(300 * time.Millisecond):
+						}
+						close(resume)
+						await(wrote, "the write did not end")
+						await(refreshed, "the refresh did not end")
+						require.NoError(t, db.Callback().Query().Remove("test:hold_channel_read"))
+					}
+					require.NoError(t, refreshErr)
+
+					stored, err := model.GetChannelById(channel.Id, true)
+					require.NoError(t, err)
+					lines := strings.Split(stored.Key, "\n")
+					credential, ok := jsplugin.ParseCredential(lines[0])
+					require.True(t, ok, stored.Key)
+					assert.JSONEq(t, `{"token":"rotated"}`, string(credential.Data), "the write kept the rotated credential")
+					assert.Equal(t, race.rest, lines[1:])
+					if race.check != nil {
+						race.check(t, stored)
+					}
+				})
 			}
-		})
-	}
+		}
+	})
 }

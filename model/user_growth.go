@@ -282,14 +282,6 @@ func reevaluateUserTier(userId int, maintenance bool) error {
 
 func lockUserForGrowth(tx *gorm.DB, userID int) (User, error) {
 	var user User
-	// Start SQLite as a writer before reading events so concurrent credits
-	// and adjustments take the same lock without a stale read snapshot.
-	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
-		if err := tx.Model(&User{}).Where("id = ?", userID).
-			UpdateColumn("vip_level", gorm.Expr("vip_level")).Error; err != nil {
-			return user, err
-		}
-	}
 	err := lockForUpdate(tx).Select("id", "username", "role", "group", "vip_level").First(&user, userID).Error
 	return user, err
 }

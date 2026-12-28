@@ -10,13 +10,8 @@ import (
 
 func ModifyUserSetting(userId int, modify func(*dto.UserSetting)) error {
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		// Acquire the writer lock before establishing a read snapshot on SQLite.
-		if err := tx.Model(&User{}).Where("id = ?", userId).
-			UpdateColumn("setting", gorm.Expr("setting")).Error; err != nil {
-			return err
-		}
 		var user User
-		if err := tx.Select("id", "setting").First(&user, userId).Error; err != nil {
+		if err := lockForUpdate(tx).Select("id", "setting").First(&user, userId).Error; err != nil {
 			return err
 		}
 		before := user.GetSetting()

@@ -13,11 +13,11 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,22 +28,18 @@ func setupDashboardAuthMiddlewareTest(t *testing.T) {
 	t.Helper()
 	previousDB := model.DB
 	previousLogDB := model.LOG_DB
-	previousType := common.MainDatabaseType()
 	previousRedis := common.RedisEnabled
 	previousSecret := common.SessionSecret
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
+	db := testdb.Open(t)
 	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.AuditLog{}, &model.UserAccessToken{}, &model.Option{}))
 	model.DB = db
 	model.LOG_DB = db
-	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
 	common.RedisEnabled = false
 	common.SessionSecret = "middleware-auth-test-secret"
 	require.NoError(t, model.EnsureLegacyAccessTokenRetireAt(time.Now().Unix()))
 	t.Cleanup(func() {
 		model.DB = previousDB
 		model.LOG_DB = previousLogDB
-		common.SetMainDatabaseType(previousType)
 		common.RedisEnabled = previousRedis
 		common.SessionSecret = previousSecret
 	})
@@ -357,7 +353,6 @@ func TestTryUserAuthCredentialClassification(t *testing.T) {
 
 	sqlDB, err := model.DB.DB()
 	require.NoError(t, err)
-	require.NoError(t, sqlDB.Close())
 	databaseFailureRequest := httptest.NewRequest(http.MethodGet, "/optional", nil)
 	databaseFailureRequest.Header.Set("Authorization", "Bearer database-failure-key")
 	databaseFailureResponse := httptest.NewRecorder()
@@ -391,10 +386,6 @@ func TestTokenAuthRejectsKeysOfDeletedUser(t *testing.T) {
 				useRateLimitMiniRedis(t)
 			}
 			require.NoError(t, model.DB.AutoMigrate(&model.Token{}, &model.InvitationReward{}))
-			t.Setenv("LOG_SQL_DSN", "")
-			// Shares the main database and initializes its quoted column names,
-			// which the API key lookup needs.
-			require.NoError(t, model.InitLogDB())
 			user := createMiddlewarePATUser(t, "deleted-key-owner", "deleted-key-owner-pat")
 			key := "deletedownerkey0123456789abcdefghijklmnopqrstuvwx"
 			require.NoError(t, model.DB.Create(&model.Token{

@@ -13,7 +13,6 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-	"gorm.io/gorm/schema"
 )
 
 type TaskPluginChannelRef struct {
@@ -62,36 +61,21 @@ func UnbindTaskPlugin(channelID int, key string) (bool, error) {
 	return true, nil
 }
 
-// LongText is a string column sized for plugin payloads on every supported
-// database: longtext on MySQL, text on PostgreSQL and SQLite. A bare
-// `type:text` tag stops at 64 KiB on MySQL. A `size:` tag above that becomes
-// varchar(N) on PostgreSQL, which rejects sizes past 10485760, and a NOT NULL
-// column declared that way is re-altered by AutoMigrate on every MySQL start
-// because the reported column length never equals N. Neither type chosen here
-// carries a length, so an up-to-date column is left alone, and MySQL widens a
-// shipped text column once, without data loss.
+// LongText holds plugin payloads stored as PostgreSQL text.
 type LongText string
-
-func (LongText) GormDBDataType(db *gorm.DB, _ *schema.Field) string {
-	if db.Dialector.Name() == string(common.DatabaseTypeMySQL) {
-		return "longtext"
-	}
-	return "text"
-}
 
 type TaskPlugin struct {
 	Id         int64    `json:"id"`
 	Key        string   `json:"key" gorm:"size:128;not null;uniqueIndex:uk_task_plugin_key_version,priority:1"`
 	APIVersion int      `json:"api_version" gorm:"not null"`
 	Version    string   `json:"version" gorm:"size:64;not null;uniqueIndex:uk_task_plugin_key_version,priority:2"`
-	Source     LongText `json:"source" gorm:"not null"`
+	Source     LongText `json:"source" gorm:"type:text;not null"`
 	SourceHash string   `json:"source_hash" gorm:"size:64;not null"`
 	// Icon is the plugin logo shipped as a sidecar icon.svg / icon.png next to
 	// plugin.js, stored as a data URI so one column carries both the media
 	// type and the bytes. It never travels inside list or detail JSON; the UI
-	// loads it through GET /api/plugin/task/:key/icon. LongText keeps the
-	// 512 KiB icon cap storable on MySQL, where a bare TEXT holds only 64 KiB.
-	Icon      LongText `json:"-"`
+	// loads it through GET /api/plugin/task/:key/icon.
+	Icon      LongText `json:"-" gorm:"type:text"`
 	Enabled   bool     `json:"enabled" gorm:"not null"`
 	Active    bool     `json:"active" gorm:"not null;index"`
 	CreatedAt int64    `json:"created_at" gorm:"not null"`

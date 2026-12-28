@@ -18,9 +18,17 @@ Default port is 3000. To change, edit `main.js`:
 const PORT = 3000; // Change to desired port
 ```
 
-### Database Location
-- **Development**: decided by the Go backend, `one-api.db` in its working directory by default
-- **Production**: `data/new-api.db` inside Electron's `userData` directory. The app prints the full path at startup. The parent directory is:
-  - macOS: `~/Library/Application Support/`
-  - Windows: `%APPDATA%`
-  - Linux: `~/.config/`
+### PostgreSQL
+
+Before starting the packaged application, create a PostgreSQL database and grant the gateway account permission to create and migrate tables. Set `SQL_DSN` in the environment inherited by the app or in `.env` inside Electron's `userData` directory. Launching without either setting opens a dialog showing the expected file path.
+
+```dotenv
+SQL_DSN=postgresql://user:password@127.0.0.1:5432/new-api
+# LOG_SQL_DSN=postgresql://user:password@127.0.0.1:5432/new-api-log
+```
+
+Replace the example credentials and restrict access to the file. Both addresses must start with `postgres://` or `postgresql://`. Leave `LOG_SQL_DSN` unset to share the main database, or create a separate PostgreSQL database before configuring it. Environment variables take precedence over the file. Restart the application after changes.
+
+The packaged gateway runs in `userData`, where it reads `.env` and writes logs. Back up PostgreSQL separately. Older installations using a different database require a [data migration](../docs/deployment/deployment.md#从旧版迁移) before upgrading.
+
+In development mode, supply the same database settings to the separately started gateway on port 3000. Electron waits for that gateway and the frontend on port 5173.

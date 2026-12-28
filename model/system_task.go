@@ -171,8 +171,6 @@ func FindEarliestPendingSystemTasks(taskTypes []string) (map[string]*SystemTask,
 		return tasksByType, nil
 	}
 
-	// Read the ids first: MySQL 5.7 runs "id IN (grouped subquery)" as a scan
-	// of the whole table.
 	var ids []int64
 	if err := DB.Model(&SystemTask{}).
 		Where("type IN ? AND status = ?", taskTypes, SystemTaskStatusPending).
@@ -344,7 +342,6 @@ func DeleteFinishedSystemTasks(ctx context.Context, cutoff int64) (int64, error)
 		if len(newestIDs) > 0 {
 			query = query.Where("id NOT IN ?", newestIDs)
 		}
-		// MySQL rejects LIMIT in an IN subquery: read the ids, then delete them.
 		var ids []int64
 		if err := query.Order("id").Limit(systemTaskCleanupBatchSize).Pluck("id", &ids).Error; err != nil {
 			return deleted, err
@@ -466,23 +463,7 @@ func UpdateSystemTaskState(taskID string, lockedBy string, state any) error {
 	if result.RowsAffected > 0 {
 		return nil
 	}
-	// MySQL counts changed rows, not matched rows. A no-op persist of the same
-	// state in the same second therefore returns RowsAffected == 0 even while
-	// the lease is still held. Confirm the lock before treating this as loss.
-	// Reuse `now` from the UPDATE so a clock tick cannot reintroduce false
-	// lock-loss; a lease that expires during the write is caught by the next heartbeat.
-	var held int64
-	err = DB.Model(&SystemTask{}).
-		Where("task_id = ? AND status = ? AND locked_by = ?", taskID, SystemTaskStatusRunning, lockedBy).
-		Where("EXISTS (SELECT 1 FROM system_task_locks WHERE system_task_locks.task_id = system_tasks.task_id AND system_task_locks.locked_by = ? AND system_task_locks.locked_until >= ?)", lockedBy, now).
-		Count(&held).Error
-	if err != nil {
-		return err
-	}
-	if held == 0 {
-		return ErrSystemTaskLockLost
-	}
-	return nil
+	return ErrSystemTaskLockLost
 }
 
 func RenewSystemTaskLock(taskID string, lockedBy string, lockUntil int64) error {

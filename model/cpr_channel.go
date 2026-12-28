@@ -135,11 +135,6 @@ func (channel *Channel) validateCPREdit(previous *Channel, key string) error {
 // A target change and its replacement key must become visible together. A
 // stale edit must not restore an earlier profile or move a newer credential.
 func (channel *Channel) UpdateCPR(previous *Channel, key string) error {
-	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
-		lock := sqliteChannelKeyLock(channel.Id)
-		lock.Lock()
-		defer lock.Unlock()
-	}
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		var stored Channel
 		if err := lockForUpdate(tx).First(&stored, channel.Id).Error; err != nil {
@@ -181,11 +176,6 @@ func (channel *Channel) UpdateCPR(previous *Channel, key string) error {
 // Discovery can take several seconds. A concurrent channel edit must not let
 // its old result restore a cache policy or recreate stale group permissions.
 func (channel *Channel) UpdateCPRModels(previousModels string, settings dto.ChannelOtherSettings) error {
-	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
-		lock := sqliteChannelKeyLock(channel.Id)
-		lock.Lock()
-		defer lock.Unlock()
-	}
 	return DB.Transaction(func(tx *gorm.DB) error {
 		var current Channel
 		if err := lockForUpdate(tx).First(&current, channel.Id).Error; err != nil {

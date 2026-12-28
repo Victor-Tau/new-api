@@ -6,6 +6,7 @@
 
 ## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.3.2...main)
 
+- **升级前必读** 主库和独立日志库仅支持 PostgreSQL。请先备份并迁移其他数据库的数据，核对余额、渠道及日志后再升级。`SQL_DSN` 必填，`LOG_SQL_DSN` 留空时复用主库。程序不会自动跨库迁移，详见[数据库配置](./docs/deployment/environment-variables.md)。
 - **渠道请求过滤** 所有渠道都可独立选择[请求类型和 User-Agent 关键词](./docs/guides/channel-settings.md#渠道请求过滤)，默认不限制。可仅接收 SSE，也可组合选择同步、SSE 和 WebSocket。白名单和黑名单均忽略大小写。重试和 WebSocket 续轮同样检查规则。
 - **独立 CPR 渠道** 新增[类型 65](./docs/guides/channel-settings.md#独立-cpr-渠道)，支持固定私网直连、仅统计和独立 Rust 网关传输，默认直连、缓存关闭。只读清单 `CPR_TRANSFER_PROFILES_FILE` 和专属传输配额仅对类型 65 生效，保留原渠道的请求处理方式。回退旧版前需先停用并撤下新类型。
 - **CPR 可用性** 类型 65 支持压缩缺少重复片段的 Base64 图片。私有 WSS 在本地编码繁忙时保留连接。控制台串行批测 CPR 模型，本地繁忙的结果不计入失败或批删。网关离线时仍可查看本地统计和发送前拒绝数。

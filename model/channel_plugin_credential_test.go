@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -13,14 +12,12 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
-	"github.com/glebarez/sqlite"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/mysql"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	"gorm.io/gorm/schema"
 )
 
 // dualPluginSource has a task part for dual-video and relay routes for chat
@@ -113,19 +110,30 @@ func TestUpdateChannelLocked(t *testing.T) {
 	assert.ErrorIs(t, err, failure)
 
 	_, err = UpdateChannelLocked(channel.Id, func(stored *Channel) error {
-		// A key write that skipped the lock lands while the plugin runs.
-		require.NoError(t, DB.Model(&Channel{}).Where("id = ?", stored.Id).Update("key", "edited").Error)
+		assert.Equal(t, "second", stored.Key, "the failed update rolled back")
+		// A writer on a separate connection must wait for the row lock.
+		writeErr := DB.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Exec("SET LOCAL lock_timeout = '250ms'").Error; err != nil {
+				return err
+			}
+			return tx.Model(&Channel{}).Where("id = ?", stored.Id).Update("key", "edited").Error
+		})
+		var lockErr *pgconn.PgError
+		if assert.ErrorAs(t, writeErr, &lockErr) {
+			assert.Equal(t, "55P03", lockErr.Code)
+		}
 		stored.Key = "third"
 		return nil
 	})
-	assert.ErrorIs(t, err, ErrChannelKeyChanged)
+	require.NoError(t, err)
 	current, err := GetChannelById(channel.Id, true)
 	require.NoError(t, err)
-	assert.Equal(t, "edited", current.Key, "a lost race never overwrites the newer key")
+	assert.Equal(t, "third", current.Key)
 
+	require.NoError(t, DB.Model(&Channel{}).Where("id = ?", channel.Id).Updates(map[string]any{
+		"key": "edited", "channel_info": ChannelInfo{MultiKeyPollingIndex: 3},
+	}).Error)
 	_, err = UpdateChannelLocked(channel.Id, func(stored *Channel) error {
-		// The polling cursor moves while the status changes.
-		require.NoError(t, DB.Model(&Channel{}).Where("id = ?", stored.Id).Update("channel_info", ChannelInfo{MultiKeyPollingIndex: 3}).Error)
 		stored.Status = common.ChannelStatusAutoDisabled
 		return nil
 	})
@@ -285,60 +293,18 @@ func TestPricingConversionOfProviderChannelModels(t *testing.T) {
 	assert.Equal(t, "Task pricing must be converted manually using the task usage schema.", conversion.UnsupportedReason)
 }
 
-// useScheduledChannelDatabase isolates these locked-update tests on each real
-// dialect selected through TEST_TASK_DB_DIALECT and the standard test DSNs.
 func useScheduledChannelDatabase(t *testing.T) {
 	t.Helper()
-	dialect := common.DatabaseType(os.Getenv("TEST_TASK_DB_DIALECT"))
-	var driver gorm.Dialector
-	switch dialect {
-	case "", common.DatabaseTypeSQLite:
-		dialect = common.DatabaseTypeSQLite
-		driver = sqlite.Open(fmt.Sprintf("file:sched_model_%d?mode=memory&cache=shared", time.Now().UnixNano()))
-	case common.DatabaseTypeMySQL:
-		require.NotEmpty(t, os.Getenv("TEST_MYSQL_DSN"))
-		driver = mysql.Open(os.Getenv("TEST_MYSQL_DSN"))
-	case common.DatabaseTypePostgreSQL:
-		require.NotEmpty(t, os.Getenv("TEST_POSTGRES_DSN"))
-		driver = postgres.New(postgres.Config{DSN: os.Getenv("TEST_POSTGRES_DSN"), PreferSimpleProtocol: true})
-	default:
-		t.Fatalf("unsupported test dialect %q", dialect)
-	}
-	db, err := gorm.Open(driver, &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: fmt.Sprintf("sched_model_%d_", time.Now().UnixNano())}})
-	require.NoError(t, err)
-	sqlDB, err := db.DB()
-	require.NoError(t, err)
-	if dialect == common.DatabaseTypeSQLite {
-		// Cancelling a transaction may discard its connection. Keep the shared
-		// in-memory database alive so the rollback can be inspected afterwards.
-		sqlDB.SetMaxOpenConns(2)
-		anchor, err := sqlDB.Conn(context.Background())
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, anchor.Close()) })
-	}
-	tables := []any{&Channel{}, &Ability{}, &SystemTask{}}
-	require.NoError(t, db.AutoMigrate(tables...))
-	previousDB, previousType, previousMemory := DB, common.MainDatabaseType(), common.MemoryCacheEnabled
+	db := testdb.Open(t)
+	require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}, &SystemTask{}))
+	previousDB, previousMemory := DB, common.MemoryCacheEnabled
 	DB = db
-	common.SetMainDatabaseType(dialect)
 	common.MemoryCacheEnabled = true
-	initCol()
 	t.Cleanup(func() {
-		require.NoError(t, db.Migrator().DropTable(tables...))
 		DB = previousDB
-		common.SetMainDatabaseType(previousType)
 		common.MemoryCacheEnabled = previousMemory
-		initCol()
 		InitChannelCache()
-		require.NoError(t, sqlDB.Close())
 	})
-	var version string
-	query := "SELECT version()"
-	if dialect == common.DatabaseTypeSQLite {
-		query = "SELECT sqlite_version()"
-	}
-	require.NoError(t, db.Raw(query).Scan(&version).Error)
-	t.Logf("database: %s %s", dialect, version)
 }
 
 func TestScheduledChannelLockedStatus(t *testing.T) {
@@ -505,9 +471,6 @@ func TestScheduledChannelLockedCancellation(t *testing.T) {
 
 func TestScheduledChannelDatabaseRowLock(t *testing.T) {
 	useScheduledChannelDatabase(t)
-	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
-		t.Skip("SQLite uses its process key lock instead of database row locks")
-	}
 	channel := Channel{Type: constant.ChannelTypeTaskPlugin, Name: "concurrent update", Key: "old", Status: common.ChannelStatusAutoDisabled}
 	require.NoError(t, channel.Insert())
 	entered, release := make(chan struct{}), make(chan struct{})

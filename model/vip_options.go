@@ -156,11 +156,6 @@ func SaveVIPOptions(request VIPOptionUpdate) error {
 	defer requestPolicyOptionMutex.Unlock()
 	values := map[string]string{vipTierOption: string(tierJSON), emailGroupOption: string(emailJSON)}
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		// Start with a write to acquire SQLite's writer lock before reading.
-		if err := tx.Model(&Option{}).Where(commonKeyCol+" = ?", topupRatioOption).
-			UpdateColumn("value", gorm.Expr("value")).Error; err != nil {
-			return err
-		}
 		var option Option
 		err := lockForUpdate(tx).Where(commonKeyCol+" = ?", topupRatioOption).Take(&option).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {

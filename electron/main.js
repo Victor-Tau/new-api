@@ -76,17 +76,17 @@ function analyzeError(errorLogs) {
     };
   }
   
-  // 检测数据库错误
-  if (allLogs.includes('database is locked') || 
-      allLogs.includes('unable to open database')) {
+  if (allLogs.includes('SQL_DSN') ||
+      allLogs.includes('failed to initialize database') ||
+      allLogs.includes('初始化数据库失败')) {
     return {
-      type: '数据文件被占用',
-      title: '无法访问数据文件',
-      message: '应用的数据文件正被其他程序占用',
-      solution: '可能的解决方案：\n\n1. 检查是否已经打开了另一个 New API 窗口\n   - 查看任务栏/Dock 中是否有其他 New API 图标\n   - 查看系统托盘（Windows）或菜单栏（Mac）中是否有 New API 图标\n\n2. 如果刚刚关闭过应用，请等待 10 秒后再试\n\n3. 重启电脑以释放被占用的文件\n\n4. 如果问题持续，可以尝试：\n   - 退出所有 New API 实例\n   - 删除数据目录中的临时文件（.db-shm 和 .db-wal）\n   - 重新启动应用'
+      type: 'PostgreSQL',
+      title: '无法连接 PostgreSQL',
+      message: '数据库初始化失败',
+      solution: '请检查 SQL_DSN 和可选的 LOG_SQL_DSN。连接地址必须以 postgres:// 或 postgresql:// 开头。请确认数据库已创建，服务正在运行且账号有迁移表结构的权限。'
     };
   }
-  
+
   // 检测权限错误
   if (allLogs.includes('permission denied') || 
       allLogs.includes('access denied')) {
@@ -223,32 +223,26 @@ function startServer() {
   return new Promise((resolve, reject) => {
     const isDev = process.env.NODE_ENV === 'development';
 
-    const userDataPath = app.getPath('userData');
-    const dataDir = path.join(userDataPath, 'data');
-    
-    // 设置环境变量供 preload.js 使用
-    process.env.ELECTRON_DATA_DIR = dataDir;
-    
     if (isDev) {
       // 开发模式：假设开发者手动启动了 Go 后端和前端开发服务器
-      // 只需要等待前端开发服务器就绪
       console.log('Development mode: skipping server startup');
       console.log('Please make sure you have started:');
-      console.log('  1. Go backend: go run main.go (port 3000)');
-      console.log('  2. Frontend dev server: make dev-web (port 5173)');
+      console.log('  1. Gateway with PostgreSQL configured (port 3000)');
+      console.log('  2. Frontend dev server (port 5173)');
       console.log('');
       console.log('Checking if servers are running...');
       
       // First check if both servers are accessible
-      checkServerAvailability(DEV_FRONTEND_PORT)
+      Promise.all([
+        checkServerAvailability(PORT),
+        checkServerAvailability(DEV_FRONTEND_PORT)
+      ])
         .then(() => {
           console.log('✓ Frontend dev server is accessible on port 5173');
           resolve();
         })
         .catch((err) => {
-          console.error(`✗ Cannot connect to frontend dev server on port ${DEV_FRONTEND_PORT}`);
-          console.error('Please make sure the frontend dev server is running:');
-          console.error('  make dev-web');
+          console.error('Make sure both the gateway and frontend are running.');
           reject(err);
         });
       return;
@@ -257,21 +251,21 @@ function startServer() {
     // 生产模式：启动二进制服务器
     const env = { ...process.env, PORT: PORT.toString() };
 
-    if (!fs.existsSync(dataDir)) {
-      fs.mkdirSync(dataDir, { recursive: true });
+    // The gateway loads .env relative to cwd. Keep it and the logs in the
+    // user's writable directory, separate from the packaged application.
+    const workingDir = app.getPath('userData');
+    fs.mkdirSync(workingDir, { recursive: true });
+    const configPath = path.join(workingDir, '.env');
+    if (!env.SQL_DSN && !fs.existsSync(configPath)) {
+      reject(new Error(
+        `请先创建 PostgreSQL 数据库，在系统环境变量或以下文件中设置 SQL_DSN 后重启应用。\n${configPath}\n\n示例\nSQL_DSN=postgresql://user:password@127.0.0.1:5432/new-api`
+      ));
+      return;
     }
 
-    env.SQLITE_PATH = path.join(dataDir, 'new-api.db');
-    
-    console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-    console.log('📁 您的数据存储位置：');
-    console.log('   ' + dataDir);
-    console.log('   💡 备份提示：复制此目录即可备份所有数据');
-    console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-
     const binaryPath = getBinaryPath();
-    const workingDir = process.resourcesPath;
-    
+    let started = false;
+
     console.log('Starting server from:', binaryPath);
 
     serverProcess = spawn(binaryPath, [], {
@@ -299,7 +293,12 @@ function startServer() {
     });
 
     serverProcess.on('close', (code) => {
+      serverProcess = null;
       console.log(`Server process exited with code ${code}`);
+      if (!started) {
+        reject(new Error(`服务器在启动完成前退出，退出码 ${code}`));
+        return;
+      }
       
       // 如果退出代码不是0，说明服务器异常退出
       if (code !== 0 && code !== null) {
@@ -375,6 +374,7 @@ function startServer() {
 
     checkServerAvailability(PORT)
       .then(() => {
+        started = true;
         console.log('✓ Backend server is accessible on port 3000');
         resolve();
       })

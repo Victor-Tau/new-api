@@ -4,6 +4,7 @@
 | --- | --- | --- |
 | 检查版本并推送发布标签 | [`publish`](./publish) | 先执行 `scripts/publish --check <tag>`，再按[发布流程](../docs/deployment/deployment.md#维护者发布)操作 |
 | 测量真实上游响应时间 | [`time_test.sh`](./time_test.sh) | `./scripts/time_test.sh <domain> <key> <count> [<model>]` 会真实调用上游并计费 |
+| 在临时 PostgreSQL 上运行测试 | [`with-test-postgres.sh`](./with-test-postgres.sh) | 仅供 GitHub 托管 Linux 运行器调用，自动清理隔离的容器与网络 |
 | 验证中转性能与逐笔对账 | [`relay_load.sh`](./relay_load.sh) | 使用模拟上游和临时数据库，仅在 [GitHub Actions](../docs/deployment/local-development.md) 运行 |
 
 `time_test.sh` 依赖 `curl`、`awk` 和 `bc`。域名不带协议前缀，脚本通过 HTTPS 请求 `/v1/chat/completions`，默认模型为 `gpt-3.5-turbo`。输出包含各次请求的状态码和耗时，以及平均值和标准差。

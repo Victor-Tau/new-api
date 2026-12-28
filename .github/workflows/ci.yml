@@ -88,7 +88,7 @@ jobs:
         run: go build ./...
 
       - name: Test root, relaykit, tokenkit, and pluginkit modules
-        run: make test
+        run: bash scripts/with-test-postgres.sh make test
 
   frontend:
     name: Frontend typecheck and test
@@ -142,27 +142,6 @@ jobs:
     env:
       GOWORK: 'off'
       GOMAXPROCS: '2'
-    services:
-      mysql:
-        image: mysql:8.0
-        env:
-          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
-          MYSQL_DATABASE: transport_test
-        ports:
-          - '127.0.0.1:33061:3306'
-        options: >-
-          --health-cmd "mysqladmin ping -h 127.0.0.1"
-          --health-interval 5s --health-timeout 3s --health-retries 20
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_HOST_AUTH_METHOD: trust
-          POSTGRES_DB: transport_test
-        ports:
-          - '127.0.0.1:54321:5432'
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -171,15 +150,10 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
-      - name: Verify settings round trips on disposable databases
-        env:
-          TEST_MYSQL_DSN: root@tcp(127.0.0.1:33061)/transport_test?parseTime=true
-          TEST_POSTGRES_DSN: host=127.0.0.1 port=54321 user=postgres dbname=transport_test sslmode=disable
+      - name: Verify settings round trips on PostgreSQL
         run: |
-          go test -v -count=1 -run '^TestInferencePresetSettingsAndDatabaseRoundTrip$' ./model | tee "$RUNNER_TEMP/roundtrip"
-          for engine in sqlite mysql postgres; do
-            grep -F -- "--- PASS: TestInferencePresetSettingsAndDatabaseRoundTrip/$engine/CPR " "$RUNNER_TEMP/roundtrip"
-          done
+          bash scripts/with-test-postgres.sh go test -v -count=1 -run '^TestInferencePresetSettingsAndDatabaseRoundTrip$' ./model | tee "$RUNNER_TEMP/roundtrip"
+          grep -F -- "--- PASS: TestInferencePresetSettingsAndDatabaseRoundTrip/postgres/CPR65 " "$RUNNER_TEMP/roundtrip"
       - name: Verify HTTPS proxy and relay contracts
         run: |
           if ! command -v nginx; then
@@ -188,7 +162,7 @@ jobs:
           fi
           nginx -v
           TEST_NGINX_BIN="$(command -v nginx)" go test -count=1 -v ./internal/transportlab
-          go test -count=1 -p 1 -v -run 'TestCPR|TestStreamCancelBeforeHeaders|TestChatBusyRetryRefundsReservation|TestOaiResponsesStreamHandlerCompletionLifecycle|TestResponsesCancelDuringUpload|TestRelayLogKeepsAttempt|TestUpstreamGetBody|TestResponsesStreamOutcomesPreserveAccounting' ./relay/channel ./relay/channel/openai ./relay/channel/advancedcustom ./relay/helper ./router ./controller
+          bash scripts/with-test-postgres.sh go test -count=1 -p 1 -v -run 'TestCPR|TestStreamCancelBeforeHeaders|TestChatBusyRetryRefundsReservation|TestOaiResponsesStreamHandlerCompletionLifecycle|TestResponsesCancelDuringUpload|TestRelayLogKeepsAttempt|TestUpstreamGetBody|TestResponsesStreamOutcomesPreserveAccounting' ./relay/channel ./relay/channel/openai ./relay/channel/advancedcustom ./relay/helper ./router ./controller
       - name: Race check cancellation, delivery and terminal handling
         run: |
-          go test -race -count=1 -p 1 -v -run 'TestCPR|TestRelayLogKeepsAttempt|TestRelayWebSocketEventTiming|TestRelayOutputTiming|TestOaiResponsesStreamHandler(CompletionLifecycle|UpstreamTiming)|TestResponsesCancelDuringUpload' ./relay/helper ./relay/channel ./relay/channel/openai ./relay ./controller
+          bash scripts/with-test-postgres.sh go test -race -count=1 -p 1 -v -run 'TestCPR|TestRelayLogKeepsAttempt|TestRelayWebSocketEventTiming|TestRelayOutputTiming|TestOaiResponsesStreamHandler(CompletionLifecycle|UpstreamTiming)|TestResponsesCancelDuringUpload' ./relay/helper ./relay/channel ./relay/channel/openai ./relay ./controller

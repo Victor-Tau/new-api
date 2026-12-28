@@ -1,7 +1,6 @@
 package model
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -12,7 +11,6 @@ import (
 
 const (
 	optionPrimaryKeyTmpTable = "options_pk_tmp"
-	optionPrimaryKeyLockName = "new_api_options_pk"
 	optionPrimaryKeyLockID   = 75820193
 	optionLegacyTablePrefix  = "options_legacy_"
 )
@@ -44,75 +42,32 @@ func migrateOptionPrimaryKey(db *gorm.DB) error {
 }
 
 func optionsKeyIsUnique(db *gorm.DB) (bool, error) {
-	indexes, err := db.Migrator().GetIndexes(&Option{})
+	// Resolve the actual table on the connection's search_path. A same-named
+	// table in another schema must not suppress this migration. PostgreSQL 11+
+	// distinguishes key columns from INCLUDE columns via indnkeyatts.
+	var unique bool
+	err := db.Raw(`
+SELECT EXISTS (
+  SELECT 1
+  FROM pg_catalog.pg_index i
+  JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+  WHERE i.indrelid = to_regclass('options') AND a.attname = 'key'
+    AND i.indisunique AND i.indisvalid AND i.indpred IS NULL
+    AND COALESCE((to_jsonb(i)->>'indnkeyatts')::int, i.indnatts) = 1
+)`).Scan(&unique).Error
 	if err != nil {
 		return false, fmt.Errorf("inspect options indexes: %w", err)
 	}
-	for _, index := range indexes {
-		if len(index.Columns()) != 1 || index.Columns()[0] != "key" {
-			continue
-		}
-		if unique, ok := index.Unique(); ok && unique {
-			return true, nil
-		}
-		if primary, ok := index.PrimaryKey(); ok && primary {
-			return true, nil
-		}
-	}
-	if db.Dialector.Name() != "postgres" {
-		return false, nil
-	}
-	// PostgreSQL GetIndexes omits constraint-backed primary/unique keys.
-	var count int64
-	if err := db.Raw(`
-SELECT count(*)
-FROM pg_catalog.pg_constraint AS constraint_meta
-JOIN pg_catalog.pg_attribute AS attribute_meta
-  ON attribute_meta.attrelid = constraint_meta.conrelid
- AND attribute_meta.attnum = constraint_meta.conkey[1]
-WHERE constraint_meta.conrelid = to_regclass('options')
-  AND constraint_meta.contype IN ('p', 'u')
-  AND cardinality(constraint_meta.conkey) = 1
-  AND attribute_meta.attname = 'key'`).Scan(&count).Error; err != nil {
-		return false, fmt.Errorf("inspect options constraints: %w", err)
-	}
-	return count > 0, nil
+	return unique
 }
 
 func withOptionPrimaryKeyLock(db *gorm.DB, fn func(*gorm.DB) error) error {
-	switch db.Dialector.Name() {
-	case "mysql":
-		sqlDB, err := db.DB()
-		if err != nil {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", optionPrimaryKeyLockID).Error; err != nil {
 			return fmt.Errorf("lock options table: %w", err)
 		}
-		ctx := context.Background()
-		conn, err := sqlDB.Conn(ctx)
-		if err != nil {
-			return fmt.Errorf("lock options table: %w", err)
-		}
-		defer conn.Close()
-		var acquired int
-		if err := conn.QueryRowContext(ctx, "SELECT GET_LOCK(?, 60)", optionPrimaryKeyLockName).Scan(&acquired); err != nil {
-			return fmt.Errorf("lock options table: %w", err)
-		}
-		if acquired != 1 {
-			return fmt.Errorf("lock options table: timeout")
-		}
-		defer conn.ExecContext(ctx, "SELECT RELEASE_LOCK(?)", optionPrimaryKeyLockName)
-		return fn(db)
-	case "postgres":
-		return db.Transaction(func(tx *gorm.DB) error {
-			if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", optionPrimaryKeyLockID).Error; err != nil {
-				return fmt.Errorf("lock options table: %w", err)
-			}
-			return fn(tx)
-		})
-	default:
-		return db.Transaction(func(tx *gorm.DB) error {
-			return fn(tx)
-		})
-	}
+		return fn(tx)
+	})
 }
 
 func repairOptionPrimaryKey(db *gorm.DB) error {
@@ -191,13 +146,6 @@ func dedupeOptionRows(rows []Option) ([]Option, int) {
 func swapOptionTables(db *gorm.DB, tmp, backup string) error {
 	if !optionSafeIdent(tmp) || !optionSafeIdent(backup) {
 		return fmt.Errorf("unsafe options table name")
-	}
-	if db.Dialector.Name() == "mysql" {
-		sql := "RENAME TABLE `options` TO `" + backup + "`, `" + tmp + "` TO `options`"
-		if err := db.Exec(sql).Error; err != nil {
-			return fmt.Errorf("rename options tables: %w", err)
-		}
-		return nil
 	}
 	if err := db.Migrator().RenameTable("options", backup); err != nil {
 		return fmt.Errorf("rename options to %s: %w", backup, err)

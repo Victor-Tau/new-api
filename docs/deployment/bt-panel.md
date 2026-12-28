@@ -37,7 +37,7 @@
 
 ## 步骤三：安装 New API
 
-### 方法一：使用宝塔应用商店（推荐）
+### 方法一：使用宝塔应用商店安装上游版本
 
 1. 在宝塔面板 Docker 功能中，点击 **应用商店**
 2. 搜索并找到 **New-API**
@@ -53,8 +53,8 @@
 
 ### 方法二：使用 Docker Compose
 
-1. 在宝塔面板中创建网站目录，如 `/www/wwwroot/new-api`
-2. 创建 `docker-compose.yml` 文件：
+1. 在宝塔面板中创建网站目录，如 `/www/wwwroot/new-api`。如果尚未部署 PostgreSQL，可直接使用包含数据库的[完整 Compose 配置](./deployment.md#docker)。
+2. 下例使用外部 PostgreSQL。先创建网关容器可访问的数据库，在网站目录下的 `.env` 中填写随机生成的 `SESSION_SECRET` 和必填的 `SQL_DSN`。例如 `SQL_DSN=postgresql://user:password@db:5432/new-api`，请替换账号、密码、主机名和库名。再创建 `docker-compose.yml` 文件。
 
 ```yaml
 services:
@@ -64,13 +64,15 @@ services:
     stop_grace_period: 180s
     container_name: new-api
     restart: always
+    env_file: .env
     ports:
       - "3000:3000"
     volumes:
       - ./data:/data
       - ./updates:/updates
     environment:
-      - SESSION_SECRET=your_session_secret_here  # 请修改为随机字符串
+      - SESSION_SECRET=${SESSION_SECRET:?Set SESSION_SECRET in .env}
+      - SQL_DSN=${SQL_DSN:?Set SQL_DSN in .env}
       - TZ=Asia/Shanghai
 ```
 
@@ -93,7 +95,8 @@ docker compose up -d
 | ------------------- | ------------------ | ------ |
 | `SESSION_SECRET`    | 会话密钥      | 生产环境必填 |
 | `CRYPTO_SECRET`     | 加密密钥，默认与 `SESSION_SECRET` 相同 | 可选 |
-| `SQL_DSN`           | 数据库连接字符串（使用外部数据库时） | 可选     |
+| `SQL_DSN`           | PostgreSQL 主库地址，使用 `postgres://` 或 `postgresql://` | 必填 |
+| `LOG_SQL_DSN`       | 独立 PostgreSQL 日志库地址，格式同主库。留空时共用主库 | 可选 |
 | `REDIS_CONN_STRING` | Redis 连接字符串        | 可选     |
 
 ### 生成随机密钥
@@ -122,18 +125,13 @@ head -c 32 /dev/urandom | xxd -p -c 64
 
 ### Q3：数据如何持久化？
 
-使用 Docker 卷映射数据目录：
-
-```yaml
-volumes:
-  - ./data:/data
-```
+定期备份 PostgreSQL 主库、独立日志库、`.env` 和数据目录。完整 Compose 样例的主库使用 `pg_data` 卷，单独复制 `./data` 无法备份数据库。
 
 ### Q4：如何更新版本？
 
 ```bash
-# 拉取最新镜像
-docker pull calciumion/new-api:latest
+# 拉取当前 Compose 配置指定的镜像
+docker compose pull new-api
 
 # 用新镜像重建容器
 docker compose up -d

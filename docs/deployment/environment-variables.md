@@ -12,7 +12,7 @@ cp deploy/.env.example .env
 
 ## 必须关注
 
-生产环境至少应设置 `SESSION_SECRET`、`SQL_DSN` 和 `TRUSTED_PROXIES`；使用 HTTPS 控制台时还需设置 `SESSION_COOKIE_SECURE` 和 `SESSION_COOKIE_TRUSTED_URL`。
+所有环境都需要 `SQL_DSN`。仓库的 Compose 样例根据 `POSTGRES_PASSWORD` 自动设置此变量。生产环境还应设置 `SESSION_SECRET` 和 `TRUSTED_PROXIES`。使用 HTTPS 控制台时还需设置 `SESSION_COOKIE_SECURE` 和 `SESSION_COOKIE_TRUSTED_URL`。
 
 ## 服务
 
@@ -51,20 +51,20 @@ cp deploy/.env.example .env
 
 ## 数据库
 
+主库和日志库仅支持 PostgreSQL 9.6 及以上版本。连接地址须以 `postgres://` 或 `postgresql://` 开头，例如 `postgresql://user:password@db:5432/new-api`。用户名和密码中的 URL 特殊字符需要百分号编码。启动前先创建目标数据库，并为网关账号授予建表及迁移权限。主库地址缺失或任一已配置的地址无效时，网关无法启动。
+
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `SQL_DSN` | 空 | 主数据库。`postgres://` 或 `postgresql://` 使用 PostgreSQL，以 `local` 开头或未设置时使用 SQLite，其他按 MySQL 解析 |
-| `SQLITE_PATH` | `one-api.db` | SQLite 文件路径，相对于工作目录 |
-| `LOG_SQL_DSN` | 空 | 独立日志数据库，未设置时与主数据库共用；支持 `clickhouse://` |
-| `LOG_SQL_CLICKHOUSE_TTL_DAYS` | `0` | ClickHouse 日志保留天数，`0` 表示不自动删除 |
+| `SQL_DSN` | 必填 | PostgreSQL 主库连接地址 |
+| `LOG_SQL_DSN` | 空 | 独立 PostgreSQL 日志库连接地址。为空时与主库共用连接池 |
 | `SQL_MAX_IDLE_CONNS` | `100` | 最大空闲连接数 |
 | `SQL_MAX_OPEN_CONNS` | `1000` | 最大打开连接数 |
 | `SQL_MAX_LIFETIME` | `60` | 连接最大生命周期，单位秒 |
 | `LOG_SQL_MAX_IDLE_CONNS` | 继承 `SQL_MAX_IDLE_CONNS` | 独立日志库最大空闲连接数，共用池时忽略 |
 | `LOG_SQL_MAX_OPEN_CONNS` | 继承 `SQL_MAX_OPEN_CONNS` | 独立日志库最大打开连接数，共用池时忽略 |
 | `LOG_SQL_MAX_LIFETIME` | 继承 `SQL_MAX_LIFETIME` | 独立日志库连接最大生命周期（秒），共用池时忽略 |
-| `CONSUME_LOG_LANES` | `4` | 消费明细并发写入队列数，限制为 1 至 4，SQLite 固定为 1，ClickHouse 不使用 |
-| `CONSUME_LOG_WAIT_US` | `0` | 空闲队列首笔消费明细的合批等待目标，限制为 0 至 1000 微秒，满 32 笔提前写入。ClickHouse 不使用 |
+| `CONSUME_LOG_LANES` | `4` | 消费明细并发写入队列数，限制为 1 至 4 |
+| `CONSUME_LOG_WAIT_US` | `0` | 空闲队列首笔消费明细的合批等待目标，限制为 0 至 1000 微秒，满 32 笔提前写入 |
 | `WALLET_WRITE_RECEIPTS` | `false` | 为钱包与令牌的预扣和补扣写入[交易回执](#钱包写入回执)。启用前需评估主库存储空间 |
 | `SQL_SLOW_THRESHOLD_MS` | `200` | 慢查询日志阈值，单位毫秒，`0` 表示关闭 |
 | `SKIP_64BIT_QUOTA_SCHEMA_CHECK` | `false` | 跳过额度列的 64 位检查 |

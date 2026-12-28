@@ -38,11 +38,9 @@ func TestServiceOutagesHideConnectionDetails(t *testing.T) {
 
 	previousDB, previousLogDB := model.DB, model.LOG_DB
 	previousRedis := common.RedisEnabled
-	previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
 	t.Cleanup(func() {
 		model.DB, model.LOG_DB = previousDB, previousLogDB
 		common.RedisEnabled = previousRedis
-		common.SetDatabaseTypes(previousMain, previousLog)
 	})
 	db := setupModelListControllerTestDB(t)
 	require.NoError(t, db.Create(&model.Channel{Id: 1, Type: constant.ChannelTypeOllama, BaseURL: &server.URL}).Error)

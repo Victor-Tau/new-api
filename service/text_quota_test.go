@@ -7,13 +7,12 @@ import (
 	"fmt"
 	"math"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -24,75 +23,25 @@ import (
 	hosttypes "github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/mysql"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
-// The configured DSNs must point at isolated test databases. Each dialect runs
-// the real reservation, settlement and log paths with the same billing cases.
 func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
-	for _, dialect := range []struct {
-		name   common.DatabaseType
-		env    string
-		logEnv string
-	}{
-		{common.DatabaseTypeSQLite, "", ""},
-		{common.DatabaseTypeMySQL, "TEST_FIXED_MYSQL_DSN", "TEST_FIXED_MYSQL_LOG_DSN"},
-		{common.DatabaseTypePostgreSQL, "TEST_FIXED_POSTGRES_DSN", "TEST_FIXED_POSTGRES_LOG_DSN"},
-	} {
-		t.Run(string(dialect.name), func(t *testing.T) {
-			var driver gorm.Dialector = sqlite.Open(filepath.Join(t.TempDir(), "billing.db") + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
-			if dialect.env != "" {
-				dsn := os.Getenv(dialect.env)
-				if dsn == "" {
-					t.Skip(dialect.env + " is not configured")
-				}
-				if dialect.name == common.DatabaseTypeMySQL {
-					driver = mysql.Open(dsn)
-				} else {
-					driver = postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true})
-				}
-			}
-			db, err := gorm.Open(driver, &gorm.Config{})
-			require.NoError(t, err)
-			sqlDB, err := db.DB()
-			require.NoError(t, err)
-			sqlDB.SetMaxOpenConns(1)
-			t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	for _, separateLogs := range []bool{false, true} {
+		t.Run(fmt.Sprintf("separate_logs=%t", separateLogs), func(t *testing.T) {
+			db := testdb.Open(t)
 			logDB := db
-			if logDSN := os.Getenv(dialect.logEnv); logDSN != "" || dialect.name == common.DatabaseTypeSQLite {
-				var logDriver gorm.Dialector = sqlite.Open(":memory:")
-				if dialect.name == common.DatabaseTypeMySQL {
-					logDriver = mysql.Open(logDSN)
-				} else if dialect.name == common.DatabaseTypePostgreSQL {
-					logDriver = postgres.New(postgres.Config{DSN: logDSN, PreferSimpleProtocol: true})
-				}
-				logDB, err = gorm.Open(logDriver, &gorm.Config{})
-				require.NoError(t, err)
-				logSQL, err := logDB.DB()
-				require.NoError(t, err)
-				logSQL.SetMaxOpenConns(1)
-				t.Cleanup(func() { require.NoError(t, logSQL.Close()) })
+			if separateLogs {
+				logDB = testdb.Open(t)
 			}
 			oldDB, oldLogDB := model.DB, model.LOG_DB
-			oldMainType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
 			model.DB, model.LOG_DB = db, logDB
-			common.SetDatabaseTypes(dialect.name, dialect.name)
-			t.Cleanup(func() { model.DB, model.LOG_DB = oldDB, oldLogDB; common.SetDatabaseTypes(oldMainType, oldLogType) })
+			t.Cleanup(func() { model.DB, model.LOG_DB = oldDB, oldLogDB })
 			require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}))
 			require.NoError(t, logDB.AutoMigrate(&model.Log{}))
-			versionQuery := "select version()"
-			if dialect.name == common.DatabaseTypeSQLite {
-				versionQuery = "select sqlite_version()"
-			}
-			var version string
-			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
-			t.Logf("database: %s", version)
 			runFixedPriceAccountingCases(t, db, logDB)
 			t.Run("subscription_first", func(t *testing.T) {
 				require.NoError(t, db.AutoMigrate(&model.UserSubscription{}, &model.SubscriptionPlan{}, &model.SubscriptionPreConsumeRecord{}))
@@ -106,11 +55,6 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 
 func testWalletCacheRefillDuringCommit(t *testing.T) {
 	db := model.DB
-	sqlDB, err := db.DB()
-	require.NoError(t, err)
-	// A second connection can still read the pre-commit balance.
-	sqlDB.SetMaxOpenConns(2)
-	defer sqlDB.SetMaxOpenConns(1)
 	user := model.User{Username: "wallet-refill", Quota: 900, AffCode: "refill"}
 	require.NoError(t, db.Create(&user).Error)
 	t.Cleanup(func() { require.NoError(t, db.Unscoped().Delete(&user).Error) })
@@ -188,16 +132,8 @@ func loseSettlementAcknowledgement() error {
 	return errors.New("lost commit acknowledgement")
 }
 
-func setupTokenSettlementDB(t *testing.T) {
-	t.Helper()
-	truncate(t)
-	// Initialize the dialect-specific token key column on the in-memory DB.
-	t.Setenv("LOG_SQL_DSN", "")
-	require.NoError(t, model.InitLogDB())
-}
-
 func TestSettlementAfterCacheReload(t *testing.T) {
-	setupTokenSettlementDB(t)
+	truncate(t)
 	const id = 974
 	const key = "reload-during-settlement"
 	seedUser(t, id, 100)
@@ -258,7 +194,7 @@ func TestWalletRefillWithConcurrentBatchSettlement(t *testing.T) {
 }
 
 func TestSettlementWithIndependentRedis(t *testing.T) {
-	setupTokenSettlementDB(t)
+	truncate(t)
 	const id = 973
 	const key = "independent-settlement"
 	seedUser(t, id, 100)
@@ -307,7 +243,7 @@ func TestSettlementWithIndependentRedis(t *testing.T) {
 }
 
 func TestRealtimeSettlement(t *testing.T) {
-	setupTokenSettlementDB(t)
+	truncate(t)
 	const id = 975
 	const initial = 100_000
 	seedUser(t, id, initial)

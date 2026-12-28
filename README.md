@@ -103,7 +103,9 @@ Available features depend on the channel, upstream model, and conversion path. S
 
 ## Quick start
 
-The published `calciumion/new-api` image contains the upstream project without the fork features. For online updates, use the signed release in the [Docker installation guide](./docs/deployment/deployment.md). For a local trial, use the prebuilt Linux amd64 image from GitHub Actions.
+The published `calciumion/new-api` image contains the upstream project without the fork features. The installer in the [Docker installation guide](./docs/deployment/deployment.md) starts PostgreSQL and Redis and sets the gateway's required `SQL_DSN` automatically.
+
+For a local trial with an existing PostgreSQL server, create an empty database reachable from Docker. Export `SQL_DSN` with its `postgres://` or `postgresql://` URL in the shell. Use the prebuilt Linux amd64 image from GitHub Actions.
 
 ```bash
 git clone https://github.com/Victor-Tau/new-api.git
@@ -112,15 +114,17 @@ docker pull ghcr.io/victor-tau/new-api:latest
 docker tag ghcr.io/victor-tau/new-api:latest new-api:local
 
 mkdir -p data
+: "${SQL_DSN:?Export the PostgreSQL connection URL first}"
 docker run --name new-api -d --restart unless-stopped \
   -p 127.0.0.1:3000:3000 \
   -e TZ=Asia/Shanghai \
+  -e SQL_DSN \
   -e SESSION_SECRET="$(openssl rand -hex 32)" \
   -v "$(pwd)/data:/data" \
   new-api:local
 ```
 
-Open [http://localhost:3000](http://localhost:3000) and complete the setup wizard to create the administrator account. The `data` directory keeps the SQLite database across container replacements. Reuse the same `SESSION_SECRET` when you recreate the container, or users must sign in again.
+Open [http://localhost:3000](http://localhost:3000) and complete the setup wizard to create the administrator account. Back up PostgreSQL separately from the `data` directory. Reuse the same `SESSION_SECRET` when you recreate the container, or users must sign in again.
 
 To make the first request:
 
@@ -139,8 +143,8 @@ For production, use the [Compose configuration](./docker-compose.yml) with Postg
 
 | Component | Options |
 | --- | --- |
-| Main database | SQLite, MySQL ≥ 5.7.8, or PostgreSQL ≥ 9.6 |
-| Separate log database | Optional; also supports ClickHouse |
+| Main database | PostgreSQL ≥ 9.6, required via `SQL_DSN` |
+| Log database | Uses the main database by default. Set `LOG_SQL_DSN` to a PostgreSQL URL for a separate database. |
 | Cache | In-memory, with optional Redis |
 
 <a id="repository-layout"></a>

@@ -266,13 +266,9 @@ func (row batchRow) requeue() {
 	delete(pendingBatchStores, row)
 }
 
-// MySQL cannot prepare savepoint statements. Use the underlying transaction
-// and check each result, including rollback failures hidden by some dialects.
+// Check each savepoint operation, including rollback failures.
 func (row batchRow) applyIsolated(tx *gorm.DB, delta batchDelta) error {
 	conn := tx.Statement.ConnPool
-	if prepared, ok := conn.(*gorm.PreparedStmtTX); ok {
-		conn = prepared.Tx
-	}
 	ctx := tx.Statement.Context
 	if _, err := conn.ExecContext(ctx, "SAVEPOINT accounting_row"); err != nil {
 		return err
@@ -293,12 +289,11 @@ func applyAccountingBatch(db *gorm.DB, writerID, batchID string, apply func(*gor
 	return db.Transaction(func(tx *gorm.DB) error {
 		// The old server-side COMMIT may still be finishing after the client sees
 		// an error. Claim the writer first: its unique key waits even on a first
-		// batch, and on SQLite acquires the write lock before any snapshot read.
+		// batch.
 		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&BatchUpdateReceipt{ID: writerID, BatchID: ""}).Error; err != nil {
 			return err
 		}
 		var receipt BatchUpdateReceipt
-		// MySQL REPEATABLE READ needs a current read after waiting for the commit.
 		if err := lockForUpdate(tx).Where("id = ?", writerID).Take(&receipt).Error; err != nil {
 			return err
 		}

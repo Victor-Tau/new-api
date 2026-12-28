@@ -6,7 +6,7 @@
 
 每套数据只运行一个网关容器。上游 `calciumion/new-api` 来自 [QuantumNous/new-api](https://github.com/QuantumNous/new-api)，不含本仓库的[定制特性](../architecture/fork-features.md)。已有定制数据的部署请使用本仓库的镜像。
 
-首次安装需要 Docker Compose v2、OpenSSL、curl 和 sha256sum。在空目录运行以下命令。安装脚本从[本仓库 Releases](https://github.com/Victor-Tau/new-api/releases)下载固定镜像摘要的 Compose 文件，生成独立的随机密码，启动网关、PostgreSQL 和 Redis。已有安装不会被覆盖。
+首次安装需要 Docker Compose v2、OpenSSL、curl 和 sha256sum。在空目录运行以下命令。安装脚本从[本仓库 Releases](https://github.com/Victor-Tau/new-api/releases)下载固定镜像摘要的 Compose 文件，生成独立的随机密码，启动 PostgreSQL 和 Redis。Compose 用 `POSTGRES_PASSWORD` 为网关设置必填的 `SQL_DSN`，待 PostgreSQL 就绪后启动网关。已有安装不会被覆盖。
 
 ```sh
 curl -fLO https://github.com/Victor-Tau/new-api/releases/latest/download/install.sh
@@ -27,14 +27,18 @@ docker load -i new-api-docker-v0.2.0-linux-amd64.tar.gz
 
 打开 `http://localhost:3000` 完成初始化。首次访问前请限制端口来源。生产环境使用 HTTPS，配置 `SESSION_COOKIE_SECURE=true` 和 `SESSION_COOKIE_TRUSTED_URL`。保留 `.env`、`data/`、`logs/`、`updates/` 和数据库卷。不要执行 `docker compose down -v`。
 
-也可以使用仓库的 [docker-compose.yml](../../docker-compose.yml)。在同目录的 `.env` 中设置 `SESSION_SECRET`、`POSTGRES_PASSWORD` 和 `REDIS_PASSWORD`，各使用一个独立的随机十六进制字符串，再运行 `docker compose up -d`。该样例跟随稳定版镜像。使用外部数据库时调整 Compose 中的连接字符串和依赖，保留原有数据库类型、库名、账号与密码。
+也可以使用仓库的 [docker-compose.yml](../../docker-compose.yml)。在同目录的 `.env` 中设置 `SESSION_SECRET`、`POSTGRES_PASSWORD` 和 `REDIS_PASSWORD`，各使用一个独立的随机十六进制字符串，再运行 `docker compose up -d`。该样例跟随稳定版镜像。
+
+主库和独立日志库均只支持 PostgreSQL。使用外部主库时，先创建数据库，在 `.env` 中设置 `SQL_DSN`。移除网关 `environment` 中的内置 `SQL_DSN` 行及 `depends_on` 中的 `postgres` 项，再移除内置 `postgres` 服务，保留已有数据卷。默认日志与主库共用连接池。如要分开存储，先创建独立的日志库，再在 `.env` 中设置 `LOG_SQL_DSN`。两个地址都须以 `postgres://` 或 `postgresql://` 开头，详见[数据库配置](./environment-variables.md#数据库)。
 
 ### 从旧版迁移
 
+**升级前确认主库和独立日志库均已使用 PostgreSQL。** 使用其他数据库的旧实例需要先停写、备份并导出数据，在隔离环境迁入 PostgreSQL，校验记录数量、主键序列、用户余额、渠道配置和历史日志。网关的自动迁移只处理表结构，无法跨数据库搬运数据。切换连接后若意外看到初始化向导，请停服核对连接目标，避免在空库重新初始化。保留旧库和备份，直到确认迁移成功。
+
 升级到 v0.2.1 时，先暂停新请求，等待在途请求结束。已启用批量更新的旧版应确认最后一批记账成功后再停机。在 Compose 的 `new-api` 服务中设置 `stop_grace_period: 180s`，如调大了 `SHUTDOWN_TIMEOUT_SECONDS`，请在该值之外为任务结束、退款和最终写库额外预留至少 50 秒。新订单保存精确到账额度，旧版无法正确处理部分新订单，回退前请核对待支付订单。
 
-1. 备份数据库、日志库、数据目录、配置以及密钥，停掉旧服务。保留原来的 `SESSION_SECRET`、`CRYPTO_SECRET` 和数据库连接配置。既有 PostgreSQL 卷使用初始化时的密码，修改环境变量不会重置它。
-2. 使用带签名的发布镜像，保留原来的数据挂载和 Compose 项目名，新增可写、允许执行文件的 `./updates:/updates`。SQLite 用户继续使用原有数据库文件，不要直接切到样例中的 PostgreSQL。
+1. 备份数据库、日志库、数据目录、配置以及密钥，停掉旧服务。保留原来的 `SESSION_SECRET`、`CRYPTO_SECRET` 和已验证的 PostgreSQL 连接配置。既有 PostgreSQL 卷使用初始化时的密码，修改环境变量不会重置它。
+2. 使用带签名的发布镜像，保留原来的数据挂载和 Compose 项目名，新增可写、允许执行文件的 `./updates:/updates`。
 3. 移除旧的节点与版本覆盖设置，保留镜像入口，执行 `docker compose up -d`。启动会自动迁移数据库。核对版本、登录、余额和日志后再开放流量。历史实例记录和旧列保留在数据库中。
 
 ### 在线升级

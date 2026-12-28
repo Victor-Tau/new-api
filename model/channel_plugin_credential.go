@@ -6,7 +6,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -46,20 +45,8 @@ func (candidate *Channel) PluginReadSnapshot(ctx context.Context) (*Channel, err
 	return &channel, nil
 }
 
-// SQLite uses process locks in place of row locks.
-var (
-	sqliteChannelKeyLocks sync.Map // channel id -> *sync.Mutex
-	sqlitePluginLoginLock sync.Mutex
-)
-
-func sqliteChannelKeyLock(channelID int) *sync.Mutex {
-	lock, _ := sqliteChannelKeyLocks.LoadOrStore(channelID, &sync.Mutex{})
-	return lock.(*sync.Mutex)
-}
-
 // UpdateChannelLocked lets update change a channel's key while excluding other writers.
-// MySQL and PostgreSQL hold the channel row lock across
-// update, and SQLite holds a process lock. update must not wait on the
+// PostgreSQL holds the channel row lock across update. Do not wait on the
 // network, because every request of a multi-key channel waits on this lock.
 // Every write of a channel's key goes through here or through
 // UpdateTaskPluginChannelLocked, which takes the same locks; Channel.Update
@@ -100,41 +87,18 @@ func UpdateChannelLocked(channelID int, update func(channel *Channel) error) (*C
 		}
 		return updates, nil
 	}
-	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
-		lock := sqliteChannelKeyLock(channelID)
-		lock.Lock()
-		defer lock.Unlock()
-		if err := DB.Where("id = ?", channelID).First(&channel).Error; err != nil {
-			return nil, err
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockForUpdate(tx).Where("id = ?", channelID).First(&channel).Error; err != nil {
+			return err
 		}
-		stored := channel.Key
 		updates, err := changes()
-		if err != nil {
-			return nil, err
+		if err != nil || len(updates) == 0 {
+			return err
 		}
-		if len(updates) > 0 {
-			result := DB.Model(&Channel{}).Where("id = ?", channelID).Where(map[string]any{"key": stored}).Updates(updates)
-			if result.Error != nil {
-				return nil, result.Error
-			}
-			if result.RowsAffected != 1 {
-				return nil, ErrChannelKeyChanged
-			}
-		}
-	} else {
-		err := DB.Transaction(func(tx *gorm.DB) error {
-			if err := lockForUpdate(tx).Where("id = ?", channelID).First(&channel).Error; err != nil {
-				return err
-			}
-			updates, err := changes()
-			if err != nil || len(updates) == 0 {
-				return err
-			}
-			return tx.Model(&Channel{}).Where("id = ?", channelID).Updates(updates).Error
-		})
-		if err != nil {
-			return nil, err
-		}
+		return tx.Model(&Channel{}).Where("id = ?", channelID).Updates(updates).Error
+	})
+	if err != nil {
+		return nil, err
 	}
 	if keyChanged {
 		CacheUpdateChannelKey(channelID, channel.Key)
@@ -157,13 +121,6 @@ func UpdateTaskPluginChannelLocked(channelID int, update func(channel *Channel, 
 	pollingLock := GetChannelPollingLock(channelID)
 	pollingLock.Lock()
 	defer pollingLock.Unlock()
-	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
-		sqlitePluginLoginLock.Lock()
-		defer sqlitePluginLoginLock.Unlock()
-		keyLock := sqliteChannelKeyLock(channelID)
-		keyLock.Lock()
-		defer keyLock.Unlock()
-	}
 	var statusChanged bool
 	var enabled bool
 	err := DB.Transaction(func(tx *gorm.DB) error {
@@ -257,11 +214,6 @@ func UpdateScheduledChannelLocked(ctx context.Context, channelID int, update fun
 	pollingLock := GetChannelPollingLock(channelID)
 	pollingLock.Lock()
 	defer pollingLock.Unlock()
-	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
-		keyLock := sqliteChannelKeyLock(channelID)
-		keyLock.Lock()
-		defer keyLock.Unlock()
-	}
 	var channel Channel
 	var keyChanged, statusChanged, infoChanged, otherChanged, written bool
 	// Failed SQL must not include a credential, including in debug mode.

@@ -21,8 +21,7 @@ import (
 )
 
 // maxRequestPluginOptionBytes bounds the stored instance list. It fits a
-// full keyword list, and stays under MySQL's default max_allowed_packet of
-// 4 MiB.
+// full keyword list.
 const maxRequestPluginOptionBytes = 3 << 20
 
 // Bounds of an instance's models.

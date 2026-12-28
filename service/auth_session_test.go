@@ -9,10 +9,10 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,11 +27,7 @@ func setupAuthSessionTestDB(t *testing.T) *model.User {
 	previousIssuanceWindow := common.UserSessionIssuanceWindowSeconds
 	previousRevokedRetention := common.UserSessionRevokedRetentionDays
 	previousAlertThreshold := common.UserSessionHourlyAlertThreshold
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
-	sqlDB, err := db.DB()
-	require.NoError(t, err)
-	sqlDB.SetMaxOpenConns(1)
+	db := testdb.Open(t)
 	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.AuthFlow{}, &model.UserAccessToken{}))
 	model.DB = db
 	common.RedisEnabled = false
@@ -48,7 +44,6 @@ func setupAuthSessionTestDB(t *testing.T) *model.User {
 		common.UserSessionIssuanceWindowSeconds = previousIssuanceWindow
 		common.UserSessionRevokedRetentionDays = previousRevokedRetention
 		common.UserSessionHourlyAlertThreshold = previousAlertThreshold
-		_ = sqlDB.Close()
 	})
 	user := &model.User{
 		Username:    "session-user",
@@ -264,12 +259,13 @@ func TestCleanupAuthArtifactsRemovesOnlyExpiredRecords(t *testing.T) {
 		Status: model.UserSessionStatusActive, RefreshHash: "hash", LoginMethod: "password",
 		CreatedAt: oldExpiry.Unix(), LastActiveAt: oldExpiry.Unix(), ExpiresAt: oldExpiry.Unix(),
 	}).Error)
+	expiredHash, recentHash := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	require.NoError(t, model.DB.Create(&model.AuthFlow{
-		TokenHash: "expired-flow", Purpose: model.AuthFlowPurposeTwoFALogin,
+		TokenHash: expiredHash, Purpose: model.AuthFlowPurposeTwoFALogin,
 		ExpiresAt: now.Add(-(model.AuthFlowDefaultCleanupRetention + time.Hour)),
 	}).Error)
 	require.NoError(t, model.DB.Create(&model.AuthFlow{
-		TokenHash: "recent-flow", Purpose: model.AuthFlowPurposeTwoFALogin,
+		TokenHash: recentHash, Purpose: model.AuthFlowPurposeTwoFALogin,
 		ExpiresAt: now.Add(time.Minute),
 	}).Error)
 
@@ -291,7 +287,7 @@ func TestCleanupAuthArtifactsRemovesOnlyExpiredRecords(t *testing.T) {
 	var flows []model.AuthFlow
 	require.NoError(t, model.DB.Find(&flows).Error)
 	require.Len(t, flows, 1)
-	assert.Equal(t, "recent-flow", flows[0].TokenHash)
+	assert.Equal(t, recentHash, flows[0].TokenHash)
 	var kept []string
 	require.NoError(t, model.DB.Model(&model.UserAccessToken{}).Order("id").Pluck("token_hash", &kept).Error)
 	assert.Equal(t, []string{"within-retention", "never-expires"}, kept)

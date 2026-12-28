@@ -1,6 +1,7 @@
 package model
 
 import (
+	"net/url"
 	"os"
 	"testing"
 
@@ -11,7 +12,7 @@ import (
 )
 
 // The hosted workflow copies only this test into the exported v0.3.2 tree.
-// Separate processes share each disposable database across all three phases.
+// Separate processes share the disposable PostgreSQL database across all three phases.
 func TestChannelCPRRollback(t *testing.T) {
 	phase := os.Getenv("CPR_ROLLBACK_PHASE")
 	if phase == "" {
@@ -19,40 +20,44 @@ func TestChannelCPRRollback(t *testing.T) {
 	}
 	require.Contains(t, []string{"seed", "current", "verify"}, phase)
 	require.Equal(t, phase == "current", constant.IsAdvancedCustomChannel(65))
-	previousDB, sqlitePath := DB, common.SQLitePath
-	mainType, logType := common.MainDatabaseType(), common.LogDatabaseType()
+	dsn := os.Getenv("CPR_ROLLBACK_POSTGRES")
+	u, err := url.Parse(dsn)
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") ||
+		(u.Hostname() != "127.0.0.1" && u.Hostname() != "::1") ||
+		(u.Path != "/cpr_rollback" && u.Path != "/cpr_rollback_test") {
+		t.Fatal("CPR_ROLLBACK_POSTGRES must name the disposable loopback rollback database")
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil || len(q) > 0 && (len(q) != 1 || !q.Has("sslmode")) {
+		t.Fatal("only sslmode is supported in CPR_ROLLBACK_POSTGRES")
+	}
+	previousDB, previousLog := DB, LOG_DB
 	cache, redis := common.MemoryCacheEnabled, common.RedisEnabled
 	t.Cleanup(func() {
-		DB, common.SQLitePath = previousDB, sqlitePath
-		common.SetDatabaseTypes(mainType, logType)
+		DB, LOG_DB = previousDB, previousLog
 		common.MemoryCacheEnabled, common.RedisEnabled = cache, redis
-		initCol()
 	})
-	common.RedisEnabled = false
-	common.SQLitePath = os.Getenv("CPR_ROLLBACK_SQLITE")
-	require.NotEmpty(t, common.SQLitePath)
+	common.MemoryCacheEnabled, common.RedisEnabled = false, false
+	t.Setenv("SQL_DSN", dsn)
 	t.Setenv("LOG_SQL_DSN", "")
-	for _, db := range []struct {
-		engine common.DatabaseType
-		dsn    string
-	}{
-		{common.DatabaseTypeSQLite, "local"},
-		{common.DatabaseTypeMySQL, os.Getenv("CPR_ROLLBACK_MYSQL")},
-		{common.DatabaseTypePostgreSQL, os.Getenv("CPR_ROLLBACK_POSTGRES")},
-	} {
-		t.Run(phase+"/"+string(db.engine), func(t *testing.T) {
-			require.NotEmpty(t, db.dsn)
-			t.Setenv("SQL_DSN", db.dsn)
-			common.MemoryCacheEnabled = false
-			require.NoError(t, OpenPrimaryDatabase())
-			require.Equal(t, db.engine, common.MainDatabaseType())
-			conn, err := DB.DB()
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, conn.Close()) })
-			require.NoError(t, DB.AutoMigrate(&Channel{}, &Ability{}))
-			checkCPRRollback(t, phase)
-		})
-	}
+	t.Run(phase+"/postgres", func(t *testing.T) {
+		// Run the full startup path twice against the same persisted schema.
+		// The second startup must retain application data and indexes.
+		for i := range 2 {
+			require.NoError(t, InitDB())
+			require.NoError(t, InitLogDB())
+			require.Equal(t, "postgres", DB.Dialector.Name())
+			require.True(t, DB.Migrator().HasIndex(&Channel{}, "Name"))
+			require.True(t, DB.Migrator().HasIndex(&Ability{}, "ChannelId"))
+			require.True(t, LOG_DB.Migrator().HasIndex(&AuditLog{}, "idx_audit_time_event"))
+			if i == 0 {
+				require.NoError(t, CloseDB())
+			} else {
+				t.Cleanup(func() { require.NoError(t, CloseDB()) })
+			}
+		}
+		checkCPRRollback(t, phase)
+	})
 }
 
 func checkCPRRollback(t *testing.T, phase string) {

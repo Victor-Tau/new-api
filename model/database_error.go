@@ -6,8 +6,6 @@ import (
 	"os"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/glebarez/sqlite"
-	"gorm.io/driver/clickhouse"
 	"gorm.io/gorm"
 )
 
@@ -44,19 +42,10 @@ func reportDirectDatabaseError(db *gorm.DB, err error) error {
 	return protectDatabaseError(err)
 }
 
-// Embed the concrete dialects so GORM retains their optional interfaces,
-// including savepoints, initialization options and the custom migrators.
-type sqliteDialector struct{ sqlite.Dialector }
-type clickHouseDialector struct{ *clickhouse.Dialector }
-
-func (sqliteDialector) Translate(err error) error            { return protectDatabaseError(err) }
-func (clickHouseDialector) Translate(err error) error        { return protectDatabaseError(err) }
-func (mysqlMigrationDialector) Translate(err error) error    { return protectDatabaseError(err) }
 func (postgresMigrationDialector) Translate(err error) error { return protectDatabaseError(err) }
 
-func openDatabase(dialect gorm.Dialector, prepareStmt bool) (*gorm.DB, error) {
+func openDatabase(dialect gorm.Dialector) (*gorm.DB, error) {
 	db, err := gorm.Open(dialect, &gorm.Config{
-		PrepareStmt:    prepareStmt,
 		TranslateError: true,
 		Logger:         newGormLogger(os.Stdout),
 	})

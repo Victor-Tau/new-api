@@ -14,6 +14,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/QuantumNous/new-api/model"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay/channel"
@@ -21,10 +22,8 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 )
 
 // credentialTaskPlugin has only a task part: its channels may hold the
@@ -129,23 +128,16 @@ func taskCredentialLine(t *testing.T, plugin, access, account string, expiresAt 
 	return line
 }
 
-// useCredentialTestDB points model.DB at a new in-memory SQLite database
+// useCredentialTestDB points model.DB at an isolated PostgreSQL database
 // holding models.
 func useCredentialTestDB(t *testing.T, models ...any) {
 	t.Helper()
 	previousDB, previousMemoryCache := model.DB, common.MemoryCacheEnabled
-	previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
-	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
-	sqlDB, err := database.DB()
-	require.NoError(t, err)
-	sqlDB.SetMaxOpenConns(1)
+	database := testdb.Open(t)
 	require.NoError(t, database.AutoMigrate(models...))
 	model.DB, common.MemoryCacheEnabled = database, false
-	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
 	t.Cleanup(func() {
 		model.DB, common.MemoryCacheEnabled = previousDB, previousMemoryCache
-		common.SetDatabaseTypes(previousMain, previousLog)
 	})
 }
 

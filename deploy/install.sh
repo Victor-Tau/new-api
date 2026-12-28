@@ -37,6 +37,7 @@ fi
 {
   secret=$(openssl rand -hex 32)
   echo "SESSION_SECRET=$secret"
+  # Compose uses the same URL-safe password for PostgreSQL and SQL_DSN.
   dbpass=$(openssl rand -hex 24)
   echo "POSTGRES_PASSWORD=$dbpass"
   cachepass=$(openssl rand -hex 24)

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -26,65 +26,24 @@ import (
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/mysql"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	"gorm.io/gorm/schema"
 )
 
 // useProviderPluginDatabase installs a database for the provider plugin tests.
-// TEST_TASK_DB_DIALECT selects mysql or postgres through TEST_MYSQL_DSN and
-// TEST_POSTGRES_DSN; the default is in-memory SQLite.
 func useProviderPluginDatabase(t *testing.T) *gorm.DB {
 	t.Helper()
-	dialect := common.DatabaseType(os.Getenv("TEST_TASK_DB_DIALECT"))
-	var driver gorm.Dialector
-	switch dialect {
-	case "", common.DatabaseTypeSQLite:
-		dialect = common.DatabaseTypeSQLite
-		driver = sqlite.Open(":memory:")
-	case common.DatabaseTypeMySQL:
-		require.NotEmpty(t, os.Getenv("TEST_MYSQL_DSN"))
-		driver = mysql.Open(os.Getenv("TEST_MYSQL_DSN"))
-	case common.DatabaseTypePostgreSQL:
-		require.NotEmpty(t, os.Getenv("TEST_POSTGRES_DSN"))
-		driver = postgres.New(postgres.Config{DSN: os.Getenv("TEST_POSTGRES_DSN"), PreferSimpleProtocol: true})
-	default:
-		t.Fatalf("unsupported test dialect %q", dialect)
-	}
-	database, err := gorm.Open(driver, &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: fmt.Sprintf("tpp_%d_", time.Now().UnixNano())}})
-	require.NoError(t, err)
-	sqlDB, err := database.DB()
-	require.NoError(t, err)
-	if dialect == common.DatabaseTypeSQLite {
-		// Every in-memory connection would be its own database.
-		sqlDB.SetMaxOpenConns(1)
-	}
-	t.Cleanup(func() { _ = sqlDB.Close() })
-	tables := []any{&model.Channel{}, &model.Ability{}, &model.AuthFlow{}, &model.User{}}
-	require.NoError(t, database.AutoMigrate(tables...))
-	t.Cleanup(func() { require.NoError(t, database.Migrator().DropTable(tables...)) })
-	var version string
-	if dialect == common.DatabaseTypeSQLite {
-		require.NoError(t, database.Raw("SELECT sqlite_version()").Scan(&version).Error)
-	} else {
-		require.NoError(t, database.Raw("SELECT version()").Scan(&version).Error)
-	}
-	t.Logf("database: %s %s", dialect, version)
+	database := testdb.Open(t)
+	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.AuthFlow{}, &model.User{}))
 
 	previousDB, previousLogDB := model.DB, model.LOG_DB
-	previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
 	previousMemory, previousRedis := common.MemoryCacheEnabled, common.RedisEnabled
 	model.DB, model.LOG_DB = database, database
-	common.SetDatabaseTypes(dialect, dialect)
 	common.MemoryCacheEnabled, common.RedisEnabled = false, false
 	InitHttpClient()
 	t.Cleanup(func() {
 		model.DB, model.LOG_DB = previousDB, previousLogDB
-		common.SetDatabaseTypes(previousMain, previousLog)
 		common.MemoryCacheEnabled, common.RedisEnabled = previousMemory, previousRedis
 	})
 	return database

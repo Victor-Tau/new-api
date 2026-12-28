@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -79,17 +80,14 @@ func seedExportLogs(t *testing.T, mainDB *gorm.DB, logDB *gorm.DB, now int64) {
 	}
 }
 
-func useLogExportDatabases(t *testing.T, mainDB *gorm.DB, logDB *gorm.DB, mainType common.DatabaseType, logType common.DatabaseType) {
+func useLogExportDatabases(t *testing.T, mainDB *gorm.DB, logDB *gorm.DB) {
 	t.Helper()
 	previousDB, previousLogDB := model.DB, model.LOG_DB
-	previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
 	previousRedis, previousMemory := common.RedisEnabled, common.MemoryCacheEnabled
 	model.DB, model.LOG_DB = mainDB, logDB
-	common.SetDatabaseTypes(mainType, logType)
 	common.RedisEnabled, common.MemoryCacheEnabled = false, false
 	t.Cleanup(func() {
 		model.DB, model.LOG_DB = previousDB, previousLogDB
-		common.SetDatabaseTypes(previousMain, previousLog)
 		common.RedisEnabled, common.MemoryCacheEnabled = previousRedis, previousMemory
 	})
 }
@@ -97,51 +95,18 @@ func useLogExportDatabases(t *testing.T, mainDB *gorm.DB, logDB *gorm.DB, mainTy
 func TestLogExportDatabaseMatrix(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	for _, tc := range []struct {
-		kind, env string
-		typ       common.DatabaseType
-	}{
-		{"sqlite", "", common.DatabaseTypeSQLite},
-		{"mysql", "AUDIT_MYSQL_DSN", common.DatabaseTypeMySQL},
-		{"postgres", "AUDIT_POSTGRES_DSN", common.DatabaseTypePostgreSQL},
-		{"clickhouse", "AUDIT_CLICKHOUSE_DSN", common.DatabaseTypeClickHouse},
-	} {
-		t.Run(tc.kind, func(t *testing.T) {
-			dsn := os.Getenv(tc.env)
-			if tc.env != "" && dsn == "" {
-				t.Skip(tc.env + " is not configured")
-			}
-			db, isolatedDSN := newAuditTestDatabase(t, tc.kind, dsn)
-			mainDB, mainType := db, tc.typ
-			if tc.kind == "clickhouse" {
-				mainDB, _ = newAuditTestDatabase(t, "sqlite", "")
-				mainType = common.DatabaseTypeSQLite
-			}
-			useLogExportDatabases(t, mainDB, db, mainType, tc.typ)
-			if tc.kind == "sqlite" {
-				// Local SQLite shares the main connection and its database error translator.
-				previousPath := common.SQLitePath
-				t.Cleanup(func() { common.SQLitePath = previousPath })
-				common.SQLitePath, isolatedDSN = isolatedDSN, "local"
-				t.Setenv("SQL_DSN", "local")
-				t.Setenv("LOG_SQL_DSN", "")
-				require.NoError(t, model.InitDB())
-				mainDB = model.DB
+	for _, separateLog := range []bool{false, true} {
+		t.Run(fmt.Sprintf("separate_log=%t", separateLog), func(t *testing.T) {
+			mainDB, _ := openAuditSchema(t)
+			useLogExportDatabases(t, mainDB, mainDB)
+			require.NoError(t, mainDB.AutoMigrate(&model.Channel{}))
+			if separateLog {
+				t.Setenv("LOG_SQL_DSN", testdb.DSN(t))
 			} else {
-				require.NoError(t, mainDB.AutoMigrate(&model.Channel{}))
+				t.Setenv("LOG_SQL_DSN", "")
+				require.NoError(t, mainDB.AutoMigrate(&model.Log{}))
 			}
-			t.Setenv("LOG_SQL_DSN", isolatedDSN)
-			require.NoError(t, model.InitLogDB())
-			pool, err := model.LOG_DB.DB()
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = pool.Close() })
-			versionSQL := "SELECT version()"
-			if tc.kind == "sqlite" {
-				versionSQL = "SELECT sqlite_version()"
-			}
-			var version string
-			require.NoError(t, model.LOG_DB.Raw(versionSQL).Scan(&version).Error)
-			t.Logf("log database: %s %s", tc.kind, version)
+			initAuditLogDB(t)
 			now := time.Now().Unix()
 			seedExportLogs(t, mainDB, model.LOG_DB, now)
 			query := fmt.Sprintf("start_timestamp=%d&end_timestamp=%d", now-2*24*3600, now+3600)
@@ -249,13 +214,11 @@ func verifyDatabaseOutageResponses(t *testing.T, query string) {
 
 	const message = "Database error, please contact the administrator"
 	want := map[string]any{"success": false, "message": message, "message_key": message}
-	if !common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		model.DB = unavailable
-		// The log query succeeds, then reading the channel names fails.
-		assert.Equal(t, want, callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, query)[0])
-		assert.Equal(t, want, callLogHandler(t, GetUserQuotaDates, 1, common.RoleCommonUser, query)[0])
-		assert.Equal(t, want, callLogHandler(t, GetDashboardPerfMetricsSummary, 3, common.RoleAdminUser, query)[0])
-	}
+	model.DB = unavailable
+	// The log query succeeds, then reading the channel names fails.
+	assert.Equal(t, want, callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, query)[0])
+	assert.Equal(t, want, callLogHandler(t, GetUserQuotaDates, 1, common.RoleCommonUser, query)[0])
+	assert.Equal(t, want, callLogHandler(t, GetDashboardPerfMetricsSummary, 3, common.RoleAdminUser, query)[0])
 	model.DB, model.LOG_DB = mainDB, unavailable
 	assert.Equal(t, want, callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, query)[0])
 	invalid := callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, "model_name=%25%25")[0]
@@ -269,8 +232,8 @@ func verifyDatabaseOutageResponses(t *testing.T, query string) {
 
 func TestLogExportRules(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	db, _ := newAuditTestDatabase(t, "sqlite", "")
-	useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	db := testdb.Open(t)
+	useLogExportDatabases(t, db, db)
 	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Log{}, &model.QuotaData{}))
 	now := time.Now().Unix()
 	seedExportLogs(t, db, db, now)
@@ -331,8 +294,8 @@ func TestLogExportRules(t *testing.T) {
 }
 
 func TestLogErrorDetailsAfterRoleFiltering(t *testing.T) {
-	db, _ := newAuditTestDatabase(t, "sqlite", "")
-	useLogExportDatabases(t, db, db, common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	db := testdb.Open(t)
+	useLogExportDatabases(t, db, db)
 	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Log{}))
 	now := time.Now().Unix()
 	log := model.Log{

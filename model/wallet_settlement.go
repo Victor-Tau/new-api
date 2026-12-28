@@ -106,9 +106,6 @@ func TryReserveWalletUsage(requestID string, userID, tokenID int, key string, am
 }
 
 func walletLane(userID int) int {
-	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
-		return 0
-	}
 	return userID % 2
 }
 

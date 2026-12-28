@@ -9,43 +9,33 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 )
 
 func TestProcessChannelErrorUsesSnapshotWithoutLeakingChannelMetadata(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	previousDB, previousLogDB := model.DB, model.LOG_DB
 	previousRedisEnabled := common.RedisEnabled
-	previousMainDatabaseType := common.MainDatabaseType()
-	previousLogDatabaseType := common.LogDatabaseType()
 	previousErrorLogEnabled := constant.ErrorLogEnabled
 	previousConsumeLogEnabled, previousDataExportEnabled := common.LogConsumeEnabled, common.DataExportEnabled
 
-	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
-	sqlDB, err := database.DB()
-	require.NoError(t, err)
-	sqlDB.SetMaxOpenConns(1)
+	database := testdb.Open(t)
 	require.NoError(t, database.AutoMigrate(&model.User{}, &model.Log{}))
 	model.DB, model.LOG_DB = database, database
 	common.RedisEnabled = false
-	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
 	constant.ErrorLogEnabled = true
 	common.LogConsumeEnabled, common.DataExportEnabled = true, false
 	t.Cleanup(func() {
 		model.DB, model.LOG_DB = previousDB, previousLogDB
 		common.RedisEnabled = previousRedisEnabled
-		common.SetDatabaseTypes(previousMainDatabaseType, previousLogDatabaseType)
 		constant.ErrorLogEnabled = previousErrorLogEnabled
 		common.LogConsumeEnabled, common.DataExportEnabled = previousConsumeLogEnabled, previousDataExportEnabled
-		require.NoError(t, sqlDB.Close())
 	})
 
 	require.NoError(t, database.Create(&model.User{Id: 7, Username: "log-owner", Group: "default", Setting: `{"record_ip_log":false}`}).Error)

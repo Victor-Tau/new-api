@@ -147,7 +147,7 @@ func newRelayLoadGateway(t *testing.T, peer bool) (*gin.Engine, *sql.DB) {
 	require.GreaterOrEqual(t, common.ConsumeLogWaitUS, 0)
 	require.LessOrEqual(t, common.ConsumeLogWaitUS, 1000)
 	db, logs, cache := model.DB, model.LOG_DB, model.CacheQuotaData
-	mainType, logType := common.MainDatabaseType(), common.LogDatabaseType()
+
 	memory, batch := common.MemoryCacheEnabled, common.BatchUpdateEnabled
 	consume, export, timeout := common.LogConsumeEnabled, common.DataExportEnabled, constant.StreamingTimeout
 	trust, retries := operation_setting.GetQuotaSetting().TrustQuotaUSD, common.RetryTimes
@@ -156,7 +156,6 @@ func newRelayLoadGateway(t *testing.T, peer bool) (*gin.Engine, *sql.DB) {
 	idle, idlePerHost := common.RelayMaxIdleConns, common.RelayMaxIdleConnsPerHost
 	t.Cleanup(func() {
 		model.DB, model.LOG_DB, model.CacheQuotaData = db, logs, cache
-		common.SetDatabaseTypes(mainType, logType)
 		common.MemoryCacheEnabled, common.BatchUpdateEnabled = memory, batch
 		common.LogConsumeEnabled, common.DataExportEnabled, constant.StreamingTimeout = consume, export, timeout
 		operation_setting.GetQuotaSetting().TrustQuotaUSD, common.RetryTimes = trust, retries

@@ -383,7 +383,7 @@ export function SetupWizard() {
             )}
           </CardContent>
 
-          {!isLoading && !isError && (
+          {!isLoading && !isError && setupStatus?.database_type === 'postgres' && (
             <CardFooter className='w-full justify-end border-t'>
               <StepNavigation
                 currentStep={currentStep}

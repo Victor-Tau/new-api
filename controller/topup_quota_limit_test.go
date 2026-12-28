@@ -12,17 +12,16 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stripe/stripe-go/v81"
 	"github.com/stripe/stripe-go/v81/webhook"
-	"gorm.io/gorm"
 )
 
 func TestTopUpQuotaValidation(t *testing.T) {
@@ -179,14 +178,12 @@ func TestStripeMinimumInTokenMode(t *testing.T) {
 
 func TestWaffoTopUpQuotes(t *testing.T) {
 	oldDB, oldLog, oldRedis := model.DB, model.LOG_DB, common.RedisEnabled
-	oldType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
 	oldQuota, oldDisplay := common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType
 	oldPancakePrice, oldPancakeMin := setting.WaffoPancakeUnitPrice, setting.WaffoPancakeMinTopUp
 	oldUnit, oldMin, oldCurrency := setting.WaffoUnitPrice, setting.WaffoMinTopUp, setting.WaffoCurrency
 	oldDiscounts, oldRatio := operation_setting.GetPaymentSetting().AmountDiscount, common.TopupGroupRatio2JSONString()
 	t.Cleanup(func() {
 		model.DB, model.LOG_DB, common.RedisEnabled = oldDB, oldLog, oldRedis
-		common.SetDatabaseTypes(oldType, oldLogType)
 		common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType = oldQuota, oldDisplay
 		setting.WaffoUnitPrice, setting.WaffoMinTopUp, setting.WaffoCurrency = oldUnit, oldMin, oldCurrency
 		setting.WaffoPancakeUnitPrice, setting.WaffoPancakeMinTopUp = oldPancakePrice, oldPancakeMin
@@ -249,18 +246,13 @@ func TestRequestAmountRejectsTopUpThatWouldOverflowWallet(t *testing.T) {
 	common.QuotaPerUnit = 500000
 	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeUSD
 
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
+	db := testdb.Open(t)
 	require.NoError(t, db.AutoMigrate(&model.User{}))
 	model.DB = db
 	t.Cleanup(func() {
 		common.QuotaPerUnit = oldQuotaPerUnit
 		operation_setting.GetGeneralSetting().QuotaDisplayType = oldDisplayType
 		model.DB = oldDB
-		sqlDB, dbErr := db.DB()
-		if dbErr == nil {
-			require.NoError(t, sqlDB.Close())
-		}
 	})
 
 	require.NoError(t, model.DB.Create(&model.User{
@@ -302,14 +294,12 @@ func TestValidateCreditedQuotaRejectsOverflow(t *testing.T) {
 
 func TestTokenTopUpSettlement(t *testing.T) {
 	oldDB, oldLog, oldRedis := model.DB, model.LOG_DB, common.RedisEnabled
-	oldType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
 	oldQuota, oldDisplay := common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType
 	oldPrice, oldMin := operation_setting.Price, operation_setting.MinTopUp
 	oldDiscounts := operation_setting.GetPaymentSetting().AmountDiscount
 	oldRatio := common.TopupGroupRatio2JSONString()
 	t.Cleanup(func() {
 		model.DB, model.LOG_DB, common.RedisEnabled = oldDB, oldLog, oldRedis
-		common.SetDatabaseTypes(oldType, oldLogType)
 		common.QuotaPerUnit, operation_setting.GetGeneralSetting().QuotaDisplayType = oldQuota, oldDisplay
 		operation_setting.Price, operation_setting.MinTopUp = oldPrice, oldMin
 		operation_setting.GetPaymentSetting().AmountDiscount = oldDiscounts

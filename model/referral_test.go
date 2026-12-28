@@ -2,216 +2,159 @@ package model
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/mysql"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
 func TestReferralDatabaseMatrix(t *testing.T) {
-	engines := []struct {
-		name string
-		kind common.DatabaseType
-		open func(string) gorm.Dialector
-	}{
-		{"SQLITE", common.DatabaseTypeSQLite, sqlite.Open},
-		{"MYSQL", common.DatabaseTypeMySQL, mysql.Open},
-		{"POSTGRES", common.DatabaseTypePostgreSQL, postgres.Open},
-	}
-	for _, engine := range engines {
-		for _, mode := range []string{"FRESH", "UPGRADE"} {
-			t.Run(engine.name+"/"+mode, func(t *testing.T) {
-				prefix := "TEST_REFERRAL_" + engine.name + "_" + mode
-				mainDSN, logDSN := os.Getenv(prefix+"_DSN"), os.Getenv(prefix+"_LOG_DSN")
-				if engine.kind == common.DatabaseTypeSQLite && mode == "FRESH" {
-					dir := t.TempDir()
-					mainDSN, logDSN = filepath.Join(dir, "main.sqlite"), filepath.Join(dir, "log.sqlite")
-				}
-				if mainDSN == "" {
-					t.Skip("dedicated database DSN not supplied")
-				}
-				mainDB, err := gorm.Open(engine.open(mainDSN), &gorm.Config{})
-				require.NoError(t, err)
-				logDB := mainDB
-				if logDSN != "" {
-					logDB, err = gorm.Open(engine.open(logDSN), &gorm.Config{})
-					require.NoError(t, err)
-				}
-				databases := []*gorm.DB{mainDB}
-				if logDB != mainDB {
-					databases = append(databases, logDB)
-				}
-				for _, db := range databases {
-					sqlDB, err := db.DB()
-					require.NoError(t, err)
-					t.Cleanup(func() { assert.NoError(t, sqlDB.Close()) })
-				}
+	for _, mode := range []string{"FRESH", "UPGRADE"} {
+		t.Run("POSTGRES/"+mode, func(t *testing.T) {
+			mainDB := openMigrationDatabase(t)
+			logDB := openMigrationDatabase(t)
 
-				oldDB, oldLogDB := DB, LOG_DB
-				oldMain, oldLog := common.MainDatabaseType(), common.LogDatabaseType()
-				oldRedis, oldOptions := common.RedisEnabled, common.OptionMap
-				oldCompliance := *operation_setting.GetPaymentSetting()
-				oldExchangeRate := operation_setting.USDExchangeRate
-				t.Cleanup(func() {
-					DB, LOG_DB = oldDB, oldLogDB
-					common.SetDatabaseTypes(oldMain, oldLog)
-					initCol()
-					common.RedisEnabled = oldRedis
-					common.OptionMap = oldOptions
-					*operation_setting.GetPaymentSetting() = oldCompliance
-					operation_setting.USDExchangeRate = oldExchangeRate
-				})
-				DB, LOG_DB = mainDB, logDB
-				common.SetDatabaseTypes(engine.kind, engine.kind)
-				initCol()
-				common.RedisEnabled = false
-				common.OptionMap = map[string]string{
-					"USDExchangeRate":           "7.3",
-					ReferralExchangeRatesOption: "{}",
-				}
-				operation_setting.USDExchangeRate = 7.3
-				operation_setting.GetPaymentSetting().ComplianceConfirmed = true
-				operation_setting.GetPaymentSetting().ComplianceTermsVersion = operation_setting.CurrentComplianceTermsVersion
-
-				var version string
-				versionQuery := "SELECT VERSION()"
-				if engine.kind == common.DatabaseTypeSQLite {
-					versionQuery = "SELECT sqlite_version()"
-				}
-				require.NoError(t, DB.Raw(versionQuery).Scan(&version).Error)
-				t.Logf("database version: %s", version)
-
-				var legacyTopUp TopUp
-				var legacyInvitee User
-				var deletedInvitee User
-				if mode == "UPGRADE" {
-					require.True(t, DB.Migrator().HasTable(&User{}))
-					require.NoError(t, DB.Table("users").Create(map[string]any{
-						"username": "referral-legacy", "password": "", "aff_code": "legacy-ref",
-						"quota": 12345, "aff_quota": 7500, "aff_history": 9000, "aff_count": 3,
-					}).Error)
-					require.NoError(t, DB.Table("users").Create(map[string]any{
-						"username": "referral-legacy-full", "password": "", "aff_code": "legacy-full",
-						"quota": common.MaxWalletQuota, "aff_quota": 8000, "aff_history": 9000, "aff_count": 3,
-					}).Error)
-					if DB.Migrator().HasTable(&ReferralRebate{}) {
-						var legacy User
-						require.NoError(t, DB.Select("id").First(&legacy, "username = ?", "referral-legacy").Error)
-						now := common.GetTimestamp()
-						legacyTopUp = TopUp{UserId: legacy.Id, TradeNo: "legacy-paid", Status: common.TopUpStatusSuccess, CompleteTime: now}
-						require.NoError(t, legacyTopUp.Insert())
-						require.NoError(t, DB.Table("referral_rebates").Create(map[string]any{
-							"top_up_id": legacyTopUp.Id, "inviter_id": legacy.Id, "invitee_username": "legacy-invitee",
-							"paid_amount": "12.50", "paid_currency": "USD", "rate": 1000, "quota": 625000,
-							"created_at": now, "credited_at": now,
-						}).Error)
-					}
-					if DB.Migrator().HasTable(&InvitationReward{}) {
-						require.False(t, DB.Migrator().HasColumn(&InvitationReward{}, "CancelledAt"))
-						var legacy User
-						require.NoError(t, DB.Select("id").First(&legacy, "username = ?", "referral-legacy").Error)
-						legacyInvitee = User{Username: "legacy-reward-invitee", AffCode: "legacy-invitee", InviterId: legacy.Id}
-						deletedInvitee = User{Username: "legacy-deleted-invitee", AffCode: "legacy-deleted", InviterId: legacy.Id}
-						for _, invitee := range []*User{&legacyInvitee, &deletedInvitee} {
-							require.NoError(t, DB.Create(invitee).Error)
-							require.NoError(t, DB.Table("invitation_rewards").Create(map[string]any{
-								"invitee_id": invitee.Id, "inviter_id": legacy.Id, "quota": 7500,
-								"available_at": invitee.CreatedAt + 3600,
-							}).Error)
-						}
-						require.NoError(t, DB.Unscoped().Delete(&deletedInvitee).Error)
-					}
-				} else {
-					require.False(t, DB.Migrator().HasTable(&User{}))
-				}
-				for range 2 {
-					require.NoError(t, migrateDB())
-					require.NoError(t, migrateLOGDB())
-					require.NoError(t, MigratePendingInvitationRewards())
-				}
-				if mode == "UPGRADE" {
-					var legacy User
-					require.NoError(t, DB.Where("username = ?", "referral-legacy").First(&legacy).Error)
-					assert.Equal(t, 19845, legacy.Quota)
-					assert.Zero(t, legacy.AffQuota)
-					assert.Equal(t, 9000, legacy.AffHistoryQuota)
-					assert.Equal(t, 3, legacy.AffCount)
-					assert.False(t, legacy.InvitationDisabled)
-					assert.False(t, legacy.ReferralRebateEnabled)
-					assert.Nil(t, legacy.ReferralRebateRate)
-					id, err := GetUserIdByAffCode("legacy-ref")
-					require.NoError(t, err)
-					assert.Equal(t, legacy.Id, id)
-					assert.Error(t, DB.Create(&User{Username: legacy.Username, AffCode: "duplicate-name"}).Error)
-					if legacyTopUp.Id != 0 {
-						var rebate ReferralRebate
-						require.NoError(t, DB.First(&rebate, "top_up_id = ?", legacyTopUp.Id).Error)
-						assert.Nil(t, rebate.RedemptionId)
-						assert.Zero(t, rebate.RedemptionQuota)
-						assert.Equal(t, "12.50", rebate.PaidAmount)
-						assert.Equal(t, "USD", rebate.PaidCurrency)
-						assert.Equal(t, 625000, rebate.Quota)
-						assert.Equal(t, legacyTopUp.CompleteTime, rebate.CreditedAt)
-						rebate.Id = 0
-						assert.Error(t, DB.Create(&rebate).Error)
-					}
-					if legacyInvitee.Id != 0 {
-						records, total, err := ListReferralRebates(t.Context(), legacy.Id, &common.PageInfo{Page: 1, PageSize: 10}, false, true)
-						require.NoError(t, err)
-						require.Len(t, records, 2)
-						assert.EqualValues(t, 2, total)
-						for _, record := range records {
-							assert.Equal(t, "invitation_reward", record.RecordType)
-							assert.Equal(t, 7500, record.Quota)
-							assert.Zero(t, record.CreditedAt)
-							if record.InviteeUsername == "" {
-								assert.Positive(t, record.CancelledAt)
-								assert.Equal(t, deletedInvitee.CreatedAt+3600, record.AvailableAt)
-							} else {
-								assert.Zero(t, record.CancelledAt)
-								assert.Equal(t, legacyInvitee.Username, record.InviteeUsername)
-								assert.Equal(t, legacyInvitee.CreatedAt, record.CreatedAt)
-								assert.Equal(t, legacyInvitee.CreatedAt+3600, record.AvailableAt)
-							}
-						}
-						assert.NotEqual(t, records[0].InviteeUsername, records[1].InviteeUsername)
-						require.Error(t, DB.Create(&InvitationReward{InviteeId: &legacyInvitee.Id, InviterId: legacy.Id, Quota: 7500}).Error)
-					}
-
-					var full User
-					require.NoError(t, DB.Where("username = ?", "referral-legacy-full").First(&full).Error)
-					assert.Equal(t, common.MaxWalletQuota, full.Quota)
-					assert.Zero(t, full.AffQuota)
-					require.NoError(t, DB.Model(&full).UpdateColumn("quota", common.MaxWalletQuota-8000).Error)
-					for range 2 {
-						require.NoError(t, ReconcileInvitationRewards(t.Context()))
-					}
-					require.NoError(t, DB.First(&full, full.Id).Error)
-					assert.Equal(t, common.MaxWalletQuota, full.Quota)
-					assert.Equal(t, 9000, full.AffHistoryQuota)
-					assert.Equal(t, 3, full.AffCount)
-				}
-
-				require.NoError(t, UpdateOption(ReferralDefaultRateOption, "1000"))
-				require.Error(t, UpdateOption(ReferralDefaultRateOption, "10001"))
-				assert.Equal(t, 1000, ReferralDefaultRate())
-				exerciseReferralSettlement(t)
-				if engine.kind == common.DatabaseTypeSQLite && mode == "FRESH" {
-					t.Setenv("LOG_SQL_DSN", "local")
-					require.NoError(t, InitLogDB())
-				}
-				exerciseInvitationRewards(t)
+			oldDB, oldLogDB := DB, LOG_DB
+			oldRedis, oldOptions := common.RedisEnabled, common.OptionMap
+			oldCompliance := *operation_setting.GetPaymentSetting()
+			oldExchangeRate := operation_setting.USDExchangeRate
+			t.Cleanup(func() {
+				DB, LOG_DB = oldDB, oldLogDB
+				common.RedisEnabled = oldRedis
+				common.OptionMap = oldOptions
+				*operation_setting.GetPaymentSetting() = oldCompliance
+				operation_setting.USDExchangeRate = oldExchangeRate
 			})
-		}
+			DB, LOG_DB = mainDB, logDB
+			common.RedisEnabled = false
+			common.OptionMap = map[string]string{
+				"USDExchangeRate":           "7.3",
+				ReferralExchangeRatesOption: "{}",
+			}
+			operation_setting.USDExchangeRate = 7.3
+			operation_setting.GetPaymentSetting().ComplianceConfirmed = true
+			operation_setting.GetPaymentSetting().ComplianceTermsVersion = operation_setting.CurrentComplianceTermsVersion
+
+			var legacyTopUp TopUp
+			var legacyInvitee User
+			var deletedInvitee User
+			if mode == "UPGRADE" {
+				// Recreate the billing tables from before redemption rebates and
+				// cancellation of rewards for deleted invitees were introduced.
+				require.NoError(t, DB.AutoMigrate(&User{}, &TopUp{}, &ReferralRebate{}, &InvitationReward{}))
+				require.NoError(t, DB.Migrator().DropColumn(&ReferralRebate{}, "RedemptionId"))
+				require.NoError(t, DB.Migrator().DropColumn(&ReferralRebate{}, "RedemptionQuota"))
+				require.NoError(t, DB.Migrator().DropColumn(&InvitationReward{}, "CancelledAt"))
+				require.NoError(t, DB.Table("users").Create(map[string]any{
+					"username": "referral-legacy", "password": "", "aff_code": "legacy-ref",
+					"quota": 12345, "aff_quota": 7500, "aff_history": 9000, "aff_count": 3,
+				}).Error)
+				require.NoError(t, DB.Table("users").Create(map[string]any{
+					"username": "referral-legacy-full", "password": "", "aff_code": "legacy-full",
+					"quota": common.MaxWalletQuota, "aff_quota": 8000, "aff_history": 9000, "aff_count": 3,
+				}).Error)
+				var legacy User
+				require.NoError(t, DB.Select("id").First(&legacy, "username = ?", "referral-legacy").Error)
+				now := common.GetTimestamp()
+				legacyTopUp = TopUp{UserId: legacy.Id, TradeNo: "legacy-paid", Status: common.TopUpStatusSuccess, CompleteTime: now}
+				require.NoError(t, legacyTopUp.Insert())
+				require.NoError(t, DB.Table("referral_rebates").Create(map[string]any{
+					"top_up_id": legacyTopUp.Id, "inviter_id": legacy.Id, "invitee_username": "legacy-invitee",
+					"paid_amount": "12.50", "paid_currency": "USD", "rate": 1000, "quota": 625000,
+					"created_at": now, "credited_at": now,
+				}).Error)
+				legacyInvitee = User{Username: "legacy-reward-invitee", AffCode: "legacy-invitee", InviterId: legacy.Id}
+				deletedInvitee = User{Username: "legacy-deleted-invitee", AffCode: "legacy-deleted", InviterId: legacy.Id}
+				for _, invitee := range []*User{&legacyInvitee, &deletedInvitee} {
+					require.NoError(t, DB.Create(invitee).Error)
+					require.NoError(t, DB.Table("invitation_rewards").Create(map[string]any{
+						"invitee_id": invitee.Id, "inviter_id": legacy.Id, "quota": 7500,
+						"available_at": invitee.CreatedAt + 3600,
+					}).Error)
+				}
+				require.NoError(t, DB.Unscoped().Delete(&deletedInvitee).Error)
+			} else {
+				require.False(t, DB.Migrator().HasTable(&User{}))
+			}
+			for range 2 {
+				require.NoError(t, migrateDB())
+				require.NoError(t, migrateLOGDB())
+				require.NoError(t, MigratePendingInvitationRewards())
+			}
+			if mode == "UPGRADE" {
+				var legacy User
+				require.NoError(t, DB.Where("username = ?", "referral-legacy").First(&legacy).Error)
+				assert.Equal(t, 19845, legacy.Quota)
+				assert.Zero(t, legacy.AffQuota)
+				assert.Equal(t, 9000, legacy.AffHistoryQuota)
+				assert.Equal(t, 3, legacy.AffCount)
+				assert.False(t, legacy.InvitationDisabled)
+				assert.False(t, legacy.ReferralRebateEnabled)
+				assert.Nil(t, legacy.ReferralRebateRate)
+				id, err := GetUserIdByAffCode("legacy-ref")
+				require.NoError(t, err)
+				assert.Equal(t, legacy.Id, id)
+				assert.Error(t, DB.Create(&User{Username: legacy.Username, AffCode: "duplicate-name"}).Error)
+				var rebate ReferralRebate
+				require.NoError(t, DB.First(&rebate, "top_up_id = ?", legacyTopUp.Id).Error)
+				assert.Nil(t, rebate.RedemptionId)
+				assert.Zero(t, rebate.RedemptionQuota)
+				assert.Equal(t, "12.50", rebate.PaidAmount)
+				assert.Equal(t, "USD", rebate.PaidCurrency)
+				assert.Equal(t, 625000, rebate.Quota)
+				assert.Equal(t, legacyTopUp.CompleteTime, rebate.CreditedAt)
+				rebate.Id = 0
+				assert.Error(t, DB.Create(&rebate).Error)
+				records, total, err := ListReferralRebates(t.Context(), legacy.Id, &common.PageInfo{Page: 1, PageSize: 10}, false, true)
+				require.NoError(t, err)
+				require.Len(t, records, 2)
+				assert.EqualValues(t, 2, total)
+				for _, record := range records {
+					assert.Equal(t, "invitation_reward", record.RecordType)
+					assert.Equal(t, 7500, record.Quota)
+					assert.Zero(t, record.CreditedAt)
+					if record.InviteeUsername == "" {
+						assert.Positive(t, record.CancelledAt)
+						assert.Equal(t, deletedInvitee.CreatedAt+3600, record.AvailableAt)
+					} else {
+						assert.Zero(t, record.CancelledAt)
+						assert.Equal(t, legacyInvitee.Username, record.InviteeUsername)
+						assert.Equal(t, legacyInvitee.CreatedAt, record.CreatedAt)
+						assert.Equal(t, legacyInvitee.CreatedAt+3600, record.AvailableAt)
+					}
+				}
+				assert.NotEqual(t, records[0].InviteeUsername, records[1].InviteeUsername)
+				require.Error(t, DB.Create(&InvitationReward{InviteeId: &legacyInvitee.Id, InviterId: legacy.Id, Quota: 7500}).Error)
+
+				var full User
+				require.NoError(t, DB.Where("username = ?", "referral-legacy-full").First(&full).Error)
+				assert.Equal(t, common.MaxWalletQuota, full.Quota)
+				assert.Zero(t, full.AffQuota)
+				require.NoError(t, DB.Model(&full).UpdateColumn("quota", common.MaxWalletQuota-8000).Error)
+				for range 2 {
+					require.NoError(t, ReconcileInvitationRewards(t.Context()))
+				}
+				require.NoError(t, DB.First(&full, full.Id).Error)
+				assert.Equal(t, common.MaxWalletQuota, full.Quota)
+				assert.Equal(t, 9000, full.AffHistoryQuota)
+				assert.Equal(t, 3, full.AffCount)
+			}
+
+			require.NoError(t, UpdateOption(ReferralDefaultRateOption, "1000"))
+			require.Error(t, UpdateOption(ReferralDefaultRateOption, "10001"))
+			assert.Equal(t, 1000, ReferralDefaultRate())
+			exerciseReferralSettlement(t)
+			if mode == "FRESH" {
+				t.Setenv("LOG_SQL_DSN", "")
+				require.NoError(t, InitLogDB())
+				require.Same(t, DB, LOG_DB)
+			}
+			exerciseInvitationRewards(t)
+		})
 	}
 }
 

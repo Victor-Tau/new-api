@@ -5,11 +5,8 @@
 #   2. docker compose up -d
 #   3. Access at http://localhost:3000
 #
-# Using MySQL instead of PostgreSQL:
-#   1. Comment out the postgres service, its depends_on entry and the postgresql SQL_DSN
-#   2. Uncomment the mysql service and the mysql SQL_DSN
-#   3. Uncomment mysql in depends_on
-#   4. Uncomment mysql_data in the volumes section
+# The postgres service supplies SQL_DSN. Set LOG_SQL_DSN in .env only for
+# a separate PostgreSQL database that already exists.
 #
 # ⚠️  IMPORTANT: Change all default passwords before deploying to production!
 
@@ -33,10 +30,6 @@ services:
     environment:
       - SESSION_SECRET=${SESSION_SECRET:?Set SESSION_SECRET in .env}
       - SQL_DSN=postgresql://root:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/new-api # ⚠️ IMPORTANT: Change the password in production!
-#      - SQL_DSN=root:123456@tcp(mysql:3306)/new-api  # Point to the mysql service, uncomment if using MySQL
-#      - LOG_SQL_DSN=postgresql://root:123456@postgres:5432/new-api-log # OPTIONAL: If you want a separate database for logging, uncomment and set this
-#      - LOG_SQL_DSN=clickhouse://default:123456@clickhouse:9000/new_api_logs # OPTIONAL: Use ClickHouse for logs only; also uncomment clickhouse in depends_on and the clickhouse service below
-#      - LOG_SQL_CLICKHOUSE_TTL_DAYS=0 # OPTIONAL: ClickHouse log retention days. Unset or 0 disables automatic deletion; set to e.g. 30 to keep 30 days
       - REDIS_CONN_STRING=redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379 # ⚠️ IMPORTANT: Change the password in production!
       - TZ=Asia/Shanghai
       - ERROR_LOG_ENABLED=true # 是否启用错误日志记录 (Whether to enable error log recording)
@@ -58,10 +51,10 @@ services:
 #      - UMAMI_SCRIPT_URL=https://analytics.umami.is/script.js  # Umami 脚本 URL，默认为官方地址 (Umami Script URL, defaults to official URL)
 
     depends_on:
-      - redis
-      - postgres
-#      - mysql  # Uncomment if using MySQL
-#      - clickhouse  # Uncomment if using ClickHouse for LOG_SQL_DSN
+      redis:
+        condition: service_started
+      postgres:
+        condition: service_healthy
     networks:
       - new-api-network
     healthcheck:
@@ -90,44 +83,14 @@ services:
       - pg_data:/var/lib/postgresql/data
     networks:
       - new-api-network
-#    ports:
-#      - "5432:5432"  # Uncomment if you need to access PostgreSQL from outside Docker
-
-#  mysql:
-#    image: mysql:8.2
-#    container_name: mysql
-#    restart: unless-stopped
-#    environment:
-#      MYSQL_ROOT_PASSWORD: 123456  # ⚠️ IMPORTANT: Change this password in production!
-#      MYSQL_DATABASE: new-api
-#    volumes:
-#      - mysql_data:/var/lib/mysql
-#    networks:
-#      - new-api-network
-#    ports:
-#      - "3306:3306"  # Uncomment if you need to access MySQL from outside Docker
-
-#  clickhouse:
-#    image: clickhouse/clickhouse-server:24.8
-#    container_name: clickhouse
-#    restart: unless-stopped
-#    environment:
-#      CLICKHOUSE_DB: new_api_logs
-#      CLICKHOUSE_USER: default
-#      CLICKHOUSE_PASSWORD: 123456  # ⚠️ IMPORTANT: Change this password in production!
-#      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
-#    volumes:
-#      - clickhouse_data:/var/lib/clickhouse
-#    networks:
-#      - new-api-network
-#    ports:
-#      - "8123:8123"  # HTTP interface, uncomment if you need external access
-#      - "9000:9000"  # Native interface used by the LOG_SQL_DSN example above
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "root", "-d", "new-api"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
 
 volumes:
   pg_data:
-#  mysql_data:
-#  clickhouse_data:
 
 networks:
   new-api-network:

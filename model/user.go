@@ -375,12 +375,6 @@ func EnsureEmailAvailable(email string, excludeUserID int) error {
 // by two transactions. It must be called inside an active transaction; the lock
 // is scoped to that transaction and released on commit/rollback.
 //
-//   - PostgreSQL: transaction-level advisory lock keyed by the normalized email.
-//   - MySQL (default REPEATABLE READ): a locking read that takes a next-key/gap
-//     lock on the email index, blocking concurrent inserts of the same value.
-//   - SQLite: no explicit lock; the single-writer model already serializes the
-//     write, so a racing second write fails instead of duplicating.
-//
 // An empty email is allowed to repeat and needs no serialization.
 func withNormalizedEmailLock(tx *gorm.DB, email string, fn func(tx *gorm.DB) error) error {
 	if err := lockNormalizedEmail(tx, email); err != nil {
@@ -394,18 +388,7 @@ func lockNormalizedEmail(tx *gorm.DB, email string) error {
 	if email == "" {
 		return nil
 	}
-	switch {
-	case common.UsingMainDatabase(common.DatabaseTypePostgreSQL):
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", email).Error; err != nil {
-			return err
-		}
-	case common.UsingMainDatabase(common.DatabaseTypeMySQL):
-		var ids []int
-		if err := tx.Raw("SELECT id FROM users WHERE email = ? FOR UPDATE", email).Scan(&ids).Error; err != nil {
-			return err
-		}
-	}
-	return nil
+	return tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", email).Error
 }
 
 func GetMaxUserId() int {
@@ -598,7 +581,6 @@ func MigratePendingInvitationRewards() error {
 				return err
 			}
 		}
-		// MySQL evaluates assignments left to right. Read aff_quota before clearing it.
 		result := eligible.
 			Clauses(clause.Set{
 				{Column: clause.Column{Name: "quota"}, Value: gorm.Expr("quota + aff_quota")},
@@ -1206,7 +1188,7 @@ func GetUniqueUserByEmail(email string) (*User, error) {
 		return nil, err
 	}
 	// Compare normalized emails in Go so accent-insensitive database collations
-	// (such as MySQL's utf8mb4_0900_ai_ci) cannot match look-alike addresses.
+	// cannot match look-alike addresses.
 	var matched *User
 	for i := range candidates {
 		if NormalizeEmail(candidates[i].Email) != email {

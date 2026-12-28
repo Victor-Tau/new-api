@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# GitHub-hosted Linux runners only. Expose the disposable server on loopback
+# for the duration of one command, never on a Docker host interface.
+set -euo pipefail
+[[ ${GITHUB_ACTIONS:-} == true ]]
+grep -Ex 'Cpus_allowed_list:[[:space:]]*0-1' /proc/self/status
+proxy=/usr/lib/systemd/systemd-socket-proxyd
+test -x "$proxy"
+network=$(docker network create --internal "test-db-$GITHUB_RUN_ID-$RANDOM")
+cleanup() {
+  if [[ -n ${pid:-} ]]; then
+    kill "$pid" || true
+    wait "$pid" || true
+  fi
+  if [[ -n ${container:-} ]]; then docker rm -f "$container"; fi
+  docker network rm "$network"
+}
+trap cleanup EXIT
+container=$(docker run --rm --cpuset-cpus=0,1 --network "$network" -d \
+  -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=transport_test postgres:16)
+docker inspect -f '{{.HostConfig.CpusetCpus}}' "$container" | grep -x '0,1'
+timeout 120 bash -c 'until docker exec "$1" pg_isready -h127.0.0.1 -U postgres; do sleep 1; done' _ "$container"
+docker exec "$container" postgres --version
+docker exec "$container" createdb -U postgres cpr_rollback
+ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$container")
+test -n "$ip"
+systemd-socket-activate -l 127.0.0.1:54321 "$proxy" "$ip:5432" &
+pid=$!
+export TEST_POSTGRES_DSN='postgres://postgres@127.0.0.1:54321/transport_test?sslmode=disable'
+export CPR_ROLLBACK_POSTGRES='postgres://postgres@127.0.0.1:54321/cpr_rollback?sslmode=disable'
+timeout 15 bash -c 'until pg_isready -q -d "$TEST_POSTGRES_DSN"; do sleep 1; done'
+kill -0 "$pid"
+"$@"

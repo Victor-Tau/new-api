@@ -3,173 +3,118 @@ package model
 import (
 	"context"
 	"fmt"
-	"os"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/glebarez/sqlite"
-
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/mysql"
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
-	"gorm.io/gorm/schema"
 )
 
-// useSystemTaskMatrixDB points DB at a fresh system_tasks table on dialect,
-// skipping MySQL and PostgreSQL unless TEST_MYSQL_DSN / TEST_POSTGRES_DSN are set.
-func useSystemTaskMatrixDB(t *testing.T, dialect string) *gorm.DB {
-	t.Helper()
-	var dialector gorm.Dialector
-	switch dialect {
-	case "sqlite":
-		dialector = sqlite.Open(":memory:")
-	case "mysql":
-		dsn := os.Getenv("TEST_MYSQL_DSN")
-		if dsn == "" {
-			t.Skip("TEST_MYSQL_DSN is not configured")
-		}
-		dialector = mysql.Open(dsn)
-	case "postgres":
-		dsn := os.Getenv("TEST_POSTGRES_DSN")
-		if dsn == "" {
-			t.Skip("TEST_POSTGRES_DSN is not configured")
-		}
-		dialector = postgres.Open(dsn)
-	}
-	db, err := gorm.Open(dialector, &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: "history_test_"}})
-	require.NoError(t, err)
-	sqlDB, err := db.DB()
-	require.NoError(t, err)
-	sqlDB.SetMaxOpenConns(1)
-	previousDB := DB
-	DB = db
-	t.Cleanup(func() {
-		DB = previousDB
-		require.NoError(t, db.Migrator().DropTable(&SystemTask{}))
-		require.NoError(t, sqlDB.Close())
-	})
-	require.NoError(t, db.AutoMigrate(&SystemTask{}))
-	var version string
-	versionQuery := "SELECT version()"
-	if dialect == "sqlite" {
-		versionQuery = "SELECT sqlite_version()"
-	}
-	require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
-	t.Logf("database version: %s", version)
-	return db
-}
-
 func TestSystemTaskHistoryDatabaseMatrix(t *testing.T) {
-	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
-		t.Run(dialect, func(t *testing.T) {
-			db := useSystemTaskMatrixDB(t, dialect)
+	t.Run("postgres", func(t *testing.T) {
+		db := useModelDatabase(t, &SystemTask{})
 
-			pendingType, runningType := SystemTaskTypeChannelBalance, SystemTaskTypeChannelTest
-			tasks := []SystemTask{
-				{TaskID: "model-failed-old", Type: SystemTaskTypeModelUpdate, Status: SystemTaskStatusFailed},
-				{TaskID: "model-success", Type: SystemTaskTypeModelUpdate, Status: SystemTaskStatusSucceeded},
-				{TaskID: "channel-failed", Type: SystemTaskTypeChannelTest, Status: SystemTaskStatusFailed},
-				{TaskID: "model-failed-recent", Type: SystemTaskTypeModelUpdate, Status: SystemTaskStatusFailed},
-				{TaskID: "model-latest", Type: SystemTaskTypeModelUpdate, Status: SystemTaskStatusSucceeded},
-				{TaskID: "channel-pending", Type: pendingType, ActiveKey: &pendingType, Status: SystemTaskStatusPending},
-				{TaskID: "channel-running", Type: runningType, ActiveKey: &runningType, Status: SystemTaskStatusRunning},
-				{TaskID: "log-only-history", Type: SystemTaskTypeLogCleanup, Status: SystemTaskStatusSucceeded},
-			}
-			require.NoError(t, db.Create(&tasks).Error)
-			filter := SystemTaskFilter{Scope: "history", Type: SystemTaskTypeModelUpdate, Status: SystemTaskStatusFailed}
-			page, total, err := ListSystemTasks(filter, 1, 1)
-			require.NoError(t, err)
-			assert.EqualValues(t, 2, total)
-			require.Len(t, page, 1)
-			assert.Equal(t, "model-failed-old", page[0].TaskID)
-			page, total, err = ListSystemTasks(filter, 2, 1)
-			require.NoError(t, err)
-			assert.EqualValues(t, 2, total)
-			assert.Empty(t, page)
+		pendingType, runningType := SystemTaskTypeChannelBalance, SystemTaskTypeChannelTest
+		tasks := []SystemTask{
+			{TaskID: "model-failed-old", Type: SystemTaskTypeModelUpdate, Status: SystemTaskStatusFailed},
+			{TaskID: "model-success", Type: SystemTaskTypeModelUpdate, Status: SystemTaskStatusSucceeded},
+			{TaskID: "channel-failed", Type: SystemTaskTypeChannelTest, Status: SystemTaskStatusFailed},
+			{TaskID: "model-failed-recent", Type: SystemTaskTypeModelUpdate, Status: SystemTaskStatusFailed},
+			{TaskID: "model-latest", Type: SystemTaskTypeModelUpdate, Status: SystemTaskStatusSucceeded},
+			{TaskID: "channel-pending", Type: pendingType, ActiveKey: &pendingType, Status: SystemTaskStatusPending},
+			{TaskID: "channel-running", Type: runningType, ActiveKey: &runningType, Status: SystemTaskStatusRunning},
+			{TaskID: "log-only-history", Type: SystemTaskTypeLogCleanup, Status: SystemTaskStatusSucceeded},
+		}
+		require.NoError(t, db.Create(&tasks).Error)
+		filter := SystemTaskFilter{Scope: "history", Type: SystemTaskTypeModelUpdate, Status: SystemTaskStatusFailed}
+		page, total, err := ListSystemTasks(filter, 1, 1)
+		require.NoError(t, err)
+		assert.EqualValues(t, 2, total)
+		require.Len(t, page, 1)
+		assert.Equal(t, "model-failed-old", page[0].TaskID)
+		page, total, err = ListSystemTasks(filter, 2, 1)
+		require.NoError(t, err)
+		assert.EqualValues(t, 2, total)
+		assert.Empty(t, page)
 
-			active, total, err := ListSystemTasks(SystemTaskFilter{Scope: "active"}, 0, 20)
-			require.NoError(t, err)
-			assert.EqualValues(t, 2, total)
-			require.Len(t, active, 2)
-			assert.Equal(t, "channel-running", active[0].TaskID)
-			assert.Equal(t, "channel-pending", active[1].TaskID)
+		active, total, err := ListSystemTasks(SystemTaskFilter{Scope: "active"}, 0, 20)
+		require.NoError(t, err)
+		assert.EqualValues(t, 2, total)
+		require.Len(t, active, 2)
+		assert.Equal(t, "channel-running", active[0].TaskID)
+		assert.Equal(t, "channel-pending", active[1].TaskID)
 
-			deleted, err := DeleteSystemTaskHistory(filter)
-			require.NoError(t, err)
-			assert.EqualValues(t, 2, deleted)
-			_, total, err = ListSystemTasks(SystemTaskFilter{Scope: "history"}, 0, 20)
-			require.NoError(t, err)
-			assert.EqualValues(t, 4, total, "other types and statuses are untouched")
+		deleted, err := DeleteSystemTaskHistory(filter)
+		require.NoError(t, err)
+		assert.EqualValues(t, 2, deleted)
+		_, total, err = ListSystemTasks(SystemTaskFilter{Scope: "history"}, 0, 20)
+		require.NoError(t, err)
+		assert.EqualValues(t, 4, total, "other types and statuses are untouched")
 
-			deleted, err = DeleteSystemTaskHistory(SystemTaskFilter{Scope: "active", Status: SystemTaskStatusRunning})
-			require.NoError(t, err)
-			assert.Zero(t, deleted, "caller cannot override the terminal-status restriction")
-			deleted, err = DeleteSystemTaskHistory(SystemTaskFilter{})
-			require.NoError(t, err)
-			assert.EqualValues(t, 2, deleted)
-			remaining, total, err := ListSystemTasks(SystemTaskFilter{}, 0, 100)
-			require.NoError(t, err)
-			assert.EqualValues(t, 4, total)
-			var remainingIDs []string
-			for _, task := range remaining {
-				remainingIDs = append(remainingIDs, task.TaskID)
-			}
-			assert.ElementsMatch(t, []string{"model-latest", "channel-pending", "channel-running", "log-only-history"}, remainingIDs)
-			latest, err := GetLatestSystemTasks([]string{SystemTaskTypeModelUpdate, SystemTaskTypeChannelTest, SystemTaskTypeLogCleanup})
-			require.NoError(t, err)
-			assert.Equal(t, "model-latest", latest[SystemTaskTypeModelUpdate].TaskID)
-			assert.Equal(t, "channel-running", latest[SystemTaskTypeChannelTest].TaskID)
-			assert.Equal(t, "log-only-history", latest[SystemTaskTypeLogCleanup].TaskID)
-			deleted, err = DeleteSystemTaskHistory(SystemTaskFilter{})
-			require.NoError(t, err)
-			assert.Zero(t, deleted, "repeated cleanup preserves the scheduler's latest runs")
-			require.NoError(t, db.Create(&SystemTask{TaskID: "retired", Type: "retired_job", Status: SystemTaskStatusPending}).Error)
-			_, total, err = ListSystemTasks(SystemTaskFilter{Scope: "active"}, 0, 20)
-			require.NoError(t, err)
-			assert.EqualValues(t, 2, total, "retired jobs cannot stay active forever")
-		})
-	}
+		deleted, err = DeleteSystemTaskHistory(SystemTaskFilter{Scope: "active", Status: SystemTaskStatusRunning})
+		require.NoError(t, err)
+		assert.Zero(t, deleted, "caller cannot override the terminal-status restriction")
+		deleted, err = DeleteSystemTaskHistory(SystemTaskFilter{})
+		require.NoError(t, err)
+		assert.EqualValues(t, 2, deleted)
+		remaining, total, err := ListSystemTasks(SystemTaskFilter{}, 0, 100)
+		require.NoError(t, err)
+		assert.EqualValues(t, 4, total)
+		var remainingIDs []string
+		for _, task := range remaining {
+			remainingIDs = append(remainingIDs, task.TaskID)
+		}
+		assert.ElementsMatch(t, []string{"model-latest", "channel-pending", "channel-running", "log-only-history"}, remainingIDs)
+		latest, err := GetLatestSystemTasks([]string{SystemTaskTypeModelUpdate, SystemTaskTypeChannelTest, SystemTaskTypeLogCleanup})
+		require.NoError(t, err)
+		assert.Equal(t, "model-latest", latest[SystemTaskTypeModelUpdate].TaskID)
+		assert.Equal(t, "channel-running", latest[SystemTaskTypeChannelTest].TaskID)
+		assert.Equal(t, "log-only-history", latest[SystemTaskTypeLogCleanup].TaskID)
+		deleted, err = DeleteSystemTaskHistory(SystemTaskFilter{})
+		require.NoError(t, err)
+		assert.Zero(t, deleted, "repeated cleanup preserves the scheduler's latest runs")
+		require.NoError(t, db.Create(&SystemTask{TaskID: "retired", Type: "retired_job", Status: SystemTaskStatusPending}).Error)
+		_, total, err = ListSystemTasks(SystemTaskFilter{Scope: "active"}, 0, 20)
+		require.NoError(t, err)
+		assert.EqualValues(t, 2, total, "retired jobs cannot stay active forever")
+	})
 }
 
 // The daily cleanup deletes finished rows older than the retention in
 // batches, and keeps active rows, newer rows and the newest row of each type.
 func TestDeleteFinishedSystemTasksDatabaseMatrix(t *testing.T) {
-	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
-		t.Run(dialect, func(t *testing.T) {
-			db := useSystemTaskMatrixDB(t, dialect)
-			const cutoff int64 = 1_000_000
-			old := make([]SystemTask, systemTaskCleanupBatchSize+1)
-			for i := range old {
-				old[i] = SystemTask{TaskID: fmt.Sprintf("sync-old-%d", i), Type: "retired_job", Status: SystemTaskStatusSucceeded, CreatedAt: 10, UpdatedAt: cutoff - 1}
-			}
-			require.NoError(t, db.CreateInBatches(&old, 200).Error)
-			kept := []SystemTask{
-				{TaskID: "test-old-pending", Type: SystemTaskTypeChannelTest, Status: SystemTaskStatusPending, CreatedAt: 10, UpdatedAt: 10},
-				{TaskID: "test-old-running", Type: SystemTaskTypeChannelTest, Status: SystemTaskStatusRunning, CreatedAt: 10, UpdatedAt: 10},
-				{TaskID: "sync-at-cutoff", Type: "retired_job", Status: SystemTaskStatusSucceeded, CreatedAt: 10, UpdatedAt: cutoff},
-				{TaskID: "sync-newest", Type: "retired_job", Status: SystemTaskStatusFailed, CreatedAt: 10, UpdatedAt: 10},
-				{TaskID: "log-newest", Type: SystemTaskTypeLogCleanup, Status: SystemTaskStatusFailed, CreatedAt: 10, UpdatedAt: 10},
-			}
-			deletedRows := []SystemTask{
-				{TaskID: "log-old-failed", Type: SystemTaskTypeLogCleanup, Status: SystemTaskStatusFailed, CreatedAt: 10, UpdatedAt: 10},
-			}
-			require.NoError(t, db.Create(&deletedRows).Error)
-			require.NoError(t, db.Create(&kept).Error)
+	t.Run("postgres", func(t *testing.T) {
+		db := useModelDatabase(t, &SystemTask{})
+		const cutoff int64 = 1_000_000
+		old := make([]SystemTask, systemTaskCleanupBatchSize+1)
+		for i := range old {
+			old[i] = SystemTask{TaskID: fmt.Sprintf("sync-old-%d", i), Type: "retired_job", Status: SystemTaskStatusSucceeded, CreatedAt: 10, UpdatedAt: cutoff - 1}
+		}
+		require.NoError(t, db.CreateInBatches(&old, 200).Error)
+		kept := []SystemTask{
+			{TaskID: "test-old-pending", Type: SystemTaskTypeChannelTest, Status: SystemTaskStatusPending, CreatedAt: 10, UpdatedAt: 10},
+			{TaskID: "test-old-running", Type: SystemTaskTypeChannelTest, Status: SystemTaskStatusRunning, CreatedAt: 10, UpdatedAt: 10},
+			{TaskID: "sync-at-cutoff", Type: "retired_job", Status: SystemTaskStatusSucceeded, CreatedAt: 10, UpdatedAt: cutoff},
+			{TaskID: "sync-newest", Type: "retired_job", Status: SystemTaskStatusFailed, CreatedAt: 10, UpdatedAt: 10},
+			{TaskID: "log-newest", Type: SystemTaskTypeLogCleanup, Status: SystemTaskStatusFailed, CreatedAt: 10, UpdatedAt: 10},
+		}
+		deletedRows := []SystemTask{
+			{TaskID: "log-old-failed", Type: SystemTaskTypeLogCleanup, Status: SystemTaskStatusFailed, CreatedAt: 10, UpdatedAt: 10},
+		}
+		require.NoError(t, db.Create(&deletedRows).Error)
+		require.NoError(t, db.Create(&kept).Error)
 
-			deleted, err := DeleteFinishedSystemTasks(context.Background(), cutoff)
-			require.NoError(t, err)
-			assert.EqualValues(t, len(old)+len(deletedRows), deleted)
-			var remaining []string
-			require.NoError(t, db.Model(&SystemTask{}).Order("id").Pluck("task_id", &remaining).Error)
-			assert.Equal(t, []string{"test-old-pending", "test-old-running", "sync-at-cutoff", "sync-newest", "log-newest"}, remaining)
+		deleted, err := DeleteFinishedSystemTasks(context.Background(), cutoff)
+		require.NoError(t, err)
+		assert.EqualValues(t, len(old)+len(deletedRows), deleted)
+		var remaining []string
+		require.NoError(t, db.Model(&SystemTask{}).Order("id").Pluck("task_id", &remaining).Error)
+		assert.Equal(t, []string{"test-old-pending", "test-old-running", "sync-at-cutoff", "sync-newest", "log-newest"}, remaining)
 
-			deleted, err = DeleteFinishedSystemTasks(context.Background(), cutoff)
-			require.NoError(t, err)
-			assert.Zero(t, deleted)
-		})
-	}
+		deleted, err = DeleteFinishedSystemTasks(context.Background(), cutoff)
+		require.NoError(t, err)
+		assert.Zero(t, deleted)
+	})
 }
 
 type testSystemTaskPayload struct {
@@ -515,16 +460,12 @@ func TestSystemTaskUpdatesRequireUnexpiredLock(t *testing.T) {
 }
 
 func TestUpdateSystemTaskStateIdenticalPayloadDoesNotLoseLock(t *testing.T) {
-	// SQLite reports matched rows for unchanged UPDATEs, so this case passed
-	// even before the fix. The MySQL regression is covered by
-	// TestUpdateSystemTaskStateIdenticalPayloadDoesNotLoseLockConfiguredDatabases.
 	truncateTables(t)
 	runUpdateSystemTaskStateIdenticalPayloadKeepsLock(t, SystemTaskTypeLogCleanup)
 }
 
 func runUpdateSystemTaskStateIdenticalPayloadKeepsLock(t *testing.T, taskType string) {
 	t.Helper()
-	// Two persists in the same second so MySQL's unchanged-row UPDATE returns 0.
 
 	task, err := CreateSystemTask(taskType, nil, nil)
 	require.NoError(t, err)

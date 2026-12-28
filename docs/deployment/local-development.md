@@ -44,12 +44,12 @@ chmod +x "new-api-$tag"
 | CI 前端 | 变更文件的 lint、Bun 类型检查和测试。前后端任务串行执行，每次最多使用两核 |
 | [Build Electron App](../../.github/workflows/electron-build.yml) | 手动选择分支，下载 Windows 桌面开发安装包 |
 
-专项测试、基准和其他编译步骤也应放在工作流中，先推送再验证。涉及数据库行为的改动仍须在真实 SQLite、MySQL 和 PostgreSQL 上验证，详见 [AGENTS.md](../../AGENTS.md)。
+专项测试、基准和其他编译步骤也应放在工作流中，先推送再验证。涉及数据库行为的改动须在隔离的 PostgreSQL 实例上验证，覆盖日志共用主库和独立日志库两种配置，详见 [AGENTS.md](../../AGENTS.md)。
 
 ## 使用已有开发镜像
 
-如需配合 PostgreSQL 和 Redis 调试，可用 `docker load` 导入已由 GitHub Actions 构建的镜像，确保本地镜像名为 `new-api-dev:local` 后运行 `make dev-api`。该命令使用 `--no-build`。
+可用 `docker load` 导入已由 GitHub Actions 构建的镜像，确保本地镜像名为 `new-api-dev:local` 后运行 `make dev-api`。该命令使用 `--no-build`。[开发 Compose](../../docker-compose.dev.yml) 启动独立的 PostgreSQL 和 Redis，并为网关设置 `SQL_DSN`。单独启动预编译网关时必须提供 PostgreSQL 连接地址，见[数据库环境变量](./environment-variables.md#数据库)。
 
 ## 重置安装向导
 
-仅限隔离的开发环境。在仓库根目录执行 `make reset-setup` 会删除安装记录和超级管理员账号。不要对生产数据库执行。
+仅限隔离的开发环境。在仓库根目录执行 `make reset-setup` 会删除开发 Compose 中 PostgreSQL 的安装记录和超级管理员账号，并重启开发网关。不要对生产数据库执行。

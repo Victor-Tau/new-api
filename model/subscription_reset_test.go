@@ -2,23 +2,15 @@ package model
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
-	"github.com/glebarez/sqlite"
-	mysqldriver "github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/mysql"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
-	"gorm.io/gorm/schema"
 )
 
 func seedSubscriptionResetPlan(t *testing.T, plan *SubscriptionPlan) {
@@ -39,91 +31,48 @@ func getSubscriptionResetSub(t *testing.T, id int) UserSubscription {
 }
 
 func TestRefundSubscriptionPreConsumeDatabaseMatrix(t *testing.T) {
-	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
-		t.Run(dialect, func(t *testing.T) {
-			var driver gorm.Dialector
-			switch dialect {
-			case "sqlite":
-				// Use separate connections to a WAL file, with the production transaction mode.
-				driver = sqlite.Open(filepath.Join(t.TempDir(), "refund.db") + "?_pragma=busy_timeout(1000)&_pragma=journal_mode(WAL)&_txlock=immediate")
-			case "mysql":
-				dsn := os.Getenv("TEST_MYSQL_DSN")
-				if dsn == "" {
-					t.Skip("TEST_MYSQL_DSN not configured")
-				}
-				driver = mysql.Open(dsn)
-			case "postgres":
-				dsn := os.Getenv("TEST_POSTGRES_DSN")
-				if dsn == "" {
-					t.Skip("TEST_POSTGRES_DSN not configured")
-				}
-				driver = postgres.Open(dsn)
-			}
-			db, err := gorm.Open(driver, &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: "refund_test_"}})
-			require.NoError(t, err)
-			pool, err := db.DB()
-			require.NoError(t, err)
-			previousDB, previousType := DB, common.MainDatabaseType()
-			DB = db
-			common.SetMainDatabaseType(common.DatabaseType(dialect))
-			t.Cleanup(func() {
-				DB = previousDB
-				common.SetMainDatabaseType(previousType)
-				assert.NoError(t, db.Migrator().DropTable(&SubscriptionPreConsumeRecord{}, &UserSubscription{}))
-				assert.NoError(t, pool.Close())
-			})
-			require.NoError(t, db.AutoMigrate(&UserSubscription{}, &SubscriptionPreConsumeRecord{}))
-			sub := UserSubscription{UserId: 1, AmountTotal: 100, AmountUsed: 70, Status: "active"}
-			seedSubscriptionResetSub(t, &sub)
-			record := SubscriptionPreConsumeRecord{
-				RequestId: "refund-once", UserId: sub.UserId, UserSubscriptionId: sub.Id,
-				PreConsumed: 20, Status: "consumed",
-			}
-			require.NoError(t, db.Create(&record).Error)
+	t.Run("postgres", func(t *testing.T) {
+		db := useModelDatabase(t, &UserSubscription{}, &SubscriptionPreConsumeRecord{})
+		sub := UserSubscription{UserId: 1, AmountTotal: 100, AmountUsed: 70, Status: "active"}
+		seedSubscriptionResetSub(t, &sub)
+		record := SubscriptionPreConsumeRecord{
+			RequestId: "refund-once", UserId: sub.UserId, UserSubscriptionId: sub.Id,
+			PreConsumed: 20, Status: "consumed",
+		}
+		require.NoError(t, db.Create(&record).Error)
 
-			// A failed status write must also roll back the quota adjustment.
-			writeErr := errors.New("refund status write failed")
-			failStatus := true
-			require.NoError(t, db.Callback().Update().Before("gorm:update").Register("fail_refund_status", func(tx *gorm.DB) {
-				if _, ok := tx.Statement.Model.(*SubscriptionPreConsumeRecord); ok && failStatus {
-					tx.AddError(writeErr)
-				}
-			}))
-			require.ErrorIs(t, RefundSubscriptionPreConsume(record.RequestId), writeErr)
-			assert.EqualValues(t, 70, getSubscriptionResetSub(t, sub.Id).AmountUsed)
-			require.NoError(t, db.First(&record, record.Id).Error)
-			assert.Equal(t, "consumed", record.Status)
+		// A failed status write must also roll back the quota adjustment.
+		writeErr := errors.New("refund status write failed")
+		failStatus := true
+		require.NoError(t, db.Callback().Update().Before("gorm:update").Register("fail_refund_status", func(tx *gorm.DB) {
+			if _, ok := tx.Statement.Model.(*SubscriptionPreConsumeRecord); ok && failStatus {
+				tx.AddError(writeErr)
+			}
+		}))
+		require.ErrorIs(t, RefundSubscriptionPreConsume(record.RequestId), writeErr)
+		assert.EqualValues(t, 70, getSubscriptionResetSub(t, sub.Id).AmountUsed)
+		require.NoError(t, db.First(&record, record.Id).Error)
+		assert.Equal(t, "consumed", record.Status)
 
-			failStatus = false
-			// SQLite's immediate transactions already serialize writers at BEGIN.
-			var firstRead <-chan struct{}
-			if dialect != "sqlite" {
-				firstRead = holdFirstRefundAfterRead(t, db)
-			}
-			firstDone := make(chan error, 1)
-			go func() { firstDone <- RefundSubscriptionPreConsume(record.RequestId) }()
-			if firstRead != nil {
-				select {
-				case <-firstRead:
-				case err := <-firstDone:
-					require.NoError(t, err)
-					t.Fatal("first refund finished without reading the pre-consumption record")
-				}
-			}
-			secondErr := RefundSubscriptionPreConsume(record.RequestId)
-			require.NoError(t, <-firstDone)
-			if dialect == "sqlite" {
-				require.NoError(t, secondErr)
-			} else {
-				// Retry the blocked refund after the lock holder commits.
-				assert.Error(t, secondErr)
-				require.NoError(t, RefundSubscriptionPreConsume(record.RequestId))
-			}
-			assert.EqualValues(t, 50, getSubscriptionResetSub(t, sub.Id).AmountUsed)
-			require.NoError(t, db.First(&record, record.Id).Error)
-			assert.Equal(t, "refunded", record.Status)
-		})
-	}
+		failStatus = false
+		firstRead := holdFirstRefundAfterRead(t, db)
+		firstDone := make(chan error, 1)
+		go func() { firstDone <- RefundSubscriptionPreConsume(record.RequestId) }()
+		select {
+		case <-firstRead:
+		case err := <-firstDone:
+			require.NoError(t, err)
+			t.Fatal("first refund finished without reading the pre-consumption record")
+		}
+		secondErr := RefundSubscriptionPreConsume(record.RequestId)
+		require.NoError(t, <-firstDone)
+		// Retry the blocked refund after the lock holder commits.
+		assert.Error(t, secondErr)
+		require.NoError(t, RefundSubscriptionPreConsume(record.RequestId))
+		assert.EqualValues(t, 50, getSubscriptionResetSub(t, sub.Id).AmountUsed)
+		require.NoError(t, db.First(&record, record.Id).Error)
+		assert.Equal(t, "refunded", record.Status)
+	})
 }
 
 func holdFirstRefundAfterRead(t *testing.T, db *gorm.DB) <-chan struct{} {
@@ -139,9 +88,6 @@ func holdFirstRefundAfterRead(t *testing.T, db *gorm.DB) <-chan struct{} {
 			return
 		}
 		timeoutSQL := "SET LOCAL lock_timeout = '250ms'"
-		if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
-			timeoutSQL = "SET SESSION innodb_lock_wait_timeout = 1"
-		}
 		_, err := tx.Statement.ConnPool.ExecContext(tx.Statement.Context, timeoutSQL)
 		tx.AddError(err)
 	}))
@@ -161,16 +107,9 @@ func holdFirstRefundAfterRead(t *testing.T, db *gorm.DB) <-chan struct{} {
 				tx.AddError(errors.New("second refund did not finish its record query"))
 			}
 		case 2:
-			if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
-				var lockErr *mysqldriver.MySQLError
-				if assert.ErrorAs(t, tx.Error, &lockErr) {
-					assert.EqualValues(t, 1205, lockErr.Number)
-				}
-			} else {
-				var lockErr *pgconn.PgError
-				if assert.ErrorAs(t, tx.Error, &lockErr) {
-					assert.Equal(t, "55P03", lockErr.Code)
-				}
+			var lockErr *pgconn.PgError
+			if assert.ErrorAs(t, tx.Error, &lockErr) {
+				assert.Equal(t, "55P03", lockErr.Code)
 			}
 			close(secondRead)
 		}

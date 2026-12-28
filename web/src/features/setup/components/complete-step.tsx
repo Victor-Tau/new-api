@@ -35,20 +35,10 @@ const USAGE_MODE_LABEL_KEYS: Record<SetupFormValues['usageMode'], string> = {
   demo: 'Demo site mode',
 }
 
-const DATABASE_VARIANT: Record<
-  string,
-  'info' | 'success' | 'warning' | 'neutral'
-> = {
-  sqlite: 'warning',
-  mysql: 'success',
-  postgres: 'success',
-}
-
 export function CompleteStep({ status, values }: CompleteStepProps) {
   const { t } = useTranslation()
   const usageLabelKey = USAGE_MODE_LABEL_KEYS[values.usageMode]
-  const dbType = status?.database_type ?? 'Unknown'
-  const databaseVariant = DATABASE_VARIANT[dbType.toLowerCase()] ?? 'neutral'
+  const detected = status?.database_type === 'postgres'
 
   return (
     <div className='flex flex-col items-center gap-6 text-center'>
@@ -73,10 +63,9 @@ export function CompleteStep({ status, values }: CompleteStepProps) {
               {t('Database')}
             </dt>
             <dd className='flex flex-wrap items-center gap-2'>
-              <span className='text-sm font-semibold'>{dbType}</span>
               <StatusBadge
-                label={dbType}
-                variant={databaseVariant}
+                label={detected ? 'PostgreSQL' : t('Unknown')}
+                variant={detected ? 'success' : 'neutral'}
                 copyable={false}
               />
             </dd>

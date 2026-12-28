@@ -5,20 +5,15 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 )
 
 func TestBuildModelSquareOrder(t *testing.T) {
-	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	require.NoError(t, err)
-	sqlDB, err := database.DB()
-	require.NoError(t, err)
-	sqlDB.SetMaxOpenConns(1)
+	database := testdb.Open(t)
 	require.NoError(t, database.AutoMigrate(&model.QuotaData{}))
 	previousDB := model.DB
 	previousOrder := *operation_setting.GetModelSquareSetting()
@@ -29,7 +24,6 @@ func TestBuildModelSquareOrder(t *testing.T) {
 		*operation_setting.GetModelSquareSetting() = previousOrder
 		common.DataExportEnabled = previousDataExport
 		modelUsageCache = map[int]modelUsageCacheItem{}
-		_ = sqlDB.Close()
 	})
 
 	hourAgo := time.Now().Add(-time.Hour).Unix()

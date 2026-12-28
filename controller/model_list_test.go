@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
@@ -22,7 +22,6 @@ import (
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -42,59 +41,15 @@ type userModelsResponse struct {
 func setupModelListControllerTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
-	initModelListColumnNames(t)
-
 	gin.SetMode(gin.TestMode)
-	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
-	common.RedisEnabled = false
-
-	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"))
-	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
-	require.NoError(t, err)
-	model.DB = db
-	model.LOG_DB = db
-
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Channel{}, &model.Ability{}, &model.Model{}, &model.Vendor{}))
-
+	db := testdb.Open(t)
+	previousDB, previousLogDB, previousRedis := model.DB, model.LOG_DB, common.RedisEnabled
+	model.DB, model.LOG_DB, common.RedisEnabled = db, db, false
 	t.Cleanup(func() {
-		sqlDB, err := db.DB()
-		if err == nil {
-			_ = sqlDB.Close()
-		}
+		model.DB, model.LOG_DB, common.RedisEnabled = previousDB, previousLogDB, previousRedis
 	})
-
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Channel{}, &model.Ability{}, &model.Model{}, &model.Vendor{}))
 	return db
-}
-
-func initModelListColumnNames(t *testing.T) {
-	t.Helper()
-
-	originalSQLitePath := common.SQLitePath
-	originalMainDatabaseType := common.MainDatabaseType()
-	originalLogDatabaseType := common.LogDatabaseType()
-	originalSQLDSN, hadSQLDSN := os.LookupEnv("SQL_DSN")
-	defer func() {
-
-		common.SQLitePath = originalSQLitePath
-		common.SetDatabaseTypes(originalMainDatabaseType, originalLogDatabaseType)
-		if hadSQLDSN {
-			require.NoError(t, os.Setenv("SQL_DSN", originalSQLDSN))
-		} else {
-			require.NoError(t, os.Unsetenv("SQL_DSN"))
-		}
-	}()
-
-	common.SQLitePath = fmt.Sprintf("file:%s_init?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"))
-	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
-	require.NoError(t, os.Setenv("SQL_DSN", "local"))
-
-	require.NoError(t, model.OpenPrimaryDatabase())
-	if model.DB != nil {
-		sqlDB, err := model.DB.DB()
-		if err == nil {
-			_ = sqlDB.Close()
-		}
-	}
 }
 
 func withTieredBillingConfig(t *testing.T, modes map[string]string, exprs map[string]string) {
@@ -201,65 +156,60 @@ func TestModelSquareGroupVisibility(t *testing.T) {
 		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(originalRatios))
 	})
 
-	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
-		t.Run(dialect.kind, func(t *testing.T) {
-			if dialect.env != "" && os.Getenv(dialect.env) == "" {
-				t.Skip("set " + dialect.env + " to run this database")
-			}
-			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
-			require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Public"}`))
-			require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"internal":2}`))
-			require.NoError(t, db.Create(&[]model.Ability{
-				{Model: "shared", Group: "default", ChannelId: 1, Enabled: true},
-				{Model: "shared", Group: "internal", ChannelId: 1, Enabled: true},
-				{Model: "private-only", Group: "internal", ChannelId: 1, Enabled: true},
-				{Model: "wildcard", Group: "all", ChannelId: 1, Enabled: true},
-				{Model: "wildcard", Group: "internal", ChannelId: 1, Enabled: true},
-			}).Error)
-			model.InvalidatePricingCache()
-			t.Cleanup(model.InvalidatePricingCache)
+	t.Run("postgres", func(t *testing.T) {
+		db := modelManagementDB(t)
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Public"}`))
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"internal":2}`))
+		require.NoError(t, db.Create(&[]model.Ability{
+			{Model: "shared", Group: "default", ChannelId: 1, Enabled: true},
+			{Model: "shared", Group: "internal", ChannelId: 1, Enabled: true},
+			{Model: "private-only", Group: "internal", ChannelId: 1, Enabled: true},
+			{Model: "wildcard", Group: "all", ChannelId: 1, Enabled: true},
+			{Model: "wildcard", Group: "internal", ChannelId: 1, Enabled: true},
+		}).Error)
+		model.InvalidatePricingCache()
+		t.Cleanup(model.InvalidatePricingCache)
 
-			guest := pricingByModelName(modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", ""))
-			assert.Equal(t, []string{"default"}, guest["shared"].EnableGroup)
-			assert.Equal(t, []string{"all"}, guest["wildcard"].EnableGroup)
-			assert.NotContains(t, guest, "private-only")
-			member := pricingByModelName(modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", "internal"))
-			assert.ElementsMatch(t, []string{"default", "internal"}, member["shared"].EnableGroup)
-			assert.Equal(t, []string{"internal"}, member["private-only"].EnableGroup)
+		guest := pricingByModelName(modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", ""))
+		assert.Equal(t, []string{"default"}, guest["shared"].EnableGroup)
+		assert.Equal(t, []string{"all"}, guest["wildcard"].EnableGroup)
+		assert.NotContains(t, guest, "private-only")
+		member := pricingByModelName(modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", "internal"))
+		assert.ElementsMatch(t, []string{"default", "internal"}, member["shared"].EnableGroup)
+		assert.Equal(t, []string{"internal"}, member["private-only"].EnableGroup)
 
-			require.NoError(t, db.AutoMigrate(&model.PerfMetric{}))
-			ts := time.Now().Add(-time.Hour).Unix()
-			require.NoError(t, db.Create(&[]model.PerfMetric{
-				{ModelName: "shared", Group: "default", BucketTs: ts, RequestCount: 1, SuccessCount: 1},
-				{ModelName: "shared", Group: "internal", BucketTs: ts, RequestCount: 1},
-				{ModelName: "private-only", Group: "internal", BucketTs: ts, RequestCount: 1},
-			}).Error)
-			const detailPath = "/api/perf-metrics?model=shared"
-			const summaryPath = "/api/perf-metrics/summary?recent_model=private-only"
-			detail := modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath, "")
-			require.Len(t, detail.Groups, 1)
-			assert.Equal(t, "default", detail.Groups[0].Group)
-			denied := modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath+"&group=internal", "")
-			assert.Empty(t, denied.Groups)
-			summary := modelSquareData[perfmetrics.SummaryAllResult](t, GetPerfMetricsSummary, summaryPath, "")
-			require.Len(t, summary.Models, 1)
-			assert.Equal(t, "shared", summary.Models[0].ModelName)
-			assert.Equal(t, 100.0, summary.Models[0].SuccessRate)
-			assert.NotContains(t, summary.RecentSuccessSeries, "private-only")
-			allowed := modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath+"&group=internal", "internal")
-			require.Len(t, allowed.Groups, 1)
-			assert.Equal(t, "internal", allowed.Groups[0].Group)
+		require.NoError(t, db.AutoMigrate(&model.PerfMetric{}))
+		ts := time.Now().Add(-time.Hour).Unix()
+		require.NoError(t, db.Create(&[]model.PerfMetric{
+			{ModelName: "shared", Group: "default", BucketTs: ts, RequestCount: 1, SuccessCount: 1},
+			{ModelName: "shared", Group: "internal", BucketTs: ts, RequestCount: 1},
+			{ModelName: "private-only", Group: "internal", BucketTs: ts, RequestCount: 1},
+		}).Error)
+		const detailPath = "/api/perf-metrics?model=shared"
+		const summaryPath = "/api/perf-metrics/summary?recent_model=private-only"
+		detail := modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath, "")
+		require.Len(t, detail.Groups, 1)
+		assert.Equal(t, "default", detail.Groups[0].Group)
+		denied := modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath+"&group=internal", "")
+		assert.Empty(t, denied.Groups)
+		summary := modelSquareData[perfmetrics.SummaryAllResult](t, GetPerfMetricsSummary, summaryPath, "")
+		require.Len(t, summary.Models, 1)
+		assert.Equal(t, "shared", summary.Models[0].ModelName)
+		assert.Equal(t, 100.0, summary.Models[0].SuccessRate)
+		assert.NotContains(t, summary.RecentSuccessSeries, "private-only")
+		allowed := modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath+"&group=internal", "internal")
+		require.Len(t, allowed.Groups, 1)
+		assert.Equal(t, "internal", allowed.Groups[0].Group)
 
-			require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{}`))
-			assert.Empty(t, modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", ""))
-			assert.Empty(t, modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath, "").Groups)
-			assert.Empty(t, modelSquareData[perfmetrics.SummaryAllResult](t, GetPerfMetricsSummary, summaryPath, "").Models)
-			dashboard := modelSquareData[perfmetrics.SummaryAllResult](t, GetDashboardPerfMetricsSummary, "/api/data/perf-metrics/summary", "")
-			assert.Len(t, dashboard.Models, 2)
-			require.NotNil(t, dashboard.Summary)
-			assert.Equal(t, 33.33, dashboard.Summary.SuccessRate)
-		})
-	}
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{}`))
+		assert.Empty(t, modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", ""))
+		assert.Empty(t, modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath, "").Groups)
+		assert.Empty(t, modelSquareData[perfmetrics.SummaryAllResult](t, GetPerfMetricsSummary, summaryPath, "").Models)
+		dashboard := modelSquareData[perfmetrics.SummaryAllResult](t, GetDashboardPerfMetricsSummary, "/api/data/perf-metrics/summary", "")
+		assert.Len(t, dashboard.Models, 2)
+		require.NotNil(t, dashboard.Summary)
+		assert.Equal(t, 33.33, dashboard.Summary.SuccessRate)
+	})
 }
 
 func TestModelSquareOrderFollowsSavedSetting(t *testing.T) {
@@ -272,85 +222,80 @@ func TestModelSquareOrderFollowsSavedSetting(t *testing.T) {
 		common.DataExportEnabled = originalDataExport
 	})
 
-	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
-		t.Run(dialect.kind, func(t *testing.T) {
-			if dialect.env != "" && os.Getenv(dialect.env) == "" {
-				t.Skip("set " + dialect.env + " to run this database")
-			}
-			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
-			// The service caches usage across databases, so usage ordering is
-			// covered in the service tests and the query is checked directly below.
-			common.DataExportEnabled = false
-			*operation_setting.GetModelSquareSetting() = operation_setting.ModelSquareSetting{SortMode: "manual", SortMetric: "tokens", SortDays: 7, SortModels: []string{}}
-			require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Public"}`))
-			vendor := model.Vendor{Name: "Acme", Icon: "Acme.Color"}
-			require.NoError(t, db.Create(&vendor).Error)
-			require.NoError(t, db.Create(&model.Model{ModelName: "vip-only", Icon: "Vip.Color", VendorID: vendor.Id, Status: 1}).Error)
-			require.NoError(t, db.Create(&[]model.Ability{
-				{Model: "alpha", Group: "default", ChannelId: 1, Enabled: true},
-				{Model: "gamma", Group: "default", ChannelId: 1, Enabled: true},
-				{Model: "vip-only", Group: "vip", ChannelId: 1, Enabled: true},
-			}).Error)
-			model.InvalidatePricingCache()
-			t.Cleanup(model.InvalidatePricingCache)
+	t.Run("postgres", func(t *testing.T) {
+		db := modelManagementDB(t)
+		// The service caches usage across databases, so usage ordering is
+		// covered in the service tests and the query is checked directly below.
+		common.DataExportEnabled = false
+		*operation_setting.GetModelSquareSetting() = operation_setting.ModelSquareSetting{SortMode: "manual", SortMetric: "tokens", SortDays: 7, SortModels: []string{}}
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Public"}`))
+		vendor := model.Vendor{Name: "Acme", Icon: "Acme.Color"}
+		require.NoError(t, db.Create(&vendor).Error)
+		require.NoError(t, db.Create(&model.Model{ModelName: "vip-only", Icon: "Vip.Color", VendorID: vendor.Id, Status: 1}).Error)
+		require.NoError(t, db.Create(&[]model.Ability{
+			{Model: "alpha", Group: "default", ChannelId: 1, Enabled: true},
+			{Model: "gamma", Group: "default", ChannelId: 1, Enabled: true},
+			{Model: "vip-only", Group: "vip", ChannelId: 1, Enabled: true},
+		}).Error)
+		model.InvalidatePricingCache()
+		t.Cleanup(model.InvalidatePricingCache)
 
-			manual := []string{"gamma", "alpha"}
-			for _, step := range []struct {
-				key, value string
-				rejected   bool
-				want       []string
-			}{
-				{want: []string{}},
-				{key: "model_square_setting.sort_models", value: `["gamma","vip-only","alpha","gamma"]`, want: manual},
-				{key: "model_square_setting.sort_mode", value: "random", rejected: true, want: manual},
-				{key: "model_square_setting.sort_metric", value: "cost", rejected: true, want: manual},
-				{key: "model_square_setting.sort_days", value: "3", rejected: true, want: manual},
-				{key: "model_square_setting.sort_models", value: `"gamma"`, rejected: true, want: manual},
-			} {
-				if step.key != "" {
-					err := model.UpdateOption(step.key, step.value)
-					if step.rejected {
-						require.Error(t, err, step.key)
-					} else {
-						require.NoError(t, err, step.key)
-					}
+		manual := []string{"gamma", "alpha"}
+		for _, step := range []struct {
+			key, value string
+			rejected   bool
+			want       []string
+		}{
+			{want: []string{}},
+			{key: "model_square_setting.sort_models", value: `["gamma","vip-only","alpha","gamma"]`, want: manual},
+			{key: "model_square_setting.sort_mode", value: "random", rejected: true, want: manual},
+			{key: "model_square_setting.sort_metric", value: "cost", rejected: true, want: manual},
+			{key: "model_square_setting.sort_days", value: "3", rejected: true, want: manual},
+			{key: "model_square_setting.sort_models", value: `"gamma"`, rejected: true, want: manual},
+		} {
+			if step.key != "" {
+				err := model.UpdateOption(step.key, step.value)
+				if step.rejected {
+					require.Error(t, err, step.key)
+				} else {
+					require.NoError(t, err, step.key)
 				}
-				recorder := httptest.NewRecorder()
-				ctx, _ := gin.CreateTestContext(recorder)
-				ctx.Request = httptest.NewRequest(http.MethodGet, "/api/pricing", nil)
-				GetPricing(ctx)
-				require.Equal(t, http.StatusOK, recorder.Code)
-				var response struct {
-					ModelOrder map[string][]string `json:"model_order"`
-				}
-				require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
-				assert.Equal(t, map[string][]string{"recommended": step.want, "requests": {}, "tokens": {}}, response.ModelOrder, step.key)
 			}
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			ctx.Request = httptest.NewRequest(http.MethodGet, "/api/pricing", nil)
+			GetPricing(ctx)
+			require.Equal(t, http.StatusOK, recorder.Code)
+			var response struct {
+				ModelOrder map[string][]string `json:"model_order"`
+			}
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+			assert.Equal(t, map[string][]string{"recommended": step.want, "requests": {}, "tokens": {}}, response.ModelOrder, step.key)
+		}
 
-			// The admin preview offers the models of every group.
-			assert.ElementsMatch(t, []modelSquareUsage{
-				{ModelName: "alpha"},
-				{ModelName: "gamma"},
-				{ModelName: "vip-only", Icon: "Vip.Color", VendorName: "Acme", VendorIcon: "Acme.Color"},
-			}, modelSquareData[[]modelSquareUsage](t, GetModelSquareUsage, "/api/models/square_usage?days=7", ""))
+		// The admin preview offers the models of every group.
+		assert.ElementsMatch(t, []modelSquareUsage{
+			{ModelName: "alpha"},
+			{ModelName: "gamma"},
+			{ModelName: "vip-only", Icon: "Vip.Color", VendorName: "Acme", VendorIcon: "Acme.Color"},
+		}, modelSquareData[[]modelSquareUsage](t, GetModelSquareUsage, "/api/models/square_usage?days=7", ""))
 
-			require.NoError(t, db.AutoMigrate(&model.QuotaData{}))
-			now := time.Now().Unix()
-			require.NoError(t, db.Create(&[]model.QuotaData{
-				{UserID: 1, Username: "a", ModelName: "alpha", CreatedAt: now - 3600, Count: 3, TokenUsed: 100},
-				{UserID: 2, Username: "b", ModelName: "alpha", CreatedAt: now - 7200, Count: 2},
-				{UserID: 1, Username: "a", ModelName: "vip-only", CreatedAt: now - 3600, Count: 1},
-				{UserID: 1, Username: "a", ModelName: "gamma", CreatedAt: now - 8*24*3600, Count: 9, TokenUsed: 900},
-				{UserID: 1, Username: "a", ModelName: "", CreatedAt: now - 3600, Count: 4, TokenUsed: 40},
-			}).Error)
-			totals, err := model.GetModelUsageTotals(now-7*24*3600, now)
-			require.NoError(t, err)
-			assert.ElementsMatch(t, []model.ModelUsageTotal{
-				{ModelName: "alpha", Requests: 5, Tokens: 100},
-				{ModelName: "vip-only", Requests: 1},
-			}, totals)
-		})
-	}
+		require.NoError(t, db.AutoMigrate(&model.QuotaData{}))
+		now := time.Now().Unix()
+		require.NoError(t, db.Create(&[]model.QuotaData{
+			{UserID: 1, Username: "a", ModelName: "alpha", CreatedAt: now - 3600, Count: 3, TokenUsed: 100},
+			{UserID: 2, Username: "b", ModelName: "alpha", CreatedAt: now - 7200, Count: 2},
+			{UserID: 1, Username: "a", ModelName: "vip-only", CreatedAt: now - 3600, Count: 1},
+			{UserID: 1, Username: "a", ModelName: "gamma", CreatedAt: now - 8*24*3600, Count: 9, TokenUsed: 900},
+			{UserID: 1, Username: "a", ModelName: "", CreatedAt: now - 3600, Count: 4, TokenUsed: 40},
+		}).Error)
+		totals, err := model.GetModelUsageTotals(now-7*24*3600, now)
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []model.ModelUsageTotal{
+			{ModelName: "alpha", Requests: 5, Tokens: 100},
+			{ModelName: "vip-only", Requests: 1},
+		}, totals)
+	})
 }
 
 func decodeUserModelsResponse(t *testing.T, recorder *httptest.ResponseRecorder) []string {
@@ -677,174 +622,169 @@ func TestListModelsTokenLimitUsesResolvedCustomAutoGroups(t *testing.T) {
 
 func TestListCodexModelsReturnsOnlyAuthorizedChannelModels(t *testing.T) {
 	require.NoError(t, i18n.Init())
-	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
-		t.Run(dialect.kind, func(t *testing.T) {
-			if dialect.env != "" && os.Getenv(dialect.env) == "" {
-				t.Skip("set " + dialect.env + " to run this database")
+	t.Run("postgres", func(t *testing.T) {
+		db := modelManagementDB(t)
+		withSelfUseModeEnabled(t)
+		require.NoError(t, db.AutoMigrate(&model.Token{}))
+
+		user := &model.User{Username: "codex-user", Password: "test-password", Group: "default", Status: common.UserStatusEnabled}
+		require.NoError(t, db.Create(user).Error)
+		require.NoError(t, db.Create(&[]model.Token{
+			{UserId: user.Id, Key: "codexfull", UnlimitedQuota: true},
+			{UserId: user.Id, Key: "codexlimited", UnlimitedQuota: true, ModelLimitsEnabled: true, ModelLimits: "gpt-5.6-sol,internal-model,unlisted-model"},
+			{UserId: user.Id, Key: "codexempty", UnlimitedQuota: true, ModelLimitsEnabled: true, ModelLimits: "not-configured"},
+		}).Error)
+
+		upstreamModels := make([]common.RawMessage, 0, 12)
+		for _, slug := range []string{
+			"gpt-6.2-sol", "unlisted-model", "internal-model", "disabled-model", "chat-only-model",
+			"unused-1", "unused-2", "unused-3", "unused-4", "unused-5", "unused-6", "unused-7",
+		} {
+			name := slug
+			if slug == "gpt-6.2-sol" {
+				name = "GPT-6.2-Sol"
 			}
-			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
-			withSelfUseModeEnabled(t)
-			require.NoError(t, db.AutoMigrate(&model.Token{}))
-
-			user := &model.User{Username: "codex-user", Password: "test-password", Group: "default", Status: common.UserStatusEnabled}
-			require.NoError(t, db.Create(user).Error)
-			require.NoError(t, db.Create(&[]model.Token{
-				{UserId: user.Id, Key: "codexfull", UnlimitedQuota: true},
-				{UserId: user.Id, Key: "codexlimited", UnlimitedQuota: true, ModelLimitsEnabled: true, ModelLimits: "gpt-5.6-sol,internal-model,unlisted-model"},
-				{UserId: user.Id, Key: "codexempty", UnlimitedQuota: true, ModelLimitsEnabled: true, ModelLimits: "not-configured"},
-			}).Error)
-
-			upstreamModels := make([]common.RawMessage, 0, 12)
-			for _, slug := range []string{
-				"gpt-6.2-sol", "unlisted-model", "internal-model", "disabled-model", "chat-only-model",
-				"unused-1", "unused-2", "unused-3", "unused-4", "unused-5", "unused-6", "unused-7",
-			} {
-				name := slug
-				if slug == "gpt-6.2-sol" {
-					name = "GPT-6.2-Sol"
-				}
-				entry := fmt.Appendf(nil, `{
+			entry := fmt.Appendf(nil, `{
 					"slug":%q,"display_name":%q,"visibility":"list","shell_type":"unified_exec",
 					"supported_in_api":true,"priority":0,"support_verbosity":false,
 					"supported_reasoning_levels":[{"effort":"high","description":"High"}],
 					"truncation_policy":{"mode":"tokens","limit":10000},"experimental_supported_tools":[],
 					"base_instructions":"You are an assistant.","future_metadata":{"value":9007199254740993}
 				}`, slug, name)
-				upstreamModels = append(upstreamModels, common.RawMessage(entry))
-			}
-			body, err := common.Marshal(gin.H{"models": upstreamModels})
-			require.NoError(t, err)
+			upstreamModels = append(upstreamModels, common.RawMessage(entry))
+		}
+		body, err := common.Marshal(gin.H{"models": upstreamModels})
+		require.NoError(t, err)
 
-			var upstreamCalls atomic.Int32
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				upstreamCalls.Add(1)
-				assert.Equal(t, "Bearer channel-secret", r.Header.Get("Authorization"))
-				assert.Equal(t, "0.174.0", r.URL.Query().Get("client_version"))
-				assert.Empty(t, r.URL.Query().Get("untrusted"))
-				switch r.URL.Path {
-				case "/v1/models":
-					_, _ = w.Write(body)
-				case "/wrong-format":
-					_, _ = w.Write([]byte(`{"data":[{"id":"channel-secret"}]}`))
-				default:
-					t.Errorf("unexpected upstream path %q", r.URL.Path)
-					w.WriteHeader(http.StatusNotFound)
-				}
-			}))
-			defer upstream.Close()
-			for _, item := range []struct {
-				group, models, path, responseRoute string
-				status                             int
-			}{
-				{"default", "gpt-5.6-sol,gpt-6.2-sol", "/v1/models", "/v1/responses", common.ChannelStatusEnabled},
-				{"internal", "internal-model", "/internal", "/v1/responses", common.ChannelStatusEnabled},
-				{"default", "disabled-model", "/disabled", "/v1/responses", common.ChannelStatusManuallyDisabled},
-				{"default", "chat-only-model", "/chat-only", "/v1/chat/completions", common.ChannelStatusEnabled},
-			} {
-				channel := &model.Channel{
-					Type: constant.ChannelTypeAdvancedCustom, Status: item.status, Name: item.models, Group: item.group,
-					Models: item.models, BaseURL: &upstream.URL, Key: "channel-secret",
-					ModelMapping: common.GetPointer(`{"gpt-5.6-sol":"gpt-6.2-sol"}`),
-				}
-				channel.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{
-					Routes: []dto.AdvancedCustomRoute{
-						{IncomingPath: dto.AdvancedCustomCodexModelsPath, UpstreamPath: item.path},
-						{IncomingPath: item.responseRoute, UpstreamPath: item.responseRoute},
-					},
-				}})
-				require.NoError(t, db.Create(channel).Error)
-				require.NoError(t, channel.AddAbilities(nil))
+		var upstreamCalls atomic.Int32
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			upstreamCalls.Add(1)
+			assert.Equal(t, "Bearer channel-secret", r.Header.Get("Authorization"))
+			assert.Equal(t, "0.174.0", r.URL.Query().Get("client_version"))
+			assert.Empty(t, r.URL.Query().Get("untrusted"))
+			switch r.URL.Path {
+			case "/v1/models":
+				_, _ = w.Write(body)
+			case "/wrong-format":
+				_, _ = w.Write([]byte(`{"data":[{"id":"channel-secret"}]}`))
+			default:
+				t.Errorf("unexpected upstream path %q", r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
 			}
+		}))
+		defer upstream.Close()
+		for _, item := range []struct {
+			group, models, path, responseRoute string
+			status                             int
+		}{
+			{"default", "gpt-5.6-sol,gpt-6.2-sol", "/v1/models", "/v1/responses", common.ChannelStatusEnabled},
+			{"internal", "internal-model", "/internal", "/v1/responses", common.ChannelStatusEnabled},
+			{"default", "disabled-model", "/disabled", "/v1/responses", common.ChannelStatusManuallyDisabled},
+			{"default", "chat-only-model", "/chat-only", "/v1/chat/completions", common.ChannelStatusEnabled},
+		} {
+			channel := &model.Channel{
+				Type: constant.ChannelTypeAdvancedCustom, Status: item.status, Name: item.models, Group: item.group,
+				Models: item.models, BaseURL: &upstream.URL, Key: "channel-secret",
+				ModelMapping: common.GetPointer(`{"gpt-5.6-sol":"gpt-6.2-sol"}`),
+			}
+			channel.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{
+				Routes: []dto.AdvancedCustomRoute{
+					{IncomingPath: dto.AdvancedCustomCodexModelsPath, UpstreamPath: item.path},
+					{IncomingPath: item.responseRoute, UpstreamPath: item.responseRoute},
+				},
+			}})
+			require.NoError(t, db.Create(channel).Error)
+			require.NoError(t, channel.AddAbilities(nil))
+		}
 
-			engine := gin.New()
-			engine.GET(dto.AdvancedCustomCodexModelsPath, middleware.TokenAuth(), ListCodexModels)
-			for _, tc := range []struct {
-				token string
-				code  int
-				slugs []string
-				calls int32
-			}{
-				{"", http.StatusUnauthorized, nil, 0},
-				{"codexempty", http.StatusOK, []string{}, 0},
-				{"codexfull", http.StatusOK, []string{"gpt-5.6-sol", "gpt-6.2-sol"}, 1},
-				{"codexlimited", http.StatusOK, []string{"gpt-5.6-sol"}, 1},
-			} {
-				req := httptest.NewRequest(http.MethodGet, dto.AdvancedCustomCodexModelsPath+"?client_version=0.174.0&untrusted=ignored", nil)
-				if tc.token != "" {
-					req.Header.Set("Authorization", "Bearer sk-"+tc.token)
-				}
-				w := httptest.NewRecorder()
-				upstreamCalls.Store(0)
-				engine.ServeHTTP(w, req)
-				require.Equal(t, tc.code, w.Code, w.Body.String())
-				assert.Equal(t, tc.calls, upstreamCalls.Load())
-				if tc.code != http.StatusOK {
-					continue
-				}
-				assert.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
-				var catalog struct {
-					Models []struct {
-						Slug     string            `json:"slug"`
-						Name     string            `json:"display_name"`
-						Metadata common.RawMessage `json:"future_metadata"`
-					} `json:"models"`
-				}
-				require.NoError(t, common.Unmarshal(w.Body.Bytes(), &catalog))
-				require.NotNil(t, catalog.Models)
-				slugs := make([]string, 0, len(catalog.Models))
-				for _, entry := range catalog.Models {
-					slugs = append(slugs, entry.Slug)
-					assert.Contains(t, string(entry.Metadata), "9007199254740993")
-					switch entry.Slug {
-					case "gpt-5.6-sol":
-						assert.Equal(t, "GPT-5.6-Sol", entry.Name)
-					case "gpt-6.2-sol":
-						assert.Equal(t, "GPT-6.2-Sol", entry.Name)
-					}
-				}
-				assert.Equal(t, tc.slugs, slugs)
+		engine := gin.New()
+		engine.GET(dto.AdvancedCustomCodexModelsPath, middleware.TokenAuth(), ListCodexModels)
+		for _, tc := range []struct {
+			token string
+			code  int
+			slugs []string
+			calls int32
+		}{
+			{"", http.StatusUnauthorized, nil, 0},
+			{"codexempty", http.StatusOK, []string{}, 0},
+			{"codexfull", http.StatusOK, []string{"gpt-5.6-sol", "gpt-6.2-sol"}, 1},
+			{"codexlimited", http.StatusOK, []string{"gpt-5.6-sol"}, 1},
+		} {
+			req := httptest.NewRequest(http.MethodGet, dto.AdvancedCustomCodexModelsPath+"?client_version=0.174.0&untrusted=ignored", nil)
+			if tc.token != "" {
+				req.Header.Set("Authorization", "Bearer sk-"+tc.token)
 			}
+			w := httptest.NewRecorder()
+			upstreamCalls.Store(0)
+			engine.ServeHTTP(w, req)
+			require.Equal(t, tc.code, w.Code, w.Body.String())
+			assert.Equal(t, tc.calls, upstreamCalls.Load())
+			if tc.code != http.StatusOK {
+				continue
+			}
+			assert.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
+			var catalog struct {
+				Models []struct {
+					Slug     string            `json:"slug"`
+					Name     string            `json:"display_name"`
+					Metadata common.RawMessage `json:"future_metadata"`
+				} `json:"models"`
+			}
+			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &catalog))
+			require.NotNil(t, catalog.Models)
+			slugs := make([]string, 0, len(catalog.Models))
+			for _, entry := range catalog.Models {
+				slugs = append(slugs, entry.Slug)
+				assert.Contains(t, string(entry.Metadata), "9007199254740993")
+				switch entry.Slug {
+				case "gpt-5.6-sol":
+					assert.Equal(t, "GPT-5.6-Sol", entry.Name)
+				case "gpt-6.2-sol":
+					assert.Equal(t, "GPT-6.2-Sol", entry.Name)
+				}
+			}
+			assert.Equal(t, tc.slugs, slugs)
+		}
 
-			var channel model.Channel
-			require.NoError(t, db.Where("name = ?", "gpt-5.6-sol,gpt-6.2-sol").First(&channel).Error)
-			for _, rules := range []dto.ChannelSettings{
-				{RequestTypes: []string{"sse"}},
-				{UAFilterMode: "denylist", UAKeywords: []string{"desktop"}},
-			} {
-				channel.SetSetting(rules)
-				require.NoError(t, db.Save(&channel).Error)
-				req := httptest.NewRequest(http.MethodGet, dto.AdvancedCustomCodexModelsPath+"?client_version=0.174.0", nil)
-				req.Header.Set("Authorization", "Bearer sk-codexfull")
-				req.Header.Set("User-Agent", "Desktop/2")
-				w := httptest.NewRecorder()
-				upstreamCalls.Store(0)
-				engine.ServeHTTP(w, req)
-				assert.Equal(t, http.StatusOK, w.Code)
-				assert.Zero(t, upstreamCalls.Load())
-			}
-			channel.Setting = nil
-			other := channel.GetOtherSettings()
-			other.AdvancedCustom.Routes[0].UpstreamPath = "/wrong-format"
-			channel.SetOtherSettings(other)
+		var channel model.Channel
+		require.NoError(t, db.Where("name = ?", "gpt-5.6-sol,gpt-6.2-sol").First(&channel).Error)
+		for _, rules := range []dto.ChannelSettings{
+			{RequestTypes: []string{"sse"}},
+			{UAFilterMode: "denylist", UAKeywords: []string{"desktop"}},
+		} {
+			channel.SetSetting(rules)
 			require.NoError(t, db.Save(&channel).Error)
 			req := httptest.NewRequest(http.MethodGet, dto.AdvancedCustomCodexModelsPath+"?client_version=0.174.0", nil)
 			req.Header.Set("Authorization", "Bearer sk-codexfull")
+			req.Header.Set("User-Agent", "Desktop/2")
 			w := httptest.NewRecorder()
-			engine.ServeHTTP(w, req)
-			assert.Equal(t, http.StatusBadGateway, w.Code)
-			assert.NotContains(t, w.Body.String(), "channel-secret")
-
-			other.AdvancedCustom.Routes[0].UpstreamPath = "/v1/models"
-			channel.SetOtherSettings(other)
-			channel.ModelMapping = common.GetPointer(`{"gpt-5.6-sol":"gpt-6.2-sol","gpt-6.2-sol":"gpt-5.6-sol"}`)
-			require.NoError(t, db.Save(&channel).Error)
-			w = httptest.NewRecorder()
 			upstreamCalls.Store(0)
 			engine.ServeHTTP(w, req)
-			assert.Equal(t, http.StatusBadGateway, w.Code)
+			assert.Equal(t, http.StatusOK, w.Code)
 			assert.Zero(t, upstreamCalls.Load())
-		})
-	}
+		}
+		channel.Setting = nil
+		other := channel.GetOtherSettings()
+		other.AdvancedCustom.Routes[0].UpstreamPath = "/wrong-format"
+		channel.SetOtherSettings(other)
+		require.NoError(t, db.Save(&channel).Error)
+		req := httptest.NewRequest(http.MethodGet, dto.AdvancedCustomCodexModelsPath+"?client_version=0.174.0", nil)
+		req.Header.Set("Authorization", "Bearer sk-codexfull")
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusBadGateway, w.Code)
+		assert.NotContains(t, w.Body.String(), "channel-secret")
+
+		other.AdvancedCustom.Routes[0].UpstreamPath = "/v1/models"
+		channel.SetOtherSettings(other)
+		channel.ModelMapping = common.GetPointer(`{"gpt-5.6-sol":"gpt-6.2-sol","gpt-6.2-sol":"gpt-5.6-sol"}`)
+		require.NoError(t, db.Save(&channel).Error)
+		w = httptest.NewRecorder()
+		upstreamCalls.Store(0)
+		engine.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusBadGateway, w.Code)
+		assert.Zero(t, upstreamCalls.Load())
+	})
 }
 
 func TestSetupLoginDoesNotTouchPasswordWhenPasswordFieldOmitted(t *testing.T) {
