@@ -401,6 +401,39 @@ func TestSelectResponsesWSChannelHonorsStrictSessionBinding(t *testing.T) {
 	require.Nil(t, apiErr)
 	require.NotNil(t, channel)
 	assert.Equal(t, fallback.Id, channel.Id)
+
+	// A request-specific mismatch must not clear a binding that is usable
+	// for other clients. Prefer can fall back, strict waits for a match.
+	bound.SetSetting(dto.ChannelSettings{ResponsesWebSocketEnabled: true, UAFilterMode: "allowlist", UAKeywords: []string{"desktop"}})
+	require.NoError(t, database.Model(bound).Updates(map[string]any{"status": common.ChannelStatusEnabled, "setting": bound.Setting}).Error)
+	require.NoError(t, database.Model(&model.Ability{}).Where("channel_id = ?", bound.Id).Update("enabled", true).Error)
+	model.InitChannelCache()
+	service.RecordChannelAffinity(seed, bound.Id)
+	for _, tc := range []struct {
+		mode, agent string
+		want        int
+	}{
+		{"strict", "mobile", 0},
+		{"prefer", "mobile", fallback.Id},
+		{"strict", "Desktop/1", bound.Id},
+	} {
+		affinity.SessionMode = tc.mode
+		c := newSessionContext()
+		c.Request.Header.Set("User-Agent", tc.agent)
+		channel, apiErr := selectResponsesWSChannel(c, "ws-model", &service.RetryParam{Ctx: c, ModelName: "ws-model", TokenGroup: "default"})
+		if tc.want == 0 {
+			require.Nil(t, channel)
+			require.NotNil(t, apiErr)
+			assert.Equal(t, http.StatusServiceUnavailable, apiErr.StatusCode)
+		} else {
+			require.Nil(t, apiErr)
+			require.NotNil(t, channel)
+			assert.Equal(t, tc.want, channel.Id)
+		}
+		binding, ok := service.GetPreferredChannelByAffinity(newSessionContext(), "ws-model", "default")
+		require.True(t, ok)
+		assert.Equal(t, bound.Id, binding)
+	}
 }
 
 func TestNormalizeResponsesWSCreateEventWrapper(t *testing.T) {

@@ -87,6 +87,27 @@ jobs:
           TEST_CHANNEL_SQL_DSN="$TEST_MYSQL_DSN" go test -v -count=1 -run '^(TestCPRChannelManagement|TestChannelRequestFilterManagement)$' ./controller
           TEST_CHANNEL_SQL_DSN="postgres://postgres@$pg_ip:5432/transport_test?sslmode=disable" go test -v -count=1 -run '^(TestCPRChannelManagement|TestChannelRequestFilterManagement)$' ./controller
 
+          # These fixtures require loopback DSNs. Keep both containers on the
+          # internal network and bind only inside this hosted runner.
+          (
+            proxy=/usr/lib/systemd/systemd-socket-proxyd
+            test -x "$proxy"
+            systemd-socket-activate -l 127.0.0.1:33061 "$proxy" "$mysql_ip:3306" &
+            mysql_pid=$!
+            systemd-socket-activate -l 127.0.0.1:54321 "$proxy" "$pg_ip:5432" &
+            pg_pid=$!
+            trap 'kill "$mysql_pid" "$pg_pid" || true; wait || true' EXIT
+            export TEST_MYSQL_DSN="root@tcp(127.0.0.1:33061)/transport_test?parseTime=true"
+            export TEST_POSTGRES_DSN="postgres://postgres@127.0.0.1:54321/transport_test?sslmode=disable"
+            suites='TestRouteTaskPluginEndpointUsesSelectedChannel|TestListCodexModelsReturnsOnlyAuthorizedChannelModels|TestPluginReadDatabaseMatrix'
+            go test -count=1 -p 1 -v -run "^($suites)$" ./middleware ./controller | tee "$RUNNER_TEMP/routes.log"
+            for suite in ${suites//|/ }; do
+              for db in sqlite mysql postgres; do
+                grep -F -- "--- PASS: $suite/$db " "$RUNNER_TEMP/routes.log"
+              done
+            done
+          )
+
           # Run the same test against the actual v0.3.2 model and this commit.
           base=107c40f82a56b9f42507db7a2440f32346de6e5c
           git merge-base --is-ancestor "$base" HEAD
@@ -128,7 +149,7 @@ jobs:
           export CPR_TEST_GATEWAY="$PWD/cpr-transfer/target/release/cpr-transfer"
           export CPR_TEST_PERFORMANCE=1
           getconf CLK_TCK
-          go test -count=1 -v -p 1 -run 'TestCPR|TestChannelRequest|TestChannelReaderResponses|TestListCodexModelsReturnsOnlyAuthorizedChannelModels|TestPluginReadDatabaseMatrix|TestJSONModelRoutingUsesReadersForDiskBodies|TestRouteTaskPluginEndpointUsesSelectedChannel|TestApplyChannelPinPreservesOriginTasksAndRetryMode|TestSelectResponsesWSChannel|TestRestoreConnectionContext|TestFilterCandidateIDs|TestChannelSatisfiesFilters|TestReplyChecksThroughTheRelay|TestReplyStops|TestReplyFailures|TestReplayableBodiesOverOneStorageKeepOwnCursors|TestRequestPluginsYieldToTheChannel|TestStreamScannerHandler|TestStreamWriteDeadlineUnblocksStalledClient|TestStreamWriteBudget|TestResponsesWebSocket|TestResponsesWSRequestRunner|TestSGLangChannelProtocols|TestApplyUpstreamBodyMetadata|TestStreamCancelBeforeHeaders|TestChatBusyRetryRefundsReservation|TestOaiResponsesStreamHandler|TestResponsesCancelDuringUpload|TestRelayLogKeepsAttempt|TestUpstreamGetBody|TestResponsesStreamOutcomesPreserveAccounting' ./common ./middleware ./model ./relay ./relay/channel ./relay/channel/openai ./relay/channel/advancedcustom ./relay/helper ./relay/requestplugin ./controller ./router
+          go test -count=1 -v -p 1 -run 'TestCPR|TestChannelRequest|TestChannelReaderResponses|TestJSONModelRoutingUsesReadersForDiskBodies|TestApplyChannelPinPreservesOriginTasksAndRetryMode|TestSelectResponsesWSChannel|TestRestoreConnectionContext|TestFilterCandidateIDs|TestChannelSatisfiesFilters|TestReplyChecksThroughTheRelay|TestReplyStops|TestReplyFailures|TestReplayableBodiesOverOneStorageKeepOwnCursors|TestRequestPluginsYieldToTheChannel|TestStreamScannerHandler|TestStreamWriteDeadlineUnblocksStalledClient|TestStreamWriteBudget|TestResponsesWebSocket|TestResponsesWSRequestRunner|TestSGLangChannelProtocols|TestApplyUpstreamBodyMetadata|TestStreamCancelBeforeHeaders|TestChatBusyRetryRefundsReservation|TestOaiResponsesStreamHandler|TestResponsesCancelDuringUpload|TestRelayLogKeepsAttempt|TestUpstreamGetBody|TestResponsesStreamOutcomesPreserveAccounting' ./common ./middleware ./model ./relay ./relay/channel ./relay/channel/openai ./relay/channel/advancedcustom ./relay/helper ./relay/requestplugin ./controller ./router
   race:
     runs-on: ubuntu-latest
     steps:
