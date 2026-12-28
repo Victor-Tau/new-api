@@ -236,7 +236,7 @@ const uaKeywordsSchema = z.array(z.string())
 function normalizeUserAgentKeywords(lines: string[] = []): string[] {
   // Mirror strings.TrimSpace on the server and ignore empty textarea lines.
   return lines
-    .map((line) => line.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ''))
+    .map((line) => line.replaceAll(/^\p{White_Space}+|\p{White_Space}+$/gu, ''))
     .filter(Boolean)
 }
 
