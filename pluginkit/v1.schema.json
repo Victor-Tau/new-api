@@ -165,7 +165,7 @@
         "maxBytes": {"type": "integer", "exclusiveMinimum": 0}
       }
     },
-    "route": {"oneOf": [{"$ref": "#/$defs/taskRoute"}, {"$ref": "#/$defs/readRoute"}]},
+    "route": {"oneOf": [{"$ref": "#/$defs/taskRoute"}, {"$ref": "#/$defs/readRoute"}], "description": "New API reserves console paths such as /cpr-gateways and /risk-audit and all their subpaths. The first segment of each console path is also a reserved plugin key."},
     "readRoute": {
       "type": "object", "additionalProperties": false,
       "required": ["method", "path", "type", "source", "render"],

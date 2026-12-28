@@ -11,35 +11,48 @@ import (
 )
 
 const riskStopRetry = "risk.stop_retry"
-const riskRecorded = "risk.recorded_channel"
+const riskRecorded = "risk.recorded_match"
+
+type riskMatch struct {
+	channel, rule int
+}
 
 // ObserveRiskError is only called with upstream data. Never search user text,
 // model output, local error messages or rewritten HTTP status codes for a rule.
 func ObserveRiskError(c *gin.Context, status int, data []byte) bool {
-	if !model.RiskRulesEnabled() || c == nil || c.GetInt("id") <= 0 || c.GetBool("cpr_manual_test") {
+	if !model.RiskRulesEnabled() || c == nil {
 		return false
-	}
-	channel := c.GetInt("channel_id")
-	if channel <= 0 || c.GetInt(riskRecorded) == channel {
-		return c.GetBool(riskStopRetry)
 	}
 	code, status := upstreamRiskCode(status, data)
-	if code == "" {
+	if code == "" || c.GetInt("id") <= 0 || c.GetBool("cpr_manual_test") {
 		return false
 	}
+	if c.GetBool(riskStopRetry) {
+		return true
+	}
+	channel := c.GetInt("channel_id")
 	rule, ok := model.MatchRiskRule(channel, status, code)
 	if !ok {
 		return false
 	}
-	c.Set(riskRecorded, channel)
+	// A stream may repeat one error in several envelopes. An earlier
+	// audit-only match must never hide a subsequent block on this channel.
+	match := riskMatch{channel, rule.ID}
+	if previous, _ := c.Get(riskRecorded); previous == match {
+		return false
+	}
 	block := rule.Action == model.RiskBlock
 	if block {
 		c.Set(riskStopRetry, true)
 	}
-	event := model.RiskEvent{UserID: c.GetInt("id"), ChannelID: channel, RequestID: c.GetString(common.RequestIdKey),
-		InboundSessionID: common.InboundSessionID(c), StatusCode: status, ErrorCode: code}
+	event := model.RiskEvent{
+		UserID: c.GetInt("id"), ChannelID: channel, RequestID: c.GetString(common.RequestIdKey),
+		InboundSessionID: common.InboundSessionID(c), StatusCode: status, ErrorCode: code,
+	}
 	if err := model.RecordRiskEvent(rule, event); err != nil {
 		common.SysError(common.LogText("Failed to persist upstream risk event for request %s, rule %d", event.RequestID, rule.ID))
+	} else {
+		c.Set(riskRecorded, match)
 	}
 	return block
 }

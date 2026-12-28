@@ -93,6 +93,7 @@ export type NativeReadRoute = {
   /** Match this path parameter against the same plain string in channelConfig. */
   matchParam?: string; authHeader?: "api-key";
 } & ({source: "models"; build?: never} | {source: "upstream"; build: string});
+/** New API reserves console paths such as /cpr-gateways and /risk-audit and all their subpaths. The first segment of each console path is also a reserved plugin key. */
 export type NativeRoute = NativeTaskRoute | NativeReadRoute;
 export type NativeReadHook =
   | ((ctx: NativeReadContext) => {path: string})

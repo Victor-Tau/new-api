@@ -518,7 +518,7 @@ func TestGenericChannelTypesDoNotCreateLegacyIdentityConflicts(t *testing.T) {
 // TypeSafe 1.2.0 declares /v1/systemone and /typesafe/v1/systemone; the
 // declaration serves it and the copy is not added again.
 func TestPluginKeyAndKeyAddressesAreValidated(t *testing.T) {
-	for _, key := range []string{"api", "v1", "assets", "console"} {
+	for _, key := range []string{"api", "v1", "assets", "console", "cpr-gateways", "risk-audit"} {
 		meta := Meta{APIVersion: 1, Key: key, Name: "Key", Version: "1.0.0", Author: AuthorMeta{Name: "Test"}, Models: []string{"model"}, FetchMode: "per_task"}
 		require.ErrorContains(t, ValidateV1Meta(meta), "is a reserved path segment", key)
 	}
@@ -538,6 +538,20 @@ func TestPluginKeyAndKeyAddressesAreValidated(t *testing.T) {
 	require.Empty(t, registry.RoutingErrors())
 	_, ok := registry.Generation().LookupDeclaredRoute("POST", "/copyist/v9/jobs")
 	assert.True(t, ok)
+}
+
+func TestPluginRoutesRespectConsoleNamespaceBoundaries(t *testing.T) {
+	for _, namespace := range []string{"/cpr-gateways", "/risk-audit"} {
+		meta := Meta{APIVersion: 1, Key: "vendor", Name: "Vendor", Version: "1.0.0", Author: AuthorMeta{Name: "Test"},
+			Models: []string{"model"}, FetchMode: "per_task",
+			Routes: []Route{{Method: "GET", Type: RouteTypeQuery, Render: "show"}}}
+		for _, path := range []string{namespace, namespace + "/:task_id"} {
+			meta.Routes[0].Path = path
+			require.ErrorContains(t, ValidateV1Meta(meta), "reserved namespace "+namespace, path)
+		}
+		meta.Routes[0].Path = namespace + "-vendor/:task_id"
+		require.NoError(t, ValidateV1Meta(meta), meta.Routes[0].Path)
+	}
 }
 
 func TestRoutingGenerationServesDeclaredRoutesAndKeyCopies(t *testing.T) {

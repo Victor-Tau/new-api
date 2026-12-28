@@ -173,6 +173,31 @@ func TestRiskAuditConcurrentAndExpired(t *testing.T) {
 	assert.Len(t, events, 6)
 }
 
+func TestRiskAuditEscalatesOnSameChannel(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	setupRiskAudit(t)
+	require.NoError(t, model.SaveRiskRule(model.RiskRule{Enabled: true, ErrorCode: "warning", Action: model.RiskAudit}))
+	require.NoError(t, model.SaveRiskRule(model.RiskRule{Enabled: true, ErrorCode: "cyber-policy", Action: model.RiskBlock}))
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	c.Request.Header.Set("Session-Id", "inbound")
+	c.Set("id", 42)
+	c.Set("channel_id", 9)
+	warning := []byte(`{"type":"error","code":"warning"}`)
+	require.False(t, service.ObserveRiskError(c, 200, warning))
+	require.False(t, service.ObserveRiskError(c, 200, warning))
+	require.True(t, service.ObserveRiskError(c, 200, []byte(`{"type":"response.failed","response":{"error":{"code":"cyber-policy"}}}`)))
+	require.True(t, service.ObserveRiskError(c, 200, []byte(`{"type":"error","code":"cyber-policy"}`)))
+	_, events, err := model.ListRiskAudit()
+	require.NoError(t, err)
+	require.Len(t, events, 2)
+	assert.Equal(t, model.RiskAudit, events[1].Action)
+	assert.Equal(t, model.RiskBlock, events[0].Action)
+	blocked, err := model.RiskSessionBlocked(t.Context(), 42, "inbound")
+	require.NoError(t, err)
+	assert.True(t, blocked)
+}
+
 func TestRiskAuditRuleManagement(t *testing.T) {
 	setupRelayRouterTestDB(t)
 	setupRiskAudit(t)

@@ -62,6 +62,24 @@ func TestChannelCPRRollback(t *testing.T) {
 
 func checkCPRRollback(t *testing.T, phase string) {
 	t.Helper()
+	// The same source runs against both versions. Use the shared model
+	// fields and column names to verify that a historical log remains intact.
+	const oldRequestID = "legacy-request"
+	if phase == "seed" {
+		require.NoError(t, LOG_DB.Create(&Log{RequestId: oldRequestID, Type: LogTypeConsume, UserId: 1, Quota: 17}).Error)
+	}
+	var historical Log
+	require.NoError(t, LOG_DB.First(&historical, "request_id = ?", oldRequestID).Error)
+	require.Equal(t, 17, historical.Quota)
+	if phase != "seed" {
+		var count int64
+		require.NoError(t, LOG_DB.Model(&Log{}).Where("request_id = ? AND inbound_session_id IS NULL", oldRequestID).Count(&count).Error)
+		require.EqualValues(t, 1, count)
+		for _, table := range []string{"risk_rules", "risk_events", "cpr_gateways"} {
+			require.True(t, DB.Migrator().HasTable(table), table)
+		}
+		require.True(t, DB.Migrator().HasIndex("risk_events", "idx_risk_active"))
+	}
 	const group = "rollback"
 	const settings = `{"cpr":{"mode":"direct","profile":"fixture"}}`
 	cfg := &dto.AdvancedCustomConfig{CPRZstd: true, Routes: []dto.AdvancedCustomRoute{{
