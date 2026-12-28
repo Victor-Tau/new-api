@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.5.0...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.5.1...main)
+
+## [v0.5.1](https://github.com/Victor-Tau/new-api/compare/v0.5.0...v0.5.1) - 2026-12-28
 
 - **升级与回退** 从 v0.5.0 使用 Linux amd64 Docker 镜像升级，应用内在线安装已关闭。如已配置 CPR 请求头透传，回退到 v0.5.0 前请取消全部勾选并保存。旧版无法识别 `forward_headers`。
 - **CPR 渠道 #65** 支持在 [CPR 传输设置](./docs/guides/channel-settings.md#选择性透传请求头)中逐项勾选 `Session-Id`、`Thread-Id`、`X-Session-Id`、`X-Conversation-Id` 和 `User-Agent`。五项默认关闭，同时适用于 HTTP 请求和 WebSocket 握手。修改后请重新连接 WebSocket。
