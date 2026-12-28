@@ -145,7 +145,7 @@ jobs:
           trap 'rm -f "$RUNNER_TEMP/release.pem"' EXIT
           jq --arg archive_sha "$(cut -d' ' -f1 build/new-api-docker-*.tar.gz.sha256)" \
             --arg sha "$(cut -d' ' -f1 build/checksums-linux.txt)" --arg digest "$DIGEST" \
-            '. + {format:1,platform:"linux/amd64",sha256:$sha,image_digest:$digest,docker_archive_sha256:$archive_sha}' release/version.json > build/release.json
+            'del(.staged) + {format:1,platform:"linux/amd64",sha256:$sha,image_digest:$digest,docker_archive_sha256:$archive_sha}' release/version.json > build/release.json
           openssl pkeyutl -sign -rawin -inkey "$RUNNER_TEMP/release.pem" -in build/release.json -out build/release.sig
           test "$(wc -c <build/release.sig)" -eq 64
           cosign sign --yes "$IMAGE@$DIGEST"
@@ -158,7 +158,11 @@ jobs:
         run: |
           set -euo pipefail
           args=(--verify-tag --notes-file "$RUNNER_TEMP/notes.md" --title "$RELEASE_VERSION")
-          if [[ "$RELEASE_VERSION" == *-* ]]; then
+          staged=$(jq -r '.staged // false' release/version.json)
+          if [[ "$staged" == true ]]; then
+            [[ "$RELEASE_VERSION" != *-* ]]
+            args+=(--draft)
+          elif [[ "$RELEASE_VERSION" == *-* ]]; then
             args+=(--prerelease --latest=false)
           else
             args+=(--latest)
@@ -166,6 +170,26 @@ jobs:
           gh release create "$RELEASE_VERSION" "${args[@]}" "build/new-api-$RELEASE_VERSION" \
             build/checksums-linux.txt build/release.json build/release.sig build/compose.yaml \
             build/new-api-docker-*.tar.gz build/new-api-docker-*.tar.gz.sha256 build/install.sh deploy/.env.example THIRD-PARTY-LICENSES.md
+          if [[ "$staged" == true ]]; then
+            # Only a maintainer with draft access can confirm the deployed digest.
+            id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -er --arg tag "$RELEASE_VERSION" '.[] | select(.draft and .tag_name == $tag) | .id')
+            endpoint="repos/$GITHUB_REPOSITORY/releases/$id"
+            echo "Waiting for deployment confirmation for $RELEASE_VERSION $DIGEST"
+            deadline=$((SECONDS + 3600))
+            while true; do
+              state=$(gh api "$endpoint")
+              jq -e --arg tag "$RELEASE_VERSION" '.draft and .tag_name == $tag and (.assets | length == 10)' <<<"$state" >/dev/null
+              if [[ $(jq -r .name <<<"$state") == "verified $DIGEST" ]]; then
+                break
+              fi
+              if (( SECONDS >= deadline )); then
+                echo "Deployment not confirmed. Leaving release in draft." >&2
+                exit 1
+              fi
+              sleep 20
+            done
+            gh api --method PATCH "$endpoint" -f name="$RELEASE_VERSION" -F draft=false -f make_latest=true --silent
+          fi
           if [[ "$RELEASE_VERSION" != *-* ]]; then
             docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
           fi
