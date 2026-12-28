@@ -18,7 +18,7 @@ cleanup() {
 }
 trap cleanup EXIT
 container=$(docker run --rm --cpuset-cpus=0,1 --network "$network" -d \
-  -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=transport_test postgres:16)
+  -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=transport_test "postgres:${TEST_POSTGRES_VERSION:-16}")
 docker inspect -f '{{.HostConfig.CpusetCpus}}' "$container" | grep -x '0,1'
 timeout 120 bash -c 'until docker exec "$1" pg_isready -h127.0.0.1 -U postgres; do sleep 1; done' _ "$container"
 docker exec "$container" postgres --version

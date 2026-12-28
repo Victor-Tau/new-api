@@ -356,6 +356,7 @@ func TestTryUserAuthCredentialClassification(t *testing.T) {
 
 	sqlDB, err := model.DB.DB()
 	require.NoError(t, err)
+	require.NoError(t, sqlDB.Close())
 	databaseFailureRequest := httptest.NewRequest(http.MethodGet, "/optional", nil)
 	databaseFailureRequest.Header.Set("Authorization", "Bearer database-failure-key")
 	databaseFailureResponse := httptest.NewRecorder()

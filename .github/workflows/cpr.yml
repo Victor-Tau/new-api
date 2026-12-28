@@ -59,6 +59,12 @@ jobs:
           mkdir -p web/dist
           touch web/dist/index.html
           bash scripts/with-test-postgres.sh go test -p 2 -count=1 ./...
+      - name: Verify schema detection on the minimum supported PostgreSQL version
+        if: always() && !cancelled()
+        env:
+          TEST_POSTGRES_VERSION: '9.6'
+        run: |
+          bash scripts/with-test-postgres.sh go test -v -count=1 -run '^(TestPostgresConfiguration|TestOptionUniquenessUsesCurrentSchema|TestMigrationSchemaStability)$' ./model
       - name: Check the standalone plugin module
         if: always() && !cancelled()
         run: cd pluginkit && go build ./... && go test ./...
