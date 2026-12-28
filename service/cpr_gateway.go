@@ -26,6 +26,7 @@ type GatewayInventory struct {
 	SHA256    string             `json:"sha256"`
 	Available bool               `json:"available"`
 	Aliases   []string           `json:"aliases"`
+	Prepared  []string           `json:"prepared"`
 	Gateways  []model.CPRGateway `json:"gateways"`
 }
 
@@ -46,7 +47,8 @@ func NewGatewayManager() *GatewayManager {
 
 func (m *GatewayManager) List(ctx context.Context) (GatewayInventory, error) {
 	digest := cprgateway.Digest()
-	result := GatewayInventory{Version: common.Version, SHA256: digest, Available: digest != "" && cprgateway.HasSSH(), Aliases: m.Inventory().Names(), Gateways: []model.CPRGateway{}}
+	hosts := m.Inventory()
+	result := GatewayInventory{Version: common.Version, SHA256: digest, Available: digest != "" && cprgateway.HasSSH(), Aliases: hosts.Names(), Prepared: hosts.Prepared(), Gateways: []model.CPRGateway{}}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := model.DB.WithContext(ctx).Order("alias").Find(&result.Gateways).Error; err != nil {

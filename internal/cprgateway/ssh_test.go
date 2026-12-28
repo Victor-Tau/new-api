@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -84,4 +85,16 @@ func TestCPRGatewayPackage(t *testing.T) {
 	}
 	require.NotEmpty(t, binary)
 	assert.Equal(t, fmt.Sprintf("%x", sha256.Sum256(binary)), Digest())
+}
+
+func TestPreparedProfilesRequireAllLocalFiles(t *testing.T) {
+	base := t.TempDir()
+	manifest, key := base+"/profiles.json", base+"/key"
+	hosts := Hosts{"east": {key: key}, "west": {key: key}}
+	require.NoError(t, os.WriteFile(manifest, []byte(fmt.Sprintf(`{"profiles":{"west":{"ca_file":%q,"cert_file":%q,"key_file":%q}}}`, key, key, key)), 0600))
+	assert.Empty(t, hosts.preparedProfiles(manifest))
+	require.NoError(t, os.WriteFile(key, []byte("fixture"), 0600))
+	assert.Equal(t, []string{"west"}, hosts.preparedProfiles(manifest))
+	require.NoError(t, os.WriteFile(manifest, []byte("{"), 0600))
+	assert.Empty(t, hosts.preparedProfiles(manifest))
 }

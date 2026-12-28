@@ -6,6 +6,8 @@
 
 ## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.4.0...main)
 
+- Rust 网关管理新增服务器初始化向导。没有 SSH 清单时也能生成专用账号、证书、传输配置与只读挂载命令。登记前可检查本地文件，部署仍需单独确认，不切换渠道流量。
+
 ## [v0.4.0](https://github.com/Victor-Tau/new-api/compare/v0.3.2...v0.4.0) - 2026-12-28
 
 - **升级前必读** 本版仅支持通过 Linux amd64 Docker 镜像升级，应用内在线安装已关闭。主库和独立日志库仅支持 PostgreSQL。请先备份并迁移其他数据库的数据，核对余额、渠道及日志后再升级。`SQL_DSN` 必填，`LOG_SQL_DSN` 留空时复用主库。程序不会自动跨库迁移，详见[数据库配置](./docs/deployment/environment-variables.md)。

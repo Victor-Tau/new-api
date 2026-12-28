@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -173,4 +174,57 @@ func parseHosts(data []byte) Hosts {
 		}
 	}
 	return hosts
+}
+
+// Prepared reports only local prerequisites. Remote checks still require a
+// registered alias. Do not establish connections while listing the inventory.
+func (hosts Hosts) Prepared() []string {
+	ready := []string{}
+	if !HasSSH() || !readable(configDir+"/known_hosts") {
+		return ready
+	}
+	if _, err := user.LookupId(strconv.Itoa(os.Getuid())); err != nil {
+		return ready
+	}
+	return hosts.preparedProfiles(os.Getenv("CPR_TRANSFER_PROFILES_FILE"))
+}
+
+func (hosts Hosts) preparedProfiles(path string) []string {
+	ready := []string{}
+	file, err := os.Open(path)
+	if err != nil {
+		return ready
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, (1<<20)+1))
+	var manifest struct {
+		Profiles map[string]struct {
+			CA   string `json:"ca_file"`
+			Cert string `json:"cert_file"`
+			Key  string `json:"key_file"`
+		} `json:"profiles"`
+	}
+	if err != nil || len(data) > 1<<20 || common.Unmarshal(data, &manifest) != nil {
+		return ready
+	}
+	for _, name := range hosts.Names() {
+		p, ok := manifest.Profiles[name]
+		if ok && readable(hosts[name].key) && readable(p.CA) && readable(p.Cert) && readable(p.Key) {
+			ready = append(ready, name)
+		}
+	}
+	return ready
+}
+
+func readable(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return false
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	file.Close()
+	return true
 }

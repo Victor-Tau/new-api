@@ -16,7 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useIsFetching, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  useIsFetching,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 import { Plus, RefreshCw, Server } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -30,7 +35,10 @@ import { SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { SecureVerificationDialog, useSecureVerification } from '@/features/auth/secure-verification'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import { listGateways, sendCommand, type GatewayCommand } from './api'
@@ -58,10 +66,12 @@ export function CprGateways() {
   })
   const inventory = list.data
   const servers = inventory?.gateways ?? []
-  const active = servers.find((server) => server.alias === selected) ?? servers[0]
-  const free = inventory?.aliases.filter((alias) =>
-    !servers.some((server) => server.alias === alias)
-  ) ?? []
+  const active =
+    servers.find((server) => server.alias === selected) ?? servers[0]
+  const free =
+    inventory?.aliases.filter(
+      (alias) => !servers.some((server) => server.alias === alias)
+    ) ?? []
   const labels = {
     add: t('Add server'),
     edit: t('Change server'),
@@ -80,7 +90,9 @@ export function CprGateways() {
           operation.alias,
           operation.replacement,
           operation.sha256,
-        ].filter(Boolean).join(' · '),
+        ]
+          .filter(Boolean)
+          .join(' · '),
       })
       if (!proof) return false
       await sendCommand(operation, proof.proof_token)
@@ -121,41 +133,69 @@ export function CprGateways() {
               void client.invalidateQueries({ queryKey: ['cpr-probe'] })
             }}
           >
-            <RefreshCw aria-hidden='true' className={list.isFetching || probing ? 'motion-safe:animate-spin' : ''} />
+            <RefreshCw
+              aria-hidden='true'
+              className={
+                list.isFetching || probing ? 'motion-safe:animate-spin' : ''
+              }
+            />
           </Button>
-          <Button disabled={disabled || !free.length} onClick={() => setEditing('')}>
-            <Plus aria-hidden='true' />{labels.add}
+          <Button disabled={disabled} onClick={() => setEditing('')}>
+            <Plus aria-hidden='true' />
+            {labels.add}
           </Button>
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
           {list.isPending && <LoadingState />}
           {list.isError && (
-            <ErrorState description={getServerErrorMessage(list.error)} onRetry={() => void list.refetch()} />
+            <ErrorState
+              description={getServerErrorMessage(list.error)}
+              onRetry={() => void list.refetch()}
+            />
           )}
           {list.isSuccess && inventory && (
             <div className='space-y-4'>
               <div className='flex flex-wrap items-center gap-2 text-sm'>
-                <span className='text-muted-foreground'>{t('Bundled gateway')}</span>
+                <span className='text-muted-foreground'>
+                  {t('Bundled gateway')}
+                </span>
                 <Badge variant={inventory.available ? 'secondary' : 'warning'}>
-                  {inventory.available ? inventory.version : t('Gateway package unavailable')}
+                  {inventory.available
+                    ? inventory.version
+                    : t('Gateway package unavailable')}
                 </Badge>
                 {inventory.sha256 && (
                   <div className='text-muted-foreground flex items-center gap-1 text-xs'>
-                    <code title={inventory.sha256}>SHA-256 {inventory.sha256.slice(0, 12)}…</code>
-                    <CopyButton value={inventory.sha256} className='size-6' aria-label={t('Copy package digest')} />
+                    <code title={inventory.sha256}>
+                      SHA-256 {inventory.sha256.slice(0, 12)}…
+                    </code>
+                    <CopyButton
+                      value={inventory.sha256}
+                      className='size-6'
+                      aria-label={t('Copy package digest')}
+                    />
                   </div>
                 )}
-                <span className='text-muted-foreground text-xs'>Linux x86_64</span>
+                <span className='text-muted-foreground text-xs'>
+                  Linux x86_64
+                </span>
               </div>
               <ServerRequirements expanded={!inventory.aliases.length} />
               {active ? (
                 <div className='grid min-w-0 items-start gap-4 lg:grid-cols-[16rem_minmax(0,1fr)]'>
-                  <nav aria-label={t('Servers')} className='flex gap-2 overflow-x-auto p-1 lg:flex-col'>
+                  <nav
+                    aria-label={t('Servers')}
+                    className='flex gap-2 overflow-x-auto p-1 lg:flex-col'
+                  >
                     {servers.map((server) => (
                       <Button
                         key={server.alias}
                         aria-pressed={server.alias === active.alias}
-                        variant={server.alias === active.alias ? 'secondary' : 'outline'}
+                        variant={
+                          server.alias === active.alias
+                            ? 'secondary'
+                            : 'outline'
+                        }
                         className='h-auto justify-start py-3'
                         onClick={() => select(server.alias)}
                       >
@@ -178,9 +218,15 @@ export function CprGateways() {
                 <EmptyState
                   icon={Server}
                   title={t('No remote servers')}
-                  description={free.length
-                    ? t('Add a server to inspect, deploy or update its CPR gateway.')
-                    : t('Configure an SSH alias on this server, then refresh the list.')}
+                  description={
+                    free.length
+                      ? t(
+                          'Add a server to inspect, deploy or update its CPR gateway.'
+                        )
+                      : t(
+                          'Choose Add server to prepare SSH and TLS for your first gateway.'
+                        )
+                  }
                 />
               )}
             </div>
@@ -191,6 +237,7 @@ export function CprGateways() {
         <ServerEditor
           current={editing}
           aliases={free}
+          inventory={inventory}
           close={() => setEditing(undefined)}
           submit={submit}
         />
@@ -198,14 +245,27 @@ export function CprGateways() {
       {confirmation && (
         <ConfirmDialog
           open
-          title={t('{{action}} · {{server}}', { action: labels[confirmation.action], server: confirmation.alias })}
-          desc={removing
-            ? t('Only remove this server from the list. The remote service will keep running.')
-            : t('Install the bundled gateway {{version}} on this server. Restarting the service interrupts existing connections.', { version: inventory?.version })}
+          title={t('{{action}} · {{server}}', {
+            action: labels[confirmation.action],
+            server: confirmation.alias,
+          })}
+          desc={
+            removing
+              ? t(
+                  'Only remove this server from the list. The remote service will keep running.'
+                )
+              : t(
+                  'Install the bundled gateway {{version}} on this server. Restarting the service interrupts existing connections.',
+                  { version: inventory?.version }
+                )
+          }
           destructive={removing}
-          disabled={disabled || (!removing && (
-            !inventory?.available || inventory.sha256 !== confirmation.sha256
-          ))}
+          disabled={
+            disabled ||
+            (!removing &&
+              (!inventory?.available ||
+                inventory.sha256 !== confirmation.sha256))
+          }
           onOpenChange={(open) => {
             if (!open) setConfirmation(undefined)
           }}

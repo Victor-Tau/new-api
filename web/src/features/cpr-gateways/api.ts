@@ -35,6 +35,7 @@ export type Gateway = {
 
 export type Inventory = {
   aliases: string[]
+  prepared: string[]
   gateways: Gateway[]
   available: boolean
   version: string
@@ -67,15 +68,24 @@ export async function listGateways(): Promise<Inventory> {
   return requireServerSuccess(res.data).data
 }
 
-export async function probeGateway(alias: string, signal: AbortSignal): Promise<GatewayStatus> {
-  const res = await api.get<Response<GatewayStatus>>(endpoint + encodeURIComponent(alias), {
-    signal,
-    disableDuplicate: true,
-  })
+export async function probeGateway(
+  alias: string,
+  signal: AbortSignal
+): Promise<GatewayStatus> {
+  const res = await api.get<Response<GatewayStatus>>(
+    endpoint + encodeURIComponent(alias),
+    {
+      signal,
+      disableDuplicate: true,
+    }
+  )
   return requireServerSuccess(res.data).data
 }
 
-export async function sendCommand(command: GatewayCommand, proof: string): Promise<void> {
+export async function sendCommand(
+  command: GatewayCommand,
+  proof: string
+): Promise<void> {
   const res = await api.post(endpoint, command, {
     headers: { 'X-Security-Proof': proof },
   })

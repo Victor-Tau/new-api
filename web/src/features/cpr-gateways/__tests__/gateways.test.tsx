@@ -31,21 +31,35 @@ afterEach(() => {
 })
 
 const digest = 'a'.repeat(64)
-function openPage(options: { available?: boolean; busy?: boolean; missing?: boolean } = {}) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+function openPage(
+  options: {
+    available?: boolean
+    busy?: boolean
+    missing?: boolean
+    empty?: boolean
+  } = {}
+) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
   const replies: Record<string, unknown> = {
     '/api/cpr-gateways/': {
       available: options.available ?? true,
       version: 'v1.0.2',
       sha256: digest,
-      aliases: ['gateway-west', 'gateway-east'],
-      gateways: [{
-        alias: 'gateway-west',
-        busy: options.busy ?? false,
-        last_action: '',
-        last_result: '',
-        last_at: 0,
-      }],
+      prepared: [],
+      aliases: options.empty ? [] : ['gateway-west', 'gateway-east'],
+      gateways: options.empty
+        ? []
+        : [
+            {
+              alias: 'gateway-west',
+              busy: options.busy ?? false,
+              last_action: '',
+              last_result: '',
+              last_at: 0,
+            },
+          ],
     },
     '/api/cpr-gateways/gateway-west': options.missing
       ? { state: 'missing', sha256: '', version: '', logs: [] }
@@ -77,19 +91,29 @@ function openPage(options: { available?: boolean; busy?: boolean; missing?: bool
     if (!(url in replies)) throw new Error('Unexpected request')
     return { data: { success: true, data: replies[url] } }
   })
-  render(<QueryClientProvider client={client}><CprGateways /></QueryClientProvider>)
+  render(
+    <QueryClientProvider client={client}>
+      <CprGateways />
+    </QueryClientProvider>
+  )
   return userEvent.setup()
 }
 
 test('an update binds verification and the command to the same host and package', async () => {
   const user = openPage()
-  const post = vi.spyOn(api, 'post')
-    .mockResolvedValueOnce({ data: { success: true, data: {
-      proof_token: 'one-use-proof',
-      expires_at: Math.floor(Date.now() / 1000) + 120,
-      method: 'password',
-      scope: 'cpr.gateway',
-    } } })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          proof_token: 'one-use-proof',
+          expires_at: Math.floor(Date.now() / 1000) + 120,
+          method: 'password',
+          scope: 'cpr.gateway',
+        },
+      },
+    })
     .mockResolvedValueOnce({ status: 202, data: { success: true } })
   expect(await screen.findByText('412')).toBeVisible()
   expect(screen.getByText('Cache cleared')).toBeVisible()
@@ -103,14 +127,22 @@ test('an update binds verification and the command to the same host and package'
     'test-only'
   )
   await user.click(screen.getByRole('button', { name: 'Verify' }))
-  const context = { alias: 'gateway-west', action: 'update', replacement: '', sha256: digest }
+  const context = {
+    alias: 'gateway-west',
+    action: 'update',
+    replacement: '',
+    sha256: digest,
+  }
   await waitFor(() => expect(post).toHaveBeenCalledTimes(2))
   expect(post).toHaveBeenNthCalledWith(
-    1, '/api/verify', expect.objectContaining({ scope: 'cpr.gateway', context }), expect.anything()
+    1,
+    '/api/verify',
+    expect.objectContaining({ scope: 'cpr.gateway', context }),
+    expect.anything()
   )
-  expect(post).toHaveBeenNthCalledWith(
-    2, '/api/cpr-gateways/', context, { headers: { 'X-Security-Proof': 'one-use-proof' } }
-  )
+  expect(post).toHaveBeenNthCalledWith(2, '/api/cpr-gateways/', context, {
+    headers: { 'X-Security-Proof': 'one-use-proof' },
+  })
 })
 
 test('only unused SSH aliases can be selected and cancelling verification sends no command', async () => {
@@ -141,4 +173,72 @@ test('a busy gateway cannot be modified or probed while its command runs', async
   expect(vi.mocked(api.get).mock.calls.map(([url]) => url)).not.toContain(
     '/api/cpr-gateways/gateway-west'
   )
+})
+
+test('an empty inventory allows setup and blocks registration until the client files are mounted', async () => {
+  const user = openPage({ empty: true })
+  const post = vi.spyOn(api, 'post')
+  await screen.findByText('No remote servers')
+  await user.click(screen.getByRole('button', { name: 'Add server' }))
+  const dialog = within(await screen.findByRole('dialog'))
+  await user.type(
+    dialog.getByLabelText('Existing administrator SSH alias'),
+    'west'
+  )
+  await user.type(dialog.getByLabelText('Gateway private IPv4'), '10.203.47.19')
+  await user.type(
+    dialog.getByLabelText('CPR HTTPS hostname'),
+    'cpr.example.org'
+  )
+  await user.click(dialog.getByRole('button', { name: 'Generate commands' }))
+  const prepare = await dialog.findByRole('button', {
+    name: /Prepare the gateway/,
+  })
+  await user.click(prepare)
+  const script = await navigator.clipboard.readText()
+  expect(script).toContain('StrictHostKeyChecking=yes')
+  expect(script).toContain('"listen":"10.203.47.19:8443"')
+  expect(script).toContain('https://cpr.example.org')
+  expect(script).not.toContain('BEGIN PRIVATE KEY')
+  expect(dialog.queryByRole('button', { name: 'Save' })).toBeNull()
+  await user.click(dialog.getByRole('button', { name: 'Check configuration' }))
+  expect(await dialog.findByRole('alert')).toHaveTextContent(
+    /Configuration not detected/
+  )
+  vi.mocked(api.get).mockResolvedValueOnce({
+    data: {
+      success: true,
+      data: {
+        aliases: ['west'],
+        prepared: ['west'],
+        gateways: [],
+        available: true,
+        version: 'v1.0.2',
+        sha256: digest,
+      },
+    },
+  })
+  await user.click(dialog.getByRole('button', { name: 'Check configuration' }))
+  expect(await dialog.findByRole('button', { name: 'Save' })).toBeEnabled()
+  await user.keyboard('{Escape}')
+  expect(post).not.toHaveBeenCalled()
+})
+
+test('invalid SSH names and public addresses never produce shell commands', async () => {
+  const user = openPage({ empty: true })
+  await screen.findByText('No remote servers')
+  await user.click(screen.getByRole('button', { name: 'Add server' }))
+  const dialog = within(await screen.findByRole('dialog'))
+  const alias = dialog.getByLabelText('Existing administrator SSH alias')
+  await user.type(alias, 'west;id')
+  const ip = dialog.getByLabelText('Gateway private IPv4')
+  await user.type(ip, '8.8.8.8')
+  await user.type(
+    dialog.getByLabelText('CPR HTTPS hostname'),
+    'cpr.example.org'
+  )
+  await user.click(dialog.getByRole('button', { name: 'Generate commands' }))
+  await waitFor(() => expect(alias).toHaveAttribute('aria-invalid', 'true'))
+  expect(ip).toHaveAttribute('aria-invalid', 'true')
+  expect(dialog.queryByText('Copy command')).toBeNull()
 })
