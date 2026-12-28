@@ -6,8 +6,9 @@
 
 ## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.5.0...main)
 
-- **回退提示** 如已配置 CPR 请求头透传，回退到 v0.5.0 前请取消全部勾选并保存。旧版无法识别 `forward_headers`。
-- **CPR 渠道 #65** 可按渠道选择向 CPR 发送会话、线程标识及 User-Agent，支持 HTTP 和 WebSocket 握手，默认全部关闭。CPR 可使用会话标识维持账号亲和。修改后请重新连接 WebSocket。
+- **升级与回退** 从 v0.5.0 使用 Linux amd64 Docker 镜像升级，应用内在线安装已关闭。如已配置 CPR 请求头透传，回退到 v0.5.0 前请取消全部勾选并保存。旧版无法识别 `forward_headers`。
+- **CPR 渠道 #65** 支持在 [CPR 传输设置](./docs/guides/channel-settings.md#选择性透传请求头)中逐项勾选 `Session-Id`、`Thread-Id`、`X-Session-Id`、`X-Conversation-Id` 和 `User-Agent`。五项默认关闭，同时适用于 HTTP 请求和 WebSocket 握手。修改后请重新连接 WebSocket。
+- **账号亲和** 客户端的 `session_id` 也可通过 `Session-Id` 转发。CPR 可利用会话标识为后续请求选择同一账号。`User-Agent` 用于识别客户端软件，单独开启不会建立会话亲和。
 
 ## [v0.5.0](https://github.com/Victor-Tau/new-api/compare/v0.4.1...v0.5.0) - 2026-12-28
 
