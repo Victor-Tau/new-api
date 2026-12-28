@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/cprtransfer"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -878,5 +879,38 @@ func TestCPRDirectUploadBudgets(t *testing.T) {
 			}
 			t.Logf("CPR direct %s raw=%d limit=%d encoding=%s sent=%d", sample.name, len(body), capBytes, up.Encoding, req.ContentLength)
 		}
+	}
+}
+
+func TestCPRDirectCompressionOnlyCompetesForEligibleBodies(t *testing.T) {
+	require.True(t, cprtransfer.TryEncoder())
+	defer cprtransfer.EndEncoder()
+	for _, tc := range []struct {
+		size        int
+		contentType string
+		reason      string
+	}{
+		{cprZstdThreshold - 1, "application/json", ""},
+		{cprZstdThreshold, "application/octet-stream", ""},
+		{cprZstdThreshold, "application/json", "encoder_busy"},
+	} {
+		body := strings.Repeat("x", tc.size)
+		req, err := http.NewRequest(http.MethodPost, "https://origin.test/v1/responses", strings.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", tc.contentType)
+		a := &cprtransfer.Attempt{Pending: &cprtransfer.Pending{}}
+		upload, storage, err := prepareCPRUploadWithPolicy(t.Context(), req, cprDecodedLimit, cprEncodingPolicy{attempt: a, maxBytes: 16 << 20, compressLiterals: true})
+		require.NoError(t, err)
+		require.Nil(t, storage)
+		a.DirectUpload(upload, req.ContentLength)
+		assert.Equal(t, "identity", upload.Encoding)
+		assert.Equal(t, "direct-http", upload.Protocol)
+		assert.Equal(t, tc.reason, upload.FallbackReason)
+		assert.Equal(t, strings.TrimSuffix(tc.reason, "_busy"), upload.Resource)
+		got, err := io.ReadAll(req.Body)
+		require.NoError(t, err)
+		assert.Equal(t, body, string(got))
+		require.NoError(t, req.Body.Close())
+		a.Close()
 	}
 }

@@ -35,6 +35,7 @@ import {
 import type { UsageLog } from '../../data/schema'
 import type { LogOtherData } from '../../types'
 import { useCommonLogsColumns } from '../columns/common-logs-columns'
+import { UsageLogsProvider } from '../usage-logs-provider'
 
 vi.mock('@lobehub/icons', () => ({}))
 vi.hoisted(() => {
@@ -135,12 +136,14 @@ function renderPreview(
   render(
     <I18nextProvider i18n={i18n}>
       <QueryClientProvider client={client}>
-        <DetailPreview
-          other={other}
-          isAdmin={isAdmin}
-          type={type}
-          fields={fields}
-        />
+        <UsageLogsProvider>
+          <DetailPreview
+            other={other}
+            isAdmin={isAdmin}
+            type={type}
+            fields={fields}
+          />
+        </UsageLogsProvider>
       </QueryClientProvider>
     </I18nextProvider>
   )
@@ -179,30 +182,33 @@ test.each([false, true])(
 test.each([
   ['en', 'A risk rule blocked this session. Retries stopped.', 'Risk rule'],
   ['zh', '命中风险封禁规则，停止重试', '风险规则'],
-])('a risk block explains why retries stopped in %s', async (language, reason, source) => {
-  i18n.addResourceBundle('zh', 'translation', zh.translation)
-  await i18n.changeLanguage(language)
-  const trigger = renderPreview({
-    model_price: 0.25,
-    admin_info: {
-      request_policy: [
-        {
-          attempt: 1,
-          elapsed_ms: 12,
-          decision: {
-            action: 'stop',
-            reason: 'risk_session_blocked',
-            source: 'risk_rule',
+])(
+  'a risk block explains why retries stopped in %s',
+  async (language, reason, source) => {
+    i18n.addResourceBundle('zh', 'translation', zh.translation)
+    await i18n.changeLanguage(language)
+    const trigger = renderPreview({
+      model_price: 0.25,
+      admin_info: {
+        request_policy: [
+          {
+            attempt: 1,
+            elapsed_ms: 12,
+            decision: {
+              action: 'stop',
+              reason: 'risk_session_blocked',
+              source: 'risk_rule',
+            },
           },
-        },
-      ],
-    },
-  })
-  fireEvent.click(trigger)
-  const dialog = within(await screen.findByRole('dialog'))
-  expect(dialog.getByText(reason)).toBeVisible()
-  expect(dialog.getByText(`${i18n.t('Source')}: ${source}`)).toBeVisible()
-})
+        ],
+      },
+    })
+    fireEvent.click(trigger)
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByText(reason)).toBeVisible()
+    expect(dialog.getByText(`${i18n.t('Source')}: ${source}`)).toBeVisible()
+  }
+)
 
 test('keeps log details open when the parent refreshes with unchanged data', async () => {
   const other = { model_price: 0.25 }
@@ -651,4 +657,63 @@ test('shows the incomplete reason and removes only the repeated status prefix on
   expect(dialog.getByText('upstream_unavailable')).toBeVisible()
   expect(dialog.getByText('connection closed')).toBeVisible()
   expect(dialog.getByText('Upstream stream did not complete')).toBeVisible()
+})
+
+test('groups WS identifiers, deduplicates the top-level match and restores focus after copying', async () => {
+  const user = userEvent.setup()
+  const remote = 'upstream-' + 'a'.repeat(200)
+  const trigger = renderPreview(
+    {
+      model_price: 0.25,
+      admin_info: {
+        timing: {
+          request_encoding: 'identity',
+          attempt_count: 10,
+          attempts: [
+            {
+              channel_id: 11,
+              status: 503,
+              start_ms: 0,
+              duration_ms: 100,
+              gateway_request_id: 'gateway-example',
+            },
+            {
+              channel_id: 11,
+              status: 101,
+              protocol: 'WS',
+              start_ms: 101,
+              duration_ms: 200,
+              upstream_request_id: remote,
+              response_id: 'response-example',
+            },
+          ],
+        },
+      },
+    },
+    true,
+    2,
+    { request_id: 'local-ws-2', upstream_request_id: remote }
+  )
+  trigger.focus()
+  await user.keyboard('{Enter}')
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(dialog.getByText('Request identifiers')).toBeVisible()
+  expect(dialog.getByText('Earlier attempts omitted')).toBeVisible()
+  for (const label of [
+    'Upstream attempt 9',
+    'Upstream attempt 10',
+    'gateway-example',
+    'response-example',
+    'local-ws-2',
+    remote,
+  ]) {
+    expect(dialog.getByText(label)).toBeVisible()
+  }
+  expect(dialog.queryByText('Upstream Request ID')).toBeNull()
+  await user.click(
+    dialog.getByRole('button', { name: 'Copy WS request correlation ID' })
+  )
+  expect(await navigator.clipboard.readText()).toBe(remote)
+  await user.keyboard('{Escape}')
+  await vi.waitFor(() => expect(trigger).toHaveFocus())
 })

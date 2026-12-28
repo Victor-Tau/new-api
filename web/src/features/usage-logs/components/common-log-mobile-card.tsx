@@ -34,6 +34,7 @@ import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
 import type { UsageLog } from '../data/schema'
 import {
   formatModelName,
+  getLogErrorDetail,
   logTokenName,
   parseLogOther,
   logDurationSeconds,
@@ -154,6 +155,7 @@ export function CommonLogMobileCard<TData>(props: {
   const visibleMetadata = metadata.filter((id) => fields[id].visible)
   const costCell = props.cells.get('quota')
   const contentCell = props.cells.get('content')
+  const transferCell = props.cells.get('transfer')
   const channelCell = props.cells.get('channel')
 
   return (
@@ -221,6 +223,9 @@ export function CommonLogMobileCard<TData>(props: {
               )}
               {props.cells.has('use_time') && (
                 <TimingMetricsCell
+                  key={log.id}
+                  streamStatus={other?.stream_status}
+                  error={getLogErrorDetail(log, other)}
                   useTimeSec={useTime}
                   completionTokens={log.completion_tokens}
                   frtMs={other?.frt}
@@ -312,6 +317,17 @@ export function CommonLogMobileCard<TData>(props: {
       )}
       {displayable && props.cells.has('prompt_tokens') && (
         <TokenMetricsCell log={log} other={other} compact />
+      )}
+      {transferCell && context.sensitiveVisible && (
+        <div className='flex min-w-0 items-start gap-2 border-t pt-2'>
+          <span className='text-muted-foreground shrink-0 pt-0.5 text-xs'>
+            {t('Data transfer')}
+          </span>
+          {flexRender(
+            transferCell.column.columnDef.cell,
+            transferCell.getContext()
+          )}
+        </div>
       )}
       {contentCell && (
         <div className='relative min-w-0 border-t pt-2 [&_button]:min-h-8 [&_button]:w-full [&_button]:max-w-full [&_button]:pr-5 [&_button]:text-sm [&_button>span]:line-clamp-2 [&_button>span]:[overflow-wrap:anywhere] [&_button>span]:whitespace-normal'>

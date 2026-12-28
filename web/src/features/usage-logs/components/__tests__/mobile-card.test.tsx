@@ -342,12 +342,12 @@ it.each([false, true])(
     ).toHaveClass('flex-col', 'justify-between')
     expect(
       within(row as HTMLElement)
-        .getByText('Duration')
+        .getByText('Total duration')
         .closest('.col-start-2')
     ).not.toBeNull()
     if (streaming) {
       expect(
-        within(row as HTMLElement).getByText('First response')
+        within(row as HTMLElement).getByText('First response (legacy)')
       ).toBeVisible()
     }
   }
@@ -461,7 +461,93 @@ it('uses the first tool call as first output on a tool-only stream and ignores t
     ],
   })
   expect(screen.getByText('First output')).toBeVisible()
-  expect(screen.getByText('0.4s')).toBeVisible()
+  expect(screen.getByText('0.41s')).toBeVisible()
   expect(screen.queryByText('First text')).not.toBeInTheDocument()
   expect(screen.queryByText('First response')).not.toBeInTheDocument()
+})
+
+const transferLog = {
+  ...log,
+  content: 'Example',
+  other: JSON.stringify({
+    timing: { elapsed_ms: 200 },
+    admin_info: {
+      timing: {
+        request_encoding: 'identity',
+        attempt_count: 1,
+        attempts: [
+          {
+            channel_id: 11,
+            start_ms: 12,
+            duration_ms: 180,
+            status: 200,
+            protocol: 'HTTP/2.0',
+            upload: {
+              protocol: 'cpr-http',
+              encoding: 'cpr-delta',
+              original_bytes: 5000,
+              encoded_bytes: 1200,
+            },
+          },
+        ],
+      },
+    },
+  }),
+}
+
+it('places transfer between timing and details and removes an open panel when sensitive data is hidden', async () => {
+  const user = userEvent.setup()
+  renderLogs({ logs: [transferLog], showViewOptions: true })
+  const timing = screen.getByRole('button', { name: /Timing details/ })
+  const transfer = screen.getByRole('button', { name: /Transfer details/ })
+  const details = screen.getByTitle('Click to view full details')
+  expect(
+    timing.compareDocumentPosition(transfer) & Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy()
+  expect(
+    transfer.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy()
+  expect(transfer).toHaveClass('whitespace-normal')
+  await user.click(transfer)
+  expect(
+    await screen.findByRole('dialog', { name: 'Transfer details' })
+  ).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Hide sensitive data' }))
+  expect(screen.queryByText('cpr-delta')).toBeNull()
+  expect(screen.queryByRole('button', { name: /Transfer details/ })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'View' }))
+  expect(
+    screen.queryByRole('menuitemcheckbox', { name: 'Data transfer' })
+  ).toBeNull()
+})
+
+it.each([{ admin: false }, { admin: true, visibility: { transfer: false } }])(
+  'respects transfer visibility for %o',
+  (options) => {
+    renderLogs({ ...options, logs: [transferLog] })
+    expect(screen.queryByText('cpr-delta')).toBeNull()
+    expect(
+      screen.queryByRole('button', { name: /Transfer details/ })
+    ).toBeNull()
+  }
+)
+
+it('inserts transfer in the table column menu and honors a manual hide', async () => {
+  const user = userEvent.setup()
+  renderLogs({ showViewOptions: true, logs: [transferLog] })
+  await user.click(screen.getByRole('button', { name: 'View' }))
+  const transfer = await screen.findByRole('menuitemcheckbox', {
+    name: 'Data transfer',
+  })
+  const items = screen.getAllByRole('menuitemcheckbox')
+  expect(items.slice(-3).map((item) => item.textContent)).toEqual([
+    'Timing',
+    'Data transfer',
+    'Details',
+  ])
+  expect(transfer).toHaveAttribute('aria-checked', 'true')
+  await user.click(transfer)
+  await user.keyboard('{Escape}')
+  expect(screen.queryByRole('button', { name: /Transfer details/ })).toBeNull()
+  expect(screen.getByRole('button', { name: /Timing details/ })).toBeVisible()
 })

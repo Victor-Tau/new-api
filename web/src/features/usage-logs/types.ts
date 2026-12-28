@@ -201,6 +201,9 @@ export type RequestPluginAdminStep = {
 
 export interface RelayOutputTiming {
   transport?: 'ws'
+  upstream_created_ms?: number
+  upstream_in_progress_ms?: number
+  first_event_is_created?: boolean
   first_reasoning_ms?: number
   first_output_wait_ms?: number
   elapsed_ms: number
@@ -219,6 +222,7 @@ export interface RelayUpload {
   protocol?: string
   reused_bytes?: number
   fallback_reason?: string
+  resource?: string
 }
 
 export interface RelayStages {
@@ -234,6 +238,13 @@ export interface RelayStages {
   token_count_ms?: number
   settlement_ms?: number
   rejection?: string
+  // Optional historical evidence provided by a verified correlation, never
+  // derived from an arbitrary first event or the CPR clock's absolute offset.
+  verified_cpr_interval?: {
+    attempt_number: number
+    response_id: string
+    created_to_in_progress_ms: number
+  }
   attempt_count: number
   attempts?: {
     channel_id: number
@@ -243,6 +254,8 @@ export interface RelayStages {
     upstream_conn_reused?: boolean
     upstream_write_ms?: number
     upstream_ttfb_ms?: number
+    upstream_created_ms?: number
+    upstream_in_progress_ms?: number
     gateway_request_id?: string
     upstream_request_id?: string
     ws_first_frame_ms?: number
@@ -255,6 +268,8 @@ export interface RelayStages {
     protocol?: string
   }[]
 }
+
+export type RelayAttempt = NonNullable<RelayStages['attempts']>[number]
 
 export interface LogOtherData extends Omit<LogErrorDetail, 'message'> {
   timing?: RelayOutputTiming

@@ -16,122 +16,120 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { TFunction } from 'i18next'
+import { useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Button } from '@/components/ui/button'
+import {
+  Popover,
+  PopoverTrigger,
+  PopoverContent,
+  PopoverTitle,
+} from '@/components/ui/popover'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatBytes, formatNumber } from '@/lib/format'
+import { formatNumber } from '@/lib/format'
 
-import type { RelayStages, RelayUpload } from '../../types'
-import { useUsageLogsContext } from '../usage-logs-provider'
-import { DetailRow, DetailSection } from './log-detail-layout'
+import {
+  failedAttempt,
+  measured,
+  numberedAttempts,
+} from '../../lib/relay-attempts'
+import {
+  fallbackReason,
+  protocolName,
+  savings,
+  transferProtocol,
+  transferSize,
+  validSize,
+} from '../../lib/transfer'
+import type { RelayStages, RelayUpload, RelayAttempt } from '../../types'
+import {
+  DetailRow,
+  DetailSection,
+  AttemptSummary,
+  EarlierAttempts,
+} from './log-detail-layout'
 
-function protocolName(protocol: string, t: TFunction): string {
-  switch (protocol) {
-    case 'cpr-http':
-      return t('CPR private HTTP')
-    case 'cpr-ws':
-      return t('CPR private WebSocket')
-    case 'direct-http':
-      return t('Direct HTTP')
-    case 'direct-ws':
-      return t('Direct WebSocket')
-    default:
-      return protocol
-  }
-}
-
-function fallbackReason(reason: string, t: TFunction): string {
-  switch (reason) {
-    case 'not_sampled':
-      return t('Outside the private transfer sample')
-    case 'route_disabled':
-      return t('Private transfer is disabled for this route')
-    case 'unsupported_request':
-      return t('Private transfer does not support this request')
-    case 'offline':
-      return t('CPR gateway offline')
-    case 'capability_unavailable':
-      return t('Required gateway capability unavailable')
-    case 'encoder_busy':
-      return t('Request encoder busy')
-    case 'cache_disabled':
-      return t('Request caching disabled')
-    case 'no_session':
-      return t('No session identifier')
-    case 'cache_busy':
-      return t('Request cache busy')
-    case 'no_snapshot':
-      return t('No previous snapshot')
-    case 'no_match':
-      return t('No reusable segments found')
-    case 'cache_miss':
-      return t('Gateway snapshot missing, full request resent')
-    case 'ws_disabled':
-      return t('Private WebSocket is disabled')
-    default:
-      return reason
-  }
-}
-
-function validSize(bytes?: number): bytes is number {
-  return bytes != null && Number.isSafeInteger(bytes) && bytes >= 0
-}
-
-export function TransferRows(props: { upload: RelayUpload }) {
+export function TransferRows(props: {
+  upload: RelayUpload
+  protocol?: string
+}) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const upload = props.upload
-  if (!upload.protocol) return null
   const original = upload.original_bytes
-  const sent = upload.encoded_bytes
   const reused = upload.reused_bytes
-  const size = (bytes?: number) => {
-    if (!validSize(bytes)) return t('N/A')
-    const exact = t('{{bytes}} bytes', { bytes: formatNumber(bytes, locale) })
-    return <span title={exact}>{formatBytes(bytes, locale)}</span>
-  }
-  // Include the frame and any refill overhead. A negative value means that
-  // transfer took more bytes than the original request.
-  const compression =
-    validSize(original) && original > 0 && validSize(sent)
-      ? (original - sent) / original
-      : undefined
+  const protocol = upload.protocol || props.protocol
+  const size = (bytes?: number) =>
+    validSize(bytes) ? formatNumber(bytes, locale) + ' B' : '—'
   const delta =
     validSize(original) &&
     original > 0 &&
     validSize(reused) &&
     reused <= original
-      ? reused / original
-      : undefined
-  const percent = (value?: number) =>
-    value == null ? t('N/A') : `${formatNumber(value * 100, locale)}%`
+      ? formatNumber((reused * 100) / original, locale) + '%'
+      : '—'
+  const reason = upload.fallback_reason
   return (
     <>
-      <DetailRow
-        label={t('Transfer protocol')}
-        value={
-          <span title={upload.protocol}>
-            {protocolName(upload.protocol, t)}
-          </span>
-        }
-      />
-      <DetailRow label={t('Outbound encoding')} value={upload.encoding} mono />
+      {protocol && (
+        <DetailRow
+          label={t('Transfer protocol')}
+          value={
+            <>
+              {protocolName(protocol, t)}
+              {upload.protocol && (
+                <code className='text-muted-foreground ml-1'>
+                  {upload.protocol}
+                </code>
+              )}
+            </>
+          }
+        />
+      )}
+      {upload.encoding && (
+        <DetailRow
+          label={t('Outbound encoding')}
+          value={upload.encoding}
+          mono
+        />
+      )}
       <DetailRow label={t('Original size')} value={size(original)} mono />
-      <DetailRow label={t('Transfer size')} value={size(sent)} mono />
       <DetailRow
-        label={t('Compression ratio')}
-        value={percent(compression)}
+        label={t('Transfer size')}
+        value={size(upload.encoded_bytes)}
         mono
       />
-      <DetailRow label={t('Delta hit rate')} value={percent(delta)} mono />
-      {upload.fallback_reason && (
+      <DetailRow
+        label={t('Compression ratio')}
+        value={savings(upload, locale, t)}
+        mono
+      />
+      {validSize(reused) && (
+        <>
+          <DetailRow label={t('Reused bytes')} value={size(reused)} mono />
+          <DetailRow label={t('Delta hit rate')} value={delta} mono />
+        </>
+      )}
+      {measured(upload.encode_ms) && (
+        <DetailRow
+          label={t('Request encoding time')}
+          value={t('{{value}} ms', {
+            value: Intl.NumberFormat(locale, {
+              maximumFractionDigits: 3,
+            }).format(upload.encode_ms),
+          })}
+          mono
+        />
+      )}
+      {reason && (
         <DetailRow
           label={t('Fallback reason')}
           value={
-            <span title={upload.fallback_reason}>
-              {fallbackReason(upload.fallback_reason, t)}
-            </span>
+            <>
+              {fallbackReason(reason, t, upload.resource)}{' '}
+              <code className='text-muted-foreground'>{reason}</code>
+            </>
           }
         />
       )}
@@ -141,24 +139,169 @@ export function TransferRows(props: { upload: RelayUpload }) {
 
 export function TransferDetails(props: { stages: RelayStages }) {
   const { t } = useTranslation()
-  const { sensitiveVisible } = useUsageLogsContext()
-  if (!sensitiveVisible) return null
-  const attempts = props.stages.attempts ?? []
+  const rejection = props.stages.rejection
   return (
     <>
-      {attempts.map((attempt, index) => {
-        if (!attempt.upload?.protocol) return null
-        const number = props.stages.attempt_count - attempts.length + index + 1
-        return (
-          <DetailSection
-            key={number}
-            label={t('Transfer details · attempt {{number}}', { number })}
-          >
-            <DetailRow label={t('Channel')} value={attempt.channel_id} mono />
-            <TransferRows upload={attempt.upload} />
-          </DetailSection>
-        )
-      })}
+      <p className='text-muted-foreground text-xs'>
+        {t(
+          'Sizes compare the rewritten request with the outbound payload, including reuse. They exclude network overhead and do not confirm delivery.'
+        )}
+      </p>
+      <EarlierAttempts stages={props.stages} />
+      {numberedAttempts(props.stages).map(({ attempt, number }) => (
+        <DetailSection
+          key={number}
+          label={t('Transfer details · attempt {{number}}', { number })}
+        >
+          <AttemptSummary attempt={attempt} />
+          {attempt.protocol && (
+            <DetailRow
+              label={t('Underlying protocol')}
+              value={attempt.protocol}
+              mono
+            />
+          )}
+          {attempt.ws_compression && (
+            <DetailRow
+              label={t('WS compression')}
+              value={
+                attempt.ws_compression === 'none'
+                  ? t('Not negotiated')
+                  : attempt.ws_compression
+              }
+              mono
+            />
+          )}
+          {attempt.upload && (
+            <TransferRows
+              upload={attempt.upload}
+              protocol={transferProtocol(attempt)}
+            />
+          )}
+          {attempt.protocol === 'WS' &&
+            attempt.upload?.encoding?.includes('-refill') && (
+              <p className='text-muted-foreground text-xs'>
+                {t('WS payload includes the refill.')}
+              </p>
+            )}
+        </DetailSection>
+      ))}
+      {rejection && (
+        <DetailRow
+          label={t('Rejection reason')}
+          value={
+            <>
+              {fallbackReason(rejection, t, 'encoder')} <code>{rejection}</code>
+            </>
+          }
+        />
+      )}
     </>
+  )
+}
+
+function TransferSummary(props: { attempt: RelayAttempt; failed?: boolean }) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const attempt = props.attempt
+  const protocol = transferProtocol(attempt)
+  const upload = attempt.upload
+  const reason = upload?.fallback_reason
+  const explanation = reason && fallbackReason(reason, t, upload?.resource)
+  const failed =
+    props.failed ||
+    failedAttempt(attempt) ||
+    (attempt.status != null && attempt.status >= 400)
+  const direct =
+    protocol?.startsWith('direct-') &&
+    (attempt.status === 101 ||
+      (attempt.status != null && attempt.status >= 200 && attempt.status < 300))
+  let outcome = explanation
+  if (failed) {
+    outcome = [t('Failed'), attempt.status, explanation]
+      .filter(Boolean)
+      .join(' · ')
+  } else if (direct && explanation) {
+    outcome = t('Sent directly · {{reason}}', { reason: explanation })
+  }
+  return (
+    <>
+      <span className='font-medium'>
+        {[protocol && protocolName(protocol, t), upload?.encoding]
+          .filter(Boolean)
+          .join(' · ')}
+      </span>
+      {upload &&
+        (validSize(upload.original_bytes) ||
+          validSize(upload.encoded_bytes)) && (
+          <span className='text-muted-foreground tabular-nums'>
+            {transferSize(upload.original_bytes, locale)} →{' '}
+            {transferSize(upload.encoded_bytes, locale)} ·{' '}
+            {savings(upload, locale, t, true)}
+          </span>
+        )}
+      {outcome && (
+        <span className={failed ? 'text-destructive' : 'text-muted-foreground'}>
+          {outcome}
+        </span>
+      )}
+    </>
+  )
+}
+
+export function TransferMetricsCell(props: {
+  stages?: RelayStages
+  failed?: boolean
+}) {
+  const { t } = useTranslation()
+  const panelRef = useRef<HTMLDivElement>(null)
+  const stages = props.stages
+  const last = stages?.attempts?.at(-1)
+  const rejection = stages?.rejection
+  if (
+    !stages ||
+    (!rejection && !last?.upload && !last?.protocol && last?.status == null)
+  ) {
+    return <span className='text-muted-foreground'>—</span>
+  }
+  return (
+    <Popover>
+      <PopoverTrigger
+        onClick={(event) => event.stopPropagation()}
+        render={
+          <Button
+            variant='ghost'
+            className='h-auto min-h-8 max-w-full min-w-0 flex-col items-start gap-0.5 px-0.5 py-0.5 text-left text-xs leading-tight font-normal wrap-anywhere whitespace-normal'
+          />
+        }
+      >
+        <span className='sr-only'>{t('Transfer details')}</span>
+        {stages.attempt_count > 1 && (
+          <span className='text-muted-foreground'>
+            {t('Attempt {{number}} of {{count}}', {
+              number: stages.attempt_count,
+              count: stages.attempt_count,
+            })}
+          </span>
+        )}
+        {rejection ? (
+          <span className='text-destructive'>
+            {fallbackReason(rejection, t, 'encoder')}
+          </span>
+        ) : (
+          last && <TransferSummary attempt={last} failed={props.failed} />
+        )}
+      </PopoverTrigger>
+      <PopoverContent
+        onClick={(event) => event.stopPropagation()}
+        ref={panelRef}
+        initialFocus={panelRef}
+        align='end'
+        className='max-h-[min(80dvh,var(--available-height))] w-96 max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain p-3 tabular-nums [&>div]:shrink-0'
+      >
+        <PopoverTitle>{t('Transfer details')}</PopoverTitle>
+        <TransferDetails stages={stages} />
+      </PopoverContent>
+    </Popover>
   )
 }

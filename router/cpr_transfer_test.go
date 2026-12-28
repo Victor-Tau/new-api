@@ -300,7 +300,16 @@ func TestCPRTransferRelay(t *testing.T) {
 			require.Contains(t, result.log.Other, "cpr-delta")
 		}
 		if i == 2 {
-			require.Contains(t, result.log.Other, "-refill")
+			attempts := gjson.Get(result.log.Other, "admin_info.timing.attempts").Array()
+			require.Len(t, attempts, 2)
+			assert.EqualValues(t, 409, attempts[0].Get("status").Int())
+			assert.Equal(t, "cache_miss", attempts[0].Get("upload.fallback_reason").String())
+			assert.True(t, strings.HasPrefix(attempts[0].Get("upload.encoding").String(), "cpr-delta"))
+			assert.Positive(t, attempts[0].Get("upload.encoded_bytes").Int())
+			assert.EqualValues(t, 200, attempts[1].Get("status").Int())
+			assert.True(t, strings.HasSuffix(attempts[1].Get("upload.encoding").String(), "-refill"))
+			assert.Positive(t, attempts[1].Get("upload.encoded_bytes").Int())
+			assert.Equal(t, attempts[0].Get("upload.original_bytes").Int(), attempts[1].Get("upload.original_bytes").Int())
 		}
 	}
 	require.EqualValues(t, 4, exchanges.Load())

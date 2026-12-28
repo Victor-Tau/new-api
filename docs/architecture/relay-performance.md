@@ -68,7 +68,7 @@
 
 ## 首字延迟与分段计时
 
-[Responses 转发路径](../../relay/channel/openai/relay_responses.go#L80)使用[默认首帧判断](../../relay/helper/stream_scanner.go#L451)。`response.created`、`response.in_progress` 等事件可能早于首个非空 `response.output_text.delta`。工具调用也可能先于文字出现，甚至整次请求都没有文字。
+[Responses 转发路径](../../relay/channel/openai/relay_responses.go#L80)使用[默认首帧判断](../../relay/helper/stream_scanner.go)。`response.created`、`response.in_progress` 等事件可能早于首个非空 `response.output_text.delta`。工具调用也可能先于文字出现，甚至整次请求都没有文字。
 
 结合 57 条请求的时间戳，估计从 Nginx 读到请求至收到网关响应头的 P50 为 **2.88～3.21 s**，P95 为 **7.15～7.65 s**。估算下界使用可确认发生在网关接手前的时间，上界将全部额外耗时计入响应头之前。用户看到首字还取决于有效内容何时生成、下行传输和渲染。
 
@@ -76,40 +76,52 @@
 
 自 v0.2.5 起，`/v1/`、`/v1beta/` 和 `/pg/` 下的 HTTP POST 请求从生成请求 ID 前的[入口中间件](../../middleware/request-id.go)开始计时。v0.3.1 及更早版本的 Responses WebSocket（WS）请求没有逐轮分段计时。历史字段 `frt` 和 `use_time` 沿用原有口径，旧日志无需回填。
 
-### v0.3.2 耗时明细
+<a id="v032-耗时明细"></a>
 
-在使用日志列表或移动端卡片上点击**耗时**，可查看[本次日志的网关计时和上游尝试](../../web/src/features/usage-logs/components/dialogs/relay-timing-details.tsx)。流式请求的「首输出」取首字和首次工具调用中较早的一项。两者都缺失时留空。旧日志缺少 `timing` 时，正值 `frt` 标为「首响应」。它可能只计到一条元数据消息，无法据此推断正文何时出现。
+### v0.5.3 请求时间线
 
-[Responses WS](../../controller/responses_websocket.go) 每个进入处理流程的 `response.create` 独立计时，从该轮中间件开始，包含后续鉴权和限流，排除客户端握手、接收本轮消息和轮间空闲。复用连接时各轮有独立的请求 ID。上游新建连接的等待时间计入触发建连的那一轮。
+在用量日志列表或移动端卡片点击**耗时**，先看[请求时间线](../../web/src/features/usage-logs/components/dialogs/request-timeline.tsx)，再按需展开[查看详细耗时](../../web/src/features/usage-logs/components/dialogs/relay-timing-details.tsx)。时间线按事件发生顺序列出距入口的累计毫秒数。失败或中断时，结合错误码、`stream_status` 和尝试状态判断原因。总耗时只说明采集快照的时刻，HTTP 200 也可能伴随流中断。
 
-[消费和错误日志](../../service/log_info_generate.go)的 `other.timing` 保存生成该条日志时的快照。重试前的错误日志和最终消费日志可能有相同的请求 ID。[网关计时器](../../common/relay_timing.go)以毫秒为单位，保留到微秒。缺失的测量值省略，实测的 0 和连接复用的 `false` 保留。
+[Responses WS](../../relay/responses_websocket.go) 自 v0.3.2 起逐轮计时。v0.5.3 将起点提前到 New API 读完本轮 `response.create` 的时刻，包含消息解析、调度、逐轮鉴权和限流，排除客户端握手、接收本轮消息所用时间和轮间空闲。复用连接时各轮有独立的请求 ID。上游新建连接的耗时计入触发建连的那一轮。
+
+[消费和错误日志](../../service/log_info_generate.go)的 `other.timing` 保存生成该条日志时的快照。重试前的错误日志和最终消费日志可能有相同的请求 ID。开始新尝试时，事件汇总切换到本次尝试，所有累计时间保留此前的等待。[网关计时器](../../common/relay_timing.go)使用本地单调时钟，按毫秒保存到微秒精度。时间线在计算、排序后取整，保留实测的 `0 ms`，不足 1 ms 的正数显示为 `<1 ms`。缺失的测量值省略。
 
 | 字段 | 计时范围 |
 | --- | --- |
 | `transport` | Responses WS 按轮标为 `ws`。旧日志和 HTTP 请求可省略。 |
 | `elapsed_ms` | 入口至生成本条日志，包含此前重试。WS 终态消息可能仍待写回客户端。 |
 | `first_event_ms` | 入口至收到首个业务事件，包含 `response.created`。排除 SSE 注释、空数据、`[DONE]`、心跳及已识别的元数据、限额更新和专项计时事件。 |
+| `upstream_created_ms`、`first_event_is_created` | 入口至收到当前响应的 `response.created`。只有确认为首个业务事件时才标记并合并显示，不能仅凭取整后的时间相等判断。 |
+| `upstream_in_progress_ms` | 入口至收到当前响应的独立 `response.in_progress`。表示网关已观察到处理状态，模型实际开始计算的时刻未知。 |
 | `first_reasoning_ms` | 入口至首次成功写出非空推理文本或摘要。空增量、签名和加密内容不触发计时。 |
 | `first_text_ms`、`first_tool_call_ms` | 入口至首次成功写出非空正文、有效工具调用标识或参数增量。只调用工具时首字留空。工具调用时间不包含之后的工具执行。 |
 | `first_output_wait_ms` | 首个业务事件至首字和首次工具调用中较早出现的一项。缺少首事件或两种输出均未出现时留空。 |
 | `stream_max_gap_ms`、`output_events` | 相邻正文或工具输出之间的最长间隔及有效输出事件数。少于两次输出时不记间隔。心跳、角色、独立推理字段和用量帧不重置间隔。 |
 
+原生 Responses 的 SSE 数据和 WS 消息在读完时取时间，解析并核对响应 ID 后才保存首次有效的创建及处理中事件。排队、首字节、WS 预热、网关合成事件和创建时的 `status=in_progress` 均不会填入处理中时间。流式请求的列表「首输出」取首次正文和首次工具调用中较早的一项，两者都缺失时留空。
+
 例如，首个业务事件在 0.5 s 到达，首次工具调用在 2.1 s 写出，首字在 4.0 s 写出，**首输出等待为 1.6 s**。这段时间可能包含排队、输入处理、模型推理、网络传输和网关写入，无法直接推算模型内部思考时间。
+
+旧日志缺少 `timing` 时，流式请求的正值 `frt` 按毫秒显示为「首响应（旧口径）」，`use_time` 按秒换算为总毫秒数。首响应可能只计到元数据。缺少生命周期事件的历史日志默认省略相应节点。若已有 New API 实测创建时间，管理员界面还可读取可选的 `other.admin_info.timing.verified_cpr_interval`。仅在末次尝试序号和响应 ID 都与可信记录匹配且缺少实测处理中时间时，界面才可加上 `created_to_in_progress_ms` 并标记为估算。两端转发延迟可能不同。当前网关不生成该间隔，也不回查 CPR 日志。估算值不进入统计。
+
+[性能页](../../pkg/perf_metrics/metrics.go)沿用原有采样口径。流式 TTFT 取 `RelayInfo.FirstResponseTime - RelayInfo.StartTime`，按样本求 `avg_ttft_ms`。TPS 的生成时长从同一首响应时间算至采样时刻，缺少首响应或生成时长非正时沿用请求延迟。时间线新增的事件不改变这两个指标。
 
 [流式写入助手](../../relay/helper/common.go)按实际下发的 Responses、Chat Completions 和 Claude Messages 协议识别输出。显式转换为正文的推理内容按正文统计。非流式、原生 Gemini 或自定义直写路径可能只有部分字段。网关写出后仍有代理、客户端传输和渲染时间，用户实际首字仍须在客户端测量。
 
 ### 管理员分段计时
 
-管理员可在耗时卡片查看 `other.admin_info.timing`。各阶段的起点不同，区间存在重叠，不能直接相加。
+管理员开启敏感信息显示后，可在「查看详细耗时」检查 `other.admin_info.timing` 的网关和上游阶段。普通用户接口会移除 `admin_info`。各阶段的起点不同，区间存在重叠，不能直接相加。
 
 | 字段 | 含义 |
 | --- | --- |
 | `request_encoding`、`content_length`、`request_body_bytes` | HTTP 入口编码、已知的 Content-Length、首次读取成功后保存的请求体字节数。入口编码与发往上游的编码分开记录。 |
 | `request_body_read_ms`、`queue_ms` | 首次读入、流式解压和缓存请求体的耗时，以及发生准入排队时的等待。重复读取缓存不计入。 |
 | `channel_select_ms`、`token_count_ms`、`settlement_ms` | 选渠或恢复绑定渠道的累计耗时、构造计数信息及估算耗时、同步结算和计数更新耗时。异步批量入账的后台等待不在其中。 |
-| `attempt_count`、`attempts` | 上游尝试总次数及最近 8 次明细。HTTP 每次 `Client.Do` 算一次，传输层内部重试不单独计数。WS 在新建或复用上游连接发起本轮请求时记录。 |
+| `attempt_count`、`attempts` | 上游尝试总次数及最近 8 次明细。HTTP 每次 `Client.Do` 算一次，传输层内部重试不单独计数。WS 在新建或复用上游连接发起本轮请求时记录。私有 WS 握手满载后改走直连时保留两次尝试。 |
 
-每次上游尝试的 `start_ms` 从本次请求入口算起。下表字段均位于 `attempts[]`。HTTP 依据[通用客户端](../../relay/channel/api_request.go)和 [HTTP 跟踪回调](https://pkg.go.dev/net/http/httptrace)测量，WS 依据[连接握手及每轮收发](../../common/relay_websocket_timing.go)测量。
+保留的第 `i` 条记录（从 0 开始）对应原始序号 `attempt_count - attempts.length + i + 1`。每次上游尝试的 `start_ms` 从本次请求入口算起。将它与同次尝试的 HTTP `upstream_ttfb_ms` 或 WS `ws_first_frame_ms` 相加得到首字节或首帧的累计时间。例如 HTTP 首字节为 `235.090 + 562.287 = 797.377 ms`，显示为 `797 ms`。尝试中保存的 `upstream_created_ms` 和 `upstream_in_progress_ms` 已经从入口起算。
+
+下表字段均位于 `attempts[]`。HTTP 依据[通用客户端](../../relay/channel/api_request.go)和 [HTTP 跟踪回调](https://pkg.go.dev/net/http/httptrace)测量，WS 依据[连接握手及每轮收发](../../common/relay_websocket_timing.go)测量。
 
 | 字段 | HTTP | Responses WS |
 | --- | --- | --- |
@@ -119,10 +131,16 @@
 | `upstream_ttfb_ms`、`ws_first_frame_ms` | 从尝试开始到收到首个响应字节 | 从尝试开始到读完本轮首条匹配的上游消息，可包含 `response.metadata`。 |
 | `duration_ms` | 从尝试开始到收到响应头或出错 | 从尝试开始到首帧，首帧前失败时记录至失败。 |
 
-- 核对**请求大小与压缩**时，管理员可查看每次尝试的 `upload`。类型 65 的 `protocol` 区分私有 HTTP、私有 WS 及各自的直连路径，`encoding` 记录 FULL、DELTA、Zstd 和补全状态。`original_bytes` 为最终 JSON 字节数，`encoded_bytes` 为实际使用的消息或请求正文长度，包含私有帧头，不含 HTTP、WebSocket 和 TLS 封装。HTTP 补全单列为下一次尝试，WS 在本轮累计两帧。字节减少比例按 1 减传输大小与原始大小之比计算，短消息可能因帧头变大。差量命中率按复用的原文字节 `reused_bytes` 占原始大小的比例计算。`fallback_reason` 说明直连或未使用差量的原因，`encode_ms` 记录编码用时。
-- 直连 WS 的 `ws_compression` 只表示握手协商的扩展，未协商时显示 `none`。协商成功不能证明每条消息都压缩，未知的压缩后大小留空。私有 WS 帧使用独立编码，详情以 `upload.encoding` 为准。
-- 核对**连接与续接**时，按从 1 开始的 `ws_turn` 区分各轮。`previous_response_id_present` 只表示发送的消息是否携带非空 `previous_response_id`。连接复用和携带 ID 均不能证明上游实际省略了多少历史内容。
-- 跨网关**关联请求**时，CPR 保护路径使用明确的 `x-gateway-request-id` 记录 `gateway_request_id`。WS 合成错误可携带该标识，正常 `response.metadata` 中的 `x-request-id` 仅作为 `upstream_request_id` 展示，可能来自上游或网关。缺少明确网关 ID 时留空。WS 的 `response_id` 单独标识模型响应。
+### 传输与请求标识
+
+- **传输**独立显示每次尝试的 `upload`，列表取最后一次尝试。类型 65 的 `upload.protocol` 区分 `cpr-http`、`cpr-ws`、`direct-http` 和 `direct-ws`，底层协议见 `attempt.protocol`。普通上传只显示已知协议和数据。`encoding` 记录实际编码及 `-zstd`、`-refill` 等后缀，`encode_ms` 记录编码用时。
+- `original_bytes` 是网关改写后、传输编码前的正文长度。`encoded_bytes` 是出站载荷长度，含已计入的私有帧头，不含完整网络封装，无法据此确认对端收齐。HTTP 未命中后的完整补发单列为下一次尝试，WS 补发时本轮已累计两帧。直连 WS 的 `ws_compression` 仅说明协商结果，无法证明每帧实际压缩，未知长度留空。
+- 节省比例为 `(1 − encoded_bytes / original_bytes) × 100%`，包含增量复用的收益。原始长度为零或任一长度未知时比例显示为「—」，负值表示载荷变大。`reused_bytes` 单独记录增量复用的原文字节。短载荷可能无需 Zstd。
+- `fallback_reason` 记录直连或未使用增量的原因。结合 `upload.resource` 区分本地上传缓冲区满（`upload_buffer_busy`）、编码任务满（`encoder_busy`）和远端上传满（`remote_upload_busy`）。旧日志的 `encoder_busy` 没有资源标记，无法确定具体原因。直传成功和请求失败分开判断。
+- **详情**顶部的「请求标识」集中展示 New API 请求 ID、入站会话 ID 和已有的上游请求 ID。开启敏感信息显示的管理员还可按尝试查看 HTTP 的 `gateway_request_id`（`X-Gateway-Request-Id`）和 `upstream_request_id`（`X-Request-Id`）。WS 错误事件可明确携带网关 ID，正常 `response.metadata` 中的 `x-request-id` 仅作为 WS 请求关联 ID，可能来自上游或网关。`response_id` 单独标识模型响应。
+- WS 的 `ws_turn` 从 1 开始，`previous_response_id_present` 表示本轮是否携带续接 ID。确认实际写入须另查 `upstream_write_ms`。连接复用和携带 ID 均不能证明上游省略了多少历史内容。
+
+### 上游性能与日志对照
 
 [原生 Responses 计时](../../common/relay_response_timing.go)仅使用同一条 `response.completed` 的有效 `completed_at - created_at` 计算 `upstream_response_ms`，原始时间戳若只有秒级精度，转为毫秒后精度不变。上游提供 `responsesapi.websocket_timing` 时，可记录本响应的 `upstream_engine_ms` 与 `upstream_api_overhead_ms`。三项指标都保存在 `other.admin_info.timing`，采集到的字段会显示在「上游性能」区域。
 

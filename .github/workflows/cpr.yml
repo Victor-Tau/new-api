@@ -260,3 +260,33 @@ jobs:
         run: |
           grep -Ex 'Cpus_allowed_list:[[:space:]]*0-1' /proc/self/status
           go test -race -count=1 -v ./internal/cprtransfer
+  screenshots:
+    needs: parts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: part-web-${{ github.sha }}
+          digest-mismatch: error
+      - name: Capture synthetic log details in Chrome
+        run: |
+          tar -xf web.tar web/dist
+          if ! fc-list :lang=zh | grep -q .; then
+            sudo apt-get update
+            sudo apt-get install -y fonts-noto-cjk
+          fi
+          npm install --prefix "$RUNNER_TEMP" --no-audit --no-fund --ignore-scripts playwright-core@1.56.1
+          cp scripts/usage-log-screenshots.mjs "$RUNNER_TEMP/"
+          node "$RUNNER_TEMP/usage-log-screenshots.mjs"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always() && !cancelled()
+        with:
+          name: usage-logs-${{ github.sha }}
+          path: screenshots/*.png
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true

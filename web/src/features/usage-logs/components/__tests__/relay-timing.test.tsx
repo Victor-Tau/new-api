@@ -19,91 +19,139 @@ For commercial licensing, please contact support@quantumnous.com
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import i18next from 'i18next'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 import zh from '@/i18n/locales/zh.json'
 
 import { RelayTimingDetails } from '../dialogs/relay-timing-details'
 import { TimingMetricsCell } from '../timing-metrics-cell'
 
-test.each([
-  { text: 125, tool: 400, expected: '125 ms' },
-  { text: 125, tool: 10, expected: '10 ms' },
-  { text: 0, tool: 400, expected: '0 ms' },
-  { text: Number.NaN, tool: 100, expected: '100 ms' },
-  { text: 80, tool: -1, expected: '80 ms' },
-])(
-  'shows a single first output at $expected for text $text and tool $tool',
-  ({ text, tool, expected }) => {
-    render(
+const attempt = {
+  channel_id: 11,
+  start_ms: 235.09,
+  duration_ms: 815,
+  upstream_ttfb_ms: 562.287,
+  protocol: 'HTTP/2.0',
+  response_id: 'response-a',
+  upload: { protocol: 'cpr-http', encoding: 'cpr-delta' },
+}
+const stages = {
+  request_encoding: 'gzip',
+  attempt_count: 1,
+  attempts: [attempt],
+}
+const timing = {
+  elapsed_ms: 22234,
+  first_event_ms: 1405.732,
+  upstream_created_ms: 1405.732,
+  first_reasoning_ms: 21334,
+  first_tool_call_ms: 21336,
+}
+
+test('adds offsets before rounding, merges only confirmed events and sorts by raw time', () => {
+  const view = render(<RelayTimingDetails timing={timing} stages={stages} />)
+  expect(screen.getByText('797 ms')).toBeVisible()
+  expect(screen.getAllByText('1,406 ms')).toHaveLength(2)
+  expect(screen.queryByText(/processing/i)).toBeNull()
+  view.rerender(
+    <RelayTimingDetails
+      timing={{
+        ...timing,
+        first_event_is_created: true,
+        upstream_in_progress_ms: 1416.8,
+        first_text_ms: 21336.2,
+      }}
+      stages={stages}
+    />
+  )
+  const events = screen.getAllByRole('row').map((row) => row.textContent)
+  expect(events.slice(1)).toEqual([
+    'New API received the request0 ms',
+    'New API started the CPR request235 ms',
+    'New API received the first byte from CPR797 ms',
+    'First SSE event · response created1,406 ms',
+    'Upstream processing observed1,417 ms',
+    'First visible reasoning21,334 ms',
+    'First tool call21,336 ms',
+    'First text21,336 ms',
+    'Total duration22,234 ms',
+  ])
+  expect(screen.queryByText('First output')).toBeNull()
+})
+
+test('uses a verified interval only for the matching final response without an observation', () => {
+  const interval = {
+    attempt_number: 1,
+    response_id: 'response-a',
+    created_to_in_progress_ms: 11,
+  }
+  const historical = { ...stages, verified_cpr_interval: interval }
+  const view = render(
+    <RelayTimingDetails timing={timing} stages={historical} />
+  )
+  expect(screen.getByText('≈ 1,417 ms')).toBeVisible()
+  expect(screen.getByText('+11 ms (interval)')).toBeVisible()
+  expect(screen.getByText(/forwarding delays/i)).toBeVisible()
+  view.rerender(
+    <RelayTimingDetails
+      timing={{ ...timing, upstream_in_progress_ms: 1721 }}
+      stages={historical}
+    />
+  )
+  expect(screen.getByText('1,721 ms')).toBeVisible()
+  expect(screen.queryByText(/≈/)).toBeNull()
+  for (const mismatch of [
+    { attempt_number: 2 },
+    { response_id: 'another' },
+    { created_to_in_progress_ms: -1 },
+  ]) {
+    view.rerender(
       <RelayTimingDetails
-        timing={{
-          elapsed_ms: 850,
-          first_text_ms: text,
-          first_tool_call_ms: tool,
+        timing={timing}
+        stages={{
+          ...historical,
+          verified_cpr_interval: { ...interval, ...mismatch },
         }}
       />
     )
-    expect(screen.getByText('First output')).toBeVisible()
-    expect(screen.getByText(expected)).toBeVisible()
-    expect(screen.queryByText('First text')).toBeNull()
-    expect(screen.queryByText('First tool call')).toBeNull()
+    expect(screen.queryByText(/≈/)).toBeNull()
   }
-)
-
-test('shows measured zeros, omits missing text and follows the selected language', async () => {
-  i18next.addResourceBundle('zhCN', 'translation', zh.translation, true, true)
-  const timing = { elapsed_ms: 1400, first_tool_call_ms: 0 }
-  const details = render(<RelayTimingDetails timing={timing} />)
-  expect(screen.getByText('0 ms')).toBeVisible()
-  expect(screen.queryByText('First text')).not.toBeInTheDocument()
-  expect(screen.queryByText('Upstream attempts')).not.toBeInTheDocument()
-  details.rerender(
+  view.rerender(
     <RelayTimingDetails
-      timing={timing}
-      stages={{
-        request_encoding: 'gzip',
-        attempt_count: 2,
-        attempts: [
-          {
-            channel_id: 8,
-            start_ms: 102,
-            duration_ms: 90,
-            upstream_conn_reused: false,
-            status: 503,
-            gateway_request_id: 'cpr-2',
-            upstream_request_id: 'upstream-2',
-            upload: {
-              encoding: 'zstd',
-              original_bytes: 32768,
-              encoded_bytes: 128,
-              encode_ms: 2,
-            },
-          },
-        ],
+      timing={{ ...timing, upstream_created_ms: undefined }}
+      stages={historical}
+    />
+  )
+  expect(screen.queryByText(/≈/)).toBeNull()
+})
+
+test('distinguishes measured zeros from missing data and follows locale changes', async () => {
+  i18next.addResourceBundle('zhCN', 'translation', zh.translation, true, true)
+  render(
+    <RelayTimingDetails
+      timing={{
+        elapsed_ms: 1400,
+        first_tool_call_ms: 0,
+        first_event_ms: 0.05,
+        first_text_ms: Number.NaN,
+        first_reasoning_ms: -1,
       }}
     />
   )
-  expect(screen.getByText('Upstream attempt 2')).toBeVisible()
-  expect(screen.getByText('503')).toBeVisible()
-  expect(screen.getByText('cpr-2')).toBeVisible()
-  expect(screen.getByText('upstream-2')).toBeVisible()
-  expect(screen.getByText('128')).toBeVisible()
-  expect(screen.getByText('32.8k')).toBeVisible()
-  expect(screen.getByText('2 ms')).toBeVisible()
-  expect(screen.getByText('zstd')).toBeVisible()
-  expect(screen.getByText('No')).toBeVisible()
+  expect(screen.getAllByText('0 ms')).toHaveLength(2)
+  expect(screen.getByText('<1 ms')).toBeVisible()
+  expect(screen.queryByText('First text')).toBeNull()
+  expect(screen.queryByText('First visible reasoning')).toBeNull()
   try {
     await act(async () => {
       await i18next.changeLanguage('zhCN')
     })
-    expect(screen.getByText('首输出')).toBeVisible()
-    expect(screen.getByText('CPR 请求 ID')).toBeVisible()
-    expect(screen.getByText('请求压缩耗时')).toBeVisible()
+    expect(screen.getByText('首次工具调用')).toBeVisible()
+    expect(screen.getByText('1,400 ms')).toBeVisible()
     await act(async () => {
       await i18next.changeLanguage('invalid_locale')
     })
-    expect(screen.getByText('First output')).toBeVisible()
+    expect(screen.getByText('First tool call')).toBeVisible()
   } finally {
     await act(async () => {
       await i18next.changeLanguage('en')
@@ -112,122 +160,99 @@ test('shows measured zeros, omits missing text and follows the selected language
   }
 })
 
-test('opens WS attempt details by keyboard and keeps request and response identifiers distinct', async () => {
+test('opens by keyboard, shows WS frame and event separately, and resets diagnostics after closing', async () => {
   const user = userEvent.setup()
+  const clicked = vi.fn()
   render(
-    <TimingMetricsCell
-      isStream
-      useTimeSec={4.35}
-      completionTokens={130}
-      timing={{
-        transport: 'ws',
-        elapsed_ms: 4350,
-        first_event_ms: 150,
-        first_reasoning_ms: 392,
-        first_text_ms: 3280,
-        first_tool_call_ms: 820,
-        first_output_wait_ms: 670,
-        output_events: 96736,
-      }}
-      stages={{
-        request_encoding: 'identity',
-        attempt_count: 1,
-        upstream_engine_ms: 3600,
-        upstream_api_overhead_ms: 110.25,
-        attempts: [
-          {
-            channel_id: 8,
-            start_ms: 4,
-            duration_ms: 135,
-            protocol: 'WS',
-            upstream_conn_reused: true,
-            upstream_request_id: 'ws-correlation',
-            response_id: 'resp_1',
-            ws_turn: 5,
-            previous_response_id_present: true,
-            ws_first_frame_ms: 135,
-            ws_compression: 'none',
-            upload: { encoding: 'identity', encoded_bytes: 12500 },
-          },
-        ],
-      }}
-    />
+    <div onClick={clicked}>
+      <TimingMetricsCell
+        isStream
+        useTimeSec={4.35}
+        completionTokens={130}
+        timing={{
+          transport: 'ws',
+          elapsed_ms: 4350,
+          first_event_ms: 150,
+          first_text_ms: 3280,
+          first_tool_call_ms: 820,
+          first_output_wait_ms: 670,
+          output_events: 96736,
+        }}
+        stages={{
+          ...stages,
+          upstream_engine_ms: 3600,
+          upstream_api_overhead_ms: 110.25,
+          attempts: [
+            {
+              ...attempt,
+              start_ms: 4,
+              protocol: 'WS',
+              ws_first_frame_ms: 135,
+              ws_turn: 5,
+              upstream_request_id: 'ws-correlation',
+            },
+          ],
+        }}
+      />
+    </div>
   )
   const trigger = screen.getByRole('button', { name: /Timing details/ })
   expect(trigger).toHaveTextContent('First output')
-  expect(trigger).toHaveTextContent('0.8s')
-  expect(screen.queryByText('Gateway timing')).not.toBeInTheDocument()
+  expect(trigger).toHaveTextContent('0.82s')
   await user.tab()
-  expect(trigger).toHaveFocus()
   await user.keyboard('{Enter}')
-  const card = await screen.findByRole('dialog', { name: 'Timing details' })
-  expect(trigger).toHaveAttribute('aria-expanded', 'true')
-  expect(card).toHaveClass('overflow-y-auto', 'max-w-[calc(100vw-2rem)]')
-  // Focusing the first copy button would scroll past the gateway timings.
-  await waitFor(() => expect(card).toHaveFocus())
-  const popup = within(card)
+  const panel = await screen.findByRole('dialog', { name: 'Request timeline' })
+  expect(panel).toHaveClass('overflow-y-auto', 'max-w-[calc(100vw-2rem)]')
+  await waitFor(() => expect(panel).toHaveFocus())
+  const popup = within(panel)
   for (const label of [
     'First WS event',
-    'First visible reasoning',
-    '392 ms',
-    'First output',
+    '139 ms',
+    '150 ms',
     '820 ms',
+    '3,280 ms',
+  ]) {
+    expect(popup.getByText(label)).toBeVisible()
+  }
+  expect(popup.queryByText('Gateway timing')).toBeNull()
+  const toggle = popup.getByRole('button', { name: 'View detailed timing' })
+  expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  toggle.focus()
+  await user.keyboard('{Enter}')
+  expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  for (const label of [
+    'Gateway timing',
+    'Time to first WS frame',
+    '135 ms',
     'First output wait',
     '670 ms',
     '96.7k',
-    'Time to first WS frame',
-    '135 ms',
-    'Not negotiated',
     'WS turn',
-    'Previous response ID supplied',
-    'Request correlation ID',
-    'ws-correlation',
-    'resp_1',
-    '12.5k',
     'Engine time',
     'API overhead',
     '110.25 ms',
   ]) {
     expect(popup.getByText(label)).toBeVisible()
   }
-  expect(popup.queryByText('CPR request ID')).not.toBeInTheDocument()
-  expect(popup.queryByText('First SSE event')).not.toBeInTheDocument()
-  expect(popup.queryByText('Time to headers or error')).not.toBeInTheDocument()
-  expect(popup.queryByText('Acquire connection')).not.toBeInTheDocument()
-  await user.click(
-    popup.getByRole('button', { name: 'Copy Request correlation ID' })
-  )
-  expect(await navigator.clipboard.readText()).toBe('ws-correlation')
+  for (const label of [
+    'First SSE event',
+    'Time to headers or error',
+    'ws-correlation',
+    'response-a',
+    'cpr-delta',
+  ]) {
+    expect(popup.queryByText(label)).toBeNull()
+  }
   await user.keyboard('{Escape}')
-  await waitFor(() => expect(trigger).toHaveAttribute('aria-expanded', 'false'))
+  await waitFor(() => expect(trigger).toHaveFocus())
+  await user.click(trigger)
+  expect(
+    await screen.findByRole('button', { name: 'View detailed timing' })
+  ).toHaveAttribute('aria-expanded', 'false')
+  expect(clicked).not.toHaveBeenCalled()
 })
 
-test('opens public timing on a compact cell without exposing admin details or legacy FRT', async () => {
-  const user = userEvent.setup()
-  render(
-    <TimingMetricsCell
-      isStream
-      compact
-      indicator='dot'
-      useTimeSec={1.3}
-      completionTokens={18}
-      frtMs={66}
-      timing={{ elapsed_ms: 1300, first_event_ms: 75, first_tool_call_ms: 390 }}
-    />
-  )
-  await user.click(screen.getByText('Duration'))
-  const card = within(
-    await screen.findByRole('dialog', { name: 'Timing details' })
-  )
-  expect(card.getByText('First SSE event')).toBeVisible()
-  expect(card.getByText('First output')).toBeVisible()
-  expect(card.queryByText('First text')).not.toBeInTheDocument()
-  expect(card.queryByText('First response')).not.toBeInTheDocument()
-  expect(card.queryByText('Upstream attempts')).not.toBeInTheDocument()
-  expect(card.queryByText('Upstream performance')).not.toBeInTheDocument()
-})
-
-test('labels legacy first frame as first response in both summary and timing popover', async () => {
+test('uses legacy units without inferring ingress, output or lifecycle events', async () => {
   const user = userEvent.setup()
   render(
     <TimingMetricsCell
@@ -237,112 +262,38 @@ test('labels legacy first frame as first response in both summary and timing pop
       frtMs={250}
     />
   )
-  await user.click(screen.getByText('First response'))
-  const card = within(
-    await screen.findByRole('dialog', { name: 'Timing details' })
-  )
-  expect(card.getByText('First response')).toBeVisible()
-  expect(card.getByText('250 ms')).toBeVisible()
-  expect(card.queryByText('First text')).not.toBeInTheDocument()
-  expect(card.queryByText('First token')).not.toBeInTheDocument()
-  expect(card.queryByText('First SSE event')).not.toBeInTheDocument()
+  await user.click(screen.getByText('First response (legacy)'))
+  const popup = within(await screen.findByRole('dialog'))
+  expect(popup.getByText('First response (legacy)')).toBeVisible()
+  expect(popup.getByText('250 ms')).toBeVisible()
+  expect(popup.getByText('1,500 ms')).toBeVisible()
+  expect(popup.queryByText('0 ms')).toBeNull()
+  expect(popup.queryByText('First SSE event')).toBeNull()
 })
 
-test('distinguishes the WS handshake from a turn that failed before a response frame', () => {
+test('labels retries, truncated history and an interrupted turn without inventing success', () => {
   render(
     <RelayTimingDetails
-      timing={{ transport: 'ws', elapsed_ms: 130 }}
+      timing={{ transport: 'ws', elapsed_ms: 500 }}
       stages={{
-        request_encoding: 'identity',
-        attempt_count: 1,
+        ...stages,
+        attempt_count: 10,
         attempts: [
+          { ...attempt, status: 503 },
           {
-            channel_id: 8,
-            start_ms: 2,
-            duration_ms: 125,
+            ...attempt,
+            protocol: 'WS',
             status: 101,
-            protocol: 'WS',
-            upstream_connect_ms: 76,
-            upstream_conn_reused: false,
-            ws_compression: 'permessage-deflate',
-            upload: { encoding: 'unknown', original_bytes: 52000 },
+            upstream_ttfb_ms: undefined,
           },
         ],
       }}
+      streamStatus={{ status: 'error', end_reason: 'client_abort' }}
     />
   )
-  expect(screen.getByText('WS handshake status')).toBeVisible()
-  expect(screen.getByText('101')).toBeVisible()
-  expect(screen.getByText('125 ms')).toBeVisible()
-  expect(screen.getByText('permessage-deflate')).toBeVisible()
-  expect(screen.getByTitle('52,000')).toHaveTextContent('52.0k')
-  expect(screen.queryByText('Time to first WS frame')).not.toBeInTheDocument()
-  expect(screen.queryByText('First WS event')).not.toBeInTheDocument()
-  expect(screen.queryByText('Outbound body (bytes)')).not.toBeInTheDocument()
-})
-
-test('shows private WebSocket payload sizes and actual byte reuse separately from compression', () => {
-  render(
-    <RelayTimingDetails
-      timing={{ transport: 'ws', elapsed_ms: 500 }}
-      stages={{
-        request_encoding: 'identity',
-        attempt_count: 1,
-        attempts: [
-          {
-            channel_id: 65,
-            start_ms: 5,
-            duration_ms: 300,
-            protocol: 'WS',
-            upload: {
-              protocol: 'cpr-ws',
-              encoding: 'cpr-delta-zstd',
-              original_bytes: 8000,
-              encoded_bytes: 800,
-              reused_bytes: 6000,
-            },
-          },
-        ],
-      }}
-    />
-  )
-  expect(screen.getByText('CPR private WebSocket')).toBeVisible()
-  expect(screen.getByText('cpr-delta-zstd')).toBeVisible()
-  expect(screen.getByText('8 KB')).toHaveAttribute('title', '8,000 bytes')
-  expect(screen.getByText('800 B')).toBeVisible()
-  expect(screen.getByText('90%')).toBeVisible()
-  expect(screen.getByText('75%')).toBeVisible()
-  expect(screen.queryByText('Fallback reason')).toBeNull()
-  expect(screen.queryByText('WS message (bytes)')).toBeNull()
-})
-
-test('unknown wire size and zero original length never produce false percentages', () => {
-  render(
-    <RelayTimingDetails
-      timing={{ transport: 'ws', elapsed_ms: 500 }}
-      stages={{
-        request_encoding: 'identity',
-        attempt_count: 1,
-        attempts: [
-          {
-            channel_id: 65,
-            start_ms: 5,
-            duration_ms: 300,
-            protocol: 'WS',
-            upload: {
-              protocol: 'direct-ws',
-              encoding: 'unknown',
-              original_bytes: 0,
-              fallback_reason: 'ws_disabled',
-            },
-          },
-        ],
-      }}
-    />
-  )
-  expect(screen.getByText('Direct WebSocket')).toBeVisible()
-  expect(screen.getByText('Private WebSocket is disabled')).toBeVisible()
-  expect(screen.getByText('0 B')).toBeVisible()
-  expect(screen.getAllByText('N/A')).toHaveLength(3)
-  expect(screen.queryByText(/%/)).toBeNull()
+  expect(screen.getByText('Earlier attempts omitted')).toBeVisible()
+  expect(screen.getByText(/Attempt 9 failed/)).toHaveTextContent('503')
+  expect(screen.getByText(/client_abort/)).toBeVisible()
+  expect(screen.queryByText('First WS event')).toBeNull()
+  expect(screen.queryByText(/completed/i)).toBeNull()
 })

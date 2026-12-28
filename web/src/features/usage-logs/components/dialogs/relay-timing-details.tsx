@@ -16,16 +16,23 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { ChevronDown } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { Button } from '@/components/ui/button'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatBytes, formatNumber, formatUseTime } from '@/lib/format'
 
-import { firstOutputMs } from '../../lib/format'
+import { numberedAttempts } from '../../lib/relay-attempts'
 import type { RelayOutputTiming, RelayStages } from '../../types'
 import { UsageCount } from '../token-metrics-cell'
-import { DetailRow, DetailSection, IdentifierRow } from './log-detail-layout'
-import { TransferRows } from './transfer-details'
+import { DetailRow, DetailSection, AttemptSummary } from './log-detail-layout'
+import { RequestTimeline, type TimelineProps } from './request-timeline'
 
 function DurationRow(props: { label: string; ms?: number }) {
   const { t, i18n } = useTranslation()
@@ -55,24 +62,13 @@ function AttemptDetails(props: {
   const { t } = useTranslation()
   const attempt = props.attempt
   const ws = attempt.protocol === 'WS'
-  const upload = attempt.upload
-  const bytes = ws
-    ? (upload?.original_bytes ?? upload?.encoded_bytes)
-    : upload?.encoded_bytes
   return (
     <DetailSection
       label={t('Upstream attempt {{number}}', { number: props.number })}
     >
-      <DetailRow label={t('Channel')} value={attempt.channel_id} mono />
+      <AttemptSummary attempt={attempt} />
       {attempt.protocol && (
         <DetailRow label={t('Protocol')} value={attempt.protocol} mono />
-      )}
-      {attempt.status != null && (
-        <DetailRow
-          label={ws ? t('WS handshake status') : t('Status Code')}
-          value={attempt.status}
-          mono
-        />
       )}
       {attempt.upstream_conn_reused != null && (
         <DetailRow
@@ -89,7 +85,6 @@ function AttemptDetails(props: {
           value={attempt.previous_response_id_present ? t('Yes') : t('No')}
         />
       )}
-      <DurationRow label={t('Start after ingress')} ms={attempt.start_ms} />
       <DurationRow
         label={t('Acquire connection')}
         ms={attempt.upstream_connect_ms}
@@ -117,104 +112,57 @@ function AttemptDetails(props: {
           />
         </>
       )}
-      {attempt.ws_compression && (
-        <DetailRow
-          label={t('WS compression')}
-          value={
-            attempt.ws_compression === 'none'
-              ? t('Not negotiated')
-              : attempt.ws_compression
-          }
-          mono
-        />
-      )}
-      {upload?.protocol && <TransferRows upload={upload} />}
-      {!ws && upload && !upload.protocol && (
-        <DetailRow
-          label={t('Outbound encoding')}
-          value={upload.encoding}
-          mono
-        />
-      )}
-      <DurationRow
-        label={
-          upload?.protocol
-            ? t('Request encoding time')
-            : t('Request compression')
-        }
-        ms={upload?.encode_ms}
-      />
-      {!upload?.protocol &&
-        upload?.encode_ms != null &&
-        upload.original_bytes != null && (
-          <DetailRow
-            label={t('Body before compression (bytes)')}
-            value={<UsageCount value={upload.original_bytes} />}
-            mono
-          />
-        )}
-      {!upload?.protocol && bytes != null && (
-        <DetailRow
-          label={ws ? t('WS message (bytes)') : t('Outbound body (bytes)')}
-          value={<UsageCount value={bytes} />}
-          mono
-        />
-      )}
-      <IdentifierRow
-        label={t('CPR request ID')}
-        value={attempt.gateway_request_id}
-      />
-      <IdentifierRow
-        label={ws ? t('Request correlation ID') : t('Upstream Request ID')}
-        value={attempt.upstream_request_id}
-      />
-      <IdentifierRow
-        label={t('Model response ID')}
-        value={attempt.response_id}
-      />
     </DetailSection>
   )
 }
 
-export function RelayTimingDetails(props: {
-  timing?: RelayOutputTiming
+export function RelayTimingDetails(props: TimelineProps) {
+  const { t } = useTranslation()
+  const timing = props.timing
+  const showDetails =
+    timing &&
+    (props.stages ||
+      timing.first_output_wait_ms != null ||
+      timing.stream_max_gap_ms != null ||
+      timing.output_events != null)
+  return (
+    <>
+      <RequestTimeline {...props} />
+      {timing && showDetails && (
+        <Collapsible>
+          <CollapsibleTrigger
+            render={
+              <Button
+                variant='outline'
+                size='sm'
+                className='w-full justify-between text-xs [&[aria-expanded=true]>svg]:rotate-180'
+              />
+            }
+          >
+            {t('View detailed timing')}
+            <ChevronDown aria-hidden='true' />
+          </CollapsibleTrigger>
+          <CollapsibleContent className='space-y-3 pt-3'>
+            <Diagnostics timing={timing} stages={props.stages} />
+          </CollapsibleContent>
+        </Collapsible>
+      )}
+    </>
+  )
+}
+
+function Diagnostics(props: {
+  timing: RelayOutputTiming
   stages?: RelayStages
-  legacyDurationSec?: number
-  legacyFirstMs?: number
 }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const timing = props.timing
   const stages = props.stages
-  if (!timing) {
-    return (
-      <DetailSection label={t('Timing')}>
-        {props.legacyDurationSec != null && (
-          <DetailRow
-            label={t('Duration')}
-            value={formatUseTime(props.legacyDurationSec)}
-            mono
-          />
-        )}
-        <DurationRow label={t('First response')} ms={props.legacyFirstMs} />
-      </DetailSection>
-    )
-  }
   const ws = timing.transport === 'ws'
-  const attempts = stages?.attempts ?? []
   return (
     <>
       <DetailSection label={t('Gateway timing')}>
-        <DurationRow label={t('Elapsed at log time')} ms={timing.elapsed_ms} />
-        <DurationRow
-          label={ws ? t('First WS event') : t('First SSE event')}
-          ms={timing.first_event_ms}
-        />
-        <DurationRow
-          label={t('First visible reasoning')}
-          ms={timing.first_reasoning_ms}
-        />
-        <DurationRow label={t('First output')} ms={firstOutputMs(timing)} />
         <DurationRow
           label={t('First output wait')}
           ms={timing.first_output_wait_ms}
@@ -292,13 +240,9 @@ export function RelayTimingDetails(props: {
           </>
         )}
       </DetailSection>
-      {stages &&
-        attempts.map((attempt, index) => {
-          const number = stages.attempt_count - attempts.length + index + 1
-          return (
-            <AttemptDetails key={number} attempt={attempt} number={number} />
-          )
-        })}
+      {numberedAttempts(stages).map(({ attempt, number }) => (
+        <AttemptDetails key={number} attempt={attempt} number={number} />
+      ))}
       {stages &&
         (stages.upstream_response_ms != null ||
           stages.upstream_api_overhead_ms != null ||

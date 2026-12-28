@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { CircleAlert } from 'lucide-react'
-import { useRef } from 'react'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -39,9 +39,10 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatUseTime } from '@/lib/format'
+import { formatNumber, formatUseTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
+import type { LogErrorDetail } from '../data/schema'
 import {
   firstOutputMs,
   formatUsageCount,
@@ -67,6 +68,8 @@ const barColorMap: Record<StatusVariant, string> = {
 
 interface TimingMetricsCellProps {
   useTimeSec: number
+  error?: LogErrorDetail
+  streamStatus?: LogOtherData['stream_status']
   completionTokens: number
   frtMs?: number
   timing?: LogOtherData['timing']
@@ -84,11 +87,15 @@ interface TimingMetricsCellProps {
 }
 
 export function TimingMetricsCell(props: TimingMetricsCellProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const [open, setOpen] = useState(false)
   const panelRef = useRef<HTMLDivElement>(null)
   const indicator = props.indicator ?? 'bar'
   const showFirstOutput = props.isStream
-  const firstLabel = props.timing ? t('First output') : t('First response')
+  const firstLabel = props.timing
+    ? t('First output')
+    : t('First response (legacy)')
   const legacyFirstMs =
     props.isStream && props.frtMs != null && props.frtMs > 0
       ? props.frtMs
@@ -103,9 +110,18 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
     props.useTimeSec,
     props.completionTokens
   )
+  const duration = (seconds: number) => {
+    if (!Number.isFinite(seconds) || seconds < 0) return '—'
+    if (seconds >= 60) return formatUseTime(seconds)
+    if (seconds > 0 && seconds < 0.01) {
+      if (seconds < 0.001) return '<' + t('{{value}} ms', { value: 1 })
+      return t('{{value}} ms', { value: formatNumber(seconds * 1000, locale) })
+    }
+    return t('{{value}}s', { value: formatNumber(seconds, locale) })
+  }
   const firstOutputLabel =
-    firstOutputSeconds == null ? t('N/A') : formatUseTime(firstOutputSeconds)
-  const totalTimeLabel = formatUseTime(props.useTimeSec)
+    firstOutputSeconds == null ? t('N/A') : duration(firstOutputSeconds)
+  const totalTimeLabel = duration(props.useTimeSec)
 
   const labels = (
     <span
@@ -145,7 +161,7 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
           />
         )}
         <span className='text-muted-foreground shrink-0 underline decoration-dotted underline-offset-2'>
-          {t('Duration')}
+          {t('Total duration')}
         </span>
         <span className={cn('tabular-nums', textColorMap[totalTimeVariant])}>
           {totalTimeLabel}
@@ -155,8 +171,9 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
   )
 
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
+        onClick={(event) => event.stopPropagation()}
         render={
           <Button
             variant='ghost'
@@ -189,18 +206,23 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
         {labels}
       </PopoverTrigger>
       <PopoverContent
+        onClick={(event) => event.stopPropagation()}
         ref={panelRef}
         initialFocus={panelRef}
         align='end'
         className='max-h-[min(80dvh,var(--available-height))] w-96 max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain p-3 tabular-nums [&_[data-slot=log-detail-row]]:grid-cols-[46%_minmax(0,1fr)] [&>div]:shrink-0'
       >
-        <PopoverTitle className='sr-only'>{t('Timing details')}</PopoverTitle>
-        <RelayTimingDetails
-          timing={props.timing}
-          stages={props.stages}
-          legacyDurationSec={props.useTimeSec}
-          legacyFirstMs={legacyFirstMs}
-        />
+        <PopoverTitle>{t('Request timeline')}</PopoverTitle>
+        {open && (
+          <RelayTimingDetails
+            streamStatus={props.streamStatus}
+            error={props.error}
+            timing={props.timing}
+            stages={props.stages}
+            legacyDurationSec={props.useTimeSec}
+            legacyFirstMs={legacyFirstMs}
+          />
+        )}
       </PopoverContent>
     </Popover>
   )

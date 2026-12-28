@@ -85,6 +85,12 @@ export function UsageLogsProvider({ children }: { children: ReactNode }) {
   )
 }
 
+// Standalone previews have no view state. Only an explicit true enables
+// attempt-level diagnostics.
+export function useLogSensitivity() {
+  return useContext(UsageLogsContext)?.sensitiveVisible
+}
+
 export function useUsageLogsContext() {
   const context = useContext(UsageLogsContext)
   if (!context) {

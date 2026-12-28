@@ -102,7 +102,7 @@ function rowValue(label: string): string | null {
 }
 
 test.each([true, false])(
-  'only admin details show actual transfer metrics for a refill when admin is %s',
+  'log details exclude transfer rows and restrict attempt IDs when admin is %s',
   (isAdmin) => {
     const client = renderDetails(
       {
@@ -115,6 +115,7 @@ test.each([true, false])(
                 channel_id: 65,
                 start_ms: 0,
                 duration_ms: 200,
+                gateway_request_id: 'gateway-2',
                 upload: {
                   protocol: 'cpr-http',
                   encoding: 'cpr-full-refill',
@@ -131,20 +132,14 @@ test.each([true, false])(
       0,
       isAdmin
     )
+    expect(screen.queryByText('Transfer protocol')).toBeNull()
+    expect(screen.queryByText('CPR private HTTP')).toBeNull()
+    expect(screen.queryByText('Fallback reason')).toBeNull()
     if (isAdmin) {
-      expect(screen.getByText('Transfer details · attempt 2')).toBeVisible()
-      expect(rowValue('Transfer protocol')).toBe('CPR private HTTP')
-      expect(rowValue('Original size')).toBe('100 B')
-      expect(rowValue('Transfer size')).toBe('110 B')
-      expect(rowValue('Compression ratio')).toBe('-10%')
-      expect(rowValue('Delta hit rate')).toBe('0%')
-      expect(rowValue('Fallback reason')).toBe(
-        'Gateway snapshot missing, full request resent'
-      )
+      expect(screen.getByText('gateway-2')).toBeVisible()
+      expect(screen.getByText('Upstream attempt 2')).toBeVisible()
     } else {
-      expect(screen.queryByText('Transfer protocol')).toBeNull()
-      expect(screen.queryByText('CPR private HTTP')).toBeNull()
-      expect(screen.queryByText('Fallback reason')).toBeNull()
+      expect(screen.queryByText('gateway-2')).toBeNull()
     }
     client.clear()
   }

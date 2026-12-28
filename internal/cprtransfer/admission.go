@@ -138,20 +138,41 @@ func (l *uploadLease) release() {
 }
 
 type leasedBody struct {
-	io.ReadCloser
-	done func()
+	mu    sync.Mutex
+	body  io.ReadCloser
+	lease *uploadLease
+}
+
+func (b *leasedBody) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	body := b.body
+	if body == nil {
+		b.mu.Unlock()
+		return 0, io.ErrClosedPipe
+	}
+	// Close may overlap this read and must be able to unblock it.
+	b.lease.refs.Add(1)
+	b.mu.Unlock()
+	defer b.lease.release()
+	return body.Read(p)
 }
 
 func (b *leasedBody) Close() error {
-	err := b.ReadCloser.Close()
-	b.done()
-	return err
+	b.mu.Lock()
+	body := b.body
+	b.body = nil
+	b.mu.Unlock()
+	if body == nil {
+		return nil
+	}
+	defer b.lease.release()
+	return body.Close()
 }
 
 func (a *Attempt) TrackBody(req *http.Request) {
 	if a.lease != nil && req.Body != nil {
 		a.lease.refs.Add(1)
-		req.Body = &leasedBody{ReadCloser: req.Body, done: sync.OnceFunc(a.lease.release)}
+		req.Body = &leasedBody{body: req.Body, lease: a.lease}
 	}
 }
 

@@ -106,8 +106,8 @@ import {
   RequestPluginRecord,
 } from '../request-plugin-record'
 import { UsageCount } from '../token-metrics-cell'
-import { DetailRow, DetailSection, IdentifierRow } from './log-detail-layout'
-import { TransferDetails } from './transfer-details'
+import { DetailRow, DetailSection } from './log-detail-layout'
+import { RequestIdentifiers } from './request-identifiers'
 
 // Maps a channel-update changed-field token (as recorded by the backend audit)
 // to its i18n label key for display in the audit details.
@@ -526,6 +526,7 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
 }
 
 interface DetailsDialogProps {
+  trigger?: React.ReactElement
   log: UsageLog
   isAdmin: boolean
   isRoot: boolean
@@ -683,6 +684,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
 
   return (
     <Dialog
+      trigger={props.trigger}
       open={props.open}
       onOpenChange={props.onOpenChange}
       title={
@@ -709,27 +711,11 @@ export function DetailsDialog(props: DetailsDialogProps) {
       bodyClassName='pr-2 sm:pr-4'
     >
       <div className='w-full max-w-full min-w-0 space-y-2.5 overflow-x-hidden py-1 sm:space-y-3'>
-        {/* Overview section - key identifiers */}
+        <RequestIdentifiers
+          log={props.log}
+          stages={props.isAdmin ? adminInfo?.timing : undefined}
+        />
         <div className='min-w-0 space-y-1'>
-          {props.log.request_id && (
-            <DetailRow
-              label={t('Request ID')}
-              value={props.log.request_id}
-              mono
-            />
-          )}
-          <IdentifierRow
-            label={t('Inbound session ID')}
-            value={props.log.inbound_session_id}
-          />
-          {props.log.upstream_request_id && (
-            <DetailRow
-              label={t('Upstream Request ID')}
-              value={props.log.upstream_request_id}
-              mono
-            />
-          )}
-
           {props.isAdmin && props.log.channel > 0 && (
             <DetailRow
               label={t('Channel')}
@@ -832,10 +818,6 @@ export function DetailsDialog(props: DetailsDialogProps) {
             )}
           </DetailSection>
         ) : null}
-
-        {props.open && props.isAdmin && adminInfo?.timing && (
-          <TransferDetails stages={adminInfo.timing} />
-        )}
 
         {/* Stream status details */}
         {stream && (stream.status !== 'ok' || !!error) && (

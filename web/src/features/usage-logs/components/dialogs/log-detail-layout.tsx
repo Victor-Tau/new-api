@@ -24,6 +24,8 @@ import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { Label } from '@/components/ui/label'
 import { cn } from '@/lib/utils'
 
+import type { RelayStages, RelayAttempt } from '../../types'
+
 export function DetailRow(props: {
   label: ReactNode
   value: ReactNode
@@ -107,5 +109,41 @@ export function DetailSection(props: {
         {props.children}
       </div>
     </div>
+  )
+}
+
+export function EarlierAttempts(props: { stages?: RelayStages }) {
+  const { t } = useTranslation()
+  if (
+    !props.stages ||
+    props.stages.attempt_count <= (props.stages.attempts?.length ?? 0)
+  ) {
+    return null
+  }
+  return (
+    <p className='text-muted-foreground text-xs'>
+      {t('Earlier attempts omitted')}
+    </p>
+  )
+}
+
+export function AttemptSummary(props: { attempt: RelayAttempt }) {
+  const { t } = useTranslation()
+  const attempt = props.attempt
+  return (
+    <>
+      <DetailRow label={t('Channel')} value={attempt.channel_id} mono />
+      {attempt.status != null && (
+        <DetailRow
+          label={
+            attempt.protocol === 'WS'
+              ? t('WS handshake status')
+              : t('Status Code')
+          }
+          value={attempt.status}
+          mono
+        />
+      )}
+    </>
   )
 }

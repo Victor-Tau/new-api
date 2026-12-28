@@ -39,15 +39,15 @@ export function DataTableViewOptions<TData>({
 }: DataTableViewOptionsProps<TData>) {
   const { t } = useTranslation()
 
+  // TanStack keeps the table instance stable across permission/column changes.
+  const columns = table.getAllColumns()
   const hideableColumns = React.useMemo(
     () =>
-      table
-        .getAllColumns()
-        .filter(
-          (column) =>
-            typeof column.accessorFn !== 'undefined' && column.getCanHide()
-        ),
-    [table]
+      columns.filter(
+        (column) =>
+          typeof column.accessorFn !== 'undefined' && column.getCanHide()
+      ),
+    [columns]
   )
 
   return (

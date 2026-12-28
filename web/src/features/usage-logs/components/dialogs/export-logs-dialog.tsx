@@ -37,7 +37,7 @@ import {
 } from '../../lib/export'
 import { buildApiParams, getDefaultTimeRange } from '../../lib/utils'
 import { CompactDateTimeRangePicker } from '../compact-date-time-range-picker'
-import { useLogsViewScope } from '../usage-logs-provider'
+import { useLogsViewScope, useUsageLogsContext } from '../usage-logs-provider'
 
 const route = getRouteApi('/_authenticated/usage-logs/$section')
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -53,6 +53,8 @@ export function ExportLogsDialog() {
   const searchParams = route.useSearch()
   const { canManageScope, isAdminView } = useLogsViewScope()
   const { status } = useStatus()
+  const { sensitiveVisible } = useUsageLogsContext()
+  const showDiagnostics = isAdminView && sensitiveVisible
   const [open, setOpen] = useState(false)
   const [range, setRange] = useState<{ start?: Date; end?: Date }>({})
   const [exportedCount, setExportedCount] = useState<number | null>(null)
@@ -98,7 +100,7 @@ export function ExportLogsDialog() {
     if (!range.start || !range.end) return
     const controller = new AbortController()
     abortRef.current = controller
-    const lines = [toCsvLine(getLogCsvHeader(isAdminView, t))]
+    const lines = [toCsvLine(getLogCsvHeader(showDiagnostics, t))]
     setExportedCount(0)
     try {
       const count = await exportLogs(
@@ -118,7 +120,7 @@ export function ExportLogsDialog() {
         {
           signal: controller.signal,
           onLog: (log) => {
-            lines.push(toCsvLine(getLogCsvRow(log, isAdminView, t)))
+            lines.push(toCsvLine(getLogCsvRow(log, showDiagnostics, t)))
             if (lines.length % 500 === 0) setExportedCount(lines.length - 1)
           },
         }

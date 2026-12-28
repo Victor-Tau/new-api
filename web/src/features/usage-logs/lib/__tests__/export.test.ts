@@ -198,7 +198,15 @@ test('exports numeric timing values and restricts upstream measurements to admin
       admin_info: {
         timing: {
           attempt_count: 2,
-          attempts: [{ upstream_ttfb_ms: 54 }, { upstream_ttfb_ms: 7.5 }],
+          attempts: [
+            { upstream_ttfb_ms: 54 },
+            {
+              upstream_ttfb_ms: 7.5,
+              gateway_request_id: 'gateway-private',
+              upstream_request_id: 'remote-private',
+              upload: { protocol: 'cpr-ws', encoding: 'private-encoding' },
+            },
+          ],
         },
       },
     }),
@@ -211,6 +219,9 @@ test('exports numeric timing values and restricts upstream measurements to admin
   expect(row[header.indexOf('First text (ms)')]).toBe('')
   expect(header).not.toContain('Upstream attempts')
   expect(row).not.toContain('7.5')
+  expect(row.join(',')).not.toMatch(
+    /gateway-private|remote-private|cpr-ws|private-encoding/
+  )
   const admin = getLogCsvHeader(true, t)
   const values = getLogCsvRow(record, true, t)
   expect(values[admin.indexOf('Last upstream TTFB (ms)')]).toBe('7.5')

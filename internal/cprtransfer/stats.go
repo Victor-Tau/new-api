@@ -164,9 +164,10 @@ func Stats(id int) map[string]any {
 		"direct_by_reason": directByReason,
 		"process_resources": map[string]any{
 			"http_admission_wait_ms": httpAdmissionWait.Milliseconds(),
-			"upload_buffer":          buffers.snapshot(), "encoder": jobs.snapshot(),
-			"remote_upload_busy": remoteUploadRejected.Load(),
-			"ws":                 wsCapacityMetrics(),
+			"upload_buffer":          buffers.snapshot(),
+			"encoder":                jobs.snapshot(),
+			"remote_upload_busy":     remoteUploadRejected.Load(),
+			"ws":                     wsCapacityMetrics(),
 		},
 		"requests":                n,
 		"eligible":                eligible,
