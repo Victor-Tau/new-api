@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.4.0...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.4.1...main)
+
+## [v0.4.1](https://github.com/Victor-Tau/new-api/compare/v0.4.0...v0.4.1) - 2026-12-28
 
 - Rust 网关管理新增服务器初始化向导。没有 SSH 清单时也能生成专用账号、证书、传输配置与只读挂载命令。登记前可检查本地文件，部署仍需单独确认，不切换渠道流量。
 - 维护者可通过 `scripts/publish --stage` 在服务器验收签名镜像后再公开正式版。本版使用 Docker 镜像升级，最低升级版本为 v0.4.0。
