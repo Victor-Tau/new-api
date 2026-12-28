@@ -52,7 +52,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: ${{ matrix.shard == 1 && '0' || '1' }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: '1.4.4'
@@ -77,6 +77,10 @@ jobs:
             src/features/system-settings/request-policies src/features/system-settings/maintenance src/features/system-update \
             src/components/__tests__/command-menu.test.tsx src/hooks/__tests__/sidebar-config.test.tsx --maxWorkers=2 --shard=${{ matrix.shard }}/${{ strategy.job-total }}
   postgres:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [controller, other]
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -92,19 +96,26 @@ jobs:
             relaykit/go.sum
             tokenkit/go.sum
             pluginkit/go.sum
-      - name: Test the full Go module with PostgreSQL
+      - name: Test the root module with PostgreSQL
         run: |
           mkdir -p web/dist
           touch web/dist/index.html
-          bash scripts/with-test-postgres.sh go test -p 2 -count=1 ./...
+          # Run the long controller suite alongside all remaining packages.
+          packages=(./controller)
+          if [[ "${{ matrix.suite }}" == other ]]; then
+            controller=$(go list ./controller)
+            go list ./... | grep -vxF "$controller" > "$RUNNER_TEMP/packages"
+            mapfile -t packages < "$RUNNER_TEMP/packages"
+          fi
+          bash scripts/with-test-postgres.sh go test -p 2 -count=1 "${packages[@]}"
       - name: Verify schema detection on the minimum supported PostgreSQL version
-        if: always() && !cancelled()
+        if: always() && !cancelled() && matrix.suite == 'other'
         env:
           TEST_POSTGRES_VERSION: '9.6'
         run: |
           bash scripts/with-test-postgres.sh go test -v -count=1 -run '^(TestPostgresConfiguration|TestOptionUniquenessUsesCurrentSchema|TestMigrationSchemaStability|TestRiskAudit.*|TestInboundSessionLogVisibilityAndRequestSearch)$' ./model ./router
       - name: Check the standalone plugin module
-        if: always() && !cancelled()
+        if: always() && !cancelled() && matrix.suite == 'other'
         run: cd pluginkit && go build ./... && go test ./...
   contracts:
     runs-on: ubuntu-latest
@@ -207,7 +218,6 @@ jobs:
           test -x internal/cprgateway/dist/cpr-transfer
       - name: Exercise standalone gateway through actual relay handlers
         shell: taskset -c 0,1 bash scripts/with-test-postgres.sh bash --noprofile --norc -eo pipefail {0}
-        if: always() && !cancelled()
         run: |
           grep -Ex 'Cpus_allowed_list:[[:space:]]*0-1' /proc/self/status
           ulimit -c 0

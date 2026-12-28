@@ -110,7 +110,7 @@ v0.2.0 和 v0.2.1 可直接在线升级至 v0.2.2。从 v0.2.0 升级前，按�
 
 如需先部署再公开正式版，在检查与发布命令中都加入 `--stage`。工作流完成签名后创建草稿，版本镜像可按摘要拉取。校验草稿签名和镜像，完成目标服务器部署与健康检查后，用 `gh api -X PATCH repos/Victor-Tau/new-api/releases/草稿编号 -f tag_name=版本标签 -f name="verified sha256:完整镜像摘要" -F draft=true` 确认，务必显式传递原标签。同一工作流会恢复版本标题、公开 Release 并推进 latest。等待超过一小时或校验失败时保留草稿，请勿确认未通过验收的版本。若工作流已停止，先核对并确认原草稿，再从 main 手动触发 release.yml，填写原 tag 和 resume_digest，复核签名并继续发布原资产。
 
-默认情况下，[发布工作流](../../.github/workflows/release.yml)只编译一次应用，使用同一个二进制制作 Linux amd64 镜像和在线更新包。校验版本、校验和及签名后，工作流自动创建 GitHub Release，上传安装包和固定镜像摘要的 Compose 配置。只有正式版推进 latest。更换签名密钥后需要先手动更换镜像。
+默认情况下，[发布工作流](../../.github/workflows/release.yml)并行构建前端和 Rust 网关、验证更新策略及 TokenKit。组装任务只接收本次运行中与标签提交一致的组件，下载时校验摘要。工作流只链接一次应用，使用同一个二进制制作 Linux amd64 镜像和在线更新包。校验版本、校验和及签名后，工作流自动创建 GitHub Release，上传安装包和固定镜像摘要的 Compose 配置。只有正式版推进 latest。更换签名密钥后需要先手动更换镜像。
 
 ## 反向代理
 

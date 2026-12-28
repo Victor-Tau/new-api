@@ -26,5 +26,5 @@ runs:
         tar -xf "$RUNNER_TEMP/parts/gateway.tar" internal/cprgateway/dist/cpr-transfer
         tar -xf "$RUNNER_TEMP/parts/tokenkit.tar" tokenkit/rust/target/release/libtokenkit.a
         make assemble-linux-amd64
-        test "$(build/new-api-"$RELEASE_VERSION" --version)" = "$RELEASE_VERSION"
+        test "$("build/new-api-$RELEASE_VERSION" --version)" = "$RELEASE_VERSION"
         (cd build && sha256sum --check checksums-linux.txt)
