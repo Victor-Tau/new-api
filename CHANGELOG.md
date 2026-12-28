@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.5.1...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.5.2...main)
+
+## [v0.5.2](https://github.com/Victor-Tau/new-api/compare/v0.5.1...v0.5.2) - 2026-12-28
 
 - **在线升级** 使用 v0.4.0 及以上同一主版本的官方单实例 Docker 部署可直接在线安装本版，v0.5.0 可跳过 v0.5.1。请先备份数据库和数据卷。新进程就绪前启动失败仍会尝试恢复原服务。本版升级成功后不支持手动回退。
 - **回退提示** 系统更新页会说明版本要求与回退限制。无法回退时，服务端拒绝回退请求并保留当前服务及待安装版本，后续下载和升级照常进行。
