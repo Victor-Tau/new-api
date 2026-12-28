@@ -109,13 +109,14 @@ export function ServerEditor(props: {
   })
   const editing = Boolean(props.current)
   const [setup, setSetup] = useState(!editing && !props.aliases.length)
-  if (setup)
+  if (setup) {
     return (
       <SetupWizard
         {...props}
         existing={props.aliases.length ? () => setSetup(false) : undefined}
       />
     )
+  }
   return (
     <Dialog
       open

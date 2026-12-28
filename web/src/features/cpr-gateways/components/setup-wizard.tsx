@@ -195,12 +195,13 @@ export function SetupWizard(props: {
                   setSetup(values)
                 },
                 (errors) => {
-                  for (const key of Object.keys(errors) as (keyof Setup)[])
+                  for (const key of Object.keys(errors) as (keyof Setup)[]) {
                     form.setError(key, {
                       message: t('Check the value for {{field}}', {
                         field: fields[key],
                       }),
                     })
+                  }
                 }
               )}
             >

@@ -47,7 +47,7 @@ export const setupSchema = z
   })
   .refine(
     (v) =>
-      v.origin !== v.alias + '.cpr.internal' &&
+      v.origin !== `${v.alias}.cpr.internal` &&
       new Set([v.sshPort, v.gatewayPort, '443']).size === 3,
     { path: ['gatewayPort'] }
   )
@@ -57,8 +57,8 @@ export type Setup = z.infer<typeof setupSchema>
 export function prepareCommand(input: Setup): string {
   const { alias, ip, origin, sshPort, gatewayPort, upstreamPort } =
     setupSchema.parse(input)
-  const host = alias + '.cpr.internal'
-  const known = sshPort === '22' ? ip : '[' + ip + ']:' + sshPort
+  const host = `${alias}.cpr.internal`
+  const known = sshPort === '22' ? ip : `[${ip}]:${sshPort}`
   return String.raw`sudo -v && bash <<'CPR_SETUP'
 set -euo pipefail
 umask 077
@@ -72,11 +72,27 @@ remote() {
 }
 sudo -n test ! -e /etc/new-api/cpr-ssh/${alias}.key
 sudo -n test ! -e /etc/new-api/cpr/${alias}
-sudo -n python3 -c 'import json,fcntl'
+sudo -n python3 -I - <<'PREFLIGHT'
+import json, pathlib, fcntl
+base = pathlib.Path('/etc/new-api')
+for folder in (base, base/'cpr', base/'cpr-ssh'):
+    if folder.is_symlink() or (folder.exists() and (folder.stat().st_uid or folder.stat().st_mode & 0o022)):
+        raise SystemExit('Check directory ownership and permissions')
+profile = base/'cpr/profiles.json'
+config = base/'cpr-ssh/config'
+if profile.exists() and '${alias}' in json.loads(profile.read_text())['profiles']:
+    raise SystemExit('Duplicate profile')
+if config.exists() and (config.stat().st_size > 65000 or any(
+    line.lower().split()[:2] == ['host','${alias}'] for line in config.read_text().splitlines()
+)):
+    raise SystemExit('Duplicate alias or inventory full')
+PREFLIGHT
 test -r /etc/ssl/certs/ca-certificates.crt
 remote bash -se <<'CHECK' > host.pub
 test "$(uname -sm)" = "Linux x86_64"
 test ! -e /etc/cpr-transfer
+test ! -e /home/cpr-deploy
+if getent group cpr-deploy >/dev/null; then echo "Group already exists" >&2; exit 1; fi
 if id cpr-deploy >/dev/null 2>&1; then echo 'cpr-deploy already exists' >&2; exit 1; fi
 ip -o -4 addr show | awk '{print $4}' | cut -d/ -f1 | grep -Fxq '${ip}'
 command -v openssl loginctl systemctl >/dev/null
@@ -124,7 +140,7 @@ loginctl enable-linger cpr-deploy
 systemctl start "user@$(id -u cpr-deploy).service"
 INSTALL
 cat ca.pem /etc/ssl/certs/ca-certificates.crt > trust.pem
-sudo -n python3 - "$uid" <<'LOCAL'
+sudo -n python3 -I - "$uid" <<'LOCAL'
 import json, os, pathlib, sys, tempfile, fcntl
 P = pathlib.Path
 os.umask(0o066)
