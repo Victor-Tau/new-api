@@ -7107,6 +7107,7 @@
     "The plugin rejected the key: {{error}}": "插件拒绝了该密钥：{{error}}",
     "The plugin, version or language in the metadata does not match": "元数据里的插件、版本或语言和当前版本不一致",
     "The plugin's marketplace source is not in the source list": "这个插件所属的市场源不在源列表里",
+    "The previous version is missing or could not be verified. The service was not restarted.": "上一版本缺失或未通过校验，服务未重启。",
     "The price uses usage the plugin no longer provides": "价格用到了插件不再提供的用量",
     "The public URL of your server, used for OAuth callbacks, webhooks, and other external integrations": "服务器的公开URL，用于OAuth回调、Webhook和其他外部集成",
     "The ratio config API is not enabled": "倍率配置接口未启用",

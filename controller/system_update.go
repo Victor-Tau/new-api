@@ -76,6 +76,10 @@ func StartSystemUpdate(c *gin.Context) {
 		common.ApiErrorT(c, "This version does not support rolling back to the previous version.")
 		return
 	}
+	if errors.Is(err, update.ErrRollbackTargetUnavailable) {
+		common.ApiErrorT(c, "The previous version is missing or could not be verified. The service was not restarted.")
+		return
+	}
 	if err != nil {
 		common.ApiErrorMsg(c, "Update unavailable. Check the current version and try again.")
 		return

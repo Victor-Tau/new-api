@@ -49,13 +49,16 @@ func (assets releaseTransport) RoundTrip(req *http.Request) (*http.Response, err
 func setupUpdater(t *testing.T) ed25519.PrivateKey {
 	t.Helper()
 	prevVersion, prevRoot, prevKey, prevManaged, prevTransport := common.Version, root, PublicKey, Managed, client.Transport
+	originalImage := imageBinary
 	t.Cleanup(func() {
+		imageBinary = originalImage
 		common.Version, root, PublicKey, Managed, client.Transport = prevVersion, prevRoot, prevKey, prevManaged, prevTransport
 		catalog.entries = nil
 		catalog.expires = time.Time{}
 		catalog.err = nil
 	})
 	common.Version, root, Managed = "v0.2.0", t.TempDir(), true
+	imageBinary = filepath.Join(root, "image-worker")
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	der, err := x509.MarshalPKIXPublicKey(pub)
@@ -155,6 +158,10 @@ func TestSignedUpdateAndRestart(t *testing.T) {
 	assert.False(t, status.RollbackBlocked)
 	_, err = Start(Action{Action: "download", Target: "v0.2.0", Channel: "stable"})
 	require.Error(t, err, "downgrade")
+	_, err = Start(Action{Action: "rollback", Target: "v0.2.0", Channel: "stable"})
+	require.ErrorIs(t, err, ErrRollbackTargetUnavailable, "the image worker is missing")
+	require.Empty(t, Restart)
+	require.NoError(t, os.WriteFile(imageBinary, []byte("#!/bin/sh\n[ \"$1\" = --version ] && echo v0.2.0\n"), 0700))
 	status, err = Start(Action{Action: "rollback", Target: "v0.2.0", Channel: "stable"})
 	require.NoError(t, err)
 	<-Restart
@@ -259,6 +266,12 @@ func TestUpgradeDoesNotRequireManualRollback(t *testing.T) {
 			s = activate("v0.5.3")
 			assert.Equal(t, "v0.5.2", s.Previous)
 			assert.False(t, s.RollbackBlocked)
+			assert.True(t, rollbackTargetAvailable(s.Previous))
+			require.NoError(t, os.WriteFile(filepath.Join(root, s.Previous, "new-api"), []byte("modified"), 0700))
+			_, err = Start(Action{Action: "rollback", Target: s.Previous, Channel: "stable"})
+			require.ErrorIs(t, err, ErrRollbackTargetUnavailable)
+			require.Empty(t, Restart)
+			require.NoError(t, os.WriteFile(filepath.Join(root, s.Previous, "new-api"), binary, 0700))
 
 			require.NoError(t, os.WriteFile(filepath.Join(root, s.Active, "release.sig"), []byte("modified"), 0600))
 			_, err = Start(Action{Action: "rollback", Target: s.Previous, Channel: "stable"})

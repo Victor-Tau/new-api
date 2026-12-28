@@ -133,9 +133,6 @@ func main() {
 	go model.SyncOptions(common.SyncFrequency)
 	go controller.SyncTaskPlugins()
 
-	// 数据看板
-	go model.UpdateQuotaData()
-
 	// CHANNEL_UPDATE_FREQUENCY schedules the update of all balances, a system
 	// task registered below.
 	if os.Getenv("CHANNEL_UPDATE_FREQUENCY") != "" {
@@ -143,15 +140,6 @@ func main() {
 			common.FatalLog(common.LogText("failed to parse CHANNEL_UPDATE_FREQUENCY: %s", err.Error()))
 		}
 	}
-
-	// Codex credential auto-refresh check every 10 minutes, refresh when expires within 1 day
-	service.StartCodexCredentialAutoRefreshTask()
-
-	// Plugin credential refresh before expiry, every minute
-	service.StartPluginCredentialRefreshTask()
-
-	// Subscription quota reset task (daily/weekly/monthly/custom)
-	service.StartSubscriptionQuotaResetTask()
 
 	// Wire task polling adaptor factory (breaks service -> relay import cycle).
 	// Must run before the system task runner starts: the async_task_poll handler
@@ -166,10 +154,8 @@ func main() {
 	service.ReportTaskFunc = requestplugin.ReportTask
 
 	// Register the periodic channel test, balance update, upstream model update,
-	// and async task polling (Midjourney / Suno / video) jobs as scheduled system tasks
-	// then start the runner.
+	// and async task polling (Midjourney / Suno / video) jobs as scheduled system tasks.
 	controller.RegisterScheduledSystemTasks()
-	service.StartSystemTaskRunner()
 
 	shutdown := accountingShutdown{
 		stopTasks:   service.StopSystemTaskRunner,
@@ -248,6 +234,16 @@ func main() {
 			log.Fatal(err)
 		}
 	}
+	// A failed candidate must not claim work or write new settings before
+	// the supervisor commits the switch. Start writers before serving traffic.
+	service.StartUserGrowthMaintenance()
+	service.StartAuthArtifactCleanup()
+	service.StartCodexCredentialAutoRefreshTask()
+	service.StartPluginCredentialRefreshTask()
+	service.StartSubscriptionQuotaResetTask()
+	service.StartSystemTaskRunner()
+	go model.UpdateQuotaData()
+
 	go func() {
 		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			common.FatalLog(common.LogText("failed to start HTTP server: %s", err.Error()))
@@ -537,8 +533,5 @@ func InitResources() error {
 	if err := model.InitializeUserGrowth(); err != nil {
 		return err
 	}
-	service.StartUserGrowthMaintenance()
-	service.StartAuthArtifactCleanup()
-
 	return nil
 }

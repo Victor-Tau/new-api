@@ -62,7 +62,7 @@ func Supervise(args []string) error {
 				return err
 			}
 		}
-		path := "/new-api"
+		path := imageBinary
 		if tag != common.Version {
 			path, err = verifiedBinary(filepath.Join(root, tag), tag)
 		} else {

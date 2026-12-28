@@ -7107,6 +7107,7 @@
     "The plugin rejected the key: {{error}}": "The plugin rejected the key: {{error}}",
     "The plugin, version or language in the metadata does not match": "The plugin, version or language in the metadata does not match",
     "The plugin's marketplace source is not in the source list": "The plugin's marketplace source is not in the source list",
+    "The previous version is missing or could not be verified. The service was not restarted.": "The previous version is missing or could not be verified. The service was not restarted.",
     "The price uses usage the plugin no longer provides": "The price uses usage the plugin no longer provides",
     "The public URL of your server, used for OAuth callbacks, webhooks, and other external integrations": "The public URL of your server, used for OAuth callbacks, webhooks, and other external integrations",
     "The ratio config API is not enabled": "The ratio config API is not enabled",

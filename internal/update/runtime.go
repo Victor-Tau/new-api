@@ -5,7 +5,9 @@ import (
 	"errors"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,11 +18,14 @@ import (
 // Only the Docker entrypoint starts a managed worker. No Docker API or host
 // filesystem access is needed. Both processes use the same persistent volume.
 var (
-	root                   = "/updates"
-	Managed                bool
-	operation              sync.Mutex
-	Restart                = make(chan struct{}, 1)
-	ErrRollbackUnsupported = errors.New("manual rollback is not supported")
+	root        = "/updates"
+	imageBinary = "/new-api"
+	Managed     bool
+	operation   sync.Mutex
+	Restart     = make(chan struct{}, 1)
+
+	ErrRollbackUnsupported       = errors.New("manual rollback is not supported")
+	ErrRollbackTargetUnavailable = errors.New("previous worker missing or invalid")
 )
 
 type Event struct {
@@ -119,6 +124,23 @@ func (s State) canRollback(target string) bool {
 	return s.Previous != "" && target == s.Previous && !s.RollbackBlocked
 }
 
+// Only a manual rollback pays for this preflight. The previous worker may
+// have disappeared from /updates or the operator may have replaced the image.
+func rollbackTargetAvailable(tag string) bool {
+	if path, err := verifiedBinary(filepath.Join(root, tag), tag); err == nil {
+		if info, err := os.Stat(path); err == nil && info.Mode()&0111 != 0 {
+			return true
+		}
+	}
+	// The original Docker worker is part of the image, outside /updates.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, imageBinary, "--version")
+	cmd.Dir, cmd.Env = "/", []string{}
+	version, err := cmd.Output()
+	return err == nil && strings.TrimSpace(string(version)) == tag
+}
+
 func (s *State) save() error {
 	// Persist transitions alongside the state so reopening the dialog or
 	// switching workers does not lose events between status polls.
@@ -178,6 +200,9 @@ func Start(a Action) (State, error) {
 	if a.Action == "rollback" {
 		if !s.canRollback(a.Target) {
 			return State{}, ErrRollbackUnsupported
+		}
+		if !rollbackTargetAvailable(a.Target) {
+			return State{}, ErrRollbackTargetUnavailable
 		}
 		s.Events = nil
 		s.Pending = s.Previous
