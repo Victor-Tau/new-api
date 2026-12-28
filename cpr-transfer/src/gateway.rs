@@ -146,9 +146,9 @@ pub async fn run() -> anyhow::Result<()> {
             Some(_) = tasks.join_next(), if !tasks.is_empty() => {},
             // Leave excess TCP connections on the bounded listen queue. A task
             // completion wakes this loop, while shutdown remains selectable.
-            accepted = listener.accept(), if service.sockets.current() < service.sockets.limit as u64 => {
+            accepted = listener.accept(), if service.sockets.has_capacity() => {
                 let (tcp, _) = accepted?;
-                let permit = service.sockets.try_enter().expect("single accept loop");
+                let permit = service.sockets.enter().await;
                 let mut shutdown = drain.subscribe();
                 let (acceptor, peer, api) = (tls.clone(), pinned.clone(), service.clone());
                 tasks.spawn(async move {
