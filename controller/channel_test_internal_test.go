@@ -551,6 +551,7 @@ func TestCPRChannelManagement(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, ch.Delete()); model.InitChannelCache() })
 			assert.Equal(t, "direct", ch.GetOtherSettings().CPR.Mode)
+			assert.Empty(t, ch.GetOtherSettings().CPR.ForwardHeaders)
 			assert.Empty(t, channelId2Models[constant.ChannelTypeCPR])
 			assert.Equal(t, "cpr", channelOwnerName(constant.ChannelTypeCPR))
 			assert.Equal(t, string(constant.EndpointTypeOpenAIResponse), cprTestEndpoint(ch, "served-model", ""))
@@ -580,12 +581,16 @@ func TestCPRChannelManagement(t *testing.T) {
 				`"type":1,"settings":"{}"`,
 				`"header_override":"{\"Host\":\"elsewhere.test\"}"`,
 				`"settings":"{\"cpr\":{\"profile\":\"test\",\"transfer\":\"untrusted\"}}"`,
+				`"settings":"{\"cpr\":{\"profile\":\"test\",\"forward_headers\":[\"authorization\"]}}"`,
+				`"settings":"{\"cpr\":{\"profile\":\"test\",\"forward_headers\":[\"*\"]}}"`,
+				`"settings":"{\"cpr\":{\"profile\":\"test\",\"forward_headers\":[\"user-agent\",\"user-agent\"]}}"`,
+				`"settings":"{\"cpr\":{\"profile\":\"test\",\"forward_headers\":null}}"`,
 			} {
 				reply := putUpdateChannel(t, 1, common.RoleRootUser, fmt.Sprintf(`{"id":%d,%s}`, id, patch))
 				assert.Contains(t, reply.Body.String(), `"success":false`)
 				assert.NotContains(t, reply.Body.String(), "synthetic-secret")
 			}
-			update := putUpdateChannel(t, 1, common.RoleRootUser, fmt.Sprintf(`{"id":%d,"settings":"{\"cpr\":{\"profile\":\"test\",\"mode\":\"observe\",\"direct_zstd\":false,\"sample_permyriad\":0}}"}`, id))
+			update := putUpdateChannel(t, 1, common.RoleRootUser, fmt.Sprintf(`{"id":%d,"settings":"{\"cpr\":{\"profile\":\"test\",\"mode\":\"observe\",\"direct_zstd\":false,\"sample_permyriad\":0,\"forward_headers\":[\"session-id\",\"user-agent\"]}}"}`, id))
 			require.Contains(t, update.Body.String(), `"success":true`)
 			assert.NotContains(t, update.Body.String(), "synthetic-secret")
 			current, err := model.CacheGetChannel(id)
@@ -593,6 +598,7 @@ func TestCPRChannelManagement(t *testing.T) {
 			cfg := current.GetOtherSettings()
 			require.NotNil(t, cfg.CPR)
 			assert.Equal(t, "observe", cfg.CPR.Mode)
+			assert.Equal(t, []string{"session-id", "user-agent"}, cfg.CPR.ForwardHeaders)
 			assert.False(t, cfg.AdvancedCustom.CPRZstd)
 			assert.Equal(t, "synthetic-secret", current.Key)
 			assert.NotContains(t, current.OtherSettings, "advanced_custom")
@@ -627,6 +633,7 @@ func TestCPRChannelManagement(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, discovery.Models, stored.Models)
 			assert.Equal(t, "observe", stored.GetOtherSettings().CPR.Mode)
+			assert.Equal(t, cfg.CPR.ForwardHeaders, stored.GetOtherSettings().CPR.ForwardHeaders)
 			assert.NotContains(t, stored.OtherSettings, "advanced_custom")
 		})
 	}

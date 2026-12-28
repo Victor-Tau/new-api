@@ -3,15 +3,67 @@ package channel
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/internal/cprtransfer"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
+	"golang.org/x/net/http/httpguts"
 )
+
+// HTTP and the upstream WebSocket handshake share this step. Read only the
+// selected business fields, before the adaptor adds its channel credential.
+func forwardCPRClientHeaders(c *gin.Context, info *relaycommon.RelayInfo, dst http.Header) {
+	cfg := info.ChannelOtherSettings.CPR
+	if cfg == nil || len(cfg.ForwardHeaders) == 0 || info.IsChannelTest || c == nil || c.Request == nil || c.GetBool("cpr_manual_test") {
+		return
+	}
+	src := c.Request.Header
+	connection := src.Values("Connection")
+	for _, name := range cfg.ForwardHeaders {
+		if !dto.IsCPRForwardHeader(name) || httpguts.HeaderValuesContainsToken(connection, name) {
+			continue
+		}
+		values := src.Values(name)
+		if name == "session-id" {
+			// Only session_id is a Codex alias. X-Session-Id and
+			// X-Conversation-Id identify separate CPR scheduling hints.
+			if httpguts.HeaderValuesContainsToken(connection, "session_id") {
+				continue
+			}
+			if alias := src.Values("session_id"); len(alias) > 0 {
+				if len(values) > 0 && !slices.Equal(values, alias) {
+					continue
+				}
+				values = alias
+			}
+		}
+		if len(values) == 1 && validCPRClientHeader(name, values[0]) {
+			dst.Set(name, values[0])
+		}
+	}
+}
+
+// CPR reads the IDs as visible ASCII. Skip malformed values rather than
+// truncating a possibly shared prefix into a different affinity key.
+func validCPRClientHeader(name, value string) bool {
+	ua := name == "user-agent"
+	if len(value) == 0 || len(value) > 1024 || !ua && len(value) > 256 || strings.TrimSpace(value) == "" {
+		return false
+	}
+	for i := range len(value) {
+		b := value[i]
+		if b < ' ' || b > '~' || !ua && (b == ' ' || b == ',') {
+			return false
+		}
+	}
+	return true
+}
 
 func protectedProfile(info *relaycommon.RelayInfo, h http.Header) (*cprtransfer.Profile, error) {
 	cprtransfer.Strip(h)

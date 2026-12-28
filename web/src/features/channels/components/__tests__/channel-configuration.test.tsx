@@ -2804,7 +2804,7 @@ test('advanced custom edits preview draft connection settings with the saved key
   )
 })
 
-test('an operator without sensitive write permission can discover saved models and update routing', async () => {
+function setOperatorWithoutSensitiveWrite() {
   useAuthStore.setState({
     auth: {
       ...originalAuth,
@@ -2820,6 +2820,71 @@ test('an operator without sensitive write permission can discover saved models a
       },
     },
   })
+}
+
+test('editing CPR loads the saved headers and saves only the selected names', async () => {
+  editingChannel = {
+    ...editingChannel,
+    type: 65,
+    settings: JSON.stringify({
+      cpr: { profile: 'east', forward_headers: ['thread-id', 'user-agent'] },
+    }),
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('east')
+  const headers = within(
+    screen.getByRole('group', { name: 'Forward selected request headers' })
+  )
+  const thread = headers.getByRole('checkbox', { name: 'Thread-Id' })
+  expect(thread).toBeChecked()
+  expect(headers.getByRole('checkbox', { name: 'User-Agent' })).toBeChecked()
+  await user.click(thread)
+  await user.click(headers.getByRole('checkbox', { name: 'Session-Id' }))
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledOnce())
+  const payload = put.mock.calls[0]?.[1] as {
+    settings: string
+    header_override: string
+  }
+  expect(JSON.parse(payload.settings).cpr).toMatchObject({
+    profile: 'east',
+    forward_headers: ['session-id', 'user-agent'],
+  })
+  expect(payload.header_override).toBe('')
+})
+
+test('editing CPR headers requires sensitive write permission', async () => {
+  setOperatorWithoutSensitiveWrite()
+  editingChannel = {
+    ...editingChannel,
+    type: 65,
+    settings: JSON.stringify({
+      cpr: { profile: 'east', forward_headers: ['x-session-id'] },
+    }),
+  }
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('east')
+  const headers = within(
+    screen.getByRole('group', { name: 'Forward selected request headers' })
+  )
+  for (const checkbox of headers.getAllByRole('checkbox')) {
+    expect(checkbox).toHaveAttribute('aria-disabled', 'true')
+  }
+  await user.click(headers.getByRole('checkbox', { name: 'User-Agent' }))
+  await user.click(headers.getByText('X-Session-Id'))
+  expect(
+    headers.getByRole('checkbox', { name: 'User-Agent' })
+  ).not.toBeChecked()
+  expect(headers.getByRole('checkbox', { name: 'X-Session-Id' })).toBeChecked()
+})
+
+test('an operator without sensitive write permission can discover saved models and update routing', async () => {
+  setOperatorWithoutSensitiveWrite()
   const put = vi
     .spyOn(api, 'put')
     .mockResolvedValue({ data: { success: true } })

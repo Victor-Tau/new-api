@@ -216,18 +216,29 @@ func (tier *ForcedServiceTier) Validate() error {
 // CPRChannelConfig contains only channel policy. Dial addresses, retention
 // authorization and TLS material belong to the host profile.
 type CPRChannelConfig struct {
-	Mode            string `json:"mode"`
-	Profile         string `json:"profile"`
-	DirectZstd      *bool  `json:"direct_zstd,omitempty"`
-	CacheRequests   bool   `json:"cache_requests"`
-	OnUnavailable   string `json:"on_unavailable"`
-	SamplePermyriad int    `json:"sample_permyriad"`
-	SyncResponses   bool   `json:"sync_responses"`
-	ChatJSON        bool   `json:"chat_json"`
-	ChatSSE         bool   `json:"chat_sse"`
-	MultiCopy       bool   `json:"multi_copy"`
-	MovedImages     bool   `json:"moved_images"`
-	PrivateWS       bool   `json:"private_ws"`
+	Mode            string   `json:"mode"`
+	Profile         string   `json:"profile"`
+	DirectZstd      *bool    `json:"direct_zstd,omitempty"`
+	CacheRequests   bool     `json:"cache_requests"`
+	OnUnavailable   string   `json:"on_unavailable"`
+	SamplePermyriad int      `json:"sample_permyriad"`
+	SyncResponses   bool     `json:"sync_responses"`
+	ChatJSON        bool     `json:"chat_json"`
+	ChatSSE         bool     `json:"chat_sse"`
+	MultiCopy       bool     `json:"multi_copy"`
+	MovedImages     bool     `json:"moved_images"`
+	PrivateWS       bool     `json:"private_ws"`
+	ForwardHeaders  []string `json:"forward_headers,omitempty"`
+}
+
+// IsCPRForwardHeader limits channel configuration and dispatch to the same
+// client metadata. Credentials and transport headers are never selectable.
+func IsCPRForwardHeader(name string) bool {
+	switch name {
+	case "session-id", "thread-id", "x-session-id", "x-conversation-id", "user-agent":
+		return true
+	}
+	return false
 }
 
 func (c *CPRChannelConfig) UnmarshalJSON(data []byte) error {
@@ -237,7 +248,7 @@ func (c *CPRChannelConfig) UnmarshalJSON(data []byte) error {
 	}
 	for key, raw := range fields {
 		switch key {
-		case "mode", "profile", "direct_zstd", "cache_requests", "on_unavailable", "sample_permyriad", "sync_responses", "chat_json", "chat_sse", "multi_copy", "moved_images", "private_ws":
+		case "mode", "profile", "direct_zstd", "cache_requests", "on_unavailable", "sample_permyriad", "sync_responses", "chat_json", "chat_sse", "multi_copy", "moved_images", "private_ws", "forward_headers":
 			if string(raw) == "null" {
 				return fmt.Errorf("invalid CPR channel settings")
 			}
@@ -266,6 +277,11 @@ func (c *CPRChannelConfig) Validate() error {
 		(c.Mode != "direct" && c.Mode != "observe" && c.Mode != "private") ||
 		(c.OnUnavailable != "reject" && c.OnUnavailable != "direct_mesh") {
 		return fmt.Errorf("invalid CPR channel settings")
+	}
+	for i, name := range c.ForwardHeaders {
+		if !IsCPRForwardHeader(name) || slices.Contains(c.ForwardHeaders[:i], name) {
+			return fmt.Errorf("invalid CPR request header selection")
+		}
 	}
 	return nil
 }

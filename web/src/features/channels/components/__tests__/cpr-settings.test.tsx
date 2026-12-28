@@ -80,6 +80,46 @@ function CPRForm(props: {
   )
 }
 
+test('request headers are opt-in and stay selected across transport modes', async () => {
+  const user = userEvent.setup()
+  const saved: string[] = []
+  render(<CPRForm onSave={(settings) => saved.push(settings)} />)
+  const header = (name: string) => screen.getByRole('checkbox', { name })
+  expect(screen.getAllByRole('checkbox')).toHaveLength(5)
+  for (const name of [
+    'Session-Id',
+    'Thread-Id',
+    'X-Session-Id',
+    'X-Conversation-Id',
+    'User-Agent',
+  ]) {
+    expect(header(name)).not.toBeChecked()
+  }
+  await user.click(screen.getByText('Session-Id'))
+  expect(header('Session-Id')).toBeChecked()
+  expect(header('X-Session-Id')).not.toBeChecked()
+  const mode = screen.getByRole('combobox', { name: 'Transport mode' })
+  await user.click(mode)
+  await user.click(await screen.findByRole('option', { name: 'Observe only' }))
+  await user.click(header('Thread-Id'))
+  await user.click(mode)
+  await user.click(
+    await screen.findByRole('option', { name: 'Private transfer' })
+  )
+  header('User-Agent').focus()
+  await user.keyboard(' ')
+  await user.click(header('X-Session-Id'))
+  await user.click(header('X-Conversation-Id'))
+  await user.click(header('Session-Id'))
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(JSON.parse(saved[0]).cpr.forward_headers).toEqual([
+    'thread-id',
+    'x-session-id',
+    'x-conversation-id',
+    'user-agent',
+  ])
+})
+
 test('private mode exposes optional paths and requires caching for image reuse', async () => {
   const user = userEvent.setup()
   const saved: string[] = []

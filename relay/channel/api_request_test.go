@@ -293,6 +293,75 @@ func TestResponsesCancelDuringUpload(t *testing.T) {
 	}
 }
 
+func TestCPRSelectedClientHeaders(t *testing.T) {
+	names := []string{"session-id", "thread-id", "x-session-id", "x-conversation-id", "user-agent"}
+	cfg := &dto.CPRChannelConfig{Profile: "test", Mode: "direct", OnUnavailable: "reject", ForwardHeaders: names}
+	require.NoError(t, cfg.Validate())
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
+		ChannelType:          appconstant.ChannelTypeCPR,
+		ChannelOtherSettings: dto.ChannelOtherSettings{CPR: cfg},
+	}}
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	receive := func() http.Header {
+		dst := http.Header{}
+		SetupApiRequestHeader(info, ctx, &dst)
+		dst.Del("Content-Type")
+		dst.Del("Accept")
+		return dst
+	}
+	src := ctx.Request.Header
+	src.Set("Session_id", "native")
+	src.Set("Session-Id", "native")
+	src.Set("X-Session-Id", "preference")
+	src.Set("User-Agent", "ExampleClient/1.2 (Linux, x86_64)")
+	before := src.Clone()
+	assert.Equal(t, http.Header{"Session-Id": {"native"}, "X-Session-Id": {"preference"}, "User-Agent": {"ExampleClient/1.2 (Linux, x86_64)"}}, receive())
+	assert.Equal(t, before, src)
+	src.Del("Session-Id")
+	src.Del("Session_id")
+	cfg.ForwardHeaders = []string{"session-id"}
+	assert.Empty(t, receive(), "X-Session-Id must not synthesize a native Codex session")
+
+	// Even stale or unvalidated configuration cannot select other fields.
+	for _, name := range []string{"*", "Authorization", "authorization", "cookie", "x-api-key", "x-cprt-tx", "host", "x-forwarded-for", "x-real-ip", "x-codex-turn-state", "conversation-id"} {
+		src.Set(name, "unselected")
+		cfg.ForwardHeaders = []string{name}
+		assert.Error(t, cfg.Validate())
+		assert.Empty(t, receive(), name)
+	}
+	cfg.ForwardHeaders = names
+	info.IsChannelTest = true
+	assert.Empty(t, receive())
+	info.IsChannelTest = false
+	ctx.Set("cpr_manual_test", true)
+	assert.Empty(t, receive())
+	ctx.Set("cpr_manual_test", false)
+	info.ChannelType = appconstant.ChannelTypeAdvancedCustom
+	assert.Empty(t, receive())
+	info.ChannelType = appconstant.ChannelTypeCPR
+	for _, tt := range []struct {
+		name string
+		in   http.Header
+	}{
+		{"conflicting aliases", http.Header{"Session-Id": {"a"}, "Session_id": {"b"}}},
+		{"duplicates", http.Header{"X-Session-Id": {"a", "b"}}},
+		{"joined ID", http.Header{"Session-Id": {"a,b"}}},
+		{"whitespace", http.Header{"Thread-Id": {"a b"}}},
+		{"long ID", http.Header{"X-Conversation-Id": {strings.Repeat("a", 257)}}},
+		{"long UA", http.Header{"User-Agent": {strings.Repeat("A", 1025)}}},
+		{"multiline", http.Header{"User-Agent": {"client\r\nOther: value"}}},
+		{"duplicate UA", http.Header{"User-Agent": {"app", "other"}}},
+		{"hop by hop", http.Header{"Connection": {"keep-alive, session-ID", "USER-AGENT"}, "Session-Id": {"a"}, "User-Agent": {"agent"}}},
+		{"hop by hop alias", http.Header{"Connection": {"Session_id"}, "Session_id": {"a"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx.Request.Header = tt.in
+			assert.Empty(t, receive())
+		})
+	}
+}
+
 func TestCPRRetryAdvice(t *testing.T) {
 	const date = "Mon, 10 May 2027 13:10:09 GMT"
 	for _, tc := range []struct {

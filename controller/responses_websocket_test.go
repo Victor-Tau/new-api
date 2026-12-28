@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2301,21 +2302,25 @@ func TestCPRChannelWSS(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode       string
 		enabled, viaRust bool
+		forwardHeaders   []string
 	}{
-		{"direct", "direct", true, false},
-		{"switch off", "private", false, false},
-		{"private", "private", true, true},
-		{"private delta", "private", true, true},
-		{"custom path", "private", true, false},
-		{"outage", "private", true, false},
-		{"private revoked", "private", true, true},
-		{"private key rotation", "private", true, true},
-		{"private trust rotation", "private", true, true},
-		{"private UA change", "private", true, true},
+		{"direct", "direct", true, false, nil},
+		{"switch off", "private", false, false, nil},
+		{"private", "private", true, true, nil},
+		{"private delta", "private", true, true, nil},
+		{"custom path", "private", true, false, nil},
+		{"outage", "private", true, false, nil},
+		{"private revoked", "private", true, true, nil},
+		{"private key rotation", "private", true, true, nil},
+		{"private trust rotation", "private", true, true, nil},
+		{"private UA change", "private", true, true, nil},
+		{"direct forwarding", "direct", true, false, []string{"session-id", "user-agent"}},
+		{"private forwarding", "private", true, true, []string{"session-id", "user-agent"}},
+		{"private session only", "private", true, true, []string{"session-id"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
-			reuse := tc.name == "private delta"
+			reuse := tc.name == "private delta" || tc.name == "private forwarding"
 			custom := tc.name == "custom path"
 			path := "/v1/responses"
 			if custom {
@@ -2332,6 +2337,17 @@ func TestCPRChannelWSS(t *testing.T) {
 				assert.Equal(t, tc.viaRust, r.TLS == nil)
 				assert.Equal(t, path, r.URL.Path)
 				assert.Equal(t, "Bearer upstream-first", r.Header.Get("Authorization"))
+				// The client used Session_id. Only the canonical spelling should
+				// reach the origin, once, on the handshake shared by both turns.
+				assert.Empty(t, r.Header.Values("Session_id"))
+				assert.Empty(t, r.Header.Values("X-Session-Id"))
+				for name, value := range map[string]string{"session-id": "handshake-session", "user-agent": "Acme-Studio/2.1"} {
+					if slices.Contains(tc.forwardHeaders, name) {
+						assert.Equal(t, []string{value}, r.Header.Values(name), name)
+					} else {
+						assert.NotContains(t, strings.Join(r.Header.Values(name), ","), value, name)
+					}
+				}
 				for name := range r.Header {
 					assert.False(t, strings.HasPrefix(strings.ToLower(name), "x-cprt-"))
 				}
@@ -2376,7 +2392,7 @@ func TestCPRChannelWSS(t *testing.T) {
 			channel := fixture.channel
 			channel.Type = constant.ChannelTypeCPR
 			channel.BaseURL = common.GetPointer("https://origin.test")
-			opts := &dto.CPRChannelConfig{Profile: "test", Mode: tc.mode, SamplePermyriad: 10000, PrivateWS: tc.enabled, CacheRequests: reuse}
+			opts := &dto.CPRChannelConfig{Profile: "test", Mode: tc.mode, SamplePermyriad: 10000, PrivateWS: tc.enabled, CacheRequests: reuse, ForwardHeaders: tc.forwardHeaders}
 			if tc.name == "outage" {
 				opts.OnUnavailable = "direct_mesh"
 			}
@@ -2453,14 +2469,20 @@ func TestCPRChannelWSS(t *testing.T) {
 				channel.SetSetting(settings)
 				require.NoError(t, model.DB.Model(channel).Update("setting", channel.Setting).Error)
 			default:
-				opts.PrivateWS = false
+				if len(tc.forwardHeaders) != 0 {
+					// A handshake that forwarded a now-disabled header cannot
+					// be reused for another generation.
+					opts.ForwardHeaders = nil
+				} else {
+					opts.PrivateWS = false
+				}
 				channel.SetOtherSettings(dto.ChannelOtherSettings{CPR: opts})
 				require.NoError(t, model.DB.Model(channel).Update("settings", channel.OtherSettings).Error)
 			}
 			require.NoError(t, fixture.client.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"ws-billing","input":"blocked"}`)))
 			rejected := readResponsesWSTestEvent(t, fixture.client)
 			assert.Equal(t, "error", rejected["type"])
-			if tc.name == "private UA change" {
+			if tc.name == "private UA change" || len(tc.forwardHeaders) != 0 {
 				assert.EqualValues(t, http.StatusForbidden, rejected["status"])
 			}
 			fixture.closeAndWait(t)

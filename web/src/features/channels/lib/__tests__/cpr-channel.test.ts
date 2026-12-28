@@ -55,6 +55,9 @@ describe('CPR channel', () => {
     const created = transformFormDataToCreatePayload(
       channelFormSchema.parse(draft)
     ).channel
+    expect(JSON.parse(created.settings ?? '').cpr).not.toHaveProperty(
+      'forward_headers'
+    )
     expect(JSON.parse(created.settings ?? '')).toMatchObject({
       cpr: {
         profile: 'east',
@@ -98,6 +101,11 @@ describe('CPR channel', () => {
     { sample_permyriad: 0.5 },
     { sample_permyriad: -1 },
     { sample_permyriad: 10001 },
+    { forward_headers: ['*'] },
+    { forward_headers: ['authorization'] },
+    { forward_headers: ['session_id'] },
+    { forward_headers: ['Session-Id'] },
+    { forward_headers: ['conversation-id'] },
   ])('rejects invalid CPR configuration %o', (changes) => {
     const invalid = { ...draft, cpr: { ...draft.cpr, ...changes } }
     expect(channelFormSchema.safeParse(invalid).success).toBe(false)
@@ -117,6 +125,7 @@ describe('CPR channel', () => {
       multi_copy: true,
       moved_images: true,
       private_ws: true,
+      forward_headers: ['session-id', 'x-conversation-id', 'user-agent'],
     }
     const channel = channelSchema.parse({
       ...draft,
@@ -148,6 +157,16 @@ describe('CPR channel', () => {
     }
     const other = transformFormDataToUpdatePayload({ ...values, type: 1 }, 3)
     expect(JSON.parse(other.settings ?? '')).not.toHaveProperty('cpr')
+    const cleared = transformFormDataToUpdatePayload(
+      {
+        ...values,
+        cpr: { ...CPR_DEFAULTS, ...values.cpr, forward_headers: [] },
+      },
+      channel.id
+    )
+    expect(JSON.parse(cleared.settings ?? '').cpr).not.toHaveProperty(
+      'forward_headers'
+    )
   })
 
   test('a CPR draft starts with protected native routes and ignores stale provider settings', () => {

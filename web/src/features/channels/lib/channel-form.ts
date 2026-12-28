@@ -35,6 +35,7 @@ import {
 import {
   CHANNEL_REQUEST_TYPES,
   CHANNEL_UA_FILTER_MODES,
+  CPR_FORWARD_HEADERS,
   cprSettingsSchema,
   type Channel,
   type ChannelOtherSettings,
@@ -1125,10 +1126,14 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
   }
 
   if (formData.type === CHANNEL_TYPE_CPR) {
+    const forwardHeaders = CPR_FORWARD_HEADERS.filter((header) =>
+      formData.cpr?.forward_headers?.includes(header)
+    )
     settingsObj.cpr = {
       ...CPR_DEFAULTS,
       ...formData.cpr,
       profile: formData.cpr?.profile.trim() ?? '',
+      forward_headers: forwardHeaders.length ? forwardHeaders : undefined,
     }
   } else {
     delete settingsObj.cpr

@@ -103,7 +103,7 @@
 类型 65 默认提供原生 Responses、Chat Completions、Alpha Search、Responses WebSocket 和模型发现。原来的类型 58 及其 CPR 保护继续可用。新增类型无需建表。回退到不认识类型 65 的旧版本之前，先停用并移除新渠道的路由、自动测试和模型更新任务，排空连接，保留可恢复的配置备份。
 
 1. 在隔离验证环境中准备两个不同的 HTTPS 域名、对应的私网地址和可信 TLS 1.3 证书。参考[服务端配置清单](../../deploy/cpr-profiles.example.json)设置 `CPR_TRANSFER_PROFILES_FILE`。示例的回环 IP 只用于同机验证。拨号地址必须是回环、私网或 CGNAT IP 加端口。证书按域名验证，服务不查询公网 DNS，不使用环境代理，也不跟随重定向。管理端不接收证书路径。用只读文件提供独立的信任链、客户端证书与私钥。每次请求重新匹配清单，内容变更后建立新连接池。文件缺失或更新不完整会拒绝请求。
-2. 在渠道管理中新增 **Codex Proxy RS (CPR)**，填写清单键名（示例为 `lab`）、匹配的 `origin`、分组、模型及 CPR 客户端密钥。保留默认直连和关闭缓存。「高级自定义路由」预填 `/v1/responses`、`/v1/chat/completions`、`/v1/alpha/search` 和 `/v1/models`。修改并确认后，可按模型配置入口、转换器和同源路径。模型发现只使用模型列表路由，停用该路由后不再拉取。固定使用渠道的 Bearer 凭据，禁止切换到其他源站、配置代理、覆盖请求头或跳过证书校验。变更受信目标时需提供替换密钥。
+2. 在渠道管理中新增 **Codex Proxy RS (CPR)**，填写清单键名（示例为 `lab`）、匹配的 `origin`、分组、模型及 CPR 客户端密钥。保留默认直连和关闭缓存。「高级自定义路由」预填 `/v1/responses`、`/v1/chat/completions`、`/v1/alpha/search` 和 `/v1/models`。修改并确认后，可按模型配置入口、转换器和同源路径。模型发现只使用模型列表路由，停用该路由后不再拉取。固定使用渠道的 Bearer 凭据，禁止切换到其他源站、配置代理、自定义请求头覆盖或跳过证书校验。变更受信目标时需提供替换密钥。
 3. 可独立导出 [cpr-transfer](../../cpr-transfer/README.md) 在隔离运行器启动。双方的 `transfer_host`、客户端叶证书和 CA 必须配对。服务终点固定为同一隔离网络命名空间的回环 HTTP 或 WS 模拟 CPR。每个 profile 只绑定一个实例。传输健康检查通过管理接口 `GET /api/channel/:id/cpr/health` 验证 mTLS 和能力，不调用模型。读取成功时 `success=true`，请用 `data.transport_status` 区分就绪（`ready`）、离线（`offline`）、配置异常（`invalid_profile`）和其他不可用情况（`unavailable`）。网关离线时仍返回本地统计。生成测试会实际回源，私有模式使用单次 FULL + NO_STORE 并报告路径，只能使用获准的合成目标。控制台按顺序测试类型 65 的模型。本地传输名额已满时，测试显示为未测试，不计入失败、批删或自动停用。
 4. 私有 HTTP 支持接收器声明的 Responses、Chat Completions 和 Alpha Search 上游路径，搜索使用完整原文且不留存。其他自定义路径及旧网关未声明的搜索路径走同一源站的受保护直连。私有 WebSocket 只接收原生 `/v1/responses`，其他原生上游路径使用直连 WSS。渠道管理的能力检查不会发起模型请求。
 5. 管理 API 的 `settings` 是 JSON 字符串，解码后可使用下面的配置。WS 入口另受 `setting.responses_websocket_enabled` 和 `responses_websocket_required` 控制。
@@ -134,6 +134,22 @@
 - **扩展选项** 同步 Responses、Chat JSON、Chat SSE 分别由 `sync_responses`、`chat_json`、`chat_sse` 控制，Chat 还需接收器支持。`multi_copy` 最多引用四段，需两端开启。`moved_images` 比对同一快照内的原始图片数据字符串，不解码重写。两项均需缓存。`private_ws` 需要接收器开启同名能力，使用独占 WSS 会话，保持逐轮鉴权及原生控制事件。允许缓存且接收器支持 `ws_delta` 时，同一连接同一模型的后续 create 可复用先前的上下文和工具结果。开启移动图片复用后，还能引用位置变化的原始图片字节。WS 不引用 HTTP 快照。关闭缓存或连接旧网关时使用 FULL + NO_STORE。小于 32 KiB 的 create 无需等待压缩。更大的 create 最多等待 250 毫秒获取编码许可。若超时返回本轮 503，超过 24 MiB 返回本轮 413。两种情况都保留原连接，不发送本轮消息，不自动重试。
 - **故障处理** 仅事前确认目标离线或本地准入不足时，`direct_mesh` 可回到同一批准的直连端点。证书、身份或协议错误会拒绝交付。开始发送后，只有匹配当前事务的受信未回源 MISS 才能补全一次。普通 409、超时和交付不明不会重放。将比例改为 0 或切回 direct 可停止新业务的私有投递，已发 HTTP 流继续处理，WS 连接级设置变更需重新连接。
 - **资源限制** 配置清单不会改变公共入口的解压、正文大小或并发限制。只有选中类型 65 后，私有上传、仅统计扫描和直连压缩才使用进程内的两个上传名额及一个编码名额。私有请求在读取最终正文前申请，原文上限 24 MiB，压后上限 16 MiB。上传名额在收到上游响应头或请求失败后释放，无需等待 SSE 结束。摘要索引最多 192 项。入口读体和解析仍使用站点原有资源，请按站点容量设置正文和并发限制。
+
+#### 选择性透传请求头
+
+在渠道的 CPR 传输设置中按需勾选，默认全部关闭。直连、仅统计和私有传输均适用。只给实际业务 HTTP 请求及 WebSocket 握手添加选中的请求头，管理端测试和模型发现不使用操作员的会话头。修改后已有 WebSocket 需重新连接。此设置与请求体透传、UA 过滤和短时请求缓存分别生效。
+
+| `settings.cpr.forward_headers` 可选值 | CPR 收到的内容与用途 |
+|---|---|
+| `session-id` | 发为 `Session-Id`，也接受客户端的 `session_id`。用于识别 Codex 会话。两个值不一致时跳过该头 |
+| `thread-id` | `Thread-Id`，配合会话标识区分主线程和派生线程 |
+| `x-session-id` | `X-Session-Id`，OpenAI Chat 和 Responses 缺少原生会话身份时的首选提示 |
+| `x-conversation-id` | `X-Conversation-Id`，缺少以上会话身份及首选提示时使用 |
+| `user-agent` | `User-Agent`，用于识别客户端软件，单独发送不能建立会话亲和 |
+
+例如，客户端发送 Codex 会话头且需要识别客户端时，在 `cpr` 内配置 `"forward_headers": ["session-id", "user-agent"]`。客户端使用 `X-Session-Id` 时须单独选择该头。CPR 的账号亲和策略、正文会话元数据、请求前缀和账号可用性都会影响复用效果。
+
+请使用独立的业务标识。同一 CPR 客户端密钥下，不同用户的标识应避免重复，切勿填写登录凭据或个人信息。标识限 256 字节可见 ASCII，不能含空白或逗号。UA 限 1024 字节可打印 ASCII。空值、重复值和由 `Connection` 指定的逐跳头会被跳过。仅支持表中五个小写配置值，不支持通配符。回退到 v0.5.0 前请取消所有勾选并保存，调用管理 API 时需移除 `forward_headers` 字段。
 
 ### CPR 保护
 

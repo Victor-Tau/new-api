@@ -22,10 +22,12 @@ import { useFormContext, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Combobox } from '@/components/ui/combobox'
 import {
   FieldDescription,
   FieldGroup,
+  FieldLabel,
   FieldLegend,
   FieldSet,
 } from '@/components/ui/field'
@@ -43,6 +45,12 @@ import { useDebounce } from '@/hooks/use-debounce'
 
 import { getCPRCapabilities } from '../../api'
 import type { ChannelFormValues } from '../../lib/channel-form'
+import { CPR_FORWARD_HEADERS } from '../../types'
+
+const headerOptions = CPR_FORWARD_HEADERS.map((value) => ({
+  value,
+  label: value.replaceAll(/\b[a-z]/g, (letter) => letter.toUpperCase()),
+}))
 
 export function CPRChannelSettings(props: {
   disabled?: boolean
@@ -297,6 +305,53 @@ export function CPRChannelSettings(props: {
           )}
         </FieldGroup>
       )}
+      <FormField
+        control={control}
+        name='cpr.forward_headers'
+        render={({ field }) => (
+          <FormItem>
+            <FormControl>
+              <FieldSet className='gap-2'>
+                <FieldLegend variant='label'>
+                  {t('Forward selected request headers')}
+                </FieldLegend>
+                <div className='grid gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-3'>
+                  {headerOptions.map(({ value, label }) => (
+                    <div key={value} className='flex items-center gap-2'>
+                      <Checkbox
+                        id={`${id}-${value}`}
+                        disabled={props.disabled}
+                        checked={field.value?.includes(value) ?? false}
+                        onBlur={field.onBlur}
+                        onCheckedChange={(checked) => {
+                          const headers = field.value ?? []
+                          field.onChange(
+                            checked
+                              ? [...headers, value]
+                              : headers.filter((header) => header !== value)
+                          )
+                        }}
+                      />
+                      <FieldLabel htmlFor={`${id}-${value}`}>
+                        {label}
+                      </FieldLabel>
+                    </div>
+                  ))}
+                </div>
+              </FieldSet>
+            </FormControl>
+            <FormDescription>
+              {t(
+                'CPR receives selected headers with HTTP requests and WebSocket handshakes. Session-Id also includes session_id.'
+              )}{' '}
+              {t(
+                'User-Agent identifies the client software but cannot identify a session on its own. Enable account affinity in CPR to keep a session on the same account.'
+              )}
+            </FormDescription>
+            <FormMessage />
+          </FormItem>
+        )}
+      />
       <FieldGroup className='gap-0 divide-y'>
         {toggles.map((toggle) => {
           if ('show' in toggle && !toggle.show) return null

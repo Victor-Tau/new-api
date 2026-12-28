@@ -136,9 +136,18 @@ export interface ChannelSettings {
   no_charge_empty_failure?: boolean
 }
 
+export const CPR_FORWARD_HEADERS = [
+  'session-id',
+  'thread-id',
+  'x-session-id',
+  'x-conversation-id',
+  'user-agent',
+] as const
+
 export const cprSettingsSchema = z.object({
   mode: z.enum(['direct', 'observe', 'private']),
   profile: z.string(),
+  forward_headers: z.array(z.enum(CPR_FORWARD_HEADERS)).optional(),
   direct_zstd: z.boolean(),
   cache_requests: z.boolean(),
   on_unavailable: z.enum(['reject', 'direct_mesh']),

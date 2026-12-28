@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,6 +42,7 @@ import (
 type cprArrival struct {
 	hash   [32]byte
 	direct bool
+	header http.Header
 }
 
 const cprJSON = `{"id":"resp_a","object":"response","model":"gpt-4o-mini","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]}],"usage":{"input_tokens":1000,"output_tokens":2000,"total_tokens":3000}}`
@@ -56,8 +58,15 @@ func TestCPRTransferRelay(t *testing.T) {
 		common.RetryTimes, constant.CountToken, quota.TrustQuotaUSD = beforeRetries, countTokens, trust
 	})
 	var exchanges atomic.Int32
+	clientHeaders := map[string]string{
+		"session-id": "synthetic-session", "x-session-id": "synthetic-session",
+		"thread-id": "synthetic-thread", "conversation-id": "synthetic-conversation",
+		"x-conversation-id": "synthetic-x-conversation", "user-agent": "Synthetic-CPR/1.0",
+	}
 	h := newRelayHarness(t, func(c *gin.Context) {
-		c.Request.Header.Set("Session-Id", "synthetic-session")
+		for name, value := range clientHeaders {
+			c.Request.Header.Set(name, value)
+		}
 		c.Next()
 	}, middleware.RequestId(), func(c *gin.Context) {
 		c.Request.Header.Set("X-Cprt-Result", "miss_not_sent")
@@ -124,7 +133,7 @@ func TestCPRTransferRelay(t *testing.T) {
 			assert.Empty(t, r.Header.Get("Content-Encoding"))
 		}
 		pause := hold.Load()
-		arrivals <- cprArrival{sha256.Sum256(raw), r.TLS != nil}
+		arrivals <- cprArrival{hash: sha256.Sum256(raw), direct: r.TLS != nil, header: r.Header.Clone()}
 		if pause {
 			select {
 			case <-release:
@@ -243,6 +252,7 @@ func TestCPRTransferRelay(t *testing.T) {
 	}
 	save()
 	send := func(path, body string, private bool) (relayOutcome, [32]byte) {
+		t.Helper()
 		result := h.post(t, path, body)
 		require.Equal(t, 200, result.status, result.body)
 		require.Positive(t, result.quota)
@@ -257,6 +267,16 @@ func TestCPRTransferRelay(t *testing.T) {
 		require.Len(t, arrivals, 1)
 		item := <-arrivals
 		require.Equal(t, !private, item.direct)
+		for name, value := range clientHeaders {
+			if slices.Contains(opts.ForwardHeaders, name) {
+				assert.Equal(t, []string{value}, item.header.Values(name), name)
+			} else {
+				// The HTTP client may supply its own User-Agent.
+				assert.NotContains(t, strings.Join(item.header.Values(name), ","), value, name)
+			}
+		}
+		assert.Empty(t, item.header.Values("Session_id"))
+		assert.Empty(t, item.header.Values("X-Client-Trace"))
 		return result, item.hash
 	}
 	history := strings.Repeat("synthetic text ", 80000)
@@ -305,6 +325,26 @@ func TestCPRTransferRelay(t *testing.T) {
 		require.Equal(t, hashes[i], hash)
 	}
 	require.Equal(t, 1, cprtransfer.Stats(ch.Id)["observed_hits"])
+	// Select disjoint subsets through the channel management API. The same
+	// headers must reach the origin on a full upload and its following delta.
+	for _, selected := range [][]string{
+		{"session-id", "thread-id", "user-agent"},
+		{"x-session-id", "x-conversation-id"},
+	} {
+		opts.ForwardHeaders = selected
+		for _, mode := range []string{"direct", "private"} {
+			opts.Mode = mode
+			save()
+			for i := range 2 {
+				out, hash := send(responses, body(i), mode == "private")
+				require.Equal(t, hashes[i], hash)
+				if mode == "private" {
+					require.Equal(t, i == 1, strings.Contains(out.log.Other, "cpr-delta"))
+				}
+			}
+		}
+	}
+	opts.ForwardHeaders = nil
 	opts.Mode = "private"
 	// A standalone search is identity-only even above the compression
 	// threshold and even on a channel with authorized snapshots.

@@ -6,6 +6,9 @@
 
 ## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.5.0...main)
 
+- **回退提示** 如已配置 CPR 请求头透传，回退到 v0.5.0 前请取消全部勾选并保存。旧版无法识别 `forward_headers`。
+- **CPR 渠道 #65** 可按渠道选择向 CPR 发送会话、线程标识及 User-Agent，支持 HTTP 和 WebSocket 握手，默认全部关闭。CPR 可使用会话标识维持账号亲和。修改后请重新连接 WebSocket。
+
 ## [v0.5.0](https://github.com/Victor-Tau/new-api/compare/v0.4.1...v0.5.0) - 2026-12-28
 
 - **升级提示** 本版使用 Linux amd64 Docker 镜像升级，最低升级版本为 v0.4.1，应用内在线安装已关闭。请先备份数据库，升级 New API 时保留 `/data` 数据卷。再通过「Rust 网关管理 → 同步更新」升级远端网关，之后可启用配置同步和 WebSocket 跨轮复用。保存传输配置会重启网关，长连接可能中断。
