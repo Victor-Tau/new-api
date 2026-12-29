@@ -187,15 +187,25 @@ impl Lab {
                     if let Some((writer, data)) = sample.split_once(' ')
                         && writer == pid
                     {
+                        let legacy: Value = serde_json::from_str(data).unwrap();
+                        assert_eq!(legacy.as_object().unwrap().len(), 13);
+                        let current = fs::read_to_string(runtime.join("status-v2")).unwrap();
+                        let (writer, data) = current.split_once(' ').unwrap();
+                        assert_eq!(writer, pid);
                         let metrics: Value = serde_json::from_str(data).unwrap();
+                        for (name, value) in legacy.as_object().unwrap() {
+                            assert_eq!(&metrics[name.as_str()], value);
+                        }
                         assert_eq!(metrics["origin_posts"], 0);
                         assert_eq!(metrics["active_ws"], 0);
-                        assert_eq!(metrics.as_object().unwrap().len(), 13);
+                        assert_eq!(metrics.as_object().unwrap().len(), 15);
                         for name in [
                             "cache_hits",
                             "delta_transfers",
                             "full_transfers",
                             "saved_bytes",
+                            "raw_bytes",
+                            "wire_bytes",
                         ] {
                             assert_eq!(metrics[name], 0);
                         }
@@ -389,6 +399,8 @@ async fn exercise() {
     let metrics: Value =
         serde_json::from_slice(&query(&mut client, get("/metrics")).await.2).unwrap();
     assert_eq!(metrics["snapshots"], 0);
+    assert_eq!(metrics["raw_bytes"], first.len());
+    assert_eq!(metrics["wire_bytes"], first.len() + 148);
 
     let (status, h, raw) = query(&mut client, post(frame("full_hex", 4), "ok")).await;
     assert_eq!(status, 200);
@@ -681,6 +693,7 @@ async fn exercise() {
     assert_eq!(&ack2[..4], b"CPA1");
     assert_eq!(socket.next().await.unwrap().unwrap().into_data(), next);
     delta[24..40].fill(23);
+    let delta_size = delta.len();
     socket.send(Message::Binary(delta.into())).await.unwrap();
     let Message::Pong(miss) = socket.next().await.unwrap().unwrap() else {
         panic!("missing miss receipt")
@@ -703,6 +716,16 @@ async fn exercise() {
     assert_eq!(metrics["full_transfers"], 5);
     assert_eq!(metrics["snapshots"], 1);
     assert_eq!(metrics["snapshot_bytes"], next.len());
+    // Two HTTP uploads, one WS create, a WS FULL, a DELTA and its later
+    // refill. The missed DELTA adds another packet but no forwarded body.
+    assert_eq!(
+        metrics["raw_bytes"],
+        3 * first.len() + create.len() + 2 * next.len()
+    );
+    assert_eq!(
+        metrics["wire_bytes"],
+        3 * first.len() + create.len() + next.len() + 5 * 148 + 2 * delta_size
+    );
     assert_eq!(metrics["saved_bytes"], 0);
 
     socket.send(Message::Text("control".into())).await.unwrap();

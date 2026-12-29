@@ -111,7 +111,7 @@ export function transferSize(
 }
 
 export function savings(
-  upload: RelayUpload,
+  upload: Pick<RelayUpload, 'original_bytes' | 'encoded_bytes'>,
   locale: string | undefined,
   t: TFunction,
   summary = false

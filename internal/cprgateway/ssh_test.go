@@ -106,6 +106,9 @@ func TestCPRGatewayStatusProjection(t *testing.T) {
 	data, err = common.Marshal(status)
 	require.NoError(t, err)
 	assert.NotContains(t, string(data), epoch)
+	assert.True(t, status.HasTransferMetrics)
+	assert.NotContains(t, string(data), "raw_bytes")
+	assert.NotContains(t, string(data), "wire_bytes")
 	assert.EqualValues(t, 11, status.Metrics.DeltaTransfers)
 	assert.EqualValues(t, 7, status.Metrics.FullTransfers)
 	assert.EqualValues(t, 9, status.Metrics.CacheHits)
@@ -113,6 +116,23 @@ func TestCPRGatewayStatusProjection(t *testing.T) {
 	assert.EqualValues(t, 4, status.Metrics.Snapshots)
 	assert.EqualValues(t, 4800, status.Metrics.SnapshotBytes)
 	assert.Equal(t, []Event{{104, "cache_cleared"}, {103, "configure"}, {102, "ready"}, {100, "deploy"}}, status.Logs)
+	current := strings.TrimSuffix(extended, "}") + `,"raw_bytes":6487654321,"wire_bytes":1000000000}`
+	status, err = parseStatus(strings.Replace(text, sample, current, 1))
+	require.NoError(t, err)
+	require.NotNil(t, status.Metrics)
+	assert.True(t, status.HasTransferMetrics)
+	data, err = common.Marshal(status.Metrics)
+	require.NoError(t, err)
+	assert.JSONEq(t, current, string(data))
+	for _, tc := range []struct{ from, to string }{
+		{`"raw_bytes":6487654321,`, ""}, {`,"wire_bytes":1000000000`, ""},
+		{"raw_bytes", "unknown"}, {"6487654321", "null"}, {"1000000000", "-1"},
+	} {
+		raw := strings.Replace(current, tc.from, tc.to, 1)
+		invalid, err := parseStatus(strings.Replace(text, sample, raw, 1))
+		require.NoError(t, err)
+		assert.Nil(t, invalid.Metrics, "reject incomplete or malformed byte totals")
+	}
 	for _, tc := range []struct{ from, to string }{
 		{`"cache_hits":9,`, ""}, {"cache_hits", "unknown"}, {"5487654321", "null"}, {"5487654321", "-1"},
 	} {

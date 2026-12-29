@@ -32,19 +32,21 @@ var (
 )
 
 type Metrics struct {
-	DeltaTransfers uint64 `json:"delta_transfers"`
-	FullTransfers  uint64 `json:"full_transfers"`
-	CacheHits      uint64 `json:"cache_hits"`
-	SavedBytes     uint64 `json:"saved_bytes"`
-	Exchanges      uint64 `json:"exchanges"`
-	OriginPosts    uint64 `json:"origin_posts"`
-	Misses         uint64 `json:"misses"`
-	Failures       uint64 `json:"failures"`
-	Transactions   uint64 `json:"transactions"`
-	Snapshots      uint64 `json:"snapshots"`
-	SnapshotBytes  uint64 `json:"snapshot_bytes"`
-	ActiveUploads  uint64 `json:"active_uploads"`
-	ActiveWS       uint64 `json:"active_ws"`
+	DeltaTransfers uint64  `json:"delta_transfers"`
+	FullTransfers  uint64  `json:"full_transfers"`
+	CacheHits      uint64  `json:"cache_hits"`
+	SavedBytes     uint64  `json:"saved_bytes"`
+	RawBytes       *uint64 `json:"raw_bytes,omitempty"`
+	WireBytes      *uint64 `json:"wire_bytes,omitempty"`
+	Exchanges      uint64  `json:"exchanges"`
+	OriginPosts    uint64  `json:"origin_posts"`
+	Misses         uint64  `json:"misses"`
+	Failures       uint64  `json:"failures"`
+	Transactions   uint64  `json:"transactions"`
+	Snapshots      uint64  `json:"snapshots"`
+	SnapshotBytes  uint64  `json:"snapshot_bytes"`
+	ActiveUploads  uint64  `json:"active_uploads"`
+	ActiveWS       uint64  `json:"active_ws"`
 }
 
 type Event struct {
@@ -159,11 +161,14 @@ func parseStatus(data string) (Status, error) {
 			var m Metrics
 			var values map[string]*uint64
 			if err == nil && n != 0 && mainPID == pid && status.State == "active" && common.UnmarshalJsonStr(raw, &values) == nil &&
-				(len(values) == 9 || len(values) == 13) && common.UnmarshalJsonStr(raw, &m) == nil {
+				(len(values) == 9 || len(values) == 13 || len(values) == 15) && common.UnmarshalJsonStr(raw, &m) == nil {
 				complete := true
 				names := []string{"exchanges", "origin_posts", "misses", "failures", "transactions", "snapshots", "snapshot_bytes", "active_uploads", "active_ws"}
-				if len(values) == 13 {
+				if len(values) >= 13 {
 					names = append(names, "delta_transfers", "full_transfers", "cache_hits", "saved_bytes")
+				}
+				if len(values) == 15 {
+					names = append(names, "raw_bytes", "wire_bytes")
 				}
 				for _, name := range names {
 					if values[name] == nil {
@@ -173,7 +178,7 @@ func parseStatus(data string) (Status, error) {
 				}
 				if complete {
 					status.Metrics = &m
-					status.HasTransferMetrics = len(values) == 13
+					status.HasTransferMetrics = len(values) >= 13
 				}
 			}
 		case "EVENT":

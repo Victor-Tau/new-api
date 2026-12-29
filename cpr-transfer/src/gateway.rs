@@ -427,10 +427,9 @@ impl Gateway {
     fn metrics(&self) -> serde_json::Value {
         let (transactions, snapshots, bytes) = self.store.lock().unwrap().stats();
         let hits = self.delta.load(Relaxed);
-        let saved = self
-            .raw_bytes
-            .load(Relaxed)
-            .saturating_sub(self.wire_bytes.load(Relaxed));
+        let raw = self.raw_bytes.load(Relaxed);
+        let wire = self.wire_bytes.load(Relaxed);
+        let saved = raw.saturating_sub(wire);
         json!({
             "transactions":transactions, "snapshots":snapshots, "snapshot_bytes":bytes,
             "exchanges":self.exchanges.load(Relaxed), "origin_posts":self.forwards.load(Relaxed),
@@ -439,6 +438,7 @@ impl Gateway {
             "active_ws":self.websockets.current(),
             "cache_hits":hits, "delta_transfers":hits,
             "full_transfers":self.full.load(Relaxed), "saved_bytes":saved,
+            "raw_bytes":raw, "wire_bytes":wire,
         })
     }
 
@@ -462,7 +462,7 @@ impl Gateway {
             }
             "/livez" | "/readyz" => json!({"ready":true}),
             "/metrics" => {
-                // Keep the original 13-field SSH sample readable by older managers.
+                // Resource counters are only included in the mTLS response.
                 let mut m = self.metrics();
                 for (name, pool) in [
                     ("ws", &self.websockets),

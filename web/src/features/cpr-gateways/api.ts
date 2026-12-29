@@ -62,6 +62,8 @@ export type GatewayStatus = {
     full_transfers?: number
     cache_hits?: number
     saved_bytes?: number
+    raw_bytes?: number
+    wire_bytes?: number
     exchanges: number
     origin_posts: number
     misses: number

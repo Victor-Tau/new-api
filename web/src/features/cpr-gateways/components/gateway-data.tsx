@@ -25,16 +25,24 @@ import {
   useDataTable,
 } from '@/components/data-table'
 import { EmptyState } from '@/components/empty-state'
+import { savings } from '@/features/usage-logs/lib/transfer'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatBytes, formatNumber, formatTimestamp } from '@/lib/format'
 
 import type { GatewayStatus } from '../api'
 
+type Metric =
+  | Exclude<
+      keyof NonNullable<GatewayStatus['metrics']>,
+      'raw_bytes' | 'wire_bytes'
+    >
+  | 'traffic_savings'
+
 export function GatewayData(props: { status: GatewayStatus }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const metrics = props.status.metrics
-  const labels: Record<keyof NonNullable<GatewayStatus['metrics']>, string> = {
+  const labels: Record<Metric, string> = {
     exchanges: t('Exchanges'),
     origin_posts: t('Origin requests'),
     misses: t('Cache misses'),
@@ -47,6 +55,7 @@ export function GatewayData(props: { status: GatewayStatus }) {
     full_transfers: t('Full transfers'),
     cache_hits: t('Cache hit rate'),
     saved_bytes: t('Actual traffic saved'),
+    traffic_savings: t('Traffic savings percentage'),
     snapshot_bytes: t('Current cache usage'),
   }
   const { table } = useDataTable({
@@ -67,9 +76,20 @@ export function GatewayData(props: { status: GatewayStatus }) {
         'delta_transfers',
         'full_transfers',
         'saved_bytes',
+        'traffic_savings',
       ].includes(key)
     ) {
       return '—'
+    }
+    if (key === 'traffic_savings') {
+      return savings(
+        {
+          original_bytes: metrics?.raw_bytes,
+          encoded_bytes: metrics?.wire_bytes,
+        },
+        locale,
+        t
+      )
     }
     const value = metrics?.[key]
     if (value == null || !metrics) return '—'

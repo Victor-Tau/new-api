@@ -37,6 +37,7 @@ function openPage(
     busy?: boolean
     missing?: boolean
     empty?: boolean
+    traffic?: { raw_bytes: number; wire_bytes: number }
     logs?: { at: number; event: string }[]
   } = {}
 ) {
@@ -83,7 +84,13 @@ function openPage(
             cache_hits: 15,
             delta_transfers: 15,
             full_transfers: 24,
-            saved_bytes: 5000000,
+            ...options.traffic,
+            saved_bytes: options.traffic
+              ? Math.max(
+                  0,
+                  options.traffic.raw_bytes - options.traffic.wire_bytes
+                )
+              : 5000000,
             exchanges: 412,
             origin_posts: 389,
             transactions: 8,
@@ -386,3 +393,23 @@ test('cancelling a cache clear leaves the gateway untouched', async () => {
   await user.click(confirm.getByRole('button', { name: 'Cancel' }))
   expect(post).not.toHaveBeenCalled()
 })
+
+test.each([
+  { traffic: { raw_bytes: 8000000, wire_bytes: 3000000 }, expected: '62.5%' },
+  { traffic: { raw_bytes: 300, wire_bytes: 200 }, expected: '33.33%' },
+  { traffic: { raw_bytes: 400, wire_bytes: 400 }, expected: '0%' },
+  {
+    traffic: { raw_bytes: 1000, wire_bytes: 1148 },
+    expected: '-14.8% · Expanded',
+  },
+  { traffic: { raw_bytes: 0, wire_bytes: 0 }, expected: '—' },
+  { traffic: undefined, expected: '—' },
+])(
+  'gateway traffic savings for $traffic display $expected',
+  async ({ traffic, expected }) => {
+    openPage({ traffic })
+    const label = await screen.findByText('Traffic savings percentage')
+    expect(label.nextElementSibling).toHaveTextContent(expected)
+    expect(screen.getByText('75%')).toBeVisible()
+  }
+)

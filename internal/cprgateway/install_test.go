@@ -238,6 +238,29 @@ func TestCPRGatewayRejectsAnotherServiceAtUpdate(t *testing.T) {
 	assert.Equal(t, "first", string(data))
 }
 
+func TestCPRGatewayPrefersCurrentProcessByteTotals(t *testing.T) {
+	f := newInstallFixture(t)
+	f.apply("deploy", "v1.0.0", "first", "success")
+	path := f.home + "/run/user/1234/new-api-cpr/status"
+	current := strings.TrimSuffix(strings.TrimSpace(f.read(path)), "}") + `,"delta_transfers":1,"full_transfers":2,"cache_hits":1,"saved_bytes":40,"raw_bytes":100,"wire_bytes":60}`
+	require.NoError(t, os.WriteFile(path+"-v2", []byte(current), 0600))
+	state, err := parseStatus(f.run("status", ""))
+	require.NoError(t, err)
+	require.NotNil(t, state.Metrics)
+	require.NotNil(t, state.Metrics.RawBytes)
+	assert.EqualValues(t, 100, *state.Metrics.RawBytes)
+
+	// An older process only writes status. Never use another PID's byte totals.
+	stale := strings.Replace(current, "42 ", "41 ", 1)
+	require.NoError(t, os.WriteFile(path+"-v2", []byte(stale), 0600))
+	state, err = parseStatus(f.run("status", ""))
+	require.NoError(t, err)
+	require.NotNil(t, state.Metrics)
+	assert.EqualValues(t, 4, state.Metrics.Exchanges)
+	assert.Nil(t, state.Metrics.RawBytes)
+	assert.Nil(t, state.Metrics.WireBytes)
+}
+
 func TestCPRGatewayStaleProcessSuppressesMetrics(t *testing.T) {
 	f := newInstallFixture(t)
 	f.apply("deploy", "v1.0.0", "first", "success")

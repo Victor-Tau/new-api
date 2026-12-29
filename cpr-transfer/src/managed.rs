@@ -21,11 +21,21 @@ impl Reporter {
         fs::write(self.0.join("epoch"), hex::encode(epoch))
     }
 
-    pub fn sample(&self, metrics: Value) -> io::Result<()> {
+    pub fn sample(&self, mut metrics: Value) -> io::Result<()> {
+        self.publish("status-v2", &metrics)?;
+        // Older managers require the exact 13-field sample.
+        if let Some(fields) = metrics.as_object_mut() {
+            fields.remove("raw_bytes");
+            fields.remove("wire_bytes");
+        }
+        self.publish("status", &metrics)
+    }
+
+    fn publish(&self, name: &str, metrics: &Value) -> io::Result<()> {
         let tmp = self.0.join("status.tmp");
         let payload = format!("{} {metrics}", std::process::id());
         fs::write(&tmp, payload)?;
-        fs::rename(tmp, self.0.join("status"))
+        fs::rename(tmp, self.0.join(name))
     }
 
     pub fn event(&self, event: &'static str) {

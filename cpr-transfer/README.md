@@ -43,7 +43,7 @@ taskset -c 0,1 target/debug/cpr-transfer --config deploy/transfer.json
 
 ## 远程管理
 
-[远程 Rust 网关管理](../docs/deployment/deployment.md#远程-rust-网关)使用专用 systemd 用户服务 `new-api-cpr.service`。用户管理器为服务创建私有的 `RuntimeDirectory=new-api-cpr`。在该模式下，进程初始化配置、TLS 和监听器后，每两秒向运行目录原子写入一次进程号和十三项聚合指标。启动、清缓存、排空和停止事件与部署结果写入专用工作目录下的 `events` 文件。运行事件只含时间与固定事件名。控制台只接受当前主进程的指标，旧进程的样本不参与展示。独立运行不需要该目录，双向 TLS 的探针入口保持不变。
+[远程 Rust 网关管理](../docs/deployment/deployment.md#远程-rust-网关)使用专用 systemd 用户服务 `new-api-cpr.service`。用户管理器为服务创建私有的 `RuntimeDirectory=new-api-cpr`。在该模式下，进程初始化配置、TLS 和监听器后，每两秒将进程号和十五项聚合指标原子写入运行目录的 `status-v2`，另将同一份采样的原十三项指标写入 `status`，兼容旧版管理端。启动、清缓存、排空和停止事件与部署结果写入专用工作目录下的 `events` 文件。运行事件只含时间与固定事件名。控制台只接受当前主进程的指标，旧进程的样本不参与展示。独立运行不需要该目录，双向 TLS 的探针入口保持不变。
 
 托管服务还会读取工作目录下可选的 `transport.json`。仅支持 `allow_cache`、`max_raw_mib`、`max_cache_mib`、`ttl_seconds`、`multi_copy`、`moved_images`、`chat` 和 `private_ws`。旧配置缺少 `max_raw_mib` 时沿用 24 MiB。未知字段、缺少其他字段及超出容量和时长范围的配置均会拒绝启动。保存新设置前请先升级网关，旧程序不识别新增字段。进程代次用来核对 SSH 与 mTLS 目标，配置更新后再次回读能力。清理快照收到 SIGUSR1 后写入完成标记。
 
@@ -80,6 +80,6 @@ taskset -c 0,1 target/debug/cpr-transfer --config deploy/transfer.json
 
 通过 mTLS、路径、授权头和 WebSocket 校验后才尝试占用名额。满载时不连接业务端，返回空的 HTTP/1.1 503，带 `X-CPRT-Result: rejected`、`X-CPRT-Code: ws_session_busy` 和 `Retry-After: 1`。HTTP/2 收包任务最多排队 50 ms，超限返回空 503 和 `remote_upload_busy`。两种拒绝均使用 `Cache-Control: no-store`。清除回源响应中的私有头。New API 的处理与版本兼容说明见[渠道配置](../docs/guides/channel-settings.md#传输资源与版本兼容)。
 
-双向 TLS 端点 `/metrics` 提供进程累计值，SSH 采样仍保留原 13 个字段。资源名为 `connections`、`h2`、`ws`、`uploads`、`decode`。分别查看 `limit_*`、`active_*`、`peak_*`，以及 `*_wait_us`、`*_held_us` 的累计等待和持有微秒数。立即获取的名额不计等待。拒绝及握手失败次数见 `ws_session_busy`、`remote_upload_busy`、`h2_busy`、`ws_handshake_failures`。最后一项统计已进入私有 HTTP/1.1 握手但未升级的非容量失败。
+双向 TLS 端点 `/metrics` 提供进程累计值，SSH 采样新增原文总量 `raw_bytes` 和私有帧总量 `wire_bytes`。两项均汇总私有 HTTP 和 WebSocket create 流量。传输量包括帧头和未命中的 DELTA，原文仅在还原成功时计入一次。节省比例为 `(raw_bytes − wire_bytes) / raw_bytes`，负值表示流量增加。实际节省字节数 `saved_bytes` 最低为零。资源名为 `connections`、`h2`、`ws`、`uploads`、`decode`。分别查看 `limit_*`、`active_*`、`peak_*`，以及 `*_wait_us`、`*_held_us` 的累计等待和持有微秒数。立即获取的名额不计等待。拒绝及握手失败次数见 `ws_session_busy`、`remote_upload_busy`、`h2_busy`、`ws_handshake_failures`。最后一项统计已进入私有 HTTP/1.1 握手但未升级的非容量失败。
 
 两个 HTTP 和两个 WS 任务各持有一帧及一份还原正文，按默认每份 24 MiB 约 192 MiB，改为 32 或 64 MiB 时分别约 256 或 512 MiB，另计帧头。启用缓存后驻留快照最多 128 MiB。被逐出的快照在解码引用释放前仍可能驻留，默认上限时四个任务最多另持有约 96 MiB。还需预留单个解码工作区、HTTP/2 连接窗口（默认三条各 8 MiB）、WS 读写缓冲、TLS 和分配器开销。载荷预算无法保证进程峰值。示例 systemd 单元以 `MemoryMax=512M` 限制整个服务。设置较高原文上限时，四个任务的收包与还原空间就可能用尽该额度。调高原文上限或连接数前须重新核定内存，按实测调整缓存或并发。

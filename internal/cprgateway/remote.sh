@@ -26,9 +26,14 @@ if [[ $1 == status ]]; then
         printf 'VERSION %s\n' "$(head -c 64 "$base/version")"
         if [[ $pid != 0 && -r "$runtime/status" ]]; then
             if [[ -r "$runtime/epoch" ]]; then printf 'EPOCH %s\n' "$(<"$runtime/epoch")"; fi
-            printf 'METRICS %s ' "$pid"
-            head -c 1024 "$runtime/status"
-            echo
+            sample=
+            if [[ -r "$runtime/status-v2" ]]; then
+                sample=$(head -c 1024 "$runtime/status-v2")
+            fi
+            if [[ $sample != "$pid "* ]]; then
+                sample=$(head -c 1024 "$runtime/status")
+            fi
+            printf 'METRICS %s %s\n' "$pid" "$sample"
         fi
     fi
     if [[ -f "$base/events" ]]; then
