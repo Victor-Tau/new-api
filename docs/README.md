@@ -27,6 +27,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [API 接入](./guides/api-endpoints.md) | 客户端接入方式和可用端点 |
+| [电子发票](./guides/api-endpoints.md#电子发票) | 可开票金额、充值退款限制、申请与审核、PDF 下载确认 |
 | [渠道额外设置](./guides/channel-settings.md) | 渠道 `setting` 与 `settings` 字段说明 |
 
 OpenAPI 描述文件：[管理接口](./openapi/api.json)、[模型接口](./openapi/relay.json)。

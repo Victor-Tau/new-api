@@ -60,11 +60,10 @@ afterEach(() => {
 function renderPage(items: Invoice[], admin = false) {
   const balance: Balance = {
     paid_cents: 200000,
-    refunded_cents: 10000,
     issued_cents: 50000,
     pending_cents: 60000,
     minimum_cents: 50000,
-    available_cents: 80000,
+    available_cents: 90000,
     version: 'first',
   }
   const client = new QueryClient({
@@ -103,7 +102,7 @@ test('a stale application keeps its draft but requires review of the new allowan
   const dialog = within(await screen.findByRole('dialog'))
   expect(dialog.getByRole('button', { name: '2,000' })).toBeDisabled()
   await user.click(dialog.getByRole('button', { name: 'All available' }))
-  expect(dialog.getByLabelText('Invoice amount (CNY)')).toHaveValue('800')
+  expect(dialog.getByLabelText('Invoice amount (CNY)')).toHaveValue('900')
   await user.type(dialog.getByLabelText('Invoice title'), 'Alex')
   const submit = dialog.getByRole('button', { name: 'Submit request' })
   balance.version = 'second'
@@ -117,7 +116,7 @@ test('a stale application keeps its draft but requires review of the new allowan
   })
   expect(post).toHaveBeenCalledWith(
     '/api/invoices',
-    expect.objectContaining({ amount_cents: 80000, version: 'first' })
+    expect.objectContaining({ amount_cents: 90000, version: 'first' })
   )
   expect(submit).toBeDisabled()
   await user.click(accept)

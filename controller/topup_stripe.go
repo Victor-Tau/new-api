@@ -183,18 +183,6 @@ func StripeWebhook(c *gin.Context) {
 		event.Type = stripe.EventType(strings.TrimPrefix(string(event.Type), "v1."))
 	}
 	switch event.Type {
-	case stripe.EventTypeChargeRefunded:
-		if thin && (notification.RelatedObject.Type != "charge" || !strings.HasPrefix(notification.RelatedObject.ID, "ch_")) {
-			c.AbortWithStatus(http.StatusBadRequest)
-			return
-		}
-		if err := applyStripeInvoiceRefund(ctx, event.Data, thin, notification.RelatedObject.ID, notification.Livemode); err != nil {
-			logger.LogError(ctx, common.LogText("Stripe invoice refund processing failed event_id=%s", event.ID))
-			c.AbortWithStatus(http.StatusServiceUnavailable)
-			return
-		}
-		c.Status(http.StatusOK)
-		return
 	case stripe.EventTypeCheckoutSessionCompleted, stripe.EventTypeCheckoutSessionExpired,
 		stripe.EventTypeCheckoutSessionAsyncPaymentSucceeded, stripe.EventTypeCheckoutSessionAsyncPaymentFailed:
 	default:

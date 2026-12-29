@@ -21,9 +21,9 @@ func TestInvoiceMigrationAndReservations(t *testing.T) {
 			if mode == "upgrade" {
 				LOG_DB = openMigrationDatabase(t)
 				// v0.5.4 top-ups have the price and wallet fields but no
-				// receipt, payment intent or refund history.
+				// receipt or payment intent.
 				require.NoError(t, DB.AutoMigrate(&TopUp{}))
-				for _, field := range []string{"StripePaymentIntent", "StripePaidCents", "StripeRefundedCents", "StripeRefundUnverified"} {
+				for _, field := range []string{"StripePaymentIntent", "StripePaidCents"} {
 					require.NoError(t, DB.Migrator().DropColumn(&TopUp{}, field))
 				}
 				require.NoError(t, DB.Table("top_ups").Create(map[string]any{
@@ -59,7 +59,7 @@ func exerciseInvoiceReservations(t *testing.T) {
 	id := user.Id
 	order := TopUp{UserId: id, TradeNo: "verified", Status: common.TopUpStatusSuccess,
 		PaymentMethod: PaymentMethodStripe, PaymentProvider: PaymentProviderStripe,
-		StripePaidCents: new(int64(200000)), StripeRefundedCents: 10000, StripePaymentIntent: new("pi_invoice")}
+		StripePaidCents: new(int64(200000)), StripePaymentIntent: new("pi_invoice")}
 	require.NoError(t, DB.Create(&order).Error)
 	balance := func() InvoiceBalance {
 		t.Helper()
@@ -75,9 +75,9 @@ func exerciseInvoiceReservations(t *testing.T) {
 	}
 	b := balance()
 	assert.EqualValues(t, 50000, b.MinimumCents)
-	assert.EqualValues(t, 190000, b.AvailableCents)
+	assert.EqualValues(t, 200000, b.AvailableCents)
 	a := InvoiceApplication{TitleType: "individual", Title: " 李明 ", Version: b.Version}
-	for _, amount := range []int64{math.MinInt64, 0, 49999, 190001, math.MaxInt64} {
+	for _, amount := range []int64{math.MinInt64, 0, 49999, 200001, math.MaxInt64} {
 		a.AmountCents = amount
 		assert.ErrorIs(t, ApplyInvoice(id, a), errInvoiceAmount)
 	}
@@ -105,21 +105,22 @@ func exerciseInvoiceReservations(t *testing.T) {
 	require.NoError(t, ApplyInvoice(id, a))
 	pending := latest()
 	b = balance()
-	assert.EqualValues(t, 80000, b.AvailableCents)
+	assert.EqualValues(t, 90000, b.AvailableCents)
 	assert.EqualValues(t, 50000, b.IssuedCents)
 	assert.EqualValues(t, 60000, b.PendingCents)
 	assert.ErrorIs(t, IssueInvoice(9, pending.ID, "00001234", []byte("attachment")), errInvoiceDuplicate)
 	require.Equal(t, InvoicePending, latest().Status)
 	assert.Error(t, WithdrawInvoice(id+1, pending.ID))
 	require.NoError(t, WithdrawInvoice(id, pending.ID))
-	assert.EqualValues(t, 140000, balance().AvailableCents)
+	assert.EqualValues(t, 150000, balance().AvailableCents)
 	assert.ErrorIs(t, ApplyInvoice(id, a), errInvoiceVersion)
 	a.Version = balance().Version
 	require.NoError(t, ApplyInvoice(id, a))
 	pending = latest()
-	require.NoError(t, RecordStripeInvoiceRefund(t.Context(), "pi_invoice", "", StripeInvoiceRefund{Cents: 100000}))
+	// If a receipt is no longer valid, a review must not rely on the submitted balance.
+	require.NoError(t, DB.Model(&order).Update("stripe_paid_cents", 100000).Error)
 	assert.Zero(t, balance().AvailableCents)
-	assert.ErrorIs(t, IssueInvoice(9, pending.ID, "", nil), errInvoiceRefund)
+	assert.ErrorIs(t, IssueInvoice(9, pending.ID, "", nil), errInvoiceCoverage)
 	assert.Error(t, RejectInvoice(9, pending.ID, "  "))
 	require.NoError(t, RejectInvoice(9, pending.ID, "  请核实抬头  "))
 	assert.Equal(t, "请核实抬头", latest().Reason)

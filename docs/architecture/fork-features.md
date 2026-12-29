@@ -20,7 +20,7 @@
 | 特性 | 说明 | 主要代码 |
 | --- | --- | --- |
 | Stripe 充值 | 报价与 Checkout 使用同一规则；支持小额服务费和免收门槛、精简格式（thin）事件，订单按 Checkout Session ID 关联 | `controller/topup_stripe.go`、`setting/payment_stripe.go` |
-| 电子发票 | 按 Stripe 已核实的人民币实付和退款计算可申请额度。待审占用开票额度，已开发票可附一份仅申请人可下载的 PDF | `model/invoice.go`、`controller/invoice_payment.go`、`web/src/features/invoices/` |
+| [电子发票](../guides/api-endpoints.md#电子发票) | 以本账户已核实的 Stripe 人民币实付减去已开和待审金额计算可开票额度。当前暂不支持充值退款，未接入退款接口。每笔申请可附一份仅申请人可下载的 PDF | `model/invoice.go`、`controller/invoice_payment.go`、`web/src/features/invoices/` |
 | 批量记账 | 钱包与关联令牌在同一事务中结算，失败时隔离重试，启用[钱包写入回执](../deployment/environment-variables.md#钱包写入回执)后可核对提交结果 | `model/wallet_settlement.go`、`model/quota_settlement.go` |
 | 邮件模板 | 注册和找回密码使用统一的 HTML 模板，插图随邮件内嵌发送 | `service/email_template.go`、`common/email_mime.go`、`web/email_assets.go` |
 
@@ -46,6 +46,8 @@
 | --- | --- |
 | `GET /api/user/self/growth` | 登录用户 |
 | `GET /api/user/referral/permissions`、`/invitees`、`/rebates` | 登录用户 |
+| `GET`、`POST /api/invoices` 及子路由 | 登录会话，限定本人 |
+| `GET /api/invoice-management`、`POST /api/invoice-management/:id/{issue,reject,pdf}` | 管理员登录会话 |
 | `GET /api/data/users/monthly-ranking` | 登录用户 |
 | `PUT /api/user/:id/growth` | 管理员 |
 | `GET`、`PUT /api/user/:id/referral` | 管理员；修改需要二次验证 |

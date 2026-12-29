@@ -61,3 +61,38 @@ curl --fail-with-body http://localhost:3000/v1/models \
 | `429` | 触发限流 |
 
 管理 API 使用登录会话或个人访问令牌（PAT），见[用户鉴权与登录会话](../architecture/authentication.md#pat-调用契约)。
+
+## 电子发票
+
+个人侧栏的「开发票」进入 `/invoices`，提示有附件且未确认下载的数量。管理侧栏的「发票管理」进入 `/invoice-management`，提示待审数。默认开具增值税电子普通发票。财务人员在外部完成开票后回到控制台登记结果，邮箱仅作为选填联系信息。常用抬头由本人选择保存在当前浏览器，按账户分开，使用共享设备时建议用完后移除。
+
+在系统设置的「支付网关 → Stripe」配置单张最低金额，默认 500 元。发票数据和 PDF 随主库备份。
+
+**当前版本暂不支持充值退款。** 发票功能未接入退款接口，也不订阅或查询 Stripe 退款事件。若在平台外退款，开票额度不会自动扣减，财务应在开票前自行核对。
+
+可开票金额为 `max(0, 本账户已核实的 Stripe 人民币实付 − 已开票 − 待审核)`。例如实付 2,000 元、已开票 500 元、待审 600 元，可再申请 900 元，撤回待审申请后可再申请 1,500 元。
+
+只认正式支付凭证，赠额、人工补单、钱包到账额度和卡面价格不计入。部分历史充值可通过唯一匹配的到账日志或订单关联结算记录定位，再按客户和 Checkout 会话向 Stripe 核实实付金额。每次查询额度最多核查一页 100 条已完成的会话，最多等待 4 秒。缺少实付凭证的订单暂不计入。申请、撤回、退回均不改变钱包余额。
+
+### 用户 API
+
+发票接口只接受控制台登录会话，金额字段以人民币分为单位。列表支持 `p`、`page_size` 和 `status`，状态可取 `pending`、`issued`、`rejected` 或 `withdrawn`。传入 `unconfirmed` 可筛选有附件且未确认的已开票记录。
+
+| 接口 | 行为 |
+| --- | --- |
+| `GET /api/invoices/balance` | 返回实付、已开、待审、可用、单张最低金额和额度版本 `version` |
+| `GET /api/invoices` | 分页查询本人记录 |
+| `POST /api/invoices` | JSON 提交 `amount_cents`、`version`、`title_type`、`title`、`tax_id` 和 `email`。类型为 `individual`、`company` 或 `organization`，企业必须填税号。版本变化后须重新核对 |
+| `POST /api/invoices/:id/withdraw` | 撤回本人待审申请，立即释放额度 |
+| `GET /api/invoices/counts` | `unconfirmed` 为本人未确认数，`pending` 仅管理员能看到全站待审数 |
+| `GET /api/invoices/:id/pdf` | 仅申请人可下载，不清除提醒 |
+| `POST /api/invoices/:id/confirm` | 浏览器发起下载后单独确认，可重复提交 |
+
+### 管理 API
+
+| 接口 | 行为 |
+| --- | --- |
+| `GET /api/invoice-management` | 分页查询全站记录，管理页默认筛选待审 |
+| `POST /api/invoice-management/:id/issue` | 再次核算实付和开票额度，登记已开票。使用 multipart 表单，可附 `invoice_number`（8 位或 20 位数字，全局唯一）和 `pdf` |
+| `POST /api/invoice-management/:id/reject` | JSON 的 `reason` 必填，最多 500 个字符。退回后释放额度，申请人可带入原资料修改重提 |
+| `POST /api/invoice-management/:id/pdf` | 通过 multipart 的 `pdf` 字段为已开票记录补传附件。每笔限一份 PDF，最大 5 MiB，上传后不可替换 |

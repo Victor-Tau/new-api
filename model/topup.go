@@ -33,16 +33,14 @@ type TopUp struct {
 	CheckoutMoney *float64 `json:"-"`
 	// Only verified CNY paid by the customer. NULL denotes an older checkout
 	// awaiting proof, zero an ineligible checkout (including manual credits).
-	StripePaidCents        *int64  `json:"-"`
-	StripePaymentIntent    *string `json:"-" gorm:"size:255;uniqueIndex"`
-	StripeRefundedCents    int64   `json:"-"`
-	StripeRefundUnverified bool    `json:"-"`
-	TradeNo                string  `json:"trade_no" gorm:"unique;type:varchar(255);index"`
-	PaymentMethod          string  `json:"payment_method" gorm:"type:varchar(50)"`
-	PaymentProvider        string  `json:"payment_provider" gorm:"type:varchar(50);default:''"`
-	CreateTime             int64   `json:"create_time"`
-	CompleteTime           int64   `json:"complete_time"`
-	Status                 string  `json:"status"`
+	StripePaidCents     *int64  `json:"-"`
+	StripePaymentIntent *string `json:"-" gorm:"size:255;uniqueIndex"`
+	TradeNo             string  `json:"trade_no" gorm:"unique;type:varchar(255);index"`
+	PaymentMethod       string  `json:"payment_method" gorm:"type:varchar(50)"`
+	PaymentProvider     string  `json:"payment_provider" gorm:"type:varchar(50);default:''"`
+	CreateTime          int64   `json:"create_time"`
+	CompleteTime        int64   `json:"complete_time"`
+	Status              string  `json:"status"`
 }
 
 const (

@@ -30,7 +30,6 @@ export function BalanceCard(props: { balance: Balance }) {
   const balance = props.balance
   const entries = [
     { label: t('Verified payments'), amount: balance.paid_cents },
-    { label: t('Refunds'), amount: balance.refunded_cents },
     { label: t('Invoiced'), amount: balance.issued_cents },
     { label: t('Pending review'), amount: balance.pending_cents },
   ]
@@ -48,7 +47,7 @@ export function BalanceCard(props: { balance: Balance }) {
             })}
           </p>
         </div>
-        <dl className='grid flex-1 grid-cols-2 gap-3 sm:grid-cols-4'>
+        <dl className='grid flex-1 grid-cols-2 gap-3 sm:grid-cols-3'>
           {entries.map(({ label, amount }) => (
             <div key={label} className='min-w-0'>
               <dt className='text-muted-foreground text-xs'>{label}</dt>
@@ -61,7 +60,7 @@ export function BalanceCard(props: { balance: Balance }) {
       </CardContent>
       <CardFooter className='text-muted-foreground text-xs leading-relaxed'>
         {t(
-          'Only verified Stripe top-ups paid in CNY on this account qualify. Refunds, issued invoices and pending requests reduce the available amount.'
+          'Only verified Stripe top-ups paid in CNY on this account qualify. Issued and pending invoices reduce the available amount. Top-up refunds are currently unsupported.'
         )}
       </CardFooter>
     </Card>

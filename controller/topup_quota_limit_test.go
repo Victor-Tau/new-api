@@ -730,7 +730,7 @@ func useInvoiceStripeBackend(t *testing.T, transport stripeTopUpTestTransport) {
 	}))
 }
 
-func TestInvoiceStripeRefundBeforePayment(t *testing.T) {
+func TestInvoiceStripeReceiptOnSignedPayment(t *testing.T) {
 	db := setupManageUserTestDB(t)
 	require.NoError(t, db.AutoMigrate(&model.TopUp{}, &model.SubscriptionOrder{}, &model.UserGrowth{}, &model.GrowthEvent{}))
 	user := model.User{Username: "invoice-webhook", Quota: 7}
@@ -740,19 +740,8 @@ func TestInvoiceStripeRefundBeforePayment(t *testing.T) {
 		PaymentProvider: model.PaymentProviderStripe, PaymentMethod: model.PaymentMethodStripe, Status: common.TopUpStatusPending,
 	}
 	require.NoError(t, order.Insert())
-	const charge = `{"id":"ch_receipt","object":"charge","livemode":true,"payment_intent":"pi_receipt","currency":"cny","amount":120001,"amount_refunded":15000}`
 	useInvoiceStripeBackend(t, func(req *http.Request) (*http.Response, error) {
-		var body string
-		switch req.URL.Path {
-		case "/v1/charges/ch_receipt":
-			body = charge
-		case "/v1/checkout/sessions":
-			assert.Equal(t, "pi_receipt", req.URL.Query().Get("payment_intent"))
-			body = `{"data":[{"id":"cs_receipt","livemode":true,"payment_intent":"pi_receipt"}]}`
-		default:
-			return nil, fmt.Errorf("unexpected payment request %s", req.URL.Path)
-		}
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}, nil
+		return nil, fmt.Errorf("unexpected payment request %s", req.URL.Path)
 	})
 	send := func(payload, secret string) int {
 		t.Helper()
@@ -766,24 +755,21 @@ func TestInvoiceStripeRefundBeforePayment(t *testing.T) {
 		return recorder.Code
 	}
 
-	const thin = `{"id":"evt_refund","object":"v2.core.event","type":"v1.charge.refunded","related_object":{"type":"charge","id":"ch_receipt"},"livemode":true}`
-	require.Equal(t, http.StatusBadRequest, send(thin, "wrong-secret"))
-	require.Equal(t, http.StatusOK, send(thin, setting.StripeWebhookSecret))
+	const paid = `{"type":"checkout.session.completed","livemode":true,"data":{"object":{"livemode":true,"id":"cs_receipt","customer":"cus_invoice","status":"complete","payment_status":"paid","payment_intent":"pi_receipt","currency":"cny","amount_total":120001}}}`
+	require.Equal(t, http.StatusBadRequest, send(paid, "wrong-secret"))
 	before := model.GetTopUpByTradeNo(order.TradeNo)
 	require.NotNil(t, before)
-	assert.EqualValues(t, 15000, before.StripeRefundedCents)
 	assert.Nil(t, before.StripePaidCents)
 	assert.Equal(t, common.TopUpStatusPending, before.Status)
-	const paid = `{"type":"checkout.session.completed","livemode":true,"data":{"object":{"livemode":true,"id":"cs_receipt","customer":"cus_invoice","status":"complete","payment_status":"paid","payment_intent":"pi_receipt","currency":"cny","amount_total":120001}}}`
-	const replay = `{"type":"charge.refunded","livemode":true,"data":{"object":` + charge + `}}`
-	for _, payload := range []string{paid, paid, replay, strings.Replace(replay, "15000", "25000", 1), replay} {
-		require.Equal(t, http.StatusOK, send(payload, setting.StripeWebhookSecret))
+	for range 2 {
+		require.Equal(t, http.StatusOK, send(paid, setting.StripeWebhookSecret))
 	}
 	stored := model.GetTopUpByTradeNo(order.TradeNo)
 	require.NotNil(t, stored)
 	require.NotNil(t, stored.StripePaidCents)
 	assert.EqualValues(t, 120001, *stored.StripePaidCents)
-	assert.EqualValues(t, 25000, stored.StripeRefundedCents)
+	require.NotNil(t, stored.StripePaymentIntent)
+	assert.Equal(t, "pi_receipt", *stored.StripePaymentIntent)
 	require.NoError(t, db.First(&user, user.Id).Error)
 	assert.Equal(t, 507, user.Quota)
 }
@@ -794,8 +780,14 @@ func TestLegacyStripeInvoiceCheckoutRequiresExactCreditLogAndPayment(t *testing.
 	require.NoError(t, db.AutoMigrate(&model.TopUp{}, &model.ReferralRebate{}))
 	user := model.User{Username: "invoice-history", StripeCustomer: "cus_history"}
 	require.NoError(t, db.Create(&user).Error)
-	const log = `{"admin_info":{"payment_method":"stripe","callback_payment_method":"stripe"},"content_parts":[{"key":"Online top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}","params":{"amount":999,"quota":"5000"}}]}`
-	for i, details := range []string{log, strings.Replace(log, "999", "888", 1), strings.Replace(log, "stripe", "admin", 2), log, log} {
+	// Capture the actual serialized content_parts and admin_info written on
+	// v0.5.4 and today, without depending on the time of a live payment.
+	model.RecordTopupLog(user.Id, common.NewMessage("Online top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}",
+		map[string]any{"quota": "5000", "amount": 999.0}), "", model.PaymentMethodStripe, model.PaymentProviderStripe)
+	var original model.Log
+	require.NoError(t, model.LOG_DB.Where("user_id = ? AND type = ?", user.Id, model.LogTypeTopup).First(&original).Error)
+	log := original.Other
+	for i, details := range []string{log, strings.Replace(log, `"amount":999`, `"amount":888`, 1), strings.Replace(log, "stripe", "admin", 2), log, log} {
 		at := int64(1700000000 + i)
 		order := model.TopUp{
 			UserId: user.Id, TradeNo: stripeTradeNo(fmt.Sprintf("cs_%d", i)), CreateTime: at - 25, CompleteTime: at, CheckoutMoney: new(999.0),
@@ -824,7 +816,8 @@ func TestLegacyStripeInvoiceCheckoutRequiresExactCreditLogAndPayment(t *testing.
 		lookups++
 		assert.Equal(t, "/v1/checkout/sessions", req.URL.Path)
 		assert.Equal(t, "cus_history", req.URL.Query().Get("customer"))
-		const checkout = `{"id":"cs_0","livemode":true,"customer":"cus_history","status":"complete","payment_status":"paid","amount_total":81230,"currency":"cny","payment_intent":{"id":"pi_history","latest_charge":{"id":"ch_history","object":"charge","livemode":true,"payment_intent":"pi_history","amount":81230,"currency":"cny","amount_refunded":1230}}}`
+		assert.Empty(t, req.URL.Query().Get("expand[0]"))
+		const checkout = `{"id":"cs_0","livemode":true,"customer":"cus_history","status":"complete","payment_status":"paid","amount_total":81230,"currency":"cny","payment_intent":"pi_history"}`
 		body := `{"data":[` + strings.Replace(checkout, "cs_0", "cs_1", 1) + `,` + checkout + `]}`
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}, nil
 	})
@@ -836,8 +829,20 @@ func TestLegacyStripeInvoiceCheckoutRequiresExactCreditLogAndPayment(t *testing.
 	require.NotNil(t, paid)
 	require.NotNil(t, paid.StripePaidCents)
 	assert.EqualValues(t, 81230, *paid.StripePaidCents)
-	assert.EqualValues(t, 1230, paid.StripeRefundedCents)
+	require.NotNil(t, paid.StripePaymentIntent)
+	assert.Equal(t, "pi_history", *paid.StripePaymentIntent)
 	unverified := model.GetTopUpByTradeNo(stripeTradeNo("cs_1"))
 	require.NotNil(t, unverified)
 	assert.Nil(t, unverified.StripePaidCents)
+}
+
+func TestInvoiceStripePresentmentRequiresPaidLiveCheckout(t *testing.T) {
+	const checkout = `{"livemode":true,"payment_status":"paid","payment_intent":"pi_cny","currency":"usd","amount_total":10000,"presentment_details":{"presentment_currency":"cny","presentment_amount":72550}}`
+	receipt := stripeWalletPayment([]byte(checkout))
+	assert.Equal(t, "CNY", receipt.Currency)
+	assert.Equal(t, "725.5", receipt.Amount.String())
+	assert.Equal(t, "pi_cny", receipt.StripePaymentIntent)
+	for _, ineligible := range []string{strings.Replace(checkout, "true", "false", 1), strings.Replace(checkout, "paid", "unpaid", 1)} {
+		assert.Empty(t, stripeWalletPayment([]byte(ineligible)).StripePaymentIntent)
+	}
 }

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/mail"
@@ -31,7 +32,7 @@ var (
 	errInvoiceState       = common.NewMessage("Invoice request unavailable or already processed")
 	errInvoiceVersion     = common.NewMessage("Your invoice balance changed. Review the new balance and submit again.")
 	errInvoiceAmount      = common.NewMessage("The amount is below the invoice minimum or exceeds the available balance")
-	errInvoiceRefund      = common.NewMessage("Verified payments after refunds no longer cover all issued and pending invoices")
+	errInvoiceCoverage    = common.NewMessage("Verified payments no longer cover all issued and pending invoices")
 	errInvoiceDuplicate   = common.NewMessage("This invoice number is already in use")
 )
 
@@ -62,7 +63,6 @@ type InvoiceFile struct {
 
 type InvoiceBalance struct {
 	PaidCents      int64  `json:"paid_cents"`
-	RefundedCents  int64  `json:"refunded_cents"`
 	IssuedCents    int64  `json:"issued_cents"`
 	PendingCents   int64  `json:"pending_cents"`
 	AvailableCents int64  `json:"available_cents"`
@@ -92,7 +92,7 @@ func invoiceBalance(tx *gorm.DB, userID int) (InvoiceBalance, error) {
 	if err != nil {
 		return b, err
 	}
-	b.PaidCents, b.RefundedCents, err = invoicePayments(tx, userID)
+	b.PaidCents, err = invoicePayments(tx, userID)
 	if err != nil {
 		return b, err
 	}
@@ -106,7 +106,7 @@ func invoiceBalance(tx *gorm.DB, userID int) (InvoiceBalance, error) {
 	if err != nil {
 		return b, err
 	}
-	for _, cents := range []int64{b.PaidCents, b.RefundedCents, b.PendingCents, b.IssuedCents} {
+	for _, cents := range []int64{b.PaidCents, b.PendingCents, b.IssuedCents} {
 		if cents < 0 || cents > common.MaxWalletQuota {
 			return b, errors.New("invoice totals outside safe integer range")
 		}
@@ -114,16 +114,24 @@ func invoiceBalance(tx *gorm.DB, userID int) (InvoiceBalance, error) {
 	b.AvailableCents = max(0, b.unreserved())
 	// Include closed requests so withdrawing a request cannot make an old
 	// form valid again even when the amounts return to their previous values.
-	b.Version = fmt.Sprintf("%d/%d/%d/%d/%d/%d/%d", userID, latestID, b.PaidCents, b.RefundedCents, b.IssuedCents, b.PendingCents, b.MinimumCents)
+	b.Version = fmt.Sprintf("%d/%d/%d/%d/%d/%d", userID, latestID, b.PaidCents, b.IssuedCents, b.PendingCents, b.MinimumCents)
 	return b, nil
 }
 
 func (b InvoiceBalance) unreserved() int64 {
-	return b.PaidCents - b.RefundedCents - b.IssuedCents - b.PendingCents
+	return b.PaidCents - b.IssuedCents - b.PendingCents
 }
 
 func GetInvoiceBalance(userID int) (InvoiceBalance, error) {
-	return invoiceBalance(DB, userID)
+	// Read payments and reservations from the same snapshot without
+	// blocking checkout or a finance review.
+	var balance InvoiceBalance
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var err error
+		balance, err = invoiceBalance(tx, userID)
+		return err
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	return balance, err
 }
 
 type InvoiceApplication struct {
@@ -156,7 +164,7 @@ func (a *InvoiceApplication) validate() error {
 	return nil
 }
 
-// Serialize reservations and financial reviews with Stripe refund writes.
+// Serialize reservations and financial reviews with Stripe receipt writes.
 // Never debit or credit the wallet for invoice operations.
 func withInvoiceAccount(userID int, fn func(*gorm.DB) error) error {
 	return DB.Transaction(func(tx *gorm.DB) error {
@@ -234,7 +242,7 @@ func IssueInvoice(reviewerID, id int, number string, pdf []byte) error {
 			return err
 		}
 		if b.unreserved() < 0 {
-			return errInvoiceRefund
+			return errInvoiceCoverage
 		}
 		err = tx.Model(&request).Updates(map[string]any{
 			"status": InvoiceIssued, "reviewer_id": reviewerID, "reviewed_at": common.GetTimestamp(),
@@ -263,16 +271,16 @@ func AttachInvoicePDF(id int, pdf []byte) error {
 func DownloadInvoicePDF(userID, id int) ([]byte, error) {
 	var file InvoiceFile
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		owned := tx.Model(&Invoice{}).Where("id = ? AND user_id = ? AND status = ? AND has_pdf", id, userID, InvoiceIssued)
-		if err := owned.Select("id", "downloaded_at").Take(&Invoice{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("invoice_id = ?", id).Take(&file).Error; err != nil {
+		owned := tx.Model(&Invoice{}).Select("id").Where("id = ? AND user_id = ? AND status = ? AND has_pdf", id, userID, InvoiceIssued)
+		if err := tx.Where("invoice_id IN (?)", owned).Take(&file).Error; err != nil {
 			return err
 		}
 		return tx.Model(&Invoice{}).Where("id = ? AND downloaded_at = 0", id).Update("downloaded_at", common.GetTimestamp()).Error
 	})
-	return file.PDF, err
+	if err != nil {
+		return nil, err
+	}
+	return file.PDF, nil
 }
 
 func ConfirmInvoicePDF(userID, id int) error {

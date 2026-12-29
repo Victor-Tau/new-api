@@ -2,7 +2,6 @@ package model
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -19,13 +18,13 @@ func invoicePaymentOrders(tx *gorm.DB, userID int) *gorm.DB {
 // Only checkout receipts captured in the settlement transaction or verified
 // against Stripe are eligible. Wallet credit, quote and display units never
 // enter the sum. PostgreSQL SUM(bigint) accumulates in arbitrary precision.
-func invoicePayments(tx *gorm.DB, userID int) (paidCents, refundedCents int64, err error) {
-	err = invoicePaymentOrders(tx, userID).
-		Where("stripe_paid_cents > 0 AND stripe_refund_unverified IS NOT TRUE").
-		Where("COALESCE(stripe_refunded_cents, 0) BETWEEN 0 AND stripe_paid_cents").
-		Select("COALESCE(SUM(stripe_paid_cents), 0), COALESCE(SUM(stripe_refunded_cents), 0)").
-		Row().Scan(&paidCents, &refundedCents)
-	return
+func invoicePayments(tx *gorm.DB, userID int) (int64, error) {
+	var cents int64
+	err := invoicePaymentOrders(tx, userID).
+		Where("stripe_paid_cents > 0 AND stripe_payment_intent ~ '^pi_.+'").
+		Select("COALESCE(SUM(stripe_paid_cents), 0)").
+		Row().Scan(&cents)
+	return cents, err
 }
 
 func (order *TopUp) recordStripeReceipt(payment WalletTopUpPayment) error {
@@ -46,73 +45,24 @@ func (order *TopUp) recordStripeReceipt(payment WalletTopUpPayment) error {
 	return nil
 }
 
-// A refund can arrive before checkout completion. In that case the caller
-// obtains the trade number from Stripe's session for the payment intent.
 // Follow Recharge's lock order (order, then account). Invoice reservations
 // only lock the account and never take an order lock.
-func updateStripeInvoiceOrder(ctx context.Context, intent, tradeNo string, fn func(*TopUp) error) error {
-	if !strings.HasPrefix(intent, "pi_") || len(intent) > 255 {
-		return ErrPaymentMethodMismatch
-	}
+func BackfillStripeInvoiceReceipt(ctx context.Context, userID int, tradeNo string, payment WalletTopUpPayment) error {
 	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var order TopUp
-		query := lockForUpdate(tx).Where("payment_provider = ? AND payment_method = ?", PaymentProviderStripe, PaymentMethodStripe)
-		if tradeNo == "" {
-			query = query.Where("stripe_payment_intent = ?", intent)
-		} else {
-			query = query.Where("trade_no = ?", tradeNo)
-		}
-		if err := query.Take(&order).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrTopUpNotFound
-			}
+		if err := invoicePaymentOrders(lockForUpdate(tx), userID).Where("trade_no = ?", tradeNo).Take(&order).Error; err != nil {
 			return err
 		}
-		if order.StripePaymentIntent != nil && *order.StripePaymentIntent != intent {
-			return ErrPaymentMethodMismatch
+		if order.StripePaidCents != nil {
+			return nil
 		}
-		if err := lockForUpdate(tx).Unscoped().Select("id").Where("id = ?", order.UserId).Take(&User{}).Error; err != nil {
+		if err := order.recordStripeReceipt(payment); err != nil {
 			return err
 		}
-		order.StripePaymentIntent = &intent
-		if err := fn(&order); err != nil {
+		if err := lockForUpdate(tx).Select("id").Where("id = ?", userID).Take(&User{}).Error; err != nil {
 			return err
 		}
-		return tx.Model(&order).Select("stripe_payment_intent", "stripe_paid_cents", "stripe_refunded_cents", "stripe_refund_unverified").Updates(&order).Error
-	})
-}
-
-// Stripe reports cumulative refunds. Replays and older snapshots cannot
-// reduce an already recorded refund or restore an unverified balance.
-type StripeInvoiceRefund struct {
-	Cents      int64
-	Unverified bool
-}
-
-func (r StripeInvoiceRefund) apply(order *TopUp) error {
-	if r.Cents < 0 || r.Cents > common.MaxWalletQuota {
-		return errors.New("invalid Stripe refund amount")
-	}
-	order.StripeRefundedCents = max(order.StripeRefundedCents, r.Cents)
-	order.StripeRefundUnverified = order.StripeRefundUnverified || r.Unverified
-	return nil
-}
-
-func RecordStripeInvoiceRefund(ctx context.Context, intent, tradeNo string, r StripeInvoiceRefund) error {
-	return updateStripeInvoiceOrder(ctx, intent, tradeNo, r.apply)
-}
-
-func BackfillStripeInvoiceReceipt(ctx context.Context, userID int, tradeNo string, payment WalletTopUpPayment, refund StripeInvoiceRefund) error {
-	return updateStripeInvoiceOrder(ctx, payment.StripePaymentIntent, tradeNo, func(order *TopUp) error {
-		if order.UserId != userID || order.Status != common.TopUpStatusSuccess {
-			return ErrTopUpStatusInvalid
-		}
-		if order.StripePaidCents == nil {
-			if err := order.recordStripeReceipt(payment); err != nil {
-				return err
-			}
-		}
-		return refund.apply(order)
+		return tx.Model(&order).Select("stripe_payment_intent", "stripe_paid_cents").Updates(&order).Error
 	})
 }
 
@@ -120,7 +70,7 @@ func BackfillStripeInvoiceReceipt(ctx context.Context, userID int, tradeNo strin
 // Stripe callback log for this account, timestamp and quote, or a referral
 // settlement keyed to the original order. Neither is used as the paid amount.
 // The caller still has to match the server-bound Checkout Session ID and
-// verify its actual payment and refunds before persisting a receipt.
+// verify its actual payment before persisting a receipt.
 func LegacyStripeInvoiceOrders(ctx context.Context, userID int) ([]TopUp, error) {
 	var orders []TopUp
 	db := DB.WithContext(ctx)

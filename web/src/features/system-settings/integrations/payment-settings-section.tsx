@@ -1445,9 +1445,6 @@ export function PaymentSettingsSection({
                       <code className='rounded bg-blue-100 px-1 py-0.5 text-xs dark:bg-blue-900'>
                         {t('checkout.session.completed')}
                       </code>{' '}
-                      <code className='rounded bg-blue-100 px-1 py-0.5 text-xs dark:bg-blue-900'>
-                        charge.refunded
-                      </code>{' '}
                       {t('and')}{' '}
                       <code className='rounded bg-blue-100 px-1 py-0.5 text-xs dark:bg-blue-900'>
                         {t('checkout.session.expired')}
@@ -1632,7 +1629,7 @@ export function PaymentSettingsSection({
                         </FormControl>
                         <FormDescription>
                           {t(
-                            'Applies to new invoice requests. Subscribe to charge.refunded in Stripe to track refunds.'
+                            'Applies to new invoice requests. The default is CNY 500.'
                           )}
                         </FormDescription>
                         <FormMessage />

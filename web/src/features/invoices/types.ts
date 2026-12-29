@@ -18,7 +18,6 @@ For commercial licensing, please contact support@quantumnous.com
 */
 export type Balance = {
   paid_cents: number
-  refunded_cents: number
   issued_cents: number
   pending_cents: number
   available_cents: number

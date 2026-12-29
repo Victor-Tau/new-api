@@ -77,6 +77,13 @@ func TestInvoiceRoutesAndFiles(t *testing.T) {
 		require.Equal(t, success, gjson.GetBytes(res.Body.Bytes(), "success").Bool(), res.Body.String())
 	}
 	assert.Equal(t, 401, send("", "GET", "invoices", "", nil).Code)
+	suffix, err := common.GenerateRandomCharsKey(43)
+	require.NoError(t, err)
+	pat := model.AccessTokenPrefix + suffix
+	access := model.UserAccessToken{Name: "billing", TokenHash: model.AccessTokenFingerprint(pat), TokenHint: model.AccessTokenHint(pat)}
+	require.NoError(t, access.SetScopes([]string{"wallet:read", "wallet:write"}))
+	require.NoError(t, model.CreateUserAccessToken(id, &access, service.AccessTokenMaxPerUser))
+	assert.Equal(t, 403, send(pat, "GET", "invoices", "", nil).Code)
 	assert.Equal(t, 403, send(owner, "GET", "invoice-management", "", nil).Code)
 	assert.Equal(t, 403, send(owner, "POST", "invoice-management/1/issue", "", nil).Code)
 	create := func() string {
@@ -106,6 +113,7 @@ func TestInvoiceRoutesAndFiles(t *testing.T) {
 	upload(finance+"/pdf", false, pdf)
 	api(admin, "GET", personal+"/pdf", "", false)
 	api(other, "GET", personal+"/pdf", "", false)
+	assert.Equal(t, 403, send(pat, "GET", personal+"/pdf", "", nil).Code)
 	api(owner, "POST", personal+"/confirm", "", false)
 	res := send(owner, "GET", personal+"/pdf", "", nil)
 	require.Equal(t, "application/pdf", res.Header().Get("Content-Type"))

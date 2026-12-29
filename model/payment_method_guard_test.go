@@ -546,27 +546,16 @@ func TestInvoicePaymentsOnlyVerifiedStripeTopUpsForOwner(t *testing.T) {
 	require.NoError(t, Recharge("duplicate", "cus_invoice", "", WalletTopUpPayment{StripePaymentIntent: "pi_late"}))
 	for _, row := range []TopUp{
 		{UserId: user.Id, TradeNo: "quote-only", PaymentProvider: PaymentProviderStripe, PaymentMethod: PaymentMethodStripe, CheckoutMoney: new(500.0)},
-		{UserId: user.Id, TradeNo: "not-stripe", PaymentProvider: PaymentProviderEpay, PaymentMethod: PaymentMethodStripe, StripePaidCents: new(int64(50000))},
-		{UserId: user.Id + 1, TradeNo: "other-user", PaymentProvider: PaymentProviderStripe, PaymentMethod: PaymentMethodStripe, StripePaidCents: new(int64(50000))},
+		{UserId: user.Id, TradeNo: "missing-proof", PaymentProvider: PaymentProviderStripe, PaymentMethod: PaymentMethodStripe, StripePaidCents: new(int64(50000))},
+		{UserId: user.Id, TradeNo: "not-stripe", PaymentProvider: PaymentProviderEpay, PaymentMethod: PaymentMethodStripe, StripePaidCents: new(int64(50000)), StripePaymentIntent: new("pi_wrong_provider")},
+		{UserId: user.Id + 1, TradeNo: "other-user", PaymentProvider: PaymentProviderStripe, PaymentMethod: PaymentMethodStripe, StripePaidCents: new(int64(50000)), StripePaymentIntent: new("pi_other")},
 	} {
 		row.Status = common.TopUpStatusSuccess
 		require.NoError(t, row.Insert())
 	}
 
-	for _, cents := range []int64{100, 10000, 10000, 25} {
-		require.NoError(t, RecordStripeInvoiceRefund(t.Context(), "pi_paid", "", StripeInvoiceRefund{Cents: cents}))
-	}
-	require.ErrorIs(t, RecordStripeInvoiceRefund(t.Context(), "pi_foreign", "paid", StripeInvoiceRefund{Cents: 50000}), ErrPaymentMethodMismatch)
-	require.Error(t, RecordStripeInvoiceRefund(t.Context(), "pi_paid", "", StripeInvoiceRefund{Cents: -50}))
-	paid, refunds, err := invoicePayments(DB, user.Id)
+	paid, err := invoicePayments(DB, user.Id)
 	require.NoError(t, err)
 	assert.EqualValues(t, 80001, paid)
-	assert.EqualValues(t, 10000, refunds)
 	assert.Equal(t, 2505, getUserQuotaForPaymentGuardTest(t, user.Id))
-
-	require.NoError(t, RecordStripeInvoiceRefund(t.Context(), "pi_paid", "", StripeInvoiceRefund{Unverified: true}))
-	paid, refunds, err = invoicePayments(DB, user.Id)
-	require.NoError(t, err)
-	assert.Zero(t, paid)
-	assert.Zero(t, refunds)
 }
