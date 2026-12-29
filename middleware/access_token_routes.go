@@ -66,6 +66,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/admin/organizations/:id/refunds":           accessTokenSessionRule,
 	"GET /api/organization/overview":                      accessTokenSessionRule,
 	"GET /api/organization/members":                       accessTokenSessionRule,
+	"GET /api/organization/members/groups":                accessTokenSessionRule,
+	"GET /api/organization/members/:id/keys":              accessTokenSessionRule,
 	"GET /api/organization/members/:id":                   accessTokenSessionRule,
 	"POST /api/organization/members":                      accessTokenSessionRule,
 	"PATCH /api/organization/members":                     accessTokenSessionRule,

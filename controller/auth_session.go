@@ -236,10 +236,24 @@ func dashboardBearer(header string) (string, bool) {
 func ActivateOrganizationMember(c *gin.Context) {
 	setAuthNoStore(c)
 	var request struct {
-		Token    string `json:"token"`
-		Password string `json:"password"`
+		Token             string `json:"token"`
+		Password          string `json:"password"`
+		PasswordEncrypted string `json:"password_encrypted"`
+		EncryptionKeyID   string `json:"encryption_key_id"`
 	}
-	if common.DecodeJson(c.Request.Body, &request) != nil || request.Token == "" || len(request.Token) > 128 || model.ActivateMember(model.RequestSite(c.Request.Context()), request.Token, request.Password) != nil {
+	if common.DecodeJson(c.Request.Body, &request) != nil || request.Token == "" || len(request.Token) > 128 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if common.PasswordLoginEncryptionEnabled {
+		password, err := common.DecryptPassword(request.PasswordEncrypted, request.EncryptionKeyID)
+		if err != nil || request.Password != "" {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		request.Password = password
+	}
+	if model.ActivateMember(model.RequestSite(c.Request.Context()), request.Token, request.Password) != nil {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}

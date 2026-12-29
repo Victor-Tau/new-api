@@ -46,10 +46,6 @@ func organizationContractCommand(c *gin.Context, publish bool) {
 	if !ok {
 		return
 	}
-	if site := c.GetHeader("Sec-Fetch-Site"); site != "" && site != "same-origin" {
-		c.AbortWithStatus(http.StatusForbidden)
-		return
-	}
 	orgID, ok := organizationID(c)
 	if !ok {
 		return

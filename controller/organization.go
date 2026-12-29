@@ -48,6 +48,10 @@ func organizationFailure(c *gin.Context, err error) {
 }
 
 func organizationCommand(c *gin.Context, input any) ([]byte, bool) {
+	if source := c.GetHeader("Sec-Fetch-Site"); source != "" && source != "same-origin" {
+		c.AbortWithStatus(http.StatusForbidden)
+		return nil, false
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10))
 	if err != nil || common.GetJsonType(body) != "object" || common.DecodeStrictJSON(bytes.NewReader(body), input) != nil {
 		c.AbortWithStatus(http.StatusBadRequest)
@@ -107,6 +111,34 @@ func ListOrganizations(c *gin.Context) {
 	for _, site := range sites {
 		byID[*site.OrganizationID] = site
 	}
+	// Fetch only administrator grants for this page, without exposing user
+	// details or making a separate query for every organization.
+	var grants []struct {
+		OrganizationID int
+		MemberID       int
+		LimitType      string
+		LimitQuota     int64
+		ModelGroupID   *int
+	}
+	if err := db.Table("organization_members m").
+		Select("m.organization_id, m.id AS member_id, m.limit_type, m.limit_quota, g.model_group_id").
+		Joins("JOIN organizations o ON o.id = m.organization_id AND o.admin_member_id = m.id").
+		Joins("LEFT JOIN organization_member_groups g ON g.organization_id = m.organization_id AND g.member_id = m.id").
+		Where("m.organization_id IN ?", ids).Order("m.organization_id, g.model_group_id").Scan(&grants).Error; err != nil {
+		organizationFailure(c, err)
+		return
+	}
+	admins := make(map[int]model.MemberView, len(orgs))
+	for _, grant := range grants {
+		admin := admins[grant.OrganizationID]
+		if admin.ID == 0 {
+			admin = model.MemberView{ID: grant.MemberID, LimitType: grant.LimitType, LimitQuota: grant.LimitQuota, GroupIDs: []int{}}
+		}
+		if grant.ModelGroupID != nil {
+			admin.GroupIDs = append(admin.GroupIDs, *grant.ModelGroupID)
+		}
+		admins[grant.OrganizationID] = admin
+	}
 	items := make([]gin.H, 0, len(orgs))
 	for _, org := range orgs {
 		site, ok := byID[org.ID]
@@ -114,7 +146,18 @@ func ListOrganizations(c *gin.Context) {
 			c.AbortWithStatus(http.StatusInternalServerError)
 			return
 		}
-		items = append(items, organizationView(org, site))
+		view := organizationView(org, site)
+		if org.AdminMemberID != nil {
+			admin := admins[org.ID]
+			if admin.ID != *org.AdminMemberID {
+				c.AbortWithStatus(http.StatusConflict)
+				return
+			}
+			view["admin_limit_type"] = admin.LimitType
+			view["admin_limit_quota"] = admin.LimitQuota
+			view["admin_group_ids"] = admin.GroupIDs
+		}
+		items = append(items, view)
 	}
 	common.ApiSuccess(c, items)
 }
@@ -129,11 +172,15 @@ func WriteOrganization(c *gin.Context) {
 		return
 	}
 	var request struct {
-		Action  string            `json:"action"`
-		Name    string            `json:"name"`
-		PathKey string            `json:"path_key"`
-		Admin   model.MemberInput `json:"admin"`
-		Reason  string            `json:"reason"`
+		Action        string            `json:"action"`
+		Name          string            `json:"name"`
+		PathKey       string            `json:"path_key"`
+		Admin         model.MemberInput `json:"admin"`
+		AdminMemberID int               `json:"admin_member_id"`
+		GroupIDs      []int             `json:"group_ids"`
+		LimitType     string            `json:"limit_type"`
+		LimitQuota    *int64            `json:"limit_quota"`
+		Reason        string            `json:"reason"`
 	}
 	body, ok := organizationCommand(c, &request)
 	if !ok {
@@ -143,7 +190,17 @@ func WriteOrganization(c *gin.Context) {
 		request.Action = "create"
 	}
 	if id == 0 && request.Action != "create" || id != 0 && (request.Name != "" || request.PathKey != "" ||
-		request.Action != "replace_admin" && request.Action != "suspend" && request.Action != "resume") {
+		request.Action != "replace_admin" && request.Action != "suspend" && request.Action != "resume" && request.Action != "admin_grants") {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
+	if request.Action == "admin_grants" {
+		if request.AdminMemberID <= 0 || request.Admin != (model.MemberInput{}) || request.GroupIDs == nil ||
+			request.LimitQuota == nil || model.ValidateMemberLimit(request.LimitType, *request.LimitQuota) != nil {
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+	} else if request.AdminMemberID != 0 || request.GroupIDs != nil || request.LimitType != "" || request.LimitQuota != nil {
 		c.AbortWithStatus(http.StatusBadRequest)
 		return
 	}
@@ -156,7 +213,7 @@ func WriteOrganization(c *gin.Context) {
 		request.Admin.Email = email
 	}
 	actor.Reason = request.Reason
-	if !authorizeOrganizationCommand(c, actor, id, 0, request.Action, body) {
+	if !authorizeOrganizationCommand(c, actor, id, request.AdminMemberID, request.Action, body) {
 		return
 	}
 	var result *model.ProvisionResult
@@ -168,6 +225,8 @@ func WriteOrganization(c *gin.Context) {
 			return
 		}
 		result, err = model.ProvisionOrganization(actor, request.Name, request.PathKey, request.Admin, routes)
+	} else if request.Action == "admin_grants" {
+		result, err = model.SetOrganizationAdminGrants(actor, id, request.AdminMemberID, request.LimitType, *request.LimitQuota, request.GroupIDs)
 	} else {
 		result, err = model.ChangeOrganization(actor, id, request.Action, request.Admin)
 	}
@@ -246,4 +305,34 @@ func OrganizationMembers(c *gin.Context) {
 		result["activation_token"] = token
 	}
 	common.ApiSuccess(c, result)
+}
+
+func OrganizationMemberGroups(c *gin.Context) {
+	actor, site, ok := organizationActor(c, model.SiteOrganization)
+	if !ok {
+		return
+	}
+	groups, err := model.ListMemberGroupOptions(actor, site)
+	if err != nil {
+		organizationFailure(c, err)
+		return
+	}
+	common.ApiSuccess(c, groups)
+}
+
+func OrganizationMemberKeys(c *gin.Context) {
+	actor, site, ok := organizationActor(c, model.SiteOrganization)
+	if !ok {
+		return
+	}
+	id, ok := organizationID(c)
+	if !ok {
+		return
+	}
+	keys, err := model.ListMemberKeys(actor, site, id)
+	if err != nil {
+		organizationFailure(c, err)
+		return
+	}
+	common.ApiSuccess(c, keys)
 }

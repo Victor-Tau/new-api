@@ -19,7 +19,9 @@ For commercial licensing, please contact support@quantumnous.com
 import { Link, useSearch } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
+import { ActivateAccount } from '@/features/enterprise/activation'
 import { useStatus } from '@/hooks/use-status'
+import { siteKind } from '@/lib/site'
 
 import { AuthLayout } from '../auth-layout'
 import { TermsFooter } from '../components/terms-footer'
@@ -37,7 +39,8 @@ export function SignIn() {
           <h2 className='text-center text-2xl font-semibold tracking-tight sm:text-left'>
             {t('Sign in')}
           </h2>
-          {!status?.self_use_mode_enabled &&
+          {siteKind === 'retail' &&
+            !status?.self_use_mode_enabled &&
             status?.register_enabled !== false && (
               <p className='text-muted-foreground text-left text-sm sm:text-base'>
                 {t("Don't have an account?")}{' '}
@@ -54,11 +57,21 @@ export function SignIn() {
 
         <UserAuthForm redirectTo={redirect} />
 
-        <TermsFooter
-          variant='sign-in'
-          status={status}
-          className='text-center'
-        />
+        {siteKind === 'organization' && status && (
+          <ActivateAccount
+            encrypted={Boolean(
+              status.password_login_encryption_enabled ??
+              status.data?.password_login_encryption_enabled
+            )}
+          />
+        )}
+        {siteKind === 'retail' && (
+          <TermsFooter
+            variant='sign-in'
+            status={status}
+            className='text-center'
+          />
+        )}
       </div>
     </AuthLayout>
   )

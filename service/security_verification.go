@@ -105,7 +105,7 @@ func (ctx OrganizationVerificationContext) valid() bool {
 	case "replace_admin", "suspend", "resume", "credit", "reverse", "refund", "publish_contract",
 		"create_member", "batch_grant", "batch_disable":
 		return ctx.OrganizationID > 0
-	case "update_member", "disable_member", "restore_member", "resend_activation", "disable_key":
+	case "admin_grants", "update_member", "disable_member", "restore_member", "resend_activation", "disable_key":
 		return ctx.OrganizationID > 0 && ctx.TargetID > 0
 	default:
 		return false
@@ -609,6 +609,13 @@ func requireOrganizationAdmin(db *gorm.DB, identity AuthIdentity, ctx *Organizat
 	var count int64
 	switch site.Kind {
 	case model.SitePlatform:
+		if ctx != nil {
+			switch ctx.Action {
+			case "create", "replace_admin", "admin_grants", "suspend", "resume", "credit", "reverse", "refund", "publish_contract", "model_group":
+			default:
+				return ErrVerificationForbidden
+			}
+		}
 		if session.OrganizationID != 0 || session.MemberID != 0 || site.OrganizationID != nil {
 			return ErrVerificationForbidden
 		}

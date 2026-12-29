@@ -115,9 +115,7 @@ func validateMemberGroups(tx *gorm.DB, orgID int, ids []int) error {
 		return err
 	}
 	var count int64
-	if err := tx.Table("contract_groups t").Joins("JOIN model_groups g ON g.id = t.model_group_id").
-		Where("t.contract_id = ? AND t.enabled = ? AND g.enabled = ? AND g.id IN ?", contract.ID, true, true, ids).
-		Count(&count).Error; err != nil {
+	if err := enabledContractGroups(tx, contract.ID).Where("g.id IN ?", ids).Count(&count).Error; err != nil {
 		return err
 	}
 	if count != int64(len(ids)) {
@@ -187,7 +185,7 @@ func ManageMembers(actor Actor, site *Site, action string, targetID int, input M
 		var members []OrganizationMember
 		if len(ids) > 0 {
 			// Resolve the complete set before making any change or invalidating a cache.
-			accounts := tx.Model(&User{}).Select("id").Where("account_type = ? AND role = ? AND id <> ?", AccountOrganization, common.RoleCommonUser, actor.UserID)
+			accounts := employeeAccounts(tx, actor)
 			if err := lockForUpdate(tx).Where("organization_id = ? AND id IN ? AND user_id IN (?)", orgID, ids, accounts).
 				Order("id").Find(&members).Error; err != nil {
 				return err
@@ -336,4 +334,144 @@ func memberAuditSnapshot(tx *gorm.DB, member OrganizationMember, b SiteBinding, 
 	}
 	data, err := common.Marshal(snapshot)
 	return string(data), err
+}
+
+// The administrator can assign any enabled group in the current contract,
+// independently of their own inference permissions.
+type MemberGroupOption struct {
+	ID   int    `json:"id"`
+	Code string `json:"code"`
+	Name string `json:"name"`
+}
+
+func ListMemberGroupOptions(actor Actor, site *Site) ([]MemberGroupOption, error) {
+	options := []MemberGroupOption{}
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := RequireMemberAdmin(tx, actor, site); err != nil {
+			return err
+		}
+		contract, err := activeOrganizationContract(tx, *site.OrganizationID)
+		if err == ErrSiteMismatch {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return enabledContractGroups(tx, contract.ID).
+			Select("g.id, g.code, g.name").Order("t.position, g.id").Scan(&options).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	return options, nil
+}
+
+func enabledContractGroups(tx *gorm.DB, contractID int) *gorm.DB {
+	return tx.Table("contract_groups t").Joins("JOIN model_groups g ON g.id = t.model_group_id").
+		Where("t.contract_id = ? AND t.enabled = ? AND g.enabled = ?", contractID, true, true)
+}
+
+type MemberKeyView struct {
+	ID            int    `json:"id"`
+	Name          string `json:"name"`
+	Key           string `json:"key"`
+	Status        int    `json:"status"`
+	UsedQuota     int    `json:"used_quota"`
+	ReservedQuota int64  `json:"reserved_quota"`
+}
+
+func ListMemberKeys(actor Actor, site *Site, memberID int) ([]MemberKeyView, error) {
+	keys := []MemberKeyView{}
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := RequireMemberAdmin(tx, actor, site); err != nil {
+			return err
+		}
+		orgID := *site.OrganizationID
+		var member OrganizationMember
+		if err := tx.Where("organization_id = ? AND id = ? AND user_id IN (?)",
+			orgID, memberID, employeeAccounts(tx, actor)).Take(&member).Error; err != nil {
+			return err
+		}
+		var tokens []Token
+		if err := tx.Select("id, name, "+commonKeyCol+", status, used_quota, reserved_quota").
+			Where("site_id = ? AND organization_id = ? AND member_id = ? AND user_id = ?",
+				site.ID, orgID, member.ID, member.UserID).Order("id").Find(&tokens).Error; err != nil {
+			return err
+		}
+		for _, token := range tokens {
+			keys = append(keys, MemberKeyView{
+				ID: token.Id, Name: token.Name, Key: token.GetMaskedKey(), Status: token.Status,
+				UsedQuota: token.UsedQuota, ReservedQuota: token.ReservedQuota,
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
+func employeeAccounts(tx *gorm.DB, actor Actor) *gorm.DB {
+	return tx.Model(&User{}).Select("id").Where("account_type = ? AND role = ? AND id <> ?",
+		AccountOrganization, common.RoleCommonUser, actor.UserID)
+}
+
+// Only a platform operator can change the administrator's own permissions.
+// The proof names the displayed member, so a handover invalidates an open form.
+func SetOrganizationAdminGrants(actor Actor, orgID, memberID int, limitType string, limitQuota int64, groupIDs []int) (*ProvisionResult, error) {
+	if orgID <= 0 || memberID <= 0 || groupIDs == nil || ValidateMemberLimit(limitType, limitQuota) != nil {
+		return nil, ErrOrganizationInput
+	}
+	var result ProvisionResult
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := requirePlatformActor(tx, actor); err != nil {
+			return err
+		}
+		if err := tx.Where("organization_id = ? AND kind = ?", orgID, SiteOrganization).Take(&result.Site).Error; err != nil {
+			return err
+		}
+		binding := result.Site.Binding()
+		binding.MemberID = memberID
+		org, member, _, err := lockActivationTarget(tx, binding)
+		if err != nil {
+			return err
+		}
+		if org.AdminMemberID == nil || *org.AdminMemberID != memberID ||
+			(member.Status != MemberActive && member.Status != MemberPending) {
+			return gorm.ErrRecordNotFound
+		}
+		if err := validateMemberGroups(tx, orgID, groupIDs); err != nil {
+			return err
+		}
+		before, err := memberAuditSnapshot(tx, *member, binding, 0)
+		if err != nil {
+			return err
+		}
+		input := MemberChange{MemberInput: MemberInput{LimitType: limitType}, Limit: &limitQuota, GroupIDs: &groupIDs}
+		if err := applyMemberGrants(tx, *member, input, false); err != nil {
+			return err
+		}
+		after, err := memberAuditSnapshot(tx, *member, binding, 0)
+		if err != nil {
+			return err
+		}
+		if err := tx.Model(org).UpdateColumn("policy_version", gorm.Expr("policy_version + 1")).Error; err != nil {
+			return err
+		}
+		if err := tx.First(&result.Organization, orgID).Error; err != nil {
+			return err
+		}
+		if err := tx.First(&result.Member, memberID).Error; err != nil {
+			return err
+		}
+		return WriteOrganizationAudit(tx, actor, orgID, memberID, "organization.admin_grants", before, after)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := PublishUserAuthCache(result.Member.UserID); err != nil {
+		return nil, err
+	}
+	return &result, nil
 }

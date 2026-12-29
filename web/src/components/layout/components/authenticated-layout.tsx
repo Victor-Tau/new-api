@@ -22,7 +22,9 @@ import { SkipToMain } from '@/components/skip-to-main'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
 import { LayoutProvider } from '@/context/layout-provider'
 import { SearchProvider } from '@/context/search-provider'
+import { EnterpriseWorkspace } from '@/features/enterprise/workspace'
 import { getCookie } from '@/lib/cookies'
+import { siteKind } from '@/lib/site'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -38,6 +40,8 @@ export function AuthenticatedLayout(props: AuthenticatedLayoutProps) {
   const signedIn = useAuthStore((s) => !!s.auth.user)
   // Unmount pages on sign-out, otherwise their queries refetch and toast "Session expired!" / "invalid access token"
   if (!signedIn) return null
+  if (siteKind !== 'retail')
+    return <EnterpriseWorkspace>{props.children}</EnterpriseWorkspace>
 
   return (
     <LayoutProvider>

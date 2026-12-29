@@ -198,6 +198,19 @@ func TestManageMembersRejectsForeignTargetsAndSelfEscalation(t *testing.T) {
 	key := Token{SiteID: site.ID, OrganizationID: member.OrganizationID, MemberID: member.ID, UserId: member.UserID,
 		Key: strings.Repeat("g", 48), Status: common.TokenStatusEnabled}
 	require.NoError(t, db.Create(&key).Error)
+	keys, err := ListMemberKeys(actor, site, member.ID)
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+	assert.Equal(t, key.GetMaskedKey(), keys[0].Key)
+	assert.NotEqual(t, key.Key, keys[0].Key)
+	for _, id := range []int{admin.ID, foreign.ID, foreign.ID + 1000} {
+		_, err = ListMemberKeys(actor, site, id)
+		require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	}
+	_, err = ListMemberKeys(otherActor, other, member.ID)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	_, err = ListMemberGroupOptions(otherActor, site)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 	_, err = ManageMembers(otherActor, other, "disable_key", foreign.ID, MemberChange{KeyID: key.Id})
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 	require.NoError(t, db.First(&key, key.Id).Error)
@@ -219,4 +232,31 @@ func TestManageMembersRejectsForeignTargetsAndSelfEscalation(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), activation)
 	assert.NotContains(t, string(raw), key.Key)
+}
+
+func TestOrganizationAdminGrantRequiresCurrentTarget(t *testing.T) {
+	db, actor := setupOrganizationProvisioning(t)
+	o, err := ProvisionOrganization(actor, "Acme", "acme", MemberInput{Username: "owner"}, nil)
+	require.NoError(t, err)
+	grant := func(who Actor, target int, groups []int) error {
+		_, err := SetOrganizationAdminGrants(who, o.Organization.ID, target, "cumulative", 120, groups)
+		return err
+	}
+	orgActor := Actor{SiteID: o.Site.ID, UserID: o.Member.UserID, Reason: "self", RequestID: "self-grant"}
+	require.ErrorIs(t, grant(orgActor, o.Member.ID, []int{}), ErrSiteMismatch)
+	require.ErrorIs(t, grant(actor, o.Member.ID, []int{7}), ErrOrganizationInput)
+	require.NoError(t, grant(actor, o.Member.ID, []int{}))
+	require.NoError(t, ActivateMember(&o.Site, o.ActivationToken, "valid owner password"))
+	var user User
+	require.NoError(t, db.First(&user, o.Member.UserID).Error)
+	require.NoError(t, grant(actor, o.Member.ID, []int{}))
+	previousVersion := user.AuthVersion
+	require.NoError(t, db.First(&user, user.Id).Error)
+	assert.Greater(t, user.AuthVersion, previousVersion)
+	_, err = ChangeOrganization(actor, o.Organization.ID, "replace_admin", MemberInput{Username: "new-owner"})
+	require.NoError(t, err)
+	require.ErrorIs(t, grant(actor, o.Member.ID, []int{}), gorm.ErrRecordNotFound)
+	var count int64
+	require.NoError(t, db.Model(&OrganizationAudit{}).Where("organization_id = ? AND action = ?", o.Organization.ID, "organization.admin_grants").Count(&count).Error)
+	assert.EqualValues(t, 2, count)
 }

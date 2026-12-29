@@ -276,6 +276,73 @@ func TestOrganizationProvisioningHTTP(t *testing.T) {
 	require.Equal(t, 200, publish(identity, proof))
 	assert.NotEqual(t, 200, publish(identity, proof))
 	require.Equal(t, 409, request(raw, &site, identity, withID(PreviewOrganizationContract), "").Code)
+
+	adminID := int(gjson.GetBytes(response.Body.Bytes(), "data.admin_member_id").Int())
+	require.Positive(t, adminID)
+	payload := func(limit string) string {
+		return `{"action":"admin_grants","admin_member_id":` + strconv.Itoa(adminID) +
+			`,"limit_type":"monthly","limit_quota":` + limit + `,"group_ids":[` + strconv.Itoa(group.ID) + `],"reason":"support"}`
+	}
+	grant := func(raw, proof, source string, who service.AuthIdentity) *httptest.ResponseRecorder {
+		return securityEnrollmentRequest(http.MethodPatch, "/api/admin/organizations/"+strconv.Itoa(orgID), raw, proof, who, func(c *gin.Context) {
+			c.Set(common.RequestIdKey, "admin-grant")
+			c.Request = c.Request.WithContext(model.WithSite(c.Request.Context(), &site))
+			c.Request.Header.Set("Sec-Fetch-Site", source)
+			withID(WriteOrganization)(c)
+		})
+	}
+	approve := func(target int) string {
+		op, err := service.OrganizationOperation(site.ID, orgID, target, "admin_grants", []byte(payload("70")))
+		require.NoError(t, err)
+		return issueSecurityEnrollmentProof(t, identity, op, service.VerificationMethodTwoFA)
+	}
+	assert.Equal(t, 400, grant(payload("null"), "", "", identity).Code)
+	assert.Equal(t, 403, grant(payload("70"), "", "", identity).Code)
+	assert.Equal(t, 403, grant(payload("70"), approve(adminID+1), "", identity).Code)
+	assert.Equal(t, 400, grant(payload("70"), approve(adminID), "", identity).Code, "disabled contract group")
+	require.NoError(t, db.Model(&model.ContractGroup{}).Where("model_group_id = ?", group.ID).Update("enabled", true).Error)
+	proof = approve(adminID)
+	assert.Equal(t, 403, grant(payload("70"), proof, "cross-site", identity).Code)
+	assert.Equal(t, 403, grant(payload("70"), proof, "same-origin", pat).Code)
+	assert.Equal(t, 403, grant(payload("80"), proof, "same-origin", identity).Code)
+	updated := grant(payload("70"), proof, "same-origin", identity)
+	require.Equal(t, 200, updated.Code, updated.Body.String())
+	assert.Equal(t, 403, grant(payload("70"), proof, "same-origin", identity).Code)
+	var audit model.OrganizationAudit
+	require.NoError(t, db.Where("organization_id = ? AND action = ?", orgID, "organization.admin_grants").Take(&audit).Error)
+	assert.Equal(t, adminID, audit.TargetID)
+	assert.Equal(t, user.Id, audit.ActorID)
+	assert.EqualValues(t, 0, gjson.Get(audit.BeforeValue, "limit_quota").Int())
+	assert.EqualValues(t, 70, gjson.Get(audit.AfterValue, "limit_quota").Int())
+	assert.EqualValues(t, group.ID, gjson.Get(audit.AfterValue, "group_ids.0").Int())
+	list := securityEnrollmentRequest(http.MethodGet, "/api/admin/organizations", "", "", identity, func(c *gin.Context) {
+		c.Request = c.Request.WithContext(model.WithSite(c.Request.Context(), &site))
+		ListOrganizations(c)
+	})
+	require.Equal(t, 200, list.Code, list.Body.String())
+	item := gjson.GetBytes(list.Body.Bytes(), "data.0")
+	assert.EqualValues(t, adminID, item.Get("admin_member_id").Int())
+	assert.Equal(t, "monthly", item.Get("admin_limit_type").String())
+	assert.EqualValues(t, 70, item.Get("admin_limit_quota").Int())
+	assert.EqualValues(t, group.ID, item.Get("admin_group_ids.0").Int())
+	assert.False(t, item.Get("activation_token").Exists())
+
+	token := gjson.GetBytes(response.Body.Bytes(), "data.activation_token").String()
+	require.NotEmpty(t, token)
+	previous := common.PasswordLoginEncryptionEnabled
+	t.Cleanup(func() { common.PasswordLoginEncryptionEnabled = previous })
+	activate := func() bool {
+		result := request(`{"token":"`+token+`","password":"activation test passphrase"}`, other, service.AuthIdentity{}, ActivateOrganizationMember, "")
+		require.Equal(t, http.StatusOK, result.Code)
+		assert.NotContains(t, result.Body.String(), token)
+		assert.NotContains(t, result.Body.String(), "activation test passphrase")
+		return gjson.GetBytes(result.Body.Bytes(), "success").Bool()
+	}
+	common.PasswordLoginEncryptionEnabled = true
+	assert.False(t, activate())
+	common.PasswordLoginEncryptionEnabled = false
+	require.True(t, activate())
+	assert.False(t, activate())
 }
 
 func TestOrganizationFinancialHTTPAndExport(t *testing.T) {
@@ -369,4 +436,113 @@ func TestOrganizationFinancialHTTPAndExport(t *testing.T) {
 	revoked := report("", manager)
 	assert.Equal(t, http.StatusForbidden, revoked.Code)
 	assert.NotContains(t, revoked.Body.String(), "invoice")
+}
+
+func TestOrganizationMemberViewsHTTP(t *testing.T) {
+	_, identity := setupSecurityEnrollmentTest(t)
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.Site{}, &model.Organization{}, &model.OrganizationMember{}, &model.Token{},
+		&model.ModelGroup{}, &model.ContractGroup{}, &model.OrganizationContract{}))
+	org := model.Organization{Name: "Organization", Status: "active"}
+	require.NoError(t, db.Create(&org).Error)
+	site := model.Site{Kind: model.SiteOrganization, OrganizationID: &org.ID, Status: "active", PathKey: []byte("company")}
+	require.NoError(t, db.Create(&site).Error)
+	member := func(name string) (model.OrganizationMember, service.AuthIdentity) {
+		t.Helper()
+		u := model.User{Username: name, AccountType: model.AccountOrganization, Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AuthVersion: 1}
+		require.NoError(t, db.Omit("AffCode", "VIPLevel").Create(&u).Error)
+		m := model.OrganizationMember{OrganizationID: org.ID, UserID: u.Id, Status: model.MemberActive}
+		require.NoError(t, db.Create(&m).Error)
+		binding := site.Binding()
+		binding.MemberID = m.ID
+		require.NoError(t, model.PublishUserAuthCache(u.Id))
+		bundle, err := service.CreateSiteLoginSession(binding, u.Id, u.AuthVersion, "password", "127.0.0.1", "member-view")
+		require.NoError(t, err)
+		who, err := service.ParseAccessToken(bundle.AccessToken)
+		require.NoError(t, err)
+		return m, who
+	}
+	admin, manager := member("manager")
+	require.NoError(t, db.Model(&org).Update("admin_member_id", admin.ID).Error)
+	staff, employee := member("staff")
+	request := func(who service.AuthIdentity, target int) *httptest.ResponseRecorder {
+		path := "/api/organization/members/groups"
+		if target > 0 {
+			path = "/api/organization/members/" + strconv.Itoa(target) + "/keys"
+		}
+		return securityEnrollmentRequest(http.MethodGet, path, "", "", who, func(c *gin.Context) {
+			c.Request = c.Request.WithContext(model.WithSite(c.Request.Context(), &site))
+			if target == 0 {
+				OrganizationMemberGroups(c)
+			} else {
+				withAccessTokenID(OrganizationMemberKeys, target)(c)
+			}
+		})
+	}
+	pat := manager
+	pat.SessionID = model.AccessTokenSessionID(1)
+	for _, id := range []int{0, staff.ID} {
+		assert.Equal(t, 403, request(pat, id).Code)
+		assert.Equal(t, 404, request(employee, id).Code)
+		assert.Equal(t, 404, request(identity, id).Code)
+	}
+	assert.Equal(t, 404, request(manager, admin.ID).Code)
+	assert.Equal(t, 404, request(manager, staff.ID+1000).Code)
+	for _, id := range []int{0, staff.ID} {
+		response := request(manager, id)
+		require.Equal(t, 200, response.Code, response.Body.String())
+		assert.Equal(t, "[]", gjson.GetBytes(response.Body.Bytes(), "data").Raw)
+	}
+	now := time.Now().Unix()
+	contract := model.OrganizationContract{OrganizationID: org.ID, Version: 1, Status: "published", Mode: "floating", EffectiveAt: now - 60, ExpiresAt: now + 3600}
+	require.NoError(t, db.Create(&contract).Error)
+	for i, code := range []string{"enabled", "disabled-group", "disabled-term"} {
+		group := model.ModelGroup{Code: code, Name: code, Enabled: i != 1, BaseRatio: 2}
+		require.NoError(t, db.Create(&group).Error)
+		require.NoError(t, db.Create(&model.ContractGroup{ContractID: contract.ID, ModelGroupID: group.ID, Enabled: i != 2, Position: i}).Error)
+	}
+	groups := request(manager, 0)
+	require.Equal(t, 200, groups.Code)
+	group := gjson.GetBytes(groups.Body.Bytes(), "data")
+	require.Len(t, group.Array(), 1)
+	assert.Equal(t, "enabled", group.Get("0.code").String())
+	assert.Equal(t, "enabled", group.Get("0.name").String())
+	assert.Positive(t, group.Get("0.id").Int())
+	assert.Len(t, group.Get("0").Map(), 3)
+	require.NoError(t, db.Model(&contract).Update("expires_at", now-1).Error)
+	assert.Equal(t, "[]", gjson.GetBytes(request(manager, 0).Body.Bytes(), "data").Raw)
+
+	key := model.Token{Key: "masked-staff-token-secret", Name: "API", Status: common.TokenStatusEnabled, SiteID: site.ID,
+		OrganizationID: org.ID, MemberID: staff.ID, UserId: staff.UserID, ReservedQuota: 120, UsedQuota: 17, RemainQuota: 12345}
+	require.NoError(t, db.Create(&key).Error)
+	for i := range 4 {
+		wrong := key
+		wrong.Id, wrong.Key = 0, "wrong-key-"+strconv.Itoa(i)
+		switch i {
+		case 0:
+			wrong.SiteID++
+		case 1:
+			wrong.OrganizationID++
+		case 2:
+			wrong.MemberID++
+		case 3:
+			wrong.UserId++
+		}
+		require.NoError(t, db.Create(&wrong).Error)
+	}
+	keys := request(manager, staff.ID)
+	require.Equal(t, 200, keys.Code)
+	assert.NotContains(t, keys.Body.String(), key.Key)
+	data := gjson.GetBytes(keys.Body.Bytes(), "data")
+	require.Len(t, data.Array(), 1)
+	assert.Len(t, data.Get("0").Map(), 6)
+	assert.Equal(t, key.GetMaskedKey(), data.Get("0.key").String())
+	assert.Equal(t, key.Name, data.Get("0.name").String())
+	assert.EqualValues(t, key.Status, data.Get("0.status").Int())
+	assert.EqualValues(t, key.Id, data.Get("0.id").Int())
+	assert.EqualValues(t, key.UsedQuota, data.Get("0.used_quota").Int())
+	assert.EqualValues(t, key.ReservedQuota, data.Get("0.reserved_quota").Int())
+	require.NoError(t, db.Model(&org).Update("admin_member_id", staff.ID).Error)
+	assert.Equal(t, 404, request(manager, staff.ID).Code)
+	assert.Equal(t, 404, request(manager, 0).Code)
 }

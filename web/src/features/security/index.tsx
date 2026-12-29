@@ -31,6 +31,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import { TitledCard } from '@/components/ui/titled-card'
 import { useProfile } from '@/features/profile/hooks/use-profile'
+import { siteKind } from '@/lib/site'
 
 import { AccessTokensCard } from './components/access-tokens-card'
 import { AccountActionCard } from './components/account-action-card'
@@ -70,6 +71,14 @@ export function Security() {
           {t('Retry')}
         </Button>
       </Empty>
+    )
+  } else if (siteKind !== 'retail') {
+    content = (
+      <div className='mx-auto max-w-3xl space-y-4'>
+        <TwoFACard loading={loading} />
+        <PasskeyCard loading={loading} />
+        <LoginSessionsCard />
+      </div>
     )
   } else {
     content = (

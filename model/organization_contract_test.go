@@ -51,6 +51,12 @@ func TestContractFloatingAndLocked(t *testing.T) {
 	first := publish(a.Organization.ID, draft)
 	require.Len(t, first.Prices, 2)
 	assert.Equal(t, 0.8, first.Prices[1].Price.Ratio)
+	require.NotNil(t, first.Prices[0].SampleQuota)
+	assert.Equal(t, 600, *first.Prices[0].SampleQuota)
+	unavailable := ContractPreview{Prices: []ContractQuote{{Price: ContractPrice{TaskUsageBilling: true}}, {Price: ContractPrice{}}}}
+	unavailable.addSampleQuotas()
+	assert.Nil(t, unavailable.Prices[0].SampleQuota)
+	assert.Nil(t, unavailable.Prices[1].SampleQuota)
 	locked := draft
 	locked.Mode = "locked"
 	locked.Groups = []ContractGroup{{ModelGroupID: x.ID, Enabled: true, Ratio: new(0.75)}, {ModelGroupID: y.ID, Enabled: false}}
@@ -101,6 +107,10 @@ func TestContractFloatingAndLocked(t *testing.T) {
 	require.Len(t, next.Prices, 1)
 	assert.Equal(t, "model", next.Prices[0].Price.RatioSource)
 	check(next.Prices[0].Price, 0)
+	require.NotNil(t, next.Prices[0].SampleQuota)
+	assert.Zero(t, *next.Prices[0].SampleQuota)
+	require.NotEmpty(t, next.PreviousPrices)
+	require.NotNil(t, next.PreviousPrices[0].SampleQuota)
 	current, err := CurrentContract(actor, a.Organization.ID)
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, current.Contract.Version)

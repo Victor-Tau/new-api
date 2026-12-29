@@ -23,6 +23,8 @@ import {
   DASHBOARD_SECTION_IDS,
   DASHBOARD_DEFAULT_SECTION,
 } from '@/features/dashboard/section-registry'
+import { EnterpriseDashboard } from '@/features/enterprise/dashboard'
+import { siteKind } from '@/lib/site'
 
 export const Route = createFileRoute('/_authenticated/dashboard/$section')({
   beforeLoad: ({ params }) => {
@@ -34,5 +36,5 @@ export const Route = createFileRoute('/_authenticated/dashboard/$section')({
       })
     }
   },
-  component: Dashboard,
+  component: siteKind === 'retail' ? Dashboard : EnterpriseDashboard,
 })

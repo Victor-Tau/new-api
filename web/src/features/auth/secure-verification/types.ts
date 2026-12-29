@@ -25,6 +25,7 @@ export type VerificationMethod =
   | 'oauth'
   | 'session'
 export type SecurityProofScope =
+  | 'organization.manage'
   | 'cpr.gateway'
   | 'system.update'
   | 'channel.key.read'
@@ -65,6 +66,16 @@ export type GatewayTransport = {
 }
 
 export type VerificationOperation =
+  | {
+      scope: 'organization.manage'
+      context: {
+        site_id: number
+        organization_id: number
+        target_id: number
+        action: string
+        payload_sha256: string
+      }
+    }
   | {
       scope: 'cpr.gateway'
       context: {
@@ -131,6 +142,7 @@ export type VerificationOperation =
   | {
       scope: Exclude<
         SecurityProofScope,
+        | 'organization.manage'
         | 'cpr.gateway'
         | 'system.update'
         | 'channel.key.read'

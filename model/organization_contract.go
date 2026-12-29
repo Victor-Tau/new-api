@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -58,6 +59,7 @@ type ContractDraft struct {
 type ContractQuote struct {
 	ModelGroupID int           `json:"model_group_id"`
 	Price        ContractPrice `json:"price"`
+	SampleQuota  *int          `json:"sample_quota,omitempty"`
 }
 
 type ContractPreview struct {
@@ -70,6 +72,23 @@ type ContractPreview struct {
 	PreviousPrices    []ContractQuote         `json:"previous_prices,omitempty"`
 	PreviousGroups    []ContractGroup         `json:"previous_groups,omitempty"`
 	PreviousOverrides []ContractModelOverride `json:"previous_overrides,omitempty"`
+}
+
+// Calculate the display example outside the publication transaction and hash.
+// A sample that needs task-specific usage must not appear as a free request.
+func (view *ContractPreview) addSampleQuotas() {
+	params := billingexpr.TokenParams{P: 1000, Len: 1000, C: 1000}
+	for _, quotes := range [][]ContractQuote{view.Prices, view.PreviousPrices} {
+		for i := range quotes {
+			price := quotes[i].Price
+			if price.TaskUsageBilling {
+				continue
+			}
+			if result, err := price.Settle(params, billingexpr.RequestInput{}); err == nil && result.Clamp == nil {
+				quotes[i].SampleQuota = &result.ActualQuotaAfterGroup
+			}
+		}
+	}
 }
 
 type contractModel struct {
@@ -162,7 +181,12 @@ func platformContract(actor Actor, orgID int, current bool) (*ContractPreview, e
 	if err := DB.Select("id").Where("id = ?", orgID).Take(&org).Error; err != nil {
 		return nil, err
 	}
-	return contractDetails(DB, orgID, current)
+	view, err := contractDetails(DB, orgID, current)
+	if err != nil {
+		return nil, err
+	}
+	view.addSampleQuotas()
+	return view, nil
 }
 
 func LatestContract(actor Actor, orgID int) (*ContractPreview, error) {
@@ -373,6 +397,7 @@ func reviewContract(actor Actor, orgID int, draft ContractDraft, publishing bool
 	if err != nil {
 		return nil, err
 	}
+	view.addSampleQuotas()
 	return view, nil
 }
 

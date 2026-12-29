@@ -238,6 +238,14 @@ func TestOrganizationProofBindsSiteActionTargetAndBody(t *testing.T) {
 	require.NoError(t, err)
 	_, err = ConsumeOperationProof(proof.ProofToken, identity, op)
 	assert.ErrorIs(t, err, ErrProofConsumed)
+
+	memberAction := operation(site.ID, 5, 9, "update_member", payload)
+	binding, err = BindVerificationOperation(memberAction)
+	require.NoError(t, err)
+	proof, err = CompleteSecurityVerification(identity, binding, VerificationMethodTwoFA)
+	require.NoError(t, err)
+	_, err = ConsumeOperationProof(proof.ProofToken, identity, memberAction)
+	assert.ErrorIs(t, err, ErrVerificationForbidden)
 }
 
 func TestOrganizationProofRejectsInvalidContext(t *testing.T) {
@@ -249,6 +257,10 @@ func TestOrganizationProofRejectsInvalidContext(t *testing.T) {
 		assert.ErrorIs(t, err, ErrVerificationContextInvalid)
 	}
 	_, err := OrganizationOperation(1, 2, 0, "disable_member", nil)
+	assert.ErrorIs(t, err, ErrVerificationContextInvalid)
+	_, err = OrganizationOperation(1, 2, 0, "admin_grants", nil)
+	assert.ErrorIs(t, err, ErrVerificationContextInvalid)
+	_, err = OrganizationOperation(1, 0, 3, "admin_grants", nil)
 	assert.ErrorIs(t, err, ErrVerificationContextInvalid)
 	_, err = OrganizationOperation(1, 2, 3, "unknown", nil)
 	assert.ErrorIs(t, err, ErrVerificationContextInvalid)

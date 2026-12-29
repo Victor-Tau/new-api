@@ -28,10 +28,6 @@ func PlatformOrganizationAdjustment(kind string) gin.HandlerFunc {
 		if !ok {
 			return
 		}
-		if source := c.GetHeader("Sec-Fetch-Site"); source != "" && source != "same-origin" {
-			c.AbortWithStatus(http.StatusForbidden)
-			return
-		}
 		var input struct {
 			OperationID string `json:"operation_id"`
 			Reference   string `json:"reference"`

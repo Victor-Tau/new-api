@@ -71,6 +71,7 @@ function resolveSite(): Site {
 // Navigation, storage and requests use the immutable server selection, never
 // a client-controlled pathname, query parameter or value from local storage.
 const site = resolveSite()
+export const siteID = site.id
 export const siteRoot = site.root
 export const siteKind = site.kind
 export const retailRoot = site.retailRoot

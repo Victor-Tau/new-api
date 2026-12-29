@@ -879,6 +879,23 @@ func TestOrganizationKeyEditPreservesSettlement(t *testing.T) {
 		maps.Copy(body, extra)
 		return request(http.MethodPut, "/api/token/", body, UpdateToken)
 	}
+	custom := gin.H{"group": "auto", "auto_groups": []string{group.Code}}
+	require.True(t, decodeAPIResponse(t, edit(custom)).Success)
+	require.True(t, decodeAPIResponse(t, edit(gin.H{"group": "auto"})).Success)
+	current, err := model.GetSiteToken(ctx, user.Id, key.Id)
+	require.NoError(t, err)
+	assert.JSONEq(t, `["metered"]`, current.AutoGroups)
+	assert.Equal(t, http.StatusBadRequest, edit(gin.H{"inherit_auto_groups": true}).Code)
+	assert.Equal(t, http.StatusBadRequest, edit(gin.H{"group": "auto", "auto_groups": []string{}}).Code)
+	custom["inherit_auto_groups"] = true
+	assert.Equal(t, http.StatusBadRequest, edit(custom).Code)
+	require.True(t, decodeAPIResponse(t, edit(gin.H{"group": "auto", "inherit_auto_groups": true})).Success)
+	current, err = model.GetSiteToken(ctx, user.Id, key.Id)
+	require.NoError(t, err)
+	assert.Empty(t, current.AutoGroups)
+	assert.EqualValues(t, 40, current.ReservedQuota)
+	assert.EqualValues(t, 30, current.UsedQuota)
+
 	assert.Equal(t, http.StatusConflict, edit(gin.H{"remain_quota": 100}).Code)
 	assert.Equal(t, http.StatusConflict, edit(gin.H{"unlimited_quota": true}).Code)
 	saved := decodeAPIResponse(t, edit(nil))

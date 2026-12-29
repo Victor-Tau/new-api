@@ -35,7 +35,8 @@ func (input *tokenAutoGroupsInput) UnmarshalJSON(data []byte) error {
 
 type tokenRequest struct {
 	model.Token
-	AutoGroups tokenAutoGroupsInput `json:"auto_groups"`
+	AutoGroups        tokenAutoGroupsInput `json:"auto_groups"`
+	InheritAutoGroups bool                 `json:"inherit_auto_groups"`
 	// 指针区分“未传”和显式 false：新建时未传即开启，更新时未传则保留原值。
 	AllowUserQuotaQuery *bool `json:"allow_user_quota_query"`
 	RemainQuota         *int  `json:"remain_quota"`
@@ -132,10 +133,16 @@ func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) boo
 		return false
 	}
 
-	userGroup, err := getTokenRequestUserGroup(c)
-	if err != nil {
-		common.ApiError(c, err)
-		return false
+	site := model.RequestSite(c.Request.Context())
+	organization := site != nil && site.Kind == model.SiteOrganization
+	var userGroup string
+	if !organization {
+		var err error
+		userGroup, err = getTokenRequestUserGroup(c)
+		if err != nil {
+			common.ApiError(c, err)
+			return false
+		}
 	}
 	seen := make(map[string]struct{}, len(groups))
 	for _, group := range groups {
@@ -144,7 +151,7 @@ func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) boo
 			return false
 		}
 		seen[group] = struct{}{}
-		if site := model.RequestSite(c.Request.Context()); (site == nil || site.Kind != model.SiteOrganization) && !service.IsUserSelectableGroup(userGroup, group) {
+		if !organization && !service.IsUserSelectableGroup(userGroup, group) {
 			common.ApiErrorT(c, "Auto group {{group}} is unavailable or unauthorized", map[string]any{"group": group})
 			return false
 		}
@@ -365,6 +372,13 @@ func GetTokenUsage(c *gin.Context) {
 }
 
 func saveSiteKey(c *gin.Context, token *model.Token, request *tokenRequest, statusOnly bool) bool {
+	if request.InheritAutoGroups {
+		if statusOnly || token.OrganizationID == 0 || token.Group != "auto" || request.AutoGroups.Set {
+			c.AbortWithStatus(http.StatusBadRequest)
+			return false
+		}
+		_ = token.SetAutoGroups(nil)
+	}
 	if token.OrganizationID == 0 {
 		var err error
 		if token.Id == 0 {
