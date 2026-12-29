@@ -209,3 +209,44 @@ func TestSiteSessionCookieAndCredentialIsolation(t *testing.T) {
 	_, _, err = service.RefreshSiteLoginSession(ctx, updated.RefreshToken, "", "", "")
 	require.ErrorIs(t, err, model.ErrSiteMismatch)
 }
+
+func TestOrganizationProvisioningHTTP(t *testing.T) {
+	user, identity := setupSecurityEnrollmentTest(t)
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.Site{}, &model.Organization{}, &model.OrganizationMember{}, &model.OrganizationMemberGroup{}, &model.OrganizationWallet{}, &model.OrganizationAudit{}, &model.Channel{}))
+	kind := model.SitePlatform
+	site := model.Site{Kind: kind, SystemKey: &kind, PathKey: []byte(kind), Status: "active"}
+	require.NoError(t, db.Create(&site).Error)
+	require.NoError(t, db.Model(user).Update("role", common.RoleRootUser).Error)
+	require.NoError(t, db.Model(&model.UserSession{}).Where("sid = ?", identity.SessionID).Update("site_id", site.ID).Error)
+	require.NoError(t, db.Create(&model.TwoFA{UserId: user.Id, IsEnabled: true, Secret: "JBSWY3DPEHPK3PXP"}).Error)
+	request := func(raw string, site *model.Site, identity service.AuthIdentity, handler gin.HandlerFunc, proof string) *httptest.ResponseRecorder {
+		return securityEnrollmentRequest("POST", "/api/admin/organizations", raw, proof, identity, func(c *gin.Context) {
+			c.Set(common.RequestIdKey, "test-request")
+			c.Request = c.Request.WithContext(model.WithSite(c.Request.Context(), site))
+			handler(c)
+		})
+	}
+	provision := func(path string) *httptest.ResponseRecorder {
+		raw := `{"name":"Example","path_key":"` + path + `","admin":{"username":"employee1"},"reason":"test"}`
+		op, err := service.OrganizationOperation(site.ID, 0, 0, "create", []byte(raw))
+		require.NoError(t, err)
+		return request(raw, &site, identity, WriteOrganization, issueSecurityEnrollmentProof(t, identity, op, service.VerificationMethodTwoFA))
+	}
+	require.Equal(t, 409, provision("RETAIL").Code)
+	response := provision("企业1")
+	require.Equal(t, 200, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), "/%E4%BC%81%E4%B8%9A1/v1")
+	assert.Contains(t, response.Body.String(), "activation_token")
+	assert.NotContains(t, response.Body.String(), "password")
+	require.Equal(t, 409, provision("企业1").Code)
+	other, err := model.SiteByPath(db, "企业1")
+	require.NoError(t, err)
+	for _, raw := range []string{`{"role":100}`, `{"quota":99}`, `{"organization_id":42}`, `{"balance":100}`, `{}{}`} {
+		assert.Equal(t, 400, request(raw, other, identity, OrganizationMembers, "").Code)
+	}
+	pat := identity
+	pat.SessionID = model.AccessTokenSessionID(3)
+	assert.Equal(t, 403, request("{}", other, pat, OrganizationMembers, "").Code)
+	assert.Equal(t, 403, request("{}", other, service.AuthIdentity{}, OrganizationMembers, "").Code)
+}

@@ -41,6 +41,15 @@ func accessTokenScopeRule(scope string) accessTokenRouteRule {
 // Casbin-guarded routes declare themselves through
 // DeclareAccessTokenPermissionRoute when they are registered.
 var accessTokenRouteRules = map[string]accessTokenRouteRule{
+	"POST /api/organization/activate":     accessTokenSessionRule,
+	"GET /api/admin/organizations":        accessTokenSessionRule,
+	"POST /api/admin/organizations":       accessTokenSessionRule,
+	"PATCH /api/admin/organizations/:id":  accessTokenSessionRule,
+	"GET /api/organization/members":       accessTokenSessionRule,
+	"GET /api/organization/members/:id":   accessTokenSessionRule,
+	"POST /api/organization/members":      accessTokenSessionRule,
+	"PATCH /api/organization/members":     accessTokenSessionRule,
+	"PATCH /api/organization/members/:id": accessTokenSessionRule,
 	// router/api-router.go: top level
 	"GET /api/system-update/releases":     accessTokenSessionRule,
 	"GET /api/system-update/status":       accessTokenSessionRule,

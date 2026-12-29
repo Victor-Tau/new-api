@@ -131,7 +131,7 @@ func siteAllows(kind, method, route string) bool {
 	platform := kind == model.SitePlatform
 	retail := kind == model.SiteRetail
 	if kind == model.SiteOrganization {
-		return route == "/api/organization/activate" || route == "/api/user/self" && method == http.MethodGet ||
+		return under(route, "/api/organization/members") || route == "/api/organization/activate" || route == "/api/user/self" && method == http.MethodGet ||
 			under(route, "/api/user/login", "/api/user/auth", "/api/user/passkey", "/api/user/sessions", "/api/verify") ||
 			under(route, "/api/user/2fa") && route != "/api/user/2fa/stats"
 	}
@@ -173,7 +173,7 @@ func siteAllows(kind, method, route string) bool {
 	}
 	if platform {
 		return under(route,
-			"/api/setup", "/api/system-update", "/api/risk-audit", "/api/cpr-gateways",
+			"/api/admin/organizations", "/api/setup", "/api/system-update", "/api/risk-audit", "/api/cpr-gateways",
 			"/api/status/test", "/api/invoice-management", "/api/option", "/api/custom-oauth-provider",
 			"/api/performance", "/api/ratio_sync", "/api/plugin", "/api/task_plugin_options",
 			"/api/request_plugin", "/api/channel", "/api/authz", "/api/redemption",

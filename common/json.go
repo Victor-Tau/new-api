@@ -116,3 +116,16 @@ func GetJsonType(data RawMessage) string {
 func JsonRawMessageToString(data RawMessage) string {
 	return kitutil.JsonRawMessageToString(data)
 }
+
+// DecodeStrictJSON rejects unrecognized fields and trailing input on management writes.
+func DecodeStrictJSON(reader io.Reader, v any) error {
+	decoder := json.NewDecoder(reader)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(v); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return errors.New("unexpected data after JSON value")
+	}
+	return nil
+}

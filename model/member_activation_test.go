@@ -123,3 +123,100 @@ func TestMemberActivationAndRevocation(t *testing.T) {
 		}
 	}
 }
+
+func TestManageMembersRejectsForeignTargetsAndSelfEscalation(t *testing.T) {
+	db := useModelDatabase(t, &User{}, &Token{}, &UserSession{}, &AuthFlow{})
+	require.NoError(t, migrateSites(db, ""))
+	oldRedis := common.RedisEnabled
+	common.RedisEnabled = false
+	t.Cleanup(func() { common.RedisEnabled = oldRedis })
+
+	fixture := func(name string) (*Site, Actor, OrganizationMember) {
+		site, err := createOrganizationSite(db, name, name, nil)
+		require.NoError(t, err)
+		user := User{AccountType: AccountOrganization, Username: name + "-admin", AffCode: name,
+			Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
+		require.NoError(t, db.Create(&user).Error)
+		admin := OrganizationMember{OrganizationID: *site.OrganizationID, UserID: user.Id, Status: MemberActive}
+		require.NoError(t, db.Create(&admin).Error)
+		require.NoError(t, db.Model(&Organization{}).Where("id = ?", admin.OrganizationID).Update("admin_member_id", admin.ID).Error)
+		return site, Actor{UserID: user.Id, SiteID: site.ID, Reason: "staffing", RequestID: "members-" + name}, admin
+	}
+	site, actor, admin := fixture("first")
+	other, otherActor, _ := fixture("second")
+	create := func(site *Site, actor Actor, name string) (OrganizationMember, string) {
+		token, err := ManageMembers(actor, site, "create_member", 0, MemberChange{MemberInput: MemberInput{Username: name}})
+		require.NoError(t, err)
+		require.NotEmpty(t, token)
+		var member OrganizationMember
+		require.NoError(t, db.Where("organization_id = ? AND status = ?", *site.OrganizationID, MemberPending).Take(&member).Error)
+		return member, token
+	}
+	member, activation := create(site, actor, "employee")
+	foreign, _ := create(other, otherActor, "other-employee")
+	views, err := ListMembers(actor, site, 0, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, views, 2)
+	assert.True(t, views[0].Admin)
+	assert.False(t, views[1].Admin)
+	assert.Equal(t, member.ID, views[1].ID)
+	assert.Zero(t, views[1].LimitQuota)
+	assert.Empty(t, views[1].GroupIDs)
+	_, err = ListMembers(otherActor, site, 0, 0, 10)
+	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	limit := int64(800)
+	for _, target := range []int{foreign.ID, foreign.ID + 1000} {
+		_, err = ListMembers(actor, site, target, 0, 10)
+		assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+		_, err = ManageMembers(actor, site, "update_member", target, MemberChange{Limit: &limit})
+		assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+		_, err = ManageMembers(actor, site, "batch_disable", 0, MemberChange{MemberIDs: []int{member.ID, target}})
+		assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	}
+	_, err = ManageMembers(actor, site, "update_member", admin.ID, MemberChange{Limit: &limit})
+	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	_, err = ManageMembers(actor, site, "update_member", member.ID, MemberChange{Limit: &limit, GroupIDs: &[]int{123}})
+	assert.ErrorIs(t, err, ErrOrganizationInput)
+	_, err = ManageMembers(actor, site, "resend_activation", member.ID, MemberChange{})
+	assert.ErrorIs(t, err, ErrActivationRateLimited)
+	var count int64
+	require.NoError(t, db.Model(&OrganizationAudit{}).Where("organization_id = ?", admin.OrganizationID).Count(&count).Error)
+	assert.EqualValues(t, 1, count)
+	require.NoError(t, db.First(&member, member.ID).Error)
+	assert.Equal(t, MemberPending, member.Status)
+	assert.Zero(t, member.LimitQuota)
+	require.NoError(t, db.First(&foreign, foreign.ID).Error)
+	assert.Zero(t, foreign.LimitQuota)
+	assert.Equal(t, MemberPending, foreign.Status)
+
+	_, err = ManageMembers(actor, site, "update_member", member.ID, MemberChange{Limit: &limit})
+	require.NoError(t, err)
+	views, err = ListMembers(actor, site, member.ID, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, views, 1)
+	assert.Equal(t, limit, views[0].LimitQuota)
+	key := Token{SiteID: site.ID, OrganizationID: member.OrganizationID, MemberID: member.ID, UserId: member.UserID,
+		Key: strings.Repeat("g", 48), Status: common.TokenStatusEnabled}
+	require.NoError(t, db.Create(&key).Error)
+	_, err = ManageMembers(otherActor, other, "disable_key", foreign.ID, MemberChange{KeyID: key.Id})
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	require.NoError(t, db.First(&key, key.Id).Error)
+	assert.Equal(t, common.TokenStatusEnabled, key.Status)
+	_, err = ManageMembers(actor, site, "disable_key", member.ID, MemberChange{KeyID: key.Id})
+	require.NoError(t, err)
+	require.NoError(t, db.First(&key, key.Id).Error)
+	assert.Equal(t, common.TokenStatusDisabled, key.Status)
+	_, err = ManageMembers(actor, site, "batch_disable", 0, MemberChange{MemberIDs: []int{member.ID}})
+	require.NoError(t, err)
+	_, err = ManageMembers(actor, site, "restore_member", member.ID, MemberChange{})
+	require.NoError(t, err)
+	require.NoError(t, db.First(&member, member.ID).Error)
+	assert.Equal(t, MemberPending, member.Status)
+	var audits []OrganizationAudit
+	require.NoError(t, db.Where("organization_id = ?", member.OrganizationID).Find(&audits).Error)
+	require.Len(t, audits, 5)
+	raw, err := common.Marshal(audits)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), activation)
+	assert.NotContains(t, string(raw), key.Key)
+}
