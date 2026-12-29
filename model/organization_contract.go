@@ -300,6 +300,7 @@ func PublishContract(actor Actor, orgID int, draft ContractDraft) (*ContractPrev
 	return reviewContract(actor, orgID, draft, true)
 }
 
+// Note: .agents/notes/implemented/architecture/2026-12-29-contract-pricing.md
 func reviewContract(actor Actor, orgID int, draft ContractDraft, publishing bool) (*ContractPreview, error) {
 	if orgID <= 0 || draft.ExpectedVersion < 0 || draft.ExpectedVersion == math.MaxInt64 ||
 		draft.Mode != "locked" && draft.Mode != "floating" || draft.EffectiveAt < 0 || draft.ExpiresAt <= draft.EffectiveAt {

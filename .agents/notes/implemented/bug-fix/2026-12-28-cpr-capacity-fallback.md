@@ -23,6 +23,8 @@ Status: implemented
 
 ## Consequences
 
+企业切换渠道前还要通过[模型组授权](../architecture/2026-12-29-contract-pricing.md)。
+
 满载的新会话可在发送业务帧前恢复，日志保留私有握手和直连握手两次尝试。代价是重新读取渠道配置和额外建连。旧网关静默断开、信号含糊或需要续接会话时，调用仍可能失败，不能凭普通 503 推断可以重发。
 
 ## Verification

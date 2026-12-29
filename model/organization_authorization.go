@@ -161,6 +161,7 @@ func ValidateOrganizationKey(db *gorm.DB, site *Site, userID int, token *Token) 
 	return err
 }
 
+// Note: .agents/notes/implemented/architecture/2026-12-29-contract-pricing.md
 // OrganizationCandidates is shared by discovery and forwarding. Only an
 // authenticated browser caller may pass tokenID zero. A nonempty model is
 // always matched against its exact external name, before channel mapping.

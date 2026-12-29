@@ -21,6 +21,8 @@ Status: implemented
 
 ## Consequences
 
+企业[合同报价](../architecture/2026-12-29-contract-pricing.md)保留签约时的等级规则，映射变化需要重新核对变体。
+
 指向同一上游模型的别名共享等级策略。管理员无法在该渠道上仅凭别名区分加速待遇。需要改写的透传请求每次尝试都要另存一份请求体，未命中映射和强制等级的请求可直接复用原存储。
 
 ## Verification
