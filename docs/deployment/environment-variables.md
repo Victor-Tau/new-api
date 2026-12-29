@@ -14,6 +14,8 @@ cp deploy/.env.example .env
 
 所有环境都需要 `SQL_DSN`。仓库的 Compose 样例根据 `POSTGRES_PASSWORD` 自动设置此变量。生产环境还应设置 `SESSION_SECRET` 和 `TRUSTED_PROXIES`。使用 HTTPS 控制台时还需设置 `SESSION_COOKIE_SECURE` 和 `SESSION_COOKIE_TRUSTED_URL`。
 
+首次部署与升级都从 `/platform/` 开始。健康检查固定使用 `GET /platform/api/status`。默认个人站入口为 `/retail/`，个人 OpenAI Base URL 为 `https://example.com/retail/v1`。公开服务地址设置为域名根地址，例如 `https://example.com`。更换站点前缀涉及客户端、OAuth 与支付回调，详见[切换步骤](./deployment.md#从旧版迁移)。
+
 ## 服务
 
 | 变量 | 默认值 | 说明 |
@@ -21,7 +23,7 @@ cp deploy/.env.example .env
 | `CPR_TRANSFER_PROFILES_FILE` | 空 | [独立 CPR 渠道](../guides/channel-settings.md#独立-cpr-渠道)的只读 JSON 配置清单。专属传输仅用于类型 65，不改变其他渠道的请求限制。[远程 Rust 网关管理](./deployment.md#远程-rust-网关)也会核对这份清单，另需只读 SSH 清单。远端的 `RUNTIME_DIRECTORY` 由 systemd 用户服务设置，无需在应用环境中配置 |
 | `HOST` | 空 | 监听地址，空表示所有网卡 |
 | `PORT` | `3000` | 监听端口，优先于 `--port` |
-| `RETAIL_SITE_PATH` | `retail` | 首次迁移登记的个人站路径段，不带斜杠。后续启动须与登记值一致。`retail` 和 `platform` 始终保留 |
+| `RETAIL_SITE_PATH` | `retail` | 首次迁移登记的个人站路径段，不带斜杠。后续启动须与登记值一致，否则启动失败。`retail` 和 `platform` 始终保留，企业不能占用 |
 | `SHUTDOWN_TIMEOUT_SECONDS` | `120` | 收到停止信号后等待 HTTP 请求结束的秒数。容器停止宽限期还需为后台任务、退款、记账和看板统计额外预留至少 55 秒，其中看板写入最多等待 5 秒 |
 | `DEFAULT_LANGUAGE` | `en` | 日志语言，以及对方未指定语言时的消息和邮件语言：`en` 或 `zh-CN` |
 | `GIN_MODE` | release | 设为 `debug` 时启用 Gin 调试模式 |
@@ -37,7 +39,7 @@ cp deploy/.env.example .env
 | `SESSION_SECRET` | 每次启动随机生成 | 鉴权密钥，重建容器时保持不变。设为 `random_string` 时拒绝启动 |
 | `CRYPTO_SECRET` | 同 `SESSION_SECRET` | 缓存键摘要等用途的密钥；未设置任何密钥时每次启动随机生成 |
 | `SESSION_COOKIE_SECURE` | `false` | 启用 Secure Refresh Cookie 和来源校验，用于 HTTPS 控制台 |
-| `SESSION_COOKIE_TRUSTED_URL` | 空 | Secure 模式下必填的 HTTPS Origin，逗号分隔；非 Secure 模式不得设置 |
+| `SESSION_COOKIE_TRUSTED_URL` | 空 | Secure 模式下必填的 HTTPS Origin，逗号分隔。仅填写协议、主机和可选端口，不含站点路径。非 Secure 模式不得设置 |
 | `TRUSTED_PROXIES` | 回环与私网地址 | 可信反向代理的 IP/CIDR，或 `none` |
 | `TRUSTED_REDIRECT_DOMAINS` | 空 | 支付回跳地址允许的域名，包含子域名，逗号分隔 |
 | `PASSWORD_LOGIN_ENCRYPTION_ENABLED` | `false` | 加密登录请求中的密码，不能替代 HTTPS |
@@ -58,7 +60,7 @@ cp deploy/.env.example .env
 | --- | --- | --- |
 | `SQL_DSN` | 必填 | PostgreSQL 主库连接地址 |
 | `LOG_SQL_DSN` | 空 | 独立 PostgreSQL 日志库连接地址。为空时与主库共用连接池 |
-| `ORGANIZATION_CLICKHOUSE_URL` | 空 | 可选的企业消费日志镜像。使用 ClickHouse HTTP 接口根地址，建议 HTTPS，可带 Basic Auth。只向独立日志系统配置凭据，主库流水保留对账依据。 |
+| `ORGANIZATION_CLICKHOUSE_URL` | 空 | 可选的企业消费日志镜像。填写独立 ClickHouse HTTP 接口地址，不含查询串或片段。建议使用 HTTPS 和专用 Basic Auth 凭据。 |
 | `SQL_MAX_IDLE_CONNS` | `100` | 最大空闲连接数 |
 | `SQL_MAX_OPEN_CONNS` | `1000` | 最大打开连接数 |
 | `SQL_MAX_LIFETIME` | `60` | 连接最大生命周期，单位秒 |
@@ -70,6 +72,8 @@ cp deploy/.env.example .env
 | `WALLET_WRITE_RECEIPTS` | `false` | 为钱包与令牌的预扣和补扣写入[交易回执](#钱包写入回执)。启用前需评估主库存储空间 |
 | `SQL_SLOW_THRESHOLD_MS` | `200` | 慢查询日志阈值，单位毫秒，`0` 表示关闭 |
 | `SKIP_64BIT_QUOTA_SCHEMA_CHECK` | `false` | 跳过额度列的 64 位检查 |
+
+启用企业日志镜像时，ClickHouse 账号需有权限在默认数据库中创建表 `organization_consume_events` 和视图 `organization_consume_logs` 并写入事件。查询使用视图，按事件标识去重。日志投递可在失败后重试。企业资金对账使用 PostgreSQL 主库流水。ClickHouse 不替代 `SQL_DSN` 或 `LOG_SQL_DSN`。
 
 ### 钱包写入回执
 
@@ -123,11 +127,13 @@ cp deploy/.env.example .env
 | `COHERE_SAFETY_SETTING` | `NONE` | Cohere 安全模式：`NONE`、`CONTEXTUAL` 或 `STRICT` |
 | `DIFY_DEBUG` | `true` | 向客户端输出 Dify 工作流和节点信息 |
 
-上述对话并发保护仅用于 `POST /v1/chat/completions`、`POST /v1/completions` 和 `POST /v1/messages`。进程上限在鉴权前检查，只有总上限、等待人数、等待毫秒数均为正数时才排队。队列已满或等待超时返回 503。单用户、单渠道上限可独立开启，选定渠道后、预扣前检查，超限分别立即返回 429、503。重试切换渠道也会检查新渠道容量，未结算的预扣按原失败流程退还。
+上述对话并发保护仅用于 `POST /{site}/v1/chat/completions`、`POST /{site}/v1/completions` 和 `POST /{site}/v1/messages`。`{site}` 填个人站路径段或已登记的企业路径段。进程上限在鉴权前检查，只有总上限、等待人数、等待毫秒数均为正数时才排队。队列已满或等待超时返回 503。单用户、单渠道上限可独立开启，选定渠道后、预扣前检查，超限分别立即返回 429、503。重试切换渠道也会检查新渠道容量，未结算的预扣按原失败流程退还。
 
-同一上游地址配置成多个渠道时，各渠道独立计数。以上限制不影响已在执行的结算、异步任务和 WebSocket。根管理员可通过 `GET /api/performance/stats` 查看当前排队人数、拒绝次数和写入耗时，详见[性能指标解读](../architecture/relay-performance.md#如何定位线上等待)。
+同一上游地址配置成多个渠道时，各渠道独立计数。以上限制不影响已在执行的结算、异步任务和 WebSocket。根管理员可通过 `GET /platform/api/performance/stats` 查看当前排队人数、拒绝次数和写入耗时，详见[性能指标解读](../architecture/relay-performance.md#如何定位线上等待)。
 
 ## 限流
+
+企业和成员另有独立的并发、每分钟请求数（RPM）和每分钟 Token 数（TPM）限制。未单独配置时，企业默认 32 并发、240 RPM、1,000,000 TPM，成员默认 4 并发、60 RPM、200,000 TPM。每分钟用量采用滚动窗口，重启会重置进程内计数。资金预留与结算由主库事务保证，重启不清除。
 
 以下限流按客户端 IP 计数，搜索限流按用户计数。时间窗口单位为秒。
 

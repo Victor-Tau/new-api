@@ -4,7 +4,18 @@
 
 各版本的变更记录见 [CHANGELOG.md](../../CHANGELOG.md)。
 
+## 站点与企业
+
+| 特性 | 说明 | 主要代码 |
+| --- | --- | --- |
+| [站点与账号](./enterprise-multi-tenancy.md) | 管理入口固定为 `/platform/`，个人站默认为 `/retail/`。企业开户时分配专属路径，登录、激活、模型 Key 和任务均检查站点 | `router/site.go`、`model/site_binding.go`、`web/src/lib/site.ts` |
+| 企业管理 | 企业管理员通过一次性激活码开户，管理本企业员工、分配模型组和消费上限。更换管理员由平台操作 | `router/organization.go`、`model/organization.go`、`model/organization_members.go`、`web/src/features/enterprise/` |
+| 合同与报价 | 对外模型清单与渠道白名单共同限定路由。按企业预览并发布浮动价或锁定价版本，支持组倍率和单模型例外 | `model/model_group_routes.go`、`model/organization_contract.go`、`model/contract_price.go` |
+| 企业钱包 | 共享预付余额、成员周期和 Key 在同一事务内预留及结算。主库保留充值、消费、退款、冲正和预留流水 | `service/organization_funding.go`、`model/organization_charge.go`、`model/organization_report.go` |
+
 ## 用户与会员
+
+以下个人业务沿用原分组和计费规则。企业使用独立合同与钱包。
 
 | 特性 | 说明 | 主要代码 |
 | --- | --- | --- |
@@ -31,7 +42,7 @@
 | 入站会话与风险审计 | 记录客户端会话标识，按上游结构化错误码记录或封禁同一用户的会话 | `common/inbound_session.go`、`service/risk_audit.go`、`model/risk_audit.go`、`web/src/features/risk-audit/` |
 | 远程 Rust 网关管理 | 超级管理员用预配置的 SSH 别名维护类型 65 的独立传输服务 | `internal/cprgateway/`、`cpr-transfer/`、`web/src/features/cpr-gateways/` |
 | Rust 文本计数 | [TokenKit](../../tokenkit/README.md#rust-分词) 加速 GPT 与 o 系列分词以及其他模型的文本估算，保留纯 Go 回退 | `tokenkit/rust/`、`tokenkit/count_rust.go` |
-| Codex 模型目录 | `GET /v1/codex/models`，只返回当前令牌可用的渠道模型 | `controller/codex_models.go` |
+| Codex 模型目录 | `GET /retail/v1/codex/models`，只返回当前令牌可用的渠道模型 | `controller/codex_models.go` |
 | 强制服务等级 | 渠道可为全部或指定的上游模型强制设置 `service_tier`，并选择是否加收费用 | `relay/service_tier.go` |
 | 仅限 Responses WebSocket | 渠道可拒绝 HTTP Responses 请求；没有其他可用渠道时返回 `426 Upgrade Required` | `middleware/distributor.go`、`relay/responses_websocket.go` |
 | 透传时应用模型映射 | 开启请求体透传后，渠道模型映射仍然生效 | `relay/service_tier.go`、`pkg/modelmapping/` |
@@ -44,15 +55,17 @@
 
 | 接口 | 权限 |
 | --- | --- |
-| `GET /api/user/self/growth` | 登录用户 |
-| `GET /api/user/referral/permissions`、`/invitees`、`/rebates` | 登录用户 |
-| `GET`、`POST /api/invoices` 及子路由 | 登录会话，限定本人 |
-| `GET /api/invoice-management`、`POST /api/invoice-management/:id/{issue,reject,pdf}` | 管理员登录会话 |
-| `GET /api/data/users/monthly-ranking` | 登录用户 |
-| `PUT /api/user/:id/growth` | 管理员 |
-| `GET`、`PUT /api/user/:id/referral` | 管理员；修改需要二次验证 |
-| `PATCH /api/option/vip`、`PUT /api/option/referral` | 超级管理员 |
-| `GET /v1/codex/models` | API 令牌 |
+| `GET /retail/api/user/self/growth` | 登录用户 |
+| `GET /retail/api/user/referral/permissions`、`GET /retail/api/user/referral/invitees`、`GET /retail/api/user/referral/rebates` | 登录用户 |
+| `GET`、`POST /retail/api/invoices` 及子路由 | 登录会话，限定本人 |
+| `GET /platform/api/invoice-management`、`POST /platform/api/invoice-management/:id/{issue,reject,pdf}` | 管理员登录会话 |
+| `GET /retail/api/data/users/monthly-ranking` | 登录用户 |
+| `PUT /platform/api/user/:id/growth` | 管理员 |
+| `GET`、`PUT /platform/api/user/:id/referral` | 管理员；修改需要二次验证 |
+| `PATCH /platform/api/option/vip`、`PUT /platform/api/option/referral` | 超级管理员 |
+| `GET /retail/v1/codex/models` | API 令牌 |
+
+企业管理、模型组、合同及对账接口见[企业多租户与模型分组](./enterprise-multi-tenancy.md)第 7.3 节。
 
 ## 系统配置项
 

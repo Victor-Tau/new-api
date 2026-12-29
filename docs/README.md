@@ -9,6 +9,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [系统架构](./architecture/overview.md) | 模块职责、请求链路、后台任务、内嵌资源 |
+| [企业多租户与模型分组](./architecture/enterprise-multi-tenancy.md) | 站点路径、权限边界、合同价格、共享预付和验收案例 |
 | [中转计时与性能排查](./architecture/relay-performance.md) | 首字与首事件、分段耗时、排队和回压排查 |
 | [定制特性](./architecture/fork-features.md) | 相对上游新增或改变的功能、接口、配置项和代码位置 |
 | [用户鉴权与登录会话](./architecture/authentication.md) | Access Token、Refresh Cookie、PAT、二次验证、可信代理 |

@@ -74,12 +74,13 @@ This repository is a customized fork of [QuantumNous/new-api](https://github.com
 
 | Area | Features |
 | --- | --- |
+| [Enterprise sites](./docs/architecture/enterprise-multi-tenancy.md) | Separate consoles and API keys, model groups with per-organization contracts, prepaid wallets, member limits, and ledger exports |
 | Membership | VIP levels with rolling growth points, top-up discounts by level, discount groups by verified email domain |
 | Referrals | Invitation rewards and top-up rebates, credited automatically after a configurable delay |
 | Payments and email | Stripe top-ups with a small-amount service fee, thin webhook events, [electronic invoices](./docs/guides/api-endpoints.md#电子发票) for verified CNY payments, and HTML account emails |
 | Private transport | [CPR gateway](./cpr-transfer/README.md) for HTTP and WebSocket requests on channel type 65 |
 | Routing | Forced service tier per channel, WebSocket-only Responses channels, model mapping during body passthrough |
-| Codex | Model catalog at `GET /v1/codex/models`, usage log labels for subagent and context compaction requests |
+| Codex | Model catalog at `GET /retail/v1/codex/models`, usage log labels for subagent and context compaction requests |
 
 See [fork features](./docs/architecture/fork-features.md) (中文) for the endpoints, options, and code behind each item.
 
@@ -118,20 +119,27 @@ docker run --platform linux/amd64 --name new-api -d --restart unless-stopped \
   ghcr.io/victor-tau/new-api:latest
 ```
 
-Open [http://localhost:3000](http://localhost:3000) and complete the setup wizard to create the administrator account. Back up PostgreSQL separately from the `data` and `updates` directories. Reuse the same `SESSION_SECRET` when you recreate the container, or users must sign in again.
+Open [the platform console](http://localhost:3000/platform/) and complete the setup wizard to create the administrator account. Back up PostgreSQL separately from the `data` and `updates` directories. Reuse the same `SESSION_SECRET` when you recreate the container, or users must sign in again.
 
-To make the first request:
+Each site has its own URL and sign-in session. The platform console manages the installation and organizations. Use the [personal console](http://localhost:3000/retail/) for personal subscriptions, top-ups, and API keys. An organization with the site path `acme` uses `/acme/` for its console and `/acme/v1` for OpenAI clients.
 
-1. Add a channel with your upstream API key, models, and group, and run a channel test.
+> [!IMPORTANT]
+> Upgrading an existing installation requires changing client Base URLs, OAuth redirects, payment callbacks, and health probes. Existing personal keys remain valid at `https://example.com/retail/v1`. Sign in again on each site. Requests to the previous unprefixed paths return 404. Keep the site prefix intact at the reverse proxy and check `GET /platform/api/status` for health. Review the [cutover and rollback steps](./docs/architecture/enterprise-multi-tenancy.md#地址切换与回退) before upgrading.
+
+To make a personal request, follow these steps.
+
+1. In the platform console, add a channel with your upstream API key, models, and group, and run a channel test.
 2. Configure model pricing and make sure the user has quota or a valid subscription.
-3. Create an API key in the console and set it as `NEW_API_KEY`.
+3. Sign in at `/retail/`, create a personal API key, and set it as `NEW_API_KEY`.
 
 ```bash
-curl --fail-with-body http://localhost:3000/v1/responses \
+curl --fail-with-body http://localhost:3000/retail/v1/responses \
   -H "Authorization: Bearer ${NEW_API_KEY}" \
   -H "Content-Type: application/json" \
   -d '{"model":"your-enabled-model","input":"Hello!"}'
 ```
+
+To onboard an organization, configure two-factor authentication or a passkey for the platform operator. Create the organization and share the one-time activation code privately with its administrator. Define model groups, preview and publish a contract, grant access to the administrator, and credit the wallet. The administrator activates their account at the organization's sign-in page and grants members their own limits and model groups.
 
 For production, use the [Compose configuration](./docker-compose.yml) with PostgreSQL and Redis. Set `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, and `SESSION_SECRET` in `.env` first. See the [deployment guide](./docs/deployment/deployment.md) (中文) for HTTPS, reverse proxies, and updates. Server releases target Linux amd64 only.
 
@@ -186,7 +194,7 @@ Start with the [documentation index](./docs/README.md). Guides under `docs/` are
 
 | Topic | Document |
 | --- | --- |
-| Architecture | [Overview](./docs/architecture/overview.md) · [Relay performance](./docs/architecture/relay-performance.md) · [Fork features](./docs/architecture/fork-features.md) · [Authentication and sessions](./docs/architecture/authentication.md) |
+| Architecture | [Overview](./docs/architecture/overview.md) · [Relay performance](./docs/architecture/relay-performance.md) · [Enterprise sites](./docs/architecture/enterprise-multi-tenancy.md) · [Fork features](./docs/architecture/fork-features.md) · [Authentication and sessions](./docs/architecture/authentication.md) |
 | Deployment | [Deployment](./docs/deployment/deployment.md) · [Environment variables](./docs/deployment/environment-variables.md) · [Development and remote builds](./docs/deployment/local-development.md) · [BT Panel](./docs/deployment/bt-panel.md) |
 | Usage | [API endpoints](./docs/guides/api-endpoints.md) · [Channel settings](./docs/guides/channel-settings.md) · OpenAPI: [management](./docs/openapi/api.json), [relay](./docs/openapi/relay.json) |
 | Extensions | [Task plugins](./pluginkit/README.md) · [Task Plugin API v1](./pluginkit/v1.md) · [RelayKit](./relaykit/README.md) · [TokenKit](./tokenkit/README.md) · [Desktop app](./electron/README.md) |

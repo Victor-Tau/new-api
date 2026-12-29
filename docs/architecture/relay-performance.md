@@ -14,7 +14,7 @@
 
 [Responses 转发路径](../../relay/channel/openai/relay_responses.go)使用[默认首帧判断](../../relay/helper/stream_scanner.go)。`response.created`、`response.in_progress` 等事件可能早于首个非空 `response.output_text.delta`。工具调用也可能先于文字出现，甚至整次请求都没有文字。
 
-HTTP POST 在 `/v1/`、`/v1beta/` 和 `/pg/` 路径下，从[入口中间件](../../middleware/request-id.go)生成请求 ID 之前开始计时。网关无法测量客户端开始上传至代理转发请求之间的等待。
+HTTP POST 在站点分发后的内部路径 `/v1/`、`/v1beta/` 和 `/pg/` 下，从[入口中间件](../../middleware/request-id.go)生成请求 ID 之前开始计时。网关无法测量客户端开始上传至代理转发请求之间的等待。
 
 <a id="v032-耗时明细"></a>
 <a id="v053-请求时间线"></a>
@@ -112,7 +112,7 @@ HTTP POST 在 `/v1/`、`/v1beta/` 和 `/pg/` 路径下，从[入口中间件](..
 
 ## 如何定位线上等待
 
-根管理员可对同一实例的 [`GET /api/performance/stats`](../../controller/performance.go) 采样两次。下表中的字段均位于响应的 `data` 下。`Δ` 表示第二次读数减去第一次读数。分母为零时跳过，实例重启或累计值回退后重新采样。
+根管理员可对同一实例的 [`GET /platform/api/performance/stats`](../../controller/performance.go) 采样两次。下表中的字段均位于响应的 `data` 下。`Δ` 表示第二次读数减去第一次读数。分母为零时跳过，实例重启或累计值回退后重新采样。
 
 | 排查位置 | 如何判断 |
 | --- | --- |

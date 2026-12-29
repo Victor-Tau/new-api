@@ -54,7 +54,7 @@
 ### 方法二：使用 Docker Compose
 
 1. 在宝塔面板中创建网站目录，如 `/www/wwwroot/new-api`。如果尚未部署 PostgreSQL，可直接使用包含数据库的[完整 Compose 配置](./deployment.md#docker)。
-2. 下例使用外部 PostgreSQL。先创建网关容器可访问的数据库，在网站目录下的 `.env` 中填写随机生成的 `SESSION_SECRET` 和必填的 `SQL_DSN`。例如 `SQL_DSN=postgresql://user:password@db:5432/new-api`，请替换账号、密码、主机名和库名。再创建 `docker-compose.yml` 文件。
+2. 下例使用外部 PostgreSQL 和同机 HTTPS 反向代理。先创建网关容器可访问的数据库，在网站目录下的 `.env` 中填写随机生成的 `SESSION_SECRET` 和必填的 `SQL_DSN`。例如 `SQL_DSN=postgresql://user:password@db:5432/new-api`，请替换账号、密码、主机名和库名。再创建 `docker-compose.yml` 文件。
 
 ```yaml
 services:
@@ -66,7 +66,7 @@ services:
     restart: always
     env_file: .env
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     volumes:
       - ./data:/data
       - ./updates:/updates
@@ -74,14 +74,21 @@ services:
       - SESSION_SECRET=${SESSION_SECRET:?Set SESSION_SECRET in .env}
       - SQL_DSN=${SQL_DSN:?Set SQL_DSN in .env}
       - TZ=Asia/Shanghai
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:3000/platform/api/status | grep -q '\"success\":[[:space:]]*true' || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
 ```
 
-3. 在终端中进入目录并启动：
+3. 在 `.env` 中启用 `SESSION_COOKIE_SECURE=true`，并将 `SESSION_COOKIE_TRUSTED_URL` 设为完整的 HTTPS 来源，例如 `https://example.com`。按[反向代理说明](./deployment.md#反向代理)把网站请求完整转发给 `127.0.0.1:3000`，保留站点前缀。限制安装期间的访问来源，然后在终端中进入目录并启动。
 
 ```bash
 cd /www/wwwroot/new-api
 docker compose up -d
 ```
+
+4. 打开 `https://example.com/platform/` 完成安装。检查 `GET /platform/api/status` 返回 `{"success":true}`。个人控制台路径为 `/retail/`，客户端使用 `https://example.com/retail/v1`。企业用户使用平台分配的专属地址。
 
 ***
 
@@ -115,9 +122,7 @@ head -c 32 /dev/urandom | xxd -p -c 64
 
 ### Q1：无法访问 3000 端口？
 
-1. 检查服务器防火墙是否开放 3000 端口
-2. 在宝塔面板 **安全** 中放行 3000 端口
-3. 检查云服务器安全组是否开放端口
+方法二仅监听宿主机回环地址。请检查网关容器的健康状态和宝塔网站的代理目标。外部通过 HTTPS 域名和站点路径访问，无需向公网开放 3000 端口。
 
 ### Q2：登录后提示会话失效？
 
@@ -129,7 +134,7 @@ head -c 32 /dev/urandom | xxd -p -c 64
 
 ### Q4：如何更新版本？
 
-更新前备份数据库、配置、数据目录和 `updates/`。方法二的示例跟随 `latest`，可在项目目录拉取并重建网关。
+更新前备份数据库、配置、数据目录和 `updates/`。首次升级到多站点版本前，按[切换步骤](./deployment.md#从旧版迁移)提前变更客户端地址，排空旧回调并更新健康探针。企业开户后禁止直接切回不识别企业数据的旧镜像。方法二的示例跟随 `latest`，完成迁移准备后可在项目目录拉取并重建网关。
 
 ```bash
 docker compose pull new-api &&
@@ -152,4 +157,3 @@ Release 提供的 `compose.yaml` 固定镜像摘要，离线导入的镜像也�
 ## 截图示例
 
 ![宝塔面板 Docker 安装](https://github.com/user-attachments/assets/7a6fc03e-c457-45e4-b8f9-184508fc26b0)
-

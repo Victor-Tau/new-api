@@ -1,6 +1,10 @@
 # 渠道额外设置
 
-渠道的附加参数以 JSON 保存在两个字段中，通常在控制台的渠道编辑页修改，也可以通过管理接口写入：
+在平台站 `/platform/channels` 编辑渠道。下文的 `incoming_path` 指移除站点前缀后的协议路径，`upstream_path` 指上游地址。例如客户端请求 `/retail/v1/responses`，渠道按 `/v1/responses` 匹配。反向代理应将客户端完整路径传给 New API。
+
+企业复用渠道时，在平台首页的「模型组」中分别填写对外模型和渠道 ID，再通过「定价矩阵」给企业发布合同。空渠道名单没有可用路由。选路仍受渠道状态、协议、模型、请求类型和 UA 限制。修改模型映射或上游配置后，须核对[锁价合同](../architecture/enterprise-multi-tenancy.md)是否覆盖新的计价变体。
+
+渠道的附加参数以 JSON 保存在两个字段中，可通过管理接口写入。
 
 | 字段 | 对应结构 | 内容 |
 | --- | --- | --- |
@@ -60,7 +64,7 @@
 
 ### 风险审计
 
-超级管理员在「用户」和「兑换码」之间打开「风险审计」。系统默认没有规则。先添加仅记录规则，确认命中条件后再启用封禁。可从 `cyber-policy` 示例创建规则，渠道和 HTTP 状态留空表示不限。封禁时长按分钟填写，默认示例为 1440 分钟，0 表示永久。最多 100 条规则。
+超级管理员在平台管理菜单中打开「风险审计」（`/platform/risk-audit`）。系统默认没有规则。先添加仅记录规则，确认命中条件后再启用封禁。可从 `cyber-policy` 示例创建规则，渠道和 HTTP 状态留空表示不限。封禁时长按分钟填写，默认示例为 1440 分钟，0 表示永久。最多 100 条规则。
 
 - 错误码忽略大小写，按完整值匹配。可限定触发渠道和改写前的 400–599 状态码。中继读取标准 HTTP 错误对象、OpenAI 兼容同步响应、SSE 错误事件和 Responses WebSocket 错误事件中的 `error.code`、`response.error.code` 或错误事件的 `code`，缺少时兼容错误类型。不匹配提示词、模型输出或错误描述。流内业务错误可能没有独立 HTTP 错误状态，建议只填错误码。自定义任务插件和后台轮询的专用错误格式不在解析范围内。
 - 按页面顺序执行最先命中的已启用规则。首次调整前默认封禁优先，同一动作按创建顺序排列。拖动左侧手柄或使用上下箭头调整，点击「保存顺序」生效，之后新规则追加到末尾。若仅记录规则排在封禁规则前且同时匹配，只记录事件。
@@ -104,7 +108,7 @@
 
 1. 在隔离验证环境中准备两个不同的 HTTPS 域名、对应的私网地址和可信 TLS 1.3 证书。参考[服务端配置清单](../../deploy/cpr-profiles.example.json)设置 `CPR_TRANSFER_PROFILES_FILE`。示例的回环 IP 只用于同机验证。拨号地址必须是回环、私网或 CGNAT IP 加端口。证书按域名验证，服务不查询公网 DNS，不使用环境代理，也不跟随重定向。管理端不接收证书路径。用只读文件提供独立的信任链、客户端证书与私钥。每次请求重新匹配清单，内容变更后建立新连接池。文件缺失或更新不完整会拒绝请求。
 2. 在渠道管理中新增 **Codex Proxy RS (CPR)**，填写清单键名（示例为 `lab`）、匹配的 `origin`、分组、模型及 CPR 客户端密钥。保留默认直连和关闭缓存。「高级自定义路由」预填 `/v1/responses`、`/v1/chat/completions`、`/v1/alpha/search` 和 `/v1/models`。修改并确认后，可按模型配置入口、转换器和同源路径。模型发现只使用模型列表路由，停用该路由后不再拉取。固定使用渠道的 Bearer 凭据，禁止切换到其他源站、配置代理、自定义请求头覆盖或跳过证书校验。变更受信目标时需提供替换密钥。
-3. 可独立导出 [cpr-transfer](../../cpr-transfer/README.md) 在隔离运行器启动。双方的 `transfer_host`、客户端叶证书和 CA 必须配对。服务终点固定为同一隔离网络命名空间的回环 HTTP 或 WS 模拟 CPR。每个 profile 只绑定一个实例。传输健康检查通过管理接口 `GET /api/channel/:id/cpr/health` 验证 mTLS 和能力，不调用模型。读取成功时 `success=true`，请用 `data.transport_status` 区分就绪（`ready`）、离线（`offline`）、配置异常（`invalid_profile`）和其他不可用情况（`unavailable`）。网关离线时仍返回本地统计。生成测试会实际回源，私有模式使用单次 FULL + NO_STORE 并报告路径，只能使用获准的合成目标。控制台按顺序测试类型 65 的模型。本地传输名额已满时，测试显示为未测试，不计入失败、批删或自动停用。
+3. 可独立导出 [cpr-transfer](../../cpr-transfer/README.md) 在隔离运行器启动。双方的 `transfer_host`、客户端叶证书和 CA 必须配对。服务终点固定为同一隔离网络命名空间的回环 HTTP 或 WS 模拟 CPR。每个 profile 只绑定一个实例。传输健康检查通过管理接口 `GET /platform/api/channel/:id/cpr/health` 验证 mTLS 和能力，不调用模型。读取成功时 `success=true`，请用 `data.transport_status` 区分就绪（`ready`）、离线（`offline`）、配置异常（`invalid_profile`）和其他不可用情况（`unavailable`）。网关离线时仍返回本地统计。生成测试会实际回源，私有模式使用单次 FULL + NO_STORE 并报告路径，只能使用获准的合成目标。控制台按顺序测试类型 65 的模型。本地传输名额已满时，测试显示为未测试，不计入失败、批删或自动停用。
 4. 私有 HTTP 支持接收器声明的 Responses、Chat Completions 和 Alpha Search 上游路径，搜索使用完整原文且不留存。其他自定义路径及旧网关未声明的搜索路径走同一源站的受保护直连。私有 WebSocket 只接收原生 `/v1/responses`，其他原生上游路径使用直连 WSS。渠道管理的能力检查不会发起模型请求。
 5. 管理 API 的 `settings` 是 JSON 字符串，解码后可使用下面的配置。WS 入口另受 `setting.responses_websocket_enabled` 和 `responses_websocket_required` 控制。
 
@@ -148,7 +152,7 @@
 
 默认单次原文上限为 24 MiB 时，New API 的两个 HTTP 名额最多保留 48 MiB 私有原文和 32 MiB 编码载荷。保守计入两次并发补全与未释放的首批压缩载荷重叠，再预留 32 MiB，合计 112 MiB 有效正文。单次原文上限改为 32 或 64 MiB 时，这一估算分别为 128 或 192 MiB。直连编码共享上述名额。另需为单个编码工作区、缓冲扩容、垃圾回收、最多 192 个摘要索引、WS 每轮消息及站点入口读体和解析留出内存。此估算只覆盖 HTTP 载荷。私有端两路 HTTP 各按单次原文上限的两倍预留收包与还原空间，另计解码工作区、WS 和最多 128 MiB 授权快照。配置见 [cpr-transfer](../../cpr-transfer/README.md)。
 
-管理接口 `GET /api/channel/:id/cpr/health` 的 `data.direct_by_reason` 使用渠道最近 15 分钟的样本。`data.process_resources` 为进程级数据，`upload_buffer` 和 `encoder` 各有上限、当前值、峰值、申请成功、繁忙、取消和累计等待及持有微秒数。另有 `remote_upload_busy` 和 `ws` 下的私有拒绝、直连成功与失败数。私有端通过 mTLS `GET /metrics` 查看资源占用与拒绝。进程重启后计数重置。
+管理接口 `GET /platform/api/channel/:id/cpr/health` 的 `data.direct_by_reason` 使用渠道最近 15 分钟的样本。`data.process_resources` 为进程级数据，`upload_buffer` 和 `encoder` 各有上限、当前值、峰值、申请成功、繁忙、取消和累计等待及持有微秒数。另有 `remote_upload_busy` 和 `ws` 下的私有拒绝、直连成功与失败数。私有端通过 mTLS `GET /metrics` 查看资源占用与拒绝。进程重启后计数重置。
 
 | New API | 私有端 | 满载时的行为 |
 | --- | --- | --- |

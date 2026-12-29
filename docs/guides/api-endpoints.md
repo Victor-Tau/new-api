@@ -2,20 +2,25 @@
 
 ## 准备
 
-1. 在控制台添加渠道，填写上游密钥、模型和分组，并测试渠道。
-2. 为模型设置价格，确认用户有可用额度或有效订阅。
-3. 创建 API 令牌。令牌的分组和模型范围需包含要调用的模型。
+选用签发令牌的站点。平台站 `/platform/` 提供管理功能，个人站默认为 `/retail/`，企业站使用平台在开户时分配的路径。原来使用 `https://example.com/v1` 的个人客户端需改为 `https://example.com/retail/v1`。无前缀的旧接口返回 404。
 
-客户端使用网关签发的令牌，不要使用上游密钥。
+1. 平台管理员从 `/platform/` 添加渠道，填写上游密钥、模型和分组，测试渠道并配置价格。
+2. 个人用户从 `/retail/` 登录，确认个人余额或订阅有效，在 `/retail/keys` 创建令牌。
+3. 企业用户从专属站点登录，在「模型广场」查看获授权的组和生效价格，在「我的 API 密钥」中创建固定组或 Auto 令牌。企业账号的激活和授权步骤见[开户、管理与停用](../architecture/enterprise-multi-tenancy.md#3-开户管理与停用)。
 
-| 客户端类型 | Base URL | 鉴权 |
-| --- | --- | --- |
-| OpenAI 兼容 | `http://localhost:3000/v1` | `Authorization: Bearer <令牌>` |
-| Anthropic | `http://localhost:3000` | `x-api-key: <令牌>` |
-| Gemini | `http://localhost:3000` | `x-goog-api-key: <令牌>` 或查询参数 `key` |
+客户端使用网关签发的模型令牌。请保管好上游密钥，避免将其分发给客户端。以下示例中，`acme` 代表示例企业路径。
+
+| 客户端类型 | 个人站 Base URL | 企业站 Base URL | 鉴权 |
+| --- | --- | --- | --- |
+| OpenAI 兼容 | `https://example.com/retail/v1` | `https://example.com/acme/v1` | `Authorization: Bearer <令牌>` |
+| Anthropic | `https://example.com/retail` | `https://example.com/acme` | `x-api-key: <令牌>` |
+| Gemini 原生生成 | `https://example.com/retail` | 暂未开放 | `x-goog-api-key: <令牌>` 或查询参数 `key` |
+
+若 SDK 自动拼接 `/v1`，请复制站点根地址。中文路径可用 UTF-8 百分号编码，例如 `https://example.com/%E4%BC%81%E4%B8%9A1/v1`。将下例的站点根地址和令牌替换为同一站点的值。
 
 ```bash
-curl --fail-with-body http://localhost:3000/v1/models \
+SITE_ROOT=https://example.com/retail
+curl --fail-with-body "${SITE_ROOT}/v1/models" \
   -H "Authorization: Bearer ${NEW_API_KEY}"
 ```
 
@@ -25,53 +30,69 @@ curl --fail-with-body http://localhost:3000/v1/models \
 
 要按会话识别多轮调用，客户端可在 HTTP 请求或 WebSocket 握手中提供 `Session-Id`，也接受 `Session_id` 和 `X-Session-Id`。推荐使用连字符，避免中间代理丢弃含下划线的头。只使用不含个人信息的独立会话标识，禁止填写令牌、Cookie 或登录凭据。值区分大小写，最多 256 字节，不能含空白、逗号及不可打印字符。不同头的值如有冲突，系统不会任选一个入库。
 
-消费和错误日志开启时，入站会话 ID 原值按日志保存策略写入 PostgreSQL 的 `logs.inbound_session_id`。本人与有查看权限的管理员可在请求 ID 下查看和复制。共享 API 令牌的日志查询不返回该字段。缺失时不从请求体、亲和键、对话 ID 或登录会话推断。启用[风险审计](./channel-settings.md#风险审计)后，命中事件会在主库单独保留。
+个人站开启消费和错误日志时，入站会话 ID 原值按日志保存策略写入 PostgreSQL 的 `logs.inbound_session_id`。本人与有查看权限的管理员可在请求 ID 下查看和复制。共享 API 令牌的日志查询不返回该字段。缺失时不从请求体、亲和键、对话 ID 或登录会话推断。启用[风险审计](./channel-settings.md#风险审计)后，命中事件会在主库单独保留。
 
 ## 端点
 
+下表为默认个人站的完整请求路径。企业站开放的接口见下文。
+
 | 接口 | 端点 |
 | --- | --- |
-| 模型列表 | `GET /v1/models`、`GET /v1/models/{model}`、`GET /v1beta/models`、`GET /v1beta/openai/models` |
-| Codex 模型目录 | `GET /v1/codex/models` |
-| Codex 独立搜索 | `POST /v1/alpha/search` |
-| DeepSeek 搜索与抓取 | `POST /v1/tools/search`、`POST /v1/tools/fetch` |
-| OpenAI Chat Completions | `POST /v1/chat/completions` |
-| OpenAI Responses | `POST /v1/responses`、`POST /v1/responses/compact`、`GET /v1/responses`（WebSocket） |
-| OpenAI Completions | `POST /v1/completions` |
-| Anthropic Messages | `POST /v1/messages` |
-| Gemini | `POST /v1beta/models/{model}:generateContent`、`:streamGenerateContent` |
-| Realtime | `GET /v1/realtime`（WebSocket） |
-| 图片 | `POST /v1/images/generations`、`POST /v1/images/edits` |
-| 音频 | `POST /v1/audio/speech`、`/v1/audio/transcriptions`、`/v1/audio/translations` |
-| 向量与重排序 | `POST /v1/embeddings`、`POST /v1/rerank` |
-| 内容审核 | `POST /v1/moderations` |
-| 任务插件 | `POST /v1/tasks/{pluginKey}`、`GET /v1/tasks/{taskId}`、`GET /v1/tasks/{taskId}/artifacts` |
-| Midjourney | `/mj/submit/*`、`/mj/task/{id}/fetch` |
+| 模型列表 | `GET /retail/v1/models`、`GET /retail/v1/models/{model}`、`GET /retail/v1beta/models`、`GET /retail/v1beta/openai/models` |
+| Codex 模型目录 | `GET /retail/v1/codex/models` |
+| Codex 独立搜索 | `POST /retail/v1/alpha/search` |
+| DeepSeek 搜索与抓取 | `POST /retail/v1/tools/search`、`POST /retail/v1/tools/fetch` |
+| OpenAI Chat Completions | `POST /retail/v1/chat/completions` |
+| OpenAI Responses | `POST /retail/v1/responses`、`POST /retail/v1/responses/compact`、`GET /retail/v1/responses`（WebSocket） |
+| OpenAI Completions | `POST /retail/v1/completions` |
+| Anthropic Messages | `POST /retail/v1/messages` |
+| Gemini | `POST /retail/v1beta/models/{model}:generateContent`、`:streamGenerateContent` |
+| Realtime | `GET /retail/v1/realtime`（WebSocket） |
+| 图片 | `POST /retail/v1/images/generations`、`POST /retail/v1/images/edits` |
+| 音频 | `POST /retail/v1/audio/speech`、`/retail/v1/audio/transcriptions`、`/retail/v1/audio/translations` |
+| 向量与重排序 | `POST /retail/v1/embeddings`、`POST /retail/v1/rerank` |
+| 内容审核 | `POST /retail/v1/moderations` |
+| 任务插件 | `POST /retail/v1/tasks/{pluginKey}`、`GET /retail/v1/tasks/{taskId}`、`GET /retail/v1/tasks/{taskId}/artifacts` |
+| Midjourney | `/retail/mj/submit/*`、`/retail/mj/task/{id}/fetch` |
 
-插件还可以声明自己的路由。请求和响应格式见 OpenAPI 描述文件：[模型接口](../openapi/relay.json)、[管理接口](../openapi/api.json)。
+个人站插件还可以声明自己的路由，客户端请求同样要加个人站前缀。若 OpenAPI 文档中的路径从协议段或 `api` 开始，请把对应站点根地址设为服务器地址。请求和响应格式见 [模型接口](../openapi/relay.json)、[管理接口](../openapi/api.json)。
 
-能否使用某个端点取决于渠道、上游模型和协议转换路径。文件、微调和 `POST /v1/images/variations` 接口未实现。
+能否使用某个端点取决于渠道、上游模型和协议转换路径。文件、微调和 `POST /retail/v1/images/variations` 接口未实现。
+
+### 企业站
+
+企业客户端将上表的 `/retail/` 换成企业路径，例如 `POST /acme/v1/chat/completions`。企业入口以[站点路由白名单](../../router/site.go)为准。
+
+| 类型 | 企业站可用范围 |
+| --- | --- |
+| 目录 | 模型列表、详情及 Codex 目录。只返回当前成员与令牌获授权的模型 |
+| 文本 | Chat Completions、Completions、Responses（不含 compact 和后台模式）、Anthropic Messages，支持相应的 SSE 和 Responses WebSocket |
+| 其他 | Realtime WebSocket、向量嵌入、音频语音合成、转写及翻译 |
+| 任务 | 通过 `POST /acme/v1/tasks/{pluginKey}` 提交受支持的任务。在同一企业路径查询结果和下载产物。自定义插件路径仅在个人站开放 |
+
+企业成员使用控制台登录会话查询 `GET /acme/api/organization/overview`、`GET /acme/api/organization/usage` 和 `GET /acme/api/organization/ledger`。后两者可在路径末尾加 `/export` 下载筛选后的 CSV。普通员工只能查看本人记录，企业管理员还可在 `GET /acme/api/organization/reconciliation` 按入账时间对账。时间筛选用 `start` 和 `end` 传 Unix 秒，含起点、不含终点。暂停服务后，授权管理员仍可核对已发生的费用。
 
 ## 常见状态码
 
 | 状态码 | 含义 |
 | --- | --- |
+| `400` | 路径编码有歧义，或提交的参数格式不合法 |
 | `401` | 令牌无效，或所属用户已删除 |
-| `403` | `session_blocked` 表示当前账户的该入站会话已被封禁，请联系管理员 |
-| `404` | 可用分组中没有配置该模型 |
+| `403` | 无权访问、企业额度不足，或触发会话封禁。`session_blocked` 表示当前账户的该入站会话已被封禁，请联系管理员 |
+| `404` | 站点未知、缺少前缀、站点未开放该路由，或可用分组中没有该模型 |
 | `426` | 匹配的渠道只接受 Responses WebSocket |
 | `429` | 触发限流 |
 | `503` | 模型已配置但没有可用渠道，或请求排队失败、等待超时、渠道并发达到上限 |
 
-管理 API 使用登录会话或个人访问令牌（PAT），见[用户鉴权与登录会话](../architecture/authentication.md#pat-调用契约)。
+平台和企业管理 API 只接受所属站点的授权浏览器会话。个人站部分接口还接受个人访问令牌（PAT），见[用户鉴权与登录会话](../architecture/authentication.md#pat-调用契约)。
 
 ## 电子发票
 
-个人侧栏的「开发票」进入 `/invoices`，提示有附件且未确认下载的数量。管理侧栏的「发票管理」进入 `/invoice-management`，提示待审数。默认开具增值税电子普通发票。财务人员在外部完成开票后回到控制台登记结果，邮箱仅作为选填联系信息。常用抬头由本人选择保存在当前浏览器，按账户分开，使用共享设备时建议用完后移除。
+个人侧栏的「开发票」进入 `/retail/invoices`，提示有附件且未确认下载的数量。管理侧栏的「发票管理」进入 `/platform/invoice-management`，提示待审数。默认开具增值税电子普通发票。财务人员在外部完成开票后回到控制台登记结果，邮箱仅作为选填联系信息。常用抬头由本人选择保存在当前浏览器，按账户分开，使用共享设备时建议用完后移除。
 
 在系统设置的「支付网关 → Stripe」配置单张最低金额，默认 500 元。发票数据和 PDF 随主库备份。
 
-**当前版本暂不支持充值退款。** 发票功能未接入退款接口，也不订阅或查询 Stripe 退款事件。若在平台外退款，开票额度不会自动扣减，财务应在开票前自行核对。
+**个人站暂不支持充值退款。** 企业预付钱包的冲正和消费退款单独记账。 发票功能未接入退款接口，也不订阅或查询 Stripe 退款事件。若在平台外退款，开票额度不会自动扣减，财务应在开票前自行核对。
 
 可开票金额为 `max(0, 本账户已核实的 Stripe 人民币实付 − 已开票 − 待审核)`。例如实付 2,000 元、已开票 500 元、待审 600 元，可再申请 900 元，撤回待审申请后可再申请 1,500 元。
 
@@ -83,19 +104,19 @@ curl --fail-with-body http://localhost:3000/v1/models \
 
 | 接口 | 行为 |
 | --- | --- |
-| `GET /api/invoices/balance` | 返回实付、已开、待审、可用、单张最低金额和额度版本 `version` |
-| `GET /api/invoices` | 分页查询本人记录 |
-| `POST /api/invoices` | JSON 提交 `amount_cents`、`version`、`title_type`、`title`、`tax_id` 和 `email`。类型为 `individual`、`company` 或 `organization`，企业必须填税号。版本变化后须重新核对 |
-| `POST /api/invoices/:id/withdraw` | 撤回本人待审申请，立即释放额度 |
-| `GET /api/invoices/counts` | `unconfirmed` 为本人未确认数，`pending` 仅管理员能看到全站待审数 |
-| `GET /api/invoices/:id/pdf` | 仅申请人可下载，不清除提醒 |
-| `POST /api/invoices/:id/confirm` | 浏览器发起下载后单独确认，可重复提交 |
+| `GET /retail/api/invoices/balance` | 返回实付、已开、待审、可用、单张最低金额和额度版本 `version` |
+| `GET /retail/api/invoices` | 分页查询本人记录 |
+| `POST /retail/api/invoices` | JSON 提交 `amount_cents`、`version`、`title_type`、`title`、`tax_id` 和 `email`。类型为 `individual`、`company` 或 `organization`，企业必须填税号。版本变化后须重新核对 |
+| `POST /retail/api/invoices/:id/withdraw` | 撤回本人待审申请，立即释放额度 |
+| `GET /retail/api/invoices/counts` | `unconfirmed` 为本人未确认数，`pending` 仅管理员能看到全站待审数 |
+| `GET /retail/api/invoices/:id/pdf` | 仅申请人可下载，不清除提醒 |
+| `POST /retail/api/invoices/:id/confirm` | 浏览器发起下载后单独确认，可重复提交 |
 
 ### 管理 API
 
 | 接口 | 行为 |
 | --- | --- |
-| `GET /api/invoice-management` | 分页查询全站记录，管理页默认筛选待审 |
-| `POST /api/invoice-management/:id/issue` | 再次核算实付和开票额度，登记已开票。使用 multipart 表单，可附 `invoice_number`（8 位或 20 位数字，全局唯一）和 `pdf` |
-| `POST /api/invoice-management/:id/reject` | JSON 的 `reason` 必填，最多 500 个字符。退回后释放额度，申请人可带入原资料修改重提 |
-| `POST /api/invoice-management/:id/pdf` | 通过 multipart 的 `pdf` 字段为已开票记录补传附件。每笔限一份 PDF，最大 5 MiB，上传后不可替换 |
+| `GET /platform/api/invoice-management` | 分页查询全站记录，管理页默认筛选待审 |
+| `POST /platform/api/invoice-management/:id/issue` | 再次核算实付和开票额度，登记已开票。使用 multipart 表单，可附 `invoice_number`（8 位或 20 位数字，全局唯一）和 `pdf` |
+| `POST /platform/api/invoice-management/:id/reject` | JSON 的 `reason` 必填，最多 500 个字符。退回后释放额度，申请人可带入原资料修改重提 |
+| `POST /platform/api/invoice-management/:id/pdf` | 通过 multipart 的 `pdf` 字段为已开票记录补传附件。每笔限一份 PDF，最大 5 MiB，上传后不可替换 |

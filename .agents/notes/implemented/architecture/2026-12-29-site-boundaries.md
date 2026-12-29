@@ -27,4 +27,4 @@ Status: implemented
 
 ## Verification
 
-[入口回归](../../../../router/site_test.go)的 TestSiteDispatch 和 TestRetailLoginWalletSubscriptionAndInvoice 覆盖路径、个人余额、VIP、订阅和[开票预留](../feature/2026-12-29-invoice-reservations.md)。[开户回归](../../../../model/site_test.go)的 TestProvisionOrganizationConcurrentPathAndRollback 检查同路径竞争和失败回滚。[会话回归](../../../../controller/auth_session_test.go)的 TestSiteSessionCookieAndCredentialIsolation 检查跨站刷新、Cookie 路径和成员停用。真实多库、浏览器多标签页和旧客户端切换仍需独立验证。
+[入口回归](../../../../router/site_test.go)的 TestSiteDispatch 和 TestRetailLoginWalletSubscriptionAndInvoice 覆盖路径、个人余额、VIP、订阅和[开票预留](../feature/2026-12-29-invoice-reservations.md)。[开户回归](../../../../model/site_test.go)的 TestProvisionOrganizationConcurrentPathAndRollback 检查同路径竞争和失败回滚。[会话回归](../../../../controller/auth_session_test.go)的 TestSiteSessionCookieAndCredentialIsolation 检查跨站刷新、Cookie 路径和成员停用。见[站点切换验证](./2026-12-29-site-cutover.md)。

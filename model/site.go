@@ -110,6 +110,19 @@ func NormalizeSitePath(raw string) (string, error) {
 	return key, nil
 }
 
+// Some drivers encode a nil []byte as an empty blob. Require canonical,
+// nonempty bytes before insertion even when the column is NOT NULL.
+func (s *Site) BeforeCreate(_ *gorm.DB) error {
+	key, err := NormalizeSitePath(string(s.PathKey))
+	if err != nil || key != string(s.PathKey) {
+		return ErrInvalidSitePath
+	}
+	if s.Kind == SiteOrganization {
+		_, err = OrganizationPath(key, nil)
+	}
+	return err
+}
+
 func OrganizationPath(raw string, routes []string) (string, error) {
 	key, err := NormalizeSitePath(raw)
 	if err != nil {

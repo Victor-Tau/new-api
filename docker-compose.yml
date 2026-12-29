@@ -3,7 +3,8 @@
 # Quick Start:
 #   1. Set SESSION_SECRET, POSTGRES_PASSWORD and REDIS_PASSWORD in .env
 #   2. docker compose up -d
-#   3. Access at http://localhost:3000
+#   3. Complete setup at http://localhost:3000/platform/
+#      Retail console: /retail/ · OpenAI Base URL: /retail/v1
 #
 # The postgres service supplies SQL_DSN. Set LOG_SQL_DSN in .env only for
 # a separate PostgreSQL database that already exists.
@@ -33,6 +34,8 @@ services:
       - SESSION_SECRET=${SESSION_SECRET:?Set SESSION_SECRET in .env}
       - SQL_DSN=postgresql://root:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/new-api # ⚠️ IMPORTANT: Change the password in production!
       - REDIS_CONN_STRING=redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379 # ⚠️ IMPORTANT: Change the password in production!
+      - RETAIL_SITE_PATH=${RETAIL_SITE_PATH:-retail}
+      - ORGANIZATION_CLICKHOUSE_URL=${ORGANIZATION_CLICKHOUSE_URL:-}
       - TZ=Asia/Shanghai
       - ERROR_LOG_ENABLED=true # 是否启用错误日志记录 (Whether to enable error log recording)
       - BATCH_UPDATE_ENABLED=true  # 是否启用批量更新 (Whether to enable batch update)
@@ -59,8 +62,9 @@ services:
         condition: service_healthy
     networks:
       - new-api-network
+    # Site-independent probe. Keep the path in sync with the external monitor.
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O - http://localhost:3000/api/status | grep -o '\"success\":\\s*true' || exit 1"]
+      test: ["CMD-SHELL", "wget -q -O - http://localhost:3000/platform/api/status | grep -o '\"success\":\\s*true' || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 3

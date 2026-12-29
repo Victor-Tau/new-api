@@ -1,4 +1,4 @@
-// Package testdb gives each fixture a PostgreSQL schema or an explicitly requested temporary SQLite database. Never fall
+// Package testdb isolates each fixture in its own schema or database. Never fall
 // back to the application's SQL_DSN, even for tests that restart the app.
 package testdb
 
@@ -25,6 +25,9 @@ func schemaDSN() (string, func() error, error) {
 			return "", nil, err
 		}
 		return "file:" + filepath.Join(dir, "test.db") + "?_pragma=busy_timeout(5000)&_txlock=immediate", func() error { return os.RemoveAll(dir) }, nil
+	}
+	if dsn := os.Getenv("TEST_MYSQL_DSN"); dsn != "" {
+		return mysqlSchema(dsn)
 	}
 	u, err := url.Parse(os.Getenv("TEST_POSTGRES_DSN"))
 	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") ||
@@ -68,6 +71,9 @@ func DSN(t testing.TB) string {
 }
 
 func connect(dsn string) (*gorm.DB, error) {
+	if strings.HasPrefix(dsn, "mysql://") {
+		return connectMySQL(dsn)
+	}
 	if strings.HasPrefix(dsn, "file:") {
 		return gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: logger.Discard})
 	}
