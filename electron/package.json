@@ -67,16 +67,8 @@
           "to": "bin/new-api"
         },
         {
-          "from": "../LICENSE",
-          "to": "licenses/LICENSE"
-        },
-        {
           "from": "../NOTICE",
           "to": "licenses/NOTICE"
-        },
-        {
-          "from": "../THIRD-PARTY-LICENSES.md",
-          "to": "licenses/THIRD-PARTY-LICENSES.md"
         },
         {
           "from": "node_modules/electron/dist/LICENSE",
@@ -100,16 +92,8 @@
           "to": "bin/new-api.exe"
         },
         {
-          "from": "../LICENSE",
-          "to": "licenses/LICENSE"
-        },
-        {
           "from": "../NOTICE",
           "to": "licenses/NOTICE"
-        },
-        {
-          "from": "../THIRD-PARTY-LICENSES.md",
-          "to": "licenses/THIRD-PARTY-LICENSES.md"
         },
         {
           "from": "node_modules/electron/dist/LICENSE",
@@ -134,16 +118,8 @@
           "to": "bin/new-api"
         },
         {
-          "from": "../LICENSE",
-          "to": "licenses/LICENSE"
-        },
-        {
           "from": "../NOTICE",
           "to": "licenses/NOTICE"
-        },
-        {
-          "from": "../THIRD-PARTY-LICENSES.md",
-          "to": "licenses/THIRD-PARTY-LICENSES.md"
         },
         {
           "from": "node_modules/electron/dist/LICENSE",

@@ -148,7 +148,3 @@ GOWORK=off CGO_ENABLED=1 go test -tags tokenkit_rust -run '^$' -bench '^Benchmar
 ## 版本与兼容性
 
 TokenKit 当前使用 `v0.x` 版本，公开 API 可能在小版本中调整。估算权重和图片规则会随上游模型更新重新校准，同样的输入在不同版本之间可能得到不同的结果。
-
-## 许可证
-
-TokenKit 是 new-api 项目的一部分，遵循项目根目录中的 [GNU Affero General Public License v3.0](../LICENSE)。

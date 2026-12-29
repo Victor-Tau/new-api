@@ -52,7 +52,7 @@ OpenAPI 描述文件：[管理接口](./openapi/api.json)、[模型接口](./ope
 
 ## 协作与治理
 
-[AGENTS.md](../AGENTS.md)（开发规范）、[文档与决策笔记](../.agents/rules/documentation.md)、[web/AGENTS.md](../web/AGENTS.md)（前端规范）、[CHANGELOG.md](../CHANGELOG.md)（更新日志）、[安全策略](../.github/SECURITY.md)、[行为准则](../.github/CODE_OF_CONDUCT.md)。
+[AGENTS.md](../AGENTS.md)（开发规范）、[文档与决策笔记](../.agents/rules/documentation.md)、[web/AGENTS.md](../web/AGENTS.md)（前端规范）、[CHANGELOG.md](../CHANGELOG.md)（更新日志）。
 
 ## 归档
 

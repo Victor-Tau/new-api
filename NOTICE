@@ -4,7 +4,7 @@ new-api
 Copyright (c) QuantumNous and contributors.
 
 This project is licensed under the GNU Affero General Public License v3.0.
-See LICENSE for the full project license terms.
+The full license text is available at https://www.gnu.org/licenses/agpl-3.0.html.
 
 ==== Additional Terms under AGPLv3 Section 7 ====
 
@@ -26,9 +26,7 @@ mark their changes in accordance with AGPLv3 Section 7(c).
 
 ==== Third-Party Notices ====
 
-This product includes third-party open source software. Copyright notices and
-license terms for direct third-party dependencies are listed in
-THIRD-PARTY-LICENSES.md.
+This product includes third-party open source software.
 
 Apache-2.0 upstream NOTICE entries identified for direct dependencies are
 reproduced below. Preserve this file with Docker images, standalone binaries,

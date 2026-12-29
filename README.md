@@ -7,10 +7,7 @@
 **An AI gateway for models, applications, and agents**
 
 <p align="center">
-  <a href="https://raw.githubusercontent.com/Calcium-Ion/new-api/main/LICENSE">
-    <img src="https://img.shields.io/github/license/Calcium-Ion/new-api?color=brightgreen" alt="license">
-  </a><!--
-  --><a href="https://github.com/Calcium-Ion/new-api/releases/latest">
+  <a href="https://github.com/Calcium-Ion/new-api/releases/latest">
     <img src="https://img.shields.io/github/v/release/Calcium-Ion/new-api?color=brightgreen&include_prereleases" alt="release">
   </a><!--
   --><a href="https://github.com/users/Calcium-Ion/packages/container/package/new-api">
@@ -193,7 +190,7 @@ Start with the [documentation index](./docs/README.md). Guides under `docs/` are
 | Deployment | [Deployment](./docs/deployment/deployment.md) · [Environment variables](./docs/deployment/environment-variables.md) · [Development and remote builds](./docs/deployment/local-development.md) · [BT Panel](./docs/deployment/bt-panel.md) |
 | Usage | [API endpoints](./docs/guides/api-endpoints.md) · [Channel settings](./docs/guides/channel-settings.md) · OpenAPI: [management](./docs/openapi/api.json), [relay](./docs/openapi/relay.json) |
 | Extensions | [Task plugins](./pluginkit/README.md) · [Task Plugin API v1](./pluginkit/v1.md) · [RelayKit](./relaykit/README.md) · [TokenKit](./tokenkit/README.md) · [Desktop app](./electron/README.md) |
-| Contributing | [AGENTS.md](./AGENTS.md) · [Documentation and decisions](./.agents/rules/documentation.md) · [Frontend conventions](./web/AGENTS.md) · [Security policy](./.github/SECURITY.md) |
+| Development | [AGENTS.md](./AGENTS.md) · [Documentation and decisions](./.agents/rules/documentation.md) · [Frontend conventions](./web/AGENTS.md) |
 
 Upstream resources:
 
@@ -278,23 +275,9 @@ Accounts, channels, plugin installation states, usage, prices, and costs shown b
 
 ---
 
-## 📜 License
+## Attribution
 
-This project is licensed under the [GNU Affero General Public License v3.0 (AGPLv3)](./LICENSE).
-
-Additional terms under AGPLv3 Section 7 apply. Modified versions must preserve
-the author attribution notice `Frontend design and development by New API
-contributors.` in the appropriate legal notices and in any prominent about,
-legal, footer, or attribution location presented by the user interface.
-
-Modified versions that present a user interface must also preserve a visible
-link to the original project: <https://github.com/QuantumNous/new-api>.
-
-This is an open-source project developed based on [One API](https://github.com/songquanpeng/one-api) (MIT License).
-
-If your organization's policies do not permit the use of AGPLv3-licensed software, or if you wish to avoid the open-source obligations of AGPLv3, please contact us at: [support@quantumnous.com](mailto:support@quantumnous.com)
-
-See [NOTICE](./NOTICE) and [third-party licenses](./THIRD-PARTY-LICENSES.md) for attribution and dependency notices.
+This fork is based on [QuantumNous/new-api](https://github.com/QuantumNous/new-api), originally developed from [One API](https://github.com/songquanpeng/one-api). See [NOTICE](./NOTICE) for upstream license terms and attribution.
 
 ---
 

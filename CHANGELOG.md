@@ -6,6 +6,8 @@
 
 ## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.5.5...main)
 
+- 发布附件改为提供 `NOTICE`。Docker 镜像和桌面安装包保留署名声明，移除单独的项目许可文件和第三方依赖许可清单。
+
 ## [v0.5.5](https://github.com/Victor-Tau/new-api/compare/v0.5.4...v0.5.5) - 2026-12-29
 
 - **升级提示** 升级前备份数据库。开票记录和 PDF 保存在主库。修改私网原文上限前先同步更新远端 Rust 网关。

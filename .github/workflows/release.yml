@@ -84,7 +84,7 @@ jobs:
         run: |
           mkdir build/image
           cp "build/new-api-$RELEASE_VERSION" build/image/new-api
-          cp LICENSE NOTICE THIRD-PARTY-LICENSES.md build/image/
+          cp NOTICE build/image/
       - uses: docker/login-action@c99871dec2022cc055c062a10cc1a1310835ceb4 # v4.3.0
         with:
           registry: ghcr.io
@@ -160,7 +160,7 @@ jobs:
           fi
           gh release create "$RELEASE_VERSION" "${args[@]}" "build/new-api-$RELEASE_VERSION" \
             build/checksums-linux.txt build/release.json build/release.sig build/compose.yaml \
-            build/new-api-docker-*.tar.gz build/new-api-docker-*.tar.gz.sha256 build/install.sh deploy/.env.example THIRD-PARTY-LICENSES.md
+            build/new-api-docker-*.tar.gz build/new-api-docker-*.tar.gz.sha256 build/install.sh deploy/.env.example NOTICE
           if [[ "$staged" == true ]]; then
             # Only a maintainer with draft access can confirm the deployed digest.
             id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -er --arg tag "$RELEASE_VERSION" '.[] | select(.draft and .tag_name == $tag) | .id')
@@ -192,7 +192,7 @@ jobs:
           path: |
             build/new-api-${{ env.RELEASE_VERSION }}
             build/checksums-linux.txt
-            THIRD-PARTY-LICENSES.md
+            NOTICE
           if-no-files-found: error
 
   resume:
