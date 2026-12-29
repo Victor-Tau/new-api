@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/internal/testdb"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -276,4 +277,25 @@ func TestChangeOrganizationAdminAndSuspension(t *testing.T) {
 	var untouched Organization
 	require.NoError(t, db.First(&untouched, two.Organization.ID).Error)
 	assert.Equal(t, two.Organization, untouched)
+}
+
+func TestRetailEmailDiscountRetainsVIPLevel(t *testing.T) {
+	db := useModelDatabase(t, &User{})
+	previous, ratios := emailGroupSettings.Load(), ratio_setting.GroupRatio2JSONString()
+	t.Cleanup(func() {
+		emailGroupSettings.Store(previous)
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(ratios))
+	})
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"VIP1":1,"VIP2-edu":0.75}`))
+	emailGroupSettings.Store(&EmailGroupSettings{Enabled: true, ApplyOnBind: true, Rules: []EmailGroupRule{{Suffix: "example.edu", Group: "VIP2-edu"}}})
+	user := User{Username: "student", Group: "VIP1", Quota: 120}
+	require.NoError(t, db.Create(&user).Error)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, err := changeEmailGroup(tx, user.Id, "a@school.example.edu", true)
+		return err
+	}))
+	require.NoError(t, db.First(&user).Error)
+	assert.Equal(t, "VIP1-edu", user.Group)
+	assert.Equal(t, "edu", user.GetSetting().EmailGroup)
+	assert.Equal(t, 120, user.Quota)
 }

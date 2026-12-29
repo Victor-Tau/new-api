@@ -29,6 +29,7 @@ func (s *Site) Binding() SiteBinding {
 
 // ResolveSiteUser consults the primary even if the caller already has a
 // cached session. A missing membership or a stale role must fail closed.
+// Note: .agents/notes/implemented/architecture/2026-12-29-site-boundaries.md
 func ResolveSiteUser(tx *gorm.DB, site *Site, userID int) (SiteBinding, error) {
 	if site == nil || site.ID <= 0 || userID <= 0 {
 		return SiteBinding{}, ErrSiteMismatch

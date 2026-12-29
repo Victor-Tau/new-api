@@ -14,6 +14,7 @@ import (
 
 // DispatchSite runs inside the accounting drain and before Gin can normalize,
 // redirect or match the path. Never infer a site from credentials.
+// Note: .agents/notes/implemented/architecture/2026-12-29-site-boundaries.md
 func DispatchSite(engine *gin.Engine) http.Handler {
 	engine.RedirectTrailingSlash = false
 	engine.RedirectFixedPath = false

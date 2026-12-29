@@ -20,8 +20,15 @@ func invoicePaymentOrders(tx *gorm.DB, userID int) *gorm.DB {
 // enter the sum. PostgreSQL SUM(bigint) accumulates in arbitrary precision.
 func invoicePayments(tx *gorm.DB, userID int) (int64, error) {
 	var cents int64
-	err := invoicePaymentOrders(tx, userID).
-		Where("stripe_paid_cents > 0 AND stripe_payment_intent ~ '^pi_.+'").
+	// Match the literal, case-sensitive "pi_" prefix and a nonempty suffix.
+	predicate := "stripe_payment_intent ~ '^pi_.+'"
+	switch tx.Dialector.Name() {
+	case "sqlite":
+		predicate = "stripe_payment_intent GLOB 'pi_?*'"
+	case "mysql":
+		predicate = "BINARY SUBSTRING(stripe_payment_intent,1,3) = 'pi_' AND CHAR_LENGTH(stripe_payment_intent)>3"
+	}
+	err := invoicePaymentOrders(tx, userID).Where("stripe_paid_cents > 0 AND " + predicate).
 		Select("COALESCE(SUM(stripe_paid_cents), 0)").
 		Row().Scan(&cents)
 	return cents, err
@@ -74,8 +81,14 @@ func BackfillStripeInvoiceReceipt(ctx context.Context, userID int, tradeNo strin
 func LegacyStripeInvoiceOrders(ctx context.Context, userID int) ([]TopUp, error) {
 	var orders []TopUp
 	db := DB.WithContext(ctx)
-	err := invoicePaymentOrders(db, userID).
-		Where("stripe_paid_cents IS NULL AND complete_time > 0 AND trade_no ~ '^stripe_[a-f0-9]{32}$'").
+	predicate := "trade_no ~ '^stripe_[a-f0-9]{32}$'"
+	switch db.Dialector.Name() {
+	case "sqlite":
+		predicate = "trade_no GLOB 'stripe_" + strings.Repeat("[a-f0-9]", 32) + "'"
+	case "mysql":
+		predicate = "BINARY trade_no REGEXP '^stripe_[a-f0-9]{32}$'"
+	}
+	err := invoicePaymentOrders(db, userID).Where("stripe_paid_cents IS NULL AND complete_time > 0 AND " + predicate).
 		Order("create_time DESC").Find(&orders).Error
 	if err != nil || len(orders) == 0 {
 		return nil, err

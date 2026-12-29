@@ -101,8 +101,8 @@ func invoiceBalance(tx *gorm.DB, userID int) (InvoiceBalance, error) {
 	var latestID int
 	err = tx.Model(&Invoice{}).Where("user_id = ?", userID).
 		Select(`COALESCE(MAX(id), 0),
-			COALESCE(SUM(amount_cents) FILTER (WHERE status = ?), 0),
-			COALESCE(SUM(amount_cents) FILTER (WHERE status = ?), 0)`, InvoiceIssued, InvoicePending).
+			COALESCE(SUM(CASE WHEN status = ? THEN amount_cents ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status = ? THEN amount_cents ELSE 0 END), 0)`, InvoiceIssued, InvoicePending).
 		Row().Scan(&latestID, &b.IssuedCents, &b.PendingCents)
 	if err != nil {
 		return b, err

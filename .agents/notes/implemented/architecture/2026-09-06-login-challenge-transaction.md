@@ -21,6 +21,8 @@ Status: implemented
 
 同一挑战至多提交一个会话，用户状态和限额检查占用同一用户行锁。数据库事务只覆盖挑战和会话等数据库写入。[CompleteLoginVerification](../../../../service/login_verification.go) 在提交后签发令牌，若这一步失败则尝试撤销新会话，已经消费的挑战不会恢复。
 
+[站点边界](./2026-12-29-site-boundaries.md)要求挑战和会话在同一站点内完成，错误站点不能核销挑战。
+
 ## Verification
 
 [登录流程回归用例](../../../../controller/auth_flow_test.go)中，`TestSecurityLoginPasskeyConcurrentCompletionCreatesOneSession` 检查并发完成只产生一个会话，`TestSecurityLoginSessionFailureRollsBackChallengeConsumption` 检查插入失败时的回滚。另查 `TestSecurityLoginRejectsChangedOrExpiredAuthorization` 和 `TestSecurityLoginPasskeyCannotCompleteAnotherChallenge`，分别核对授权变化、过期和挑战不匹配时的拒绝行为。
