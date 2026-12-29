@@ -24,6 +24,7 @@ type Token struct {
 	AccessedTime       int64          `json:"accessed_time" gorm:"bigint"`
 	ExpiredTime        int64          `json:"expired_time" gorm:"bigint;default:-1"` // -1 means never expired
 	RemainQuota        int            `json:"remain_quota" gorm:"default:0"`
+	ReservedQuota      int64          `json:"-" gorm:"type:bigint;not null;default:0"`
 	UnlimitedQuota     bool           `json:"unlimited_quota"`
 	ModelLimitsEnabled bool           `json:"model_limits_enabled"`
 	ModelLimits        string         `json:"model_limits" gorm:"type:text"`
@@ -223,6 +224,15 @@ func SearchUserTokens(userId int, keyword string, token string, offset int, limi
 	return tokens, total, nil
 }
 
+// AvailableQuota excludes outstanding holds. An unlimited key has no
+// spendable balance of its own, but still tracks holds and net usage.
+func (token *Token) AvailableQuota() int64 {
+	if token.UnlimitedQuota || token.ReservedQuota < 0 || int64(token.RemainQuota) <= token.ReservedQuota {
+		return 0
+	}
+	return int64(token.RemainQuota) - token.ReservedQuota
+}
+
 func SiteTokenByKey(ctx context.Context, key string) (*Token, error) {
 	site := RequestSite(ctx)
 	token, err := GetTokenByKey(key, site != nil && site.Kind == SiteOrganization)
@@ -247,6 +257,16 @@ func ValidateSiteToken(ctx context.Context, key string) (token *Token, err error
 		return nil, err
 	}
 	if err == nil {
+		if token.OrganizationID != 0 {
+			// A hold can consume the entire remaining limit temporarily. Never
+			// persist a transient exhaustion or race an administrator's revocation.
+			if token.Status != common.TokenStatusEnabled ||
+				token.ExpiredTime != -1 && token.ExpiredTime <= common.GetTimestamp() ||
+				!token.UnlimitedQuota && token.AvailableQuota() == 0 {
+				return token, ErrTokenInvalid
+			}
+			return token, nil
+		}
 		if token.Status == common.TokenStatusExhausted ||
 			token.Status == common.TokenStatusExpired ||
 			token.Status != common.TokenStatusEnabled {
@@ -305,7 +325,7 @@ func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
 	if !fromDB && common.RedisEnabled {
 		// Try Redis first
 		token, err := cacheGetTokenByKey(key)
-		if err == nil {
+		if err == nil && token.OrganizationID == 0 {
 			return token, nil
 		}
 		// Don't return error - fall through to DB
@@ -314,7 +334,7 @@ func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
 	if err = DB.Where(commonKeyCol+" = ?", key).First(token).Error; err != nil {
 		return nil, err
 	}
-	if common.RedisEnabled {
+	if common.RedisEnabled && token.OrganizationID == 0 {
 		// 用数据库快照初始化或修复元数据，Lua 保留正在使用的额度计数。
 		// 初始化失败不影响本次读取。
 		if _, cacheErr := cacheInitToken(*token); cacheErr != nil {
@@ -322,6 +342,149 @@ func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
 		}
 	}
 	return token, nil
+}
+
+func siteTokenQuery(ctx context.Context, userID int) (*gorm.DB, error) {
+	db := DB.WithContext(ctx)
+	query := db.Model(&Token{}).Where("user_id = ?", userID)
+	site := RequestSite(ctx)
+	if site == nil {
+		return query, nil
+	}
+	if site.Kind == SiteRetail {
+		return query.Where("site_id = ? AND organization_id = 0 AND member_id = 0", site.ID), nil
+	}
+	if site.Kind != SiteOrganization || site.Status != "active" {
+		return nil, ErrSiteMismatch
+	}
+	binding, err := ResolveSiteUser(db, site, userID)
+	if err != nil {
+		return nil, err
+	}
+	return query.Where("site_id = ? AND organization_id = ? AND member_id = ?", site.ID, binding.OrganizationID, binding.MemberID), nil
+}
+
+func ListSiteTokens(ctx context.Context, userID, offset, limit int) ([]*Token, int64, error) {
+	query, err := siteTokenQuery(ctx, userID)
+	if err != nil {
+		return nil, 0, err
+	}
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var tokens []*Token
+	err = query.Order("id desc").Offset(offset).Limit(limit).Find(&tokens).Error
+	return tokens, total, err
+}
+
+func GetSiteToken(ctx context.Context, userID, id int) (*Token, error) {
+	query, err := siteTokenQuery(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	var token Token
+	err = query.Where("id = ?", id).Take(&token).Error
+	return &token, err
+}
+
+var ErrKeyQuotaConflict = errors.New("key quota changed")
+
+// SaveOrganizationToken serializes issuance and edits with member revocation.
+// Money columns belong to the ledger. Only a new absolute limit can change
+// remain_quota here, using net usage read under the key lock.
+func SaveOrganizationToken(ctx context.Context, token *Token, limit *int, statusOnly bool) error {
+	site := RequestSite(ctx)
+	if site == nil || site.Kind != SiteOrganization || site.ID != token.SiteID ||
+		site.OrganizationID == nil || *site.OrganizationID != token.OrganizationID || site.Status != "active" {
+		return ErrSiteMismatch
+	}
+	if token.Id < 0 || limit != nil && (*limit < 0 || *limit > common.MaxWalletQuota || token.UnlimitedQuota) {
+		return ErrOrganizationInput
+	}
+	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		_, member, user, err := lockActivationTarget(tx, token.Binding())
+		if err != nil {
+			return err
+		}
+		if member.Status != MemberActive || user.Id != token.UserId || user.Status != common.UserStatusEnabled {
+			return ErrSiteMismatch
+		}
+		if !statusOnly {
+			if err := ValidateOrganizationKey(tx, site, user.Id, token); err != nil {
+				return err
+			}
+		}
+		if token.Id == 0 {
+			if statusOnly || token.RemainQuota < 0 || token.RemainQuota > common.MaxWalletQuota {
+				return ErrOrganizationInput
+			}
+			token.Status = common.TokenStatusEnabled
+			token.ReservedQuota, token.UsedQuota = 0, 0
+			token.AllowUserQuotaQuery = false
+			if token.UnlimitedQuota {
+				token.RemainQuota = 0
+			} else if limit != nil {
+				token.RemainQuota = *limit
+			}
+			return tx.Create(token).Error
+		}
+
+		key := func() *gorm.DB { return memberKeyQuery(tx, token.Binding(), user.Id, token.Id) }
+		var current Token
+		if err := lockForUpdate(key()).Take(&current).Error; err != nil {
+			return err
+		}
+		if statusOnly {
+			// Revocation is terminal, including for keys disabled by an admin.
+			if token.Status != common.TokenStatusDisabled {
+				return ErrSiteMismatch
+			}
+			if err := key().UpdateColumn("status", common.TokenStatusDisabled).Error; err != nil {
+				return err
+			}
+			current.Status = common.TokenStatusDisabled
+			*token = current
+			return nil
+		}
+		if current.Status != common.TokenStatusEnabled {
+			return ErrSiteMismatch
+		}
+		if token.UnlimitedQuota != current.UnlimitedQuota {
+			// A zero estimate still admits a request. Settlement and refunds use
+			// the original mode, even when both live counters have returned to zero.
+			if current.ReservedQuota != 0 || current.UsedQuota != 0 || !token.UnlimitedQuota && limit == nil {
+				return ErrKeyQuotaConflict
+			}
+			var charge OrganizationCharge
+			entry := tx.Select("id").Where("organization_id = ? AND member_id = ? AND token_id = ?",
+				current.OrganizationID, current.MemberID, current.Id).Limit(1).Find(&charge)
+			if entry.Error != nil {
+				return entry.Error
+			}
+			if entry.RowsAffected != 0 {
+				return ErrKeyQuotaConflict
+			}
+		}
+		updates := map[string]any{
+			"name": token.Name, "expired_time": token.ExpiredTime, "unlimited_quota": token.UnlimitedQuota,
+			"model_limits_enabled": token.ModelLimitsEnabled, "model_limits": token.ModelLimits,
+			"allow_ips": token.AllowIps, "group": token.Group, "cross_group_retry": token.CrossGroupRetry,
+			"auto_groups": token.AutoGroups, "allow_user_quota_query": false,
+		}
+		if limit != nil {
+			if current.UsedQuota < 0 || current.UsedQuota > common.MaxWalletQuota {
+				return ErrKeyQuotaConflict
+			}
+			updates["remain_quota"] = gorm.Expr("? - used_quota", *limit)
+		} else if token.UnlimitedQuota {
+			updates["remain_quota"] = 0
+		}
+		if err := key().Updates(updates).Error; err != nil {
+			return err
+		}
+		return key().Take(token).Error
+	})
 }
 
 func (token *Token) Insert() error {
@@ -332,11 +495,14 @@ func (token *Token) Insert() error {
 
 // Update Make sure your token's fields is completed, because this will update non-zero values
 func (token *Token) Update() (err error) {
+	if token.OrganizationID != 0 {
+		return ErrSiteMismatch
+	}
 	// 写库前失效缓存并设置 fence，防止并发读者把过期快照重新写回缓存。
 	if cacheErr := invalidateTokenCacheForMutation(token.Key); cacheErr != nil {
 		common.SysLog(common.LogText("failed to invalidate token cache before update: %s", cacheErr.Error()))
 	}
-	return DB.Model(token).Select("name", "status", "expired_time", "remain_quota", "unlimited_quota",
+	return DB.Model(token).Where("organization_id = 0").Select("name", "status", "expired_time", "remain_quota", "unlimited_quota",
 		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "auto_groups",
 		"allow_user_quota_query").Updates(token).Error
 }
@@ -346,10 +512,15 @@ func (token *Token) SelectUpdate() (err error) {
 		common.SysLog(common.LogText("failed to invalidate token cache before status update: %s", cacheErr.Error()))
 	}
 	// This can update zero values
-	return DB.Model(token).Select("accessed_time", "status").Updates(token).Error
+	return DB.Model(token).Where("organization_id = 0").Select("accessed_time", "status").Updates(token).Error
 }
 
 func (token *Token) Delete() (err error) {
+	if token.OrganizationID != 0 {
+		// Soft deletion hides the key from callers. In-flight operations keep
+		// the original row for settlement and refunds.
+		return memberKeyQuery(DB, token.Binding(), token.UserId, token.Id).Delete(token).Error
+	}
 	if cacheErr := invalidateTokenCacheForMutation(token.Key); cacheErr != nil {
 		common.SysLog(common.LogText("failed to invalidate token cache before delete: %s", cacheErr.Error()))
 	}

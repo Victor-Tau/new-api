@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -37,11 +38,30 @@ type tokenRequest struct {
 	AutoGroups tokenAutoGroupsInput `json:"auto_groups"`
 	// 指针区分“未传”和显式 false：新建时未传即开启，更新时未传则保留原值。
 	AllowUserQuotaQuery *bool `json:"allow_user_quota_query"`
+	RemainQuota         *int  `json:"remain_quota"`
+	UnlimitedQuota      *bool `json:"unlimited_quota"`
+	LimitQuota          *int  `json:"limit_quota"`
+}
+
+func (request *tokenRequest) bind(c *gin.Context) error {
+	if err := c.ShouldBindJSON(request); err != nil {
+		return err
+	}
+	if request.RemainQuota != nil {
+		request.Token.RemainQuota = *request.RemainQuota
+	}
+	if request.UnlimitedQuota != nil {
+		request.Token.UnlimitedQuota = *request.UnlimitedQuota
+	}
+	return nil
 }
 
 type tokenResponse struct {
 	*model.Token
-	AutoGroups []string `json:"auto_groups"`
+	AutoGroups     []string `json:"auto_groups"`
+	ReservedQuota  *int64   `json:"reserved_quota,omitempty"`
+	LimitQuota     *int     `json:"limit_quota,omitempty"`
+	AvailableQuota *int64   `json:"available_quota,omitempty"`
 }
 
 func maxTokenQuota() int {
@@ -68,7 +88,15 @@ func buildMaskedTokenResponse(token *model.Token) *tokenResponse {
 	if len(autoGroups) == 0 {
 		autoGroups = nil
 	}
-	return &tokenResponse{Token: &maskedToken, AutoGroups: autoGroups}
+	response := &tokenResponse{Token: &maskedToken, AutoGroups: autoGroups}
+	if token.OrganizationID != 0 {
+		response.ReservedQuota = &maskedToken.ReservedQuota
+		if !token.UnlimitedQuota {
+			response.LimitQuota = new(token.RemainQuota + token.UsedQuota)
+			response.AvailableQuota = new(token.AvailableQuota())
+		}
+	}
+	return response
 }
 
 func buildMaskedTokenResponses(tokens []*model.Token) []*tokenResponse {
@@ -129,15 +157,22 @@ func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) boo
 	return true
 }
 
+func siteTokenFailure(c *gin.Context, err error) {
+	if site := model.RequestSite(c.Request.Context()); site != nil && site.Kind == model.SiteOrganization {
+		organizationFailure(c, err)
+		return
+	}
+	common.ApiError(c, err)
+}
+
 func GetAllTokens(c *gin.Context) {
 	userId := c.GetInt("id")
 	pageInfo := common.GetPageQuery(c)
-	tokens, err := model.GetAllUserTokens(userId, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	tokens, total, err := model.ListSiteTokens(c.Request.Context(), userId, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
-		common.ApiError(c, err)
+		siteTokenFailure(c, err)
 		return
 	}
-	total, _ := model.CountUserTokens(userId)
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(buildMaskedTokenResponses(tokens))
 	common.ApiSuccess(c, pageInfo)
@@ -167,9 +202,9 @@ func GetToken(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	token, err := model.GetTokenByIds(id, userId)
+	token, err := model.GetSiteToken(c.Request.Context(), userId, id)
 	if err != nil {
-		common.ApiError(c, err)
+		siteTokenFailure(c, err)
 		return
 	}
 	common.ApiSuccess(c, buildMaskedTokenResponse(token))
@@ -211,9 +246,9 @@ func GetTokenKey(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	token, err := model.GetTokenByIds(id, userId)
+	token, err := model.GetSiteToken(c.Request.Context(), userId, id)
 	if err != nil {
-		common.ApiError(c, err)
+		siteTokenFailure(c, err)
 		return
 	}
 	params := tokenAuditParams(c)
@@ -227,9 +262,9 @@ func GetTokenKey(c *gin.Context) {
 func GetTokenStatus(c *gin.Context) {
 	tokenId := c.GetInt("token_id")
 	userId := c.GetInt("id")
-	token, err := model.GetTokenByIds(tokenId, userId)
+	token, err := model.GetSiteToken(c.Request.Context(), userId, tokenId)
 	if err != nil {
-		common.ApiError(c, err)
+		siteTokenFailure(c, err)
 		return
 	}
 	expiredAt := token.ExpiredTime
@@ -313,16 +348,31 @@ func GetTokenUsage(c *gin.Context) {
 	})
 }
 
-func validateSiteKey(c *gin.Context, token *model.Token, auto tokenAutoGroupsInput) bool {
-	site := model.RequestSite(c.Request.Context())
-	if site == nil || site.Kind != model.SiteOrganization {
-		return true
+func saveSiteKey(c *gin.Context, token *model.Token, request *tokenRequest, statusOnly bool) bool {
+	if token.OrganizationID == 0 {
+		var err error
+		if token.Id == 0 {
+			err = token.Insert()
+		} else {
+			err = token.Update()
+		}
+		if err != nil {
+			common.ApiError(c, err)
+		}
+		return err == nil
 	}
-	if auto.Set && (token.Group != "auto" || len(auto.Groups) == 0) {
+	auto := request.AutoGroups
+	if auto.Set && (token.Group != "auto" || len(auto.Groups) == 0) ||
+		request.LimitQuota != nil && (*request.LimitQuota < 0 || *request.LimitQuota > maxTokenQuota()) {
 		c.AbortWithStatus(http.StatusBadRequest)
 		return false
 	}
-	if err := model.ValidateOrganizationKey(model.DB.WithContext(c.Request.Context()), site, c.GetInt("id"), token); err != nil {
+	err := model.SaveOrganizationToken(c.Request.Context(), token, request.LimitQuota, statusOnly)
+	if errors.Is(err, model.ErrKeyQuotaConflict) {
+		c.AbortWithStatus(http.StatusConflict)
+		return false
+	}
+	if err != nil {
 		organizationFailure(c, err)
 		return false
 	}
@@ -331,7 +381,7 @@ func validateSiteKey(c *gin.Context, token *model.Token, auto tokenAutoGroupsInp
 
 func AddToken(c *gin.Context) {
 	request := tokenRequest{}
-	err := c.ShouldBindJSON(&request)
+	err := request.bind(c)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -401,12 +451,7 @@ func AddToken(c *gin.Context) {
 		c.AbortWithStatus(http.StatusForbidden)
 		return
 	}
-	if !validateSiteKey(c, &cleanToken, request.AutoGroups) {
-		return
-	}
-	err = cleanToken.Insert()
-	if err != nil {
-		common.ApiError(c, err)
+	if !saveSiteKey(c, &cleanToken, &request, false) {
 		return
 	}
 	params["id"] = cleanToken.Id
@@ -420,9 +465,9 @@ func AddToken(c *gin.Context) {
 func DeleteToken(c *gin.Context) {
 	id, _ := strconv.Atoi(c.Param("id"))
 	userId := c.GetInt("id")
-	token, err := model.GetTokenByIds(id, userId)
+	token, err := model.GetSiteToken(c.Request.Context(), userId, id)
 	if err != nil {
-		common.ApiError(c, err)
+		siteTokenFailure(c, err)
 		return
 	}
 	params := tokenAuditParams(c)
@@ -443,7 +488,7 @@ func UpdateToken(c *gin.Context) {
 	userId := c.GetInt("id")
 	statusOnly := c.Query("status_only")
 	request := tokenRequest{}
-	err := c.ShouldBindJSON(&request)
+	err := request.bind(c)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -468,9 +513,9 @@ func UpdateToken(c *gin.Context) {
 			return
 		}
 	}
-	cleanToken, err := model.GetTokenByIds(token.Id, userId)
+	cleanToken, err := model.GetSiteToken(c.Request.Context(), userId, token.Id)
 	if err != nil {
-		common.ApiError(c, err)
+		siteTokenFailure(c, err)
 		return
 	}
 	params["name"] = cleanToken.Name
@@ -491,8 +536,19 @@ func UpdateToken(c *gin.Context) {
 		// If you add more fields, please also update token.Update()
 		cleanToken.Name = token.Name
 		cleanToken.ExpiredTime = token.ExpiredTime
-		cleanToken.RemainQuota = token.RemainQuota
-		cleanToken.UnlimitedQuota = token.UnlimitedQuota
+		if cleanToken.OrganizationID != 0 {
+			// Clients may echo a balance, but only an absolute limit is editable.
+			if request.RemainQuota != nil && *request.RemainQuota != previous.RemainQuota {
+				c.AbortWithStatus(http.StatusConflict)
+				return
+			}
+			if request.UnlimitedQuota != nil {
+				cleanToken.UnlimitedQuota = *request.UnlimitedQuota
+			}
+		} else {
+			cleanToken.RemainQuota = token.RemainQuota
+			cleanToken.UnlimitedQuota = token.UnlimitedQuota
+		}
 		cleanToken.ModelLimitsEnabled = token.ModelLimitsEnabled
 		cleanToken.ModelLimits = token.ModelLimits
 		cleanToken.AllowIps = token.AllowIps
@@ -510,16 +566,7 @@ func UpdateToken(c *gin.Context) {
 			}
 		}
 	}
-	if cleanToken.OrganizationID != 0 && cleanToken.Status == common.TokenStatusEnabled && previous.Status == common.TokenStatusDisabled {
-		c.AbortWithStatus(http.StatusForbidden)
-		return
-	}
-	if (statusOnly == "" || cleanToken.Status == common.TokenStatusEnabled) && !validateSiteKey(c, cleanToken, request.AutoGroups) {
-		return
-	}
-	err = cleanToken.Update()
-	if err != nil {
-		common.ApiError(c, err)
+	if !saveSiteKey(c, cleanToken, &request, statusOnly != "") {
 		return
 	}
 	params["name"] = cleanToken.Name

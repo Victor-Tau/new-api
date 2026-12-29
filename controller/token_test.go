@@ -816,3 +816,110 @@ func verifyAPITokenAudit(t *testing.T) {
 		assert.EqualValues(t, 1, count)
 	})
 }
+
+func TestOrganizationKeyEditPreservesSettlement(t *testing.T) {
+	db := setupTokenControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Organization{}, &model.Site{}, &model.OrganizationMember{}, &model.User{},
+		&model.OrganizationMemberGroup{}, &model.ModelGroup{}, &model.OrganizationContract{}, &model.ContractGroup{}, &model.OrganizationCharge{}))
+	org := model.Organization{Name: "Key owner", Status: "active"}
+	require.NoError(t, db.Create(&org).Error)
+	site := model.Site{OrganizationID: &org.ID, Kind: model.SiteOrganization, PathKey: []byte("customer"), Status: "active"}
+	require.NoError(t, db.Create(&site).Error)
+	user := model.User{Username: "key-owner", AccountType: model.AccountOrganization, Status: common.UserStatusEnabled, Role: common.RoleCommonUser}
+	require.NoError(t, db.Create(&user).Error)
+	member := model.OrganizationMember{OrganizationID: org.ID, UserID: user.Id, Status: model.MemberActive}
+	require.NoError(t, db.Create(&member).Error)
+	group := model.ModelGroup{Code: "metered", Name: "Metered", Enabled: true}
+	require.NoError(t, db.Create(&group).Error)
+	now := time.Now().Unix()
+	contract := model.OrganizationContract{OrganizationID: org.ID, Version: 1, Mode: "floating", Status: "published", EffectiveAt: now - 60, ExpiresAt: now + 3600}
+	require.NoError(t, db.Create(&contract).Error)
+	require.NoError(t, db.Create(&model.ContractGroup{ContractID: contract.ID, ModelGroupID: group.ID, Enabled: true}).Error)
+	require.NoError(t, db.Create(&model.OrganizationMemberGroup{OrganizationID: org.ID, MemberID: member.ID, ModelGroupID: group.ID}).Error)
+
+	ctx := model.WithSite(t.Context(), &site)
+	request := func(method, path string, body gin.H, handler gin.HandlerFunc) *httptest.ResponseRecorder {
+		t.Helper()
+		c, w := newAuthenticatedContext(t, method, path, body, user.Id)
+		c.Request = c.Request.WithContext(ctx)
+		handler(c)
+		return w
+	}
+	added := request(http.MethodPost, "/api/token/", gin.H{
+		"name": "test", "group": group.Code, "expired_time": -1, "remain_quota": 100,
+		"reserved_quota": 99, "used_quota": 98, "allow_user_quota_query": true,
+	}, AddToken)
+	require.True(t, decodeAPIResponse(t, added).Success)
+	keys, total, err := model.ListSiteTokens(ctx, user.Id, 0, 10)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	require.Len(t, keys, 1)
+	key := keys[0]
+	assert.Zero(t, key.UsedQuota)
+	assert.Zero(t, key.ReservedQuota)
+	assert.False(t, key.AllowUserQuotaQuery)
+	assert.EqualValues(t, 100, key.AvailableQuota())
+
+	// An estimate of zero does not permit changing an admitted request's mode.
+	require.NoError(t, db.Create(&model.OrganizationCharge{
+		OrganizationID: org.ID, MemberID: member.ID, SiteID: site.ID, TokenID: key.Id, UserID: user.Id,
+		ChargeID: "in-flight", Status: "reserved",
+	}).Error)
+	modeChange := *key
+	modeChange.UnlimitedQuota = true
+	require.ErrorIs(t, model.SaveOrganizationToken(ctx, &modeChange, nil, false), model.ErrKeyQuotaConflict)
+
+	// A request settles between a form read and its save, while another is held.
+	require.NoError(t, db.Model(key).Updates(map[string]any{"remain_quota": 70, "used_quota": 30, "reserved_quota": 40}).Error)
+	edit := func(extra gin.H) *httptest.ResponseRecorder {
+		t.Helper()
+		body := gin.H{"id": key.Id, "name": "renamed", "group": group.Code, "expired_time": -1, "used_quota": 0, "reserved_quota": 0}
+		maps.Copy(body, extra)
+		return request(http.MethodPut, "/api/token/", body, UpdateToken)
+	}
+	assert.Equal(t, http.StatusConflict, edit(gin.H{"remain_quota": 100}).Code)
+	assert.Equal(t, http.StatusConflict, edit(gin.H{"unlimited_quota": true}).Code)
+	saved := decodeAPIResponse(t, edit(nil))
+	require.True(t, saved.Success)
+	var view struct {
+		Limit     int64 `json:"limit_quota"`
+		Reserved  int64 `json:"reserved_quota"`
+		Available int64 `json:"available_quota"`
+		Used      int64 `json:"used_quota"`
+	}
+	require.NoError(t, common.Unmarshal(saved.Data, &view))
+	assert.EqualValues(t, 100, view.Limit)
+	assert.EqualValues(t, 40, view.Reserved)
+	assert.EqualValues(t, 30, view.Available)
+	assert.EqualValues(t, 30, view.Used)
+	require.True(t, decodeAPIResponse(t, edit(gin.H{"limit_quota": 20})).Success)
+	_, err = model.ValidateSiteToken(ctx, key.Key)
+	assert.ErrorIs(t, err, model.ErrTokenInvalid)
+	stored, err := model.GetSiteToken(ctx, user.Id, key.Id)
+	require.NoError(t, err)
+	assert.Equal(t, common.TokenStatusEnabled, stored.Status)
+	assert.EqualValues(t, -10, stored.RemainQuota)
+	assert.Zero(t, stored.AvailableQuota())
+
+	// A refund after this read must not be lost to the stale edit.
+	require.NoError(t, db.Model(key).Updates(map[string]any{"remain_quota": 0, "used_quota": 20}).Error)
+	require.NoError(t, model.SaveOrganizationToken(ctx, stored, new(90), false))
+	assert.Equal(t, 70, stored.RemainQuota)
+	assert.Equal(t, 20, stored.UsedQuota)
+	assert.EqualValues(t, 40, stored.ReservedQuota)
+	assert.EqualValues(t, 30, stored.AvailableQuota())
+	require.NoError(t, db.Model(key).Update("status", common.TokenStatusDisabled).Error)
+	require.ErrorIs(t, model.SaveOrganizationToken(ctx, stored, new(100), false), model.ErrSiteMismatch)
+	for _, status := range []int{common.TokenStatusExpired, common.TokenStatusEnabled} {
+		result := request(http.MethodPut, "/api/token/?status_only=true", gin.H{"id": key.Id, "status": status}, UpdateToken)
+		assert.Equal(t, http.StatusForbidden, result.Code)
+	}
+	require.NoError(t, stored.Delete())
+	_, err = model.GetSiteToken(ctx, user.Id, key.Id)
+	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	var archived model.Token
+	require.NoError(t, db.Unscoped().First(&archived, key.Id).Error)
+	assert.Equal(t, common.TokenStatusDisabled, archived.Status)
+	assert.EqualValues(t, 40, archived.ReservedQuota)
+	assert.Equal(t, 20, archived.UsedQuota)
+}
