@@ -521,3 +521,52 @@ func TestTopUpRollbackDatabaseMatrix(t *testing.T) {
 		cancel()
 	})
 }
+
+func TestInvoicePaymentsOnlyVerifiedStripeTopUpsForOwner(t *testing.T) {
+	truncateTables(t)
+	user := insertUserForPaymentGuardTest(t, 301, 5)
+	credit := func(trade, amount, currency, intent string) error {
+		t.Helper()
+		order := TopUp{
+			TradeNo: trade, UserId: user.Id, CreditQuota: new(500), CheckoutMoney: new(999.0),
+			PaymentProvider: PaymentProviderStripe, PaymentMethod: PaymentMethodStripe, Status: common.TopUpStatusPending,
+		}
+		require.NoError(t, order.Insert())
+		payment := ParseWalletTopUpPayment(amount, currency)
+		payment.StripePaymentIntent = intent
+		return Recharge(trade, "cus_invoice", "", payment)
+	}
+	require.NoError(t, credit("paid", "800.01", "CNY", "pi_paid"))
+	require.NoError(t, credit("foreign", "800", "USD", "pi_foreign"))
+	require.NoError(t, credit("no-intent", "800", "CNY", ""))
+	require.NoError(t, credit("fractional", "800.001", "CNY", "pi_fractional"))
+	require.Error(t, credit("duplicate", "800", "CNY", "pi_paid"))
+	assert.Equal(t, common.TopUpStatusPending, getTopUpStatusForPaymentGuardTest(t, "duplicate"))
+	require.NoError(t, ManualCompleteTopUp("duplicate", ""))
+	require.NoError(t, Recharge("duplicate", "cus_invoice", "", WalletTopUpPayment{StripePaymentIntent: "pi_late"}))
+	for _, row := range []TopUp{
+		{UserId: user.Id, TradeNo: "quote-only", PaymentProvider: PaymentProviderStripe, PaymentMethod: PaymentMethodStripe, CheckoutMoney: new(500.0)},
+		{UserId: user.Id, TradeNo: "not-stripe", PaymentProvider: PaymentProviderEpay, PaymentMethod: PaymentMethodStripe, StripePaidCents: new(int64(50000))},
+		{UserId: user.Id + 1, TradeNo: "other-user", PaymentProvider: PaymentProviderStripe, PaymentMethod: PaymentMethodStripe, StripePaidCents: new(int64(50000))},
+	} {
+		row.Status = common.TopUpStatusSuccess
+		require.NoError(t, row.Insert())
+	}
+
+	for _, cents := range []int64{100, 10000, 10000, 25} {
+		require.NoError(t, RecordStripeInvoiceRefund(t.Context(), "pi_paid", "", StripeInvoiceRefund{Cents: cents}))
+	}
+	require.ErrorIs(t, RecordStripeInvoiceRefund(t.Context(), "pi_foreign", "paid", StripeInvoiceRefund{Cents: 50000}), ErrPaymentMethodMismatch)
+	require.Error(t, RecordStripeInvoiceRefund(t.Context(), "pi_paid", "", StripeInvoiceRefund{Cents: -50}))
+	paid, refunds, err := invoicePayments(DB, user.Id)
+	require.NoError(t, err)
+	assert.EqualValues(t, 80001, paid)
+	assert.EqualValues(t, 10000, refunds)
+	assert.Equal(t, 2505, getUserQuotaForPaymentGuardTest(t, user.Id))
+
+	require.NoError(t, RecordStripeInvoiceRefund(t.Context(), "pi_paid", "", StripeInvoiceRefund{Unverified: true}))
+	paid, refunds, err = invoicePayments(DB, user.Id)
+	require.NoError(t, err)
+	assert.Zero(t, paid)
+	assert.Zero(t, refunds)
+}
