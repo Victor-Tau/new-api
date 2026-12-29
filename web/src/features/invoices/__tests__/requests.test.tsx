@@ -221,3 +221,25 @@ test('finance cannot download or overwrite an attached PDF', async () => {
     screen.queryByRole('button', { name: 'Attach PDF' })
   ).not.toBeInTheDocument()
 })
+
+test('supplementing an issued invoice requires a PDF before submitting', async () => {
+  const { user, post } = renderPage([{ ...request, status: 'issued' }], true)
+  await user.click(await screen.findByRole('button', { name: 'Attach PDF' }))
+  const dialog = within(await screen.findByRole('dialog'))
+  const submit = dialog.getByRole('button', { name: 'Attach PDF' })
+  await user.click(submit)
+  const input = dialog.getByLabelText('Invoice PDF')
+  await waitFor(() => expect(input).toHaveAttribute('aria-invalid', 'true'))
+  expect(post).not.toHaveBeenCalled()
+  await user.upload(
+    input,
+    new File(['%PDF-1.7\n%%EOF'], 'invoice.pdf', { type: 'application/pdf' })
+  )
+  await user.click(submit)
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/invoice-management/6/pdf',
+      expect.any(FormData)
+    )
+  )
+})

@@ -100,31 +100,35 @@ export function requestValues(
 }
 
 export function reviewSchema(action: Review) {
-  return z.object({
-    invoice_number: z
-      .string()
-      .trim()
-      .regex(
-        /^(?:\d{8}|\d{20})?$/,
-        'Enter 8 or 20 digits or leave the invoice number blank.'
-      ),
-    reason: z
-      .string()
-      .trim()
-      .refine(
-        (v) => action !== 'reject' || (v.length > 0 && [...v].length <= 500),
-        'Enter a reason in up to 500 characters.'
-      ),
-    pdf: z
-      .file()
-      .refine(
-        (file) =>
-          /\.pdf$/i.test(file.name) &&
-          file.size > 0 &&
-          file.size <= 5 * 1024 * 1024,
-        'Select a non-empty PDF up to 5 MiB.'
-      )
-      .optional()
-      .refine((file) => action !== 'pdf' || !!file, 'Select a PDF.'),
-  })
+  return z
+    .object({
+      invoice_number: z
+        .string()
+        .trim()
+        .regex(
+          /^(?:\d{8}|\d{20})?$/,
+          'Enter 8 or 20 digits or leave the invoice number blank.'
+        ),
+      reason: z
+        .string()
+        .trim()
+        .refine(
+          (v) => action !== 'reject' || (v.length > 0 && [...v].length <= 500),
+          'Enter a reason in up to 500 characters.'
+        ),
+      pdf: z
+        .file()
+        .refine(
+          (file) =>
+            /\.pdf$/i.test(file.name) &&
+            file.size > 0 &&
+            file.size <= 5 * 1024 * 1024,
+          'Select a non-empty PDF up to 5 MiB.'
+        )
+        .optional(),
+    })
+    .refine((values) => action !== 'pdf' || !!values.pdf, {
+      path: ['pdf'],
+      message: 'Select a PDF.',
+    })
 }

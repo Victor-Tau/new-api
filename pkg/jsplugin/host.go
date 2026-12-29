@@ -44,6 +44,8 @@ var reservedRouteNamespaces = []string{
 	"/cpr-gateways",
 	"/dashboard",
 	"/errors",
+	"/invoice-management",
+	"/invoices",
 	"/keys",
 	"/models",
 	"/playground",
