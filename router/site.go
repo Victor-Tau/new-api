@@ -174,7 +174,7 @@ func siteAllows(kind, method, route string) bool {
 	}
 	if platform {
 		return under(route,
-			"/api/admin/organizations", "/api/setup", "/api/system-update", "/api/risk-audit", "/api/cpr-gateways",
+			"/api/admin/model-groups", "/api/admin/organizations", "/api/setup", "/api/system-update", "/api/risk-audit", "/api/cpr-gateways",
 			"/api/status/test", "/api/invoice-management", "/api/option", "/api/custom-oauth-provider",
 			"/api/performance", "/api/ratio_sync", "/api/plugin", "/api/task_plugin_options",
 			"/api/request_plugin", "/api/channel", "/api/authz", "/api/redemption",

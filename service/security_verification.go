@@ -98,6 +98,8 @@ func (ctx OrganizationVerificationContext) valid() bool {
 		return false
 	}
 	switch ctx.Action {
+	case "model_group":
+		return ctx.OrganizationID == 0
 	case "create":
 		return ctx.OrganizationID == 0 && ctx.TargetID == 0
 	case "replace_admin", "suspend", "resume", "credit", "reverse", "publish_contract",
