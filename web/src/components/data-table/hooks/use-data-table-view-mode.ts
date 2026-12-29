@@ -18,6 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import * as React from 'react'
 
+import { siteKey } from '@/lib/site'
+
 export const DATA_TABLE_VIEW_MODES = {
   TABLE: 'table',
   CARD: 'card',
@@ -69,6 +71,8 @@ export function useDataTableViewMode(
 ): [DataTableViewMode, (mode: DataTableViewMode) => void] {
   const defaultMode = options.defaultMode ?? DATA_TABLE_VIEW_MODES.TABLE
   const storageKey = options.storageKey
+    ? siteKey(options.storageKey)
+    : undefined
 
   const [viewMode, setViewModeState] = React.useState<DataTableViewMode>(() =>
     readViewMode(storageKey, defaultMode)

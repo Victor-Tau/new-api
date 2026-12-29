@@ -28,6 +28,7 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { getPaymentErrorTranslation } from '@/features/wallet/lib/payment'
 import { handleServerError } from '@/lib/handle-server-error'
+import { retailRoot } from '@/lib/site'
 
 import { removeTrailingSlash } from './utils'
 import {
@@ -394,13 +395,13 @@ export function WaffoPancakeSettingsSection({
             <li>
               {t('Webhook URL (Test):')}{' '}
               <code className='rounded bg-blue-100 px-1 py-0.5 text-xs dark:bg-blue-900'>
-                {'<ServerAddress>/api/waffo-pancake/webhook/test'}
+                {`<ServerAddress>${retailRoot}api/waffo-pancake/webhook/test`}
               </code>
             </li>
             <li>
               {t('Webhook URL (Production):')}{' '}
               <code className='rounded bg-blue-100 px-1 py-0.5 text-xs dark:bg-blue-900'>
-                {'<ServerAddress>/api/waffo-pancake/webhook/prod'}
+                {`<ServerAddress>${retailRoot}api/waffo-pancake/webhook/prod`}
               </code>
             </li>
             <li>

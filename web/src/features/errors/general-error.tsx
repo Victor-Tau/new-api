@@ -21,6 +21,7 @@ import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import { siteKey } from '@/lib/site'
 import { cn } from '@/lib/utils'
 
 const FEEDBACK_URL = 'https://github.com/QuantumNous/new-api/issues'
@@ -58,7 +59,7 @@ export function GeneralError({
     // Recover only when the failed route is displayed, never on intent preload.
     // Keep the marker across reloads so a persistent failure shows this page.
     try {
-      const key = `tanstack_router_reload:${error.message}`
+      const key = siteKey(`tanstack_router_reload:${error.message}`)
       if (sessionStorage.getItem(key)) return
       sessionStorage.setItem(key, '1')
     } catch {

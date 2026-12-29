@@ -22,6 +22,7 @@ import { t } from 'i18next'
 
 import { publishAuthSessionEvent } from '@/lib/auth-session-sync'
 import { hasSessionHint } from '@/lib/session-hint'
+import { siteKey, siteRoot } from '@/lib/site'
 import {
   useAuthStore,
   type AuthBootstrapState,
@@ -68,7 +69,7 @@ export class AuthRotationError extends Error {
 }
 
 const authClient = axios.create({
-  baseURL: '',
+  baseURL: siteRoot,
   withCredentials: true,
   headers: {
     // no-store forbids storage; no-cache also revalidates any older cached response.
@@ -322,7 +323,7 @@ async function performRefreshWithBrowserLock(
       return runRefresh(refreshEpoch)
     }
     return navigator.locks.request(
-      'new-api:auth-refresh',
+      siteKey('new-api:auth-refresh'),
       { mode: 'exclusive' },
       () => runRefresh(refreshEpoch)
     )

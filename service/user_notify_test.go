@@ -65,7 +65,7 @@ func TestNotificationEmailsUseRegistrationLayout(t *testing.T) {
 		message := sent[len(sent)-1]
 		assert.Equal(t, title, message.Subject)
 		assert.Contains(t, message.HTML, "Your remaining quota is $1.25.")
-		assert.Contains(t, message.HTML, `href="https://dashboard.example.com/gateway/wallet"`)
+		assert.Contains(t, message.HTML, `href="https://dashboard.example.com/gateway/retail/wallet"`)
 		assert.Contains(t, message.HTML, ">Top up</a>")
 	}
 	require.NoError(t, NotifyUser(userID, "account@example.com", setting, dto.NewNotify(dto.NotifyTypeChannelUpdate, "Model updates", "Check complete\n- <model>", nil)))

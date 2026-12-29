@@ -16,17 +16,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { siteKey } from '@/lib/site'
 import { THEME_STORAGE_KEYS } from '@/lib/theme-storage'
 
 const FRONTEND_CACHE_VERSION = 'default-v1'
-const FRONTEND_CACHE_VERSION_KEY = 'newapi:default:cache-version'
+const FRONTEND_CACHE_VERSION_KEY = siteKey('newapi:default:cache-version')
 const PRESERVED_LOCAL_STORAGE_KEYS = new Set([
   FRONTEND_CACHE_VERSION_KEY,
   ...Object.values(THEME_STORAGE_KEYS),
-  'user',
-  'uid',
-  'aff',
-  'oauth:binding:result',
+  siteKey('user'),
+  siteKey('uid'),
+  siteKey('aff'),
+  siteKey('oauth:binding:result'),
+  siteKey('i18nextLng'),
 ])
 
 export function initializeFrontendCache(): void {
@@ -52,7 +54,10 @@ function clearLocalUiCache(): void {
   const keysToRemove: string[] = []
   for (let index = 0; index < window.localStorage.length; index += 1) {
     const key = window.localStorage.key(index)
-    if (key && !PRESERVED_LOCAL_STORAGE_KEYS.has(key)) {
+    if (
+      key?.startsWith(siteKey('')) &&
+      !PRESERVED_LOCAL_STORAGE_KEYS.has(key)
+    ) {
       keysToRemove.push(key)
     }
   }

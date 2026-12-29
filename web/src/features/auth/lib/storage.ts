@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { siteKey } from '@/lib/site'
 /**
  * Utilities for managing authentication-related browser storage
  */
@@ -25,8 +26,8 @@ For commercial licensing, please contact support@quantumnous.com
 // ============================================================================
 
 const STORAGE_KEYS = {
-  AFFILIATE: 'aff',
-  STATUS: 'status',
+  AFFILIATE: siteKey('aff'),
+  STATUS: siteKey('status'),
 } as const
 
 // ============================================================================

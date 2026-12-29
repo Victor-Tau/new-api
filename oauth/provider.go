@@ -2,10 +2,23 @@ package oauth
 
 import (
 	"context"
+	"net/url"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 )
+
+// Retail OAuth callbacks are registered against the public origin. A proxy
+// or a caller-supplied Host must not change the redirect used for exchange.
+func retailOAuthRedirectURI(slug string) (string, error) {
+	target := common.RetailSiteURL(system_setting.ServerAddress, "oauth/"+url.PathEscape(slug))
+	if target == "" {
+		return "", NewOAuthError(common.NewMessage("Callback URL configuration error"))
+	}
+	return target, nil
+}
 
 // Provider defines the interface for OAuth providers
 type Provider interface {
@@ -16,7 +29,7 @@ type Provider interface {
 	IsEnabled() bool
 
 	// ExchangeToken exchanges the authorization code for an access token
-	// The gin.Context is passed for providers that need request info (e.g., for redirect_uri)
+	// The gin.Context is passed for providers that need request info
 	ExchangeToken(ctx context.Context, code string, c *gin.Context) (*OAuthToken, error)
 
 	// GetUserInfo retrieves user information using the access token

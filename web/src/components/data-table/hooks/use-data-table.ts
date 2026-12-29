@@ -39,6 +39,8 @@ import {
 } from '@tanstack/react-table'
 import * as React from 'react'
 
+import { siteKey } from '@/lib/site'
+
 type DataTableFeatureOptions<TData> = Pick<
   TableOptions<TData>,
   | 'enableRowSelection'
@@ -300,11 +302,11 @@ export function useDataTable<TData>(options: UseDataTableOptions<TData>) {
 
   const columnVisibilityStorageKey =
     typeof options.columnVisibilityStorageKey === 'string'
-      ? options.columnVisibilityStorageKey
+      ? siteKey(options.columnVisibilityStorageKey)
       : undefined
   const columnSizingStorageKey =
     typeof options.columnSizingStorageKey === 'string'
-      ? options.columnSizingStorageKey
+      ? siteKey(options.columnSizingStorageKey)
       : undefined
   const resolvedInitialColumnVisibility = React.useMemo(
     () => ({

@@ -32,11 +32,12 @@ type pluginLoginCallbackRequest struct {
 // a browser session, or a scoped access token with its own session.
 func pluginLoginIdentity(c *gin.Context) (service.PluginLoginIdentity, bool) {
 	identity, ok := middleware.GetStepUpIdentity(c)
-	if !ok {
+	site := model.RequestSite(c.Request.Context())
+	if !ok || site == nil || site.Kind != model.SitePlatform || site.ID <= 0 {
 		writeSecurityOperationError(c, service.ErrAuthTokenInvalid)
 		return service.PluginLoginIdentity{}, false
 	}
-	return service.PluginLoginIdentity{UserID: identity.UserID, SessionID: identity.SessionID}, true
+	return service.PluginLoginIdentity{SiteID: site.ID, UserID: identity.UserID, SessionID: identity.SessionID}, true
 }
 
 func pluginLoginChannelID(c *gin.Context) (int, bool) {

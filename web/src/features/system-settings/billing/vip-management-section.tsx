@@ -30,6 +30,7 @@ import { Switch } from '@/components/ui/switch'
 import { api } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { STATUS_STORAGE_KEY } from '@/lib/status-query'
 
 import { SettingsCard } from '../components/settings-card'
 import { SettingsForm } from '../components/settings-form-layout'
@@ -153,7 +154,7 @@ function VipManagementForm({
       void queryClient.invalidateQueries({ queryKey: ['system-options'] })
       void queryClient.invalidateQueries({ queryKey: ['status'] })
       try {
-        window.localStorage.removeItem('status')
+        window.localStorage.removeItem(STATUS_STORAGE_KEY)
       } catch {
         // Storage may be disabled.
       }

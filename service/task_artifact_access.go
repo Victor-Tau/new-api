@@ -123,7 +123,7 @@ func BuildTaskArtifactContentURL(taskID, artifactKey string) (string, error) {
 }
 
 func BuildSiteArtifactContentURL(site *model.Site, taskID, artifactKey string) (string, error) {
-	prefix := model.SiteRetail
+	prefix := common.RetailSiteKey()
 	if site != nil {
 		prefix = string(site.PathKey)
 		if normalized, err := model.NormalizeSitePath(prefix); err != nil || normalized != prefix {
@@ -144,28 +144,20 @@ func BuildSiteArtifactContentURL(site *model.Site, taskID, artifactKey string) (
 	if err := ValidateTaskArtifactBaseURL(baseAddress); err != nil {
 		return "", err
 	}
-	baseURL, err := url.Parse(baseAddress)
-	if err != nil {
-		return "", err
-	}
-
 	access, err := issueArtifactAccess(site, taskID, artifactKey)
 	if err != nil {
 		return "", err
 	}
 
-	basePath := strings.TrimRight(baseURL.Path, "/")
-	escapedBasePath := strings.TrimRight(baseURL.EscapedPath(), "/")
-	suffixPath := fmt.Sprintf("/v1/tasks/%s/artifacts/%s/content", taskID, artifactKey)
 	escapedSuffixPath := fmt.Sprintf(
 		"/v1/tasks/%s/artifacts/%s/content",
 		url.PathEscape(taskID),
 		url.PathEscape(artifactKey),
 	)
-	baseURL.Path = basePath + "/" + prefix + suffixPath
-	baseURL.RawPath = escapedBasePath + "/" + url.PathEscape(prefix) + escapedSuffixPath
-	query := baseURL.Query()
-	query.Set(TaskArtifactAccessQueryParameter, access)
-	baseURL.RawQuery = query.Encode()
-	return baseURL.String(), nil
+	contentURL := common.SiteURL(baseAddress, prefix, escapedSuffixPath)
+	if contentURL == "" {
+		return "", ErrTaskArtifactAccessInvalid
+	}
+	query := url.Values{TaskArtifactAccessQueryParameter: {access}}
+	return contentURL + "?" + query.Encode(), nil
 }

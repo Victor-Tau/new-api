@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 import { Dialog } from '@/components/dialog'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Skeleton } from '@/components/ui/skeleton'
+import { siteMedia } from '@/lib/site-links'
 
 interface ImageDialogProps {
   imageUrl: string
@@ -31,12 +32,13 @@ interface ImageDialogProps {
 }
 
 export function ImageDialog({
-  imageUrl,
+  imageUrl: source,
   taskId,
   open,
   onOpenChange,
 }: ImageDialogProps) {
   const { t } = useTranslation()
+  const imageUrl = siteMedia(source)
   const [isLoading, setIsLoading] = useState(true)
   const [hasError, setHasError] = useState(false)
 

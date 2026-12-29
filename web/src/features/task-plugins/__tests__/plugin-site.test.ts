@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
+import { siteKey } from '@/lib/site'
 import { usePluginSiteStore } from '@/stores/plugin-site-store'
 
 import { fetchFromPluginSite } from '../lib/plugin-site'
@@ -34,7 +35,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
-  localStorage.removeItem('plugin-site')
+  localStorage.removeItem(siteKey('plugin-site'))
   usePluginSiteStore.setState({ site: 'ai' })
 })
 
@@ -112,7 +113,7 @@ describe('saved site choice', () => {
     'a choice saved as %s by the earlier version reads as %s',
     async (saved, expected) => {
       localStorage.setItem(
-        'plugin-site',
+        siteKey('plugin-site'),
         JSON.stringify({
           state: { site: saved, fallbackUntil: Date.now() + 60_000 },
           version: 0,

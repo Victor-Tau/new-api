@@ -57,6 +57,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { getPaymentErrorTranslation } from '@/features/wallet/lib/payment'
 import { handleServerError } from '@/lib/handle-server-error'
+import { retailRoot } from '@/lib/site'
 import { cn } from '@/lib/utils'
 
 import { confirmPaymentCompliance } from '../api'
@@ -1437,7 +1438,7 @@ export function PaymentSettingsSection({
                     <li>
                       {t('Webhook URL:')}{' '}
                       <code className='rounded bg-blue-100 px-1 py-0.5 text-xs dark:bg-blue-900'>
-                        {'<ServerAddress>/api/stripe/webhook'}
+                        {`<ServerAddress>${retailRoot}api/stripe/webhook`}
                       </code>
                     </li>
                     <li>
@@ -1705,7 +1706,7 @@ export function PaymentSettingsSection({
                     <li>
                       {t('Webhook URL:')}{' '}
                       <code className='rounded bg-blue-100 px-1 py-0.5 text-xs dark:bg-blue-900'>
-                        {'<ServerAddress>/api/creem/webhook'}
+                        {`<ServerAddress>${retailRoot}api/creem/webhook`}
                       </code>
                     </li>
                     <li>{t('Configure in your Creem dashboard')}</li>

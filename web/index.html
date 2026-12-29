@@ -21,7 +21,9 @@
       ;(function () {
         var theme = 'system'
         try {
-          theme = localStorage.getItem('newapi:theme:v1:mode') || 'system'
+          var site = window.__NEW_API_SITE__
+          var namespace = 'newapi:site:' + (site ? site.id : 0) + ':'
+          theme = localStorage.getItem(namespace + 'newapi:theme:v1:mode') || 'system'
         } catch (e) {}
         if (theme !== 'dark' && theme !== 'light') {
           theme = window.matchMedia('(prefers-color-scheme: dark)').matches

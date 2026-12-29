@@ -16,12 +16,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { siteKey, siteRoot } from '@/lib/site'
 /**
  * Cookie utility functions using manual document.cookie approach
  * Replaces js-cookie dependency for better consistency
  */
 
 const DEFAULT_MAX_AGE = 60 * 60 * 24 * 7 // 7 days
+
+function preferenceName(name: string): string {
+  return encodeURIComponent(siteKey(name))
+}
 
 /**
  * Get a cookie value by name
@@ -30,7 +35,7 @@ export function getCookie(name: string): string | undefined {
   if (typeof document === 'undefined') return undefined
 
   const value = `; ${document.cookie}`
-  const parts = value.split(`; ${name}=`)
+  const parts = value.split(`; ${preferenceName(name)}=`)
   if (parts.length === 2) {
     const cookieValue = parts.pop()?.split(';').shift()
     return cookieValue
@@ -48,7 +53,7 @@ export function setCookie(
 ): void {
   if (typeof document === 'undefined') return
 
-  document.cookie = `${name}=${value}; path=/; max-age=${maxAge}`
+  document.cookie = `${preferenceName(name)}=${value}; path=${siteRoot}; max-age=${maxAge}`
 }
 
 /**
@@ -57,5 +62,5 @@ export function setCookie(
 export function removeCookie(name: string): void {
   if (typeof document === 'undefined') return
 
-  document.cookie = `${name}=; path=/; max-age=0`
+  document.cookie = `${preferenceName(name)}=; path=${siteRoot}; max-age=0`
 }

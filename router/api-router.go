@@ -27,6 +27,7 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/setup", controller.GetSetup)
 		apiRouter.POST("/setup", anonymousRequestBodyLimit, controller.PostSetup)
 		apiRouter.GET("/status", controller.GetStatus)
+		apiRouter.GET("/site/config", controller.GetSiteConfig)
 		updates := apiRouter.Group("/system-update", middleware.DisableCache())
 		updates.GET("/releases", middleware.AdminAuth(), controller.SystemReleases)
 		updates.GET("/status", middleware.AdminAuth(), controller.SystemUpdateStatus)

@@ -182,6 +182,21 @@ func RequestWaffoPay(c *gin.Context) {
 		return
 	}
 
+	callbackAddr := service.GetCallbackAddress()
+	notifyUrl := callbackAddr + "/api/waffo/webhook"
+	if setting.WaffoNotifyUrl != "" {
+		notifyUrl = service.PaymentOverrideURL(setting.WaffoNotifyUrl)
+	}
+	returnUrl := paymentReturnPath("/wallet?show_history=true")
+	if setting.WaffoReturnUrl != "" {
+		returnUrl = service.PaymentOverrideURL(setting.WaffoReturnUrl)
+	}
+
+	if (callbackAddr == "" && setting.WaffoNotifyUrl == "") || notifyUrl == "" || returnUrl == "" {
+		paymentError(c, common.NewMessage("Callback URL configuration error"))
+		return
+	}
+
 	// 生成唯一订单号，paymentRequestId 与 merchantOrderId 保持一致，简化追踪
 	merchantOrderId := fmt.Sprintf("WAFFO-%d-%d-%s", id, time.Now().UnixMilli(), randstr.String(6))
 	paymentRequestId := merchantOrderId
@@ -201,16 +216,6 @@ func RequestWaffoPay(c *gin.Context) {
 		_ = topUp.Update()
 		paymentError(c, common.NewMessage("Payment configuration error"))
 		return
-	}
-
-	callbackAddr := service.GetCallbackAddress()
-	notifyUrl := callbackAddr + "/api/waffo/webhook"
-	if setting.WaffoNotifyUrl != "" {
-		notifyUrl = setting.WaffoNotifyUrl
-	}
-	returnUrl := paymentReturnPath("/wallet?show_history=true")
-	if setting.WaffoReturnUrl != "" {
-		returnUrl = setting.WaffoReturnUrl
 	}
 
 	goodsInfo := buildWaffoTopUpGoodsInfo(req.Amount)

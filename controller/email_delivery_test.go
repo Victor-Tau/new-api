@@ -483,7 +483,7 @@ func TestAuthEmailTemplatesThroughDelivery(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "https", link.Scheme)
 	assert.Equal(t, "dashboard.example.com", link.Host)
-	assert.Equal(t, "/user/reset", link.Path)
+	assert.Equal(t, "/retail/user/reset", link.Path)
 	assert.Equal(t, resetEmail, link.Query().Get("email"))
 	token := link.Query().Get("token")
 	require.NotEmpty(t, token)
@@ -702,7 +702,7 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"email-1"}`)), Header: make(http.Header)}, nil
 	})
 
-	resetLinkRe := regexp.MustCompile(`href="(https://gateway\.example/user/reset\?[^"]+)"`)
+	resetLinkRe := regexp.MustCompile(`href="(https://gateway\.example/retail/user/reset\?[^"]+)"`)
 	resetLink := func(body string) url.Values {
 		matches := resetLinkRe.FindStringSubmatch(body)
 		require.Len(t, matches, 2)

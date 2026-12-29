@@ -21,11 +21,12 @@ import { useEffect, useState } from 'react'
 
 import { isHttpUrl } from '@/lib/content-format'
 import { handleServerError } from '@/lib/handle-server-error'
+import { siteKey } from '@/lib/site'
 
 import { getHomePageContent } from '../api'
 import type { HomePageContentResult } from '../types'
 
-const STORAGE_KEY = 'home_page_content'
+const STORAGE_KEY = siteKey('home_page_content')
 
 /**
  * Hook to load and manage custom home page content

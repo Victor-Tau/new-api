@@ -21,6 +21,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { FloatingWindow } from '@/components/floating-window'
+import { siteKey } from '@/lib/site'
 
 afterEach(() => {
   window.localStorage.clear()
@@ -64,7 +65,9 @@ test('renders fixed at the default position and follows a header drag, rememberi
   fireEvent.pointerUp(handle, { pointerId: 1, clientX: 220, clientY: 90 })
   expect(window_).toHaveStyle({ left: '200px', top: '70px' })
   expect(
-    JSON.parse(window.localStorage.getItem('floating-window:scratch') ?? '{}')
+    JSON.parse(
+      window.localStorage.getItem(siteKey('floating-window:scratch')) ?? '{}'
+    )
   ).toEqual({ x: 200, y: 70, width: 300, collapsed: false })
 })
 
@@ -94,7 +97,9 @@ test('the visible resize hint leads to a bottom-right grip that grows both dimen
   // jsdom renders no height, so the vertical start is the minimum height.
   expect(window_).toHaveStyle({ width: '350px', height: '280px' })
   expect(
-    JSON.parse(window.localStorage.getItem('floating-window:scratch') ?? '{}')
+    JSON.parse(
+      window.localStorage.getItem(siteKey('floating-window:scratch')) ?? '{}'
+    )
   ).toEqual({ x: 100, y: 20, width: 350, height: 280, collapsed: false })
 })
 
@@ -118,7 +123,7 @@ test('dragging the left edge keeps the right edge in place and never shrinks bel
 
 test('a stored size is restored and clamped to the viewport', () => {
   window.localStorage.setItem(
-    'floating-window:scratch',
+    siteKey('floating-window:scratch'),
     JSON.stringify({ x: 10, y: 10, width: 5000, height: 120 })
   )
   renderWindow({ storageKey: 'scratch' })
@@ -129,7 +134,7 @@ test('a stored size is restored and clamped to the viewport', () => {
 
 test('a stored position outside the viewport is clamped back inside on mount', () => {
   window.localStorage.setItem(
-    'floating-window:scratch',
+    siteKey('floating-window:scratch'),
     JSON.stringify({ x: 5000, y: -50 })
   )
   renderWindow({ storageKey: 'scratch' })

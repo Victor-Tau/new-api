@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -296,7 +297,7 @@ func GetAllMidjourney(c *gin.Context) {
 		midjourney.FailReason = common.PublicErrorText(midjourney.FailReason)
 		midjourney.Description = common.PublicErrorText(midjourney.Description)
 		if setting.MjForwardUrlEnabled {
-			midjourney.ImageUrl = system_setting.ServerAddress + "/mj/image/" + midjourney.MjId
+			midjourney.ImageUrl = common.RetailSiteURL(system_setting.ServerAddress, "mj/image/"+url.PathEscape(midjourney.MjId))
 		}
 	}
 	pageInfo.SetTotal(int(total))
@@ -322,7 +323,7 @@ func GetUserMidjourney(c *gin.Context) {
 		midjourney.FailReason = common.PublicErrorText(midjourney.FailReason)
 		midjourney.Description = common.PublicErrorText(midjourney.Description)
 		if setting.MjForwardUrlEnabled {
-			midjourney.ImageUrl = system_setting.ServerAddress + "/mj/image/" + midjourney.MjId
+			midjourney.ImageUrl = common.RetailSiteURL(system_setting.ServerAddress, "mj/image/"+url.PathEscape(midjourney.MjId))
 		}
 	}
 	pageInfo.SetTotal(int(total))

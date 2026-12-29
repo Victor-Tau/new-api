@@ -31,6 +31,7 @@ import {
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import { siteKey } from '@/lib/site'
 import { cn } from '@/lib/utils'
 
 export type FloatingWindowPosition = {
@@ -103,7 +104,7 @@ const DEFAULT_MIN_WIDTH = 280
 const DEFAULT_MIN_HEIGHT = 200
 
 function storageKeyFor(key: string) {
-  return `floating-window:${key}`
+  return siteKey(`floating-window:${key}`)
 }
 
 function readStoredState(key?: string): FloatingWindowState | null {

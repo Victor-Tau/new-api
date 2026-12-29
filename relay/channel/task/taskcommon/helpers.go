@@ -4,7 +4,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/url"
-	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -65,7 +64,7 @@ func DecodeLocalTaskID(id string) (string, error) {
 // BuildProxyURL constructs the video proxy URL using the public task ID.
 // e.g., "https://your-server.com/retail/v1/videos/task_xxxx/content"
 func BuildProxyURL(taskID string) string {
-	return fmt.Sprintf("%s/retail/v1/videos/%s/content", strings.TrimRight(system_setting.ServerAddress, "/"), url.PathEscape(taskID))
+	return common.RetailSiteURL(system_setting.ServerAddress, "v1/videos/"+url.PathEscape(taskID)+"/content")
 }
 
 // Status-to-progress mapping constants for polling updates.

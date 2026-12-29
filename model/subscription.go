@@ -624,7 +624,7 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 		// 锁定用户行：并发完成同一用户的不同订单时，
 		// 使 CreateUserSubscriptionFromPlanTx 的 MaxPurchasePerUser 检查按用户串行。
 		var userRow User
-		if err := lockForUpdate(tx).Select("id").Where("id = ?", order.UserId).First(&userRow).Error; err != nil {
+		if err := lockForUpdate(tx).Select("id").Where("id = ? AND account_type = ?", order.UserId, AccountPersonal).First(&userRow).Error; err != nil {
 			return err
 		}
 		subscription, err := CreateUserSubscriptionFromPlanTx(tx, order.UserId, plan, "order")

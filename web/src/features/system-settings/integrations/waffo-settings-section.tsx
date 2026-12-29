@@ -30,6 +30,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
+import { siteMedia } from '@/lib/site-links'
 
 import { SettingsSwitchField } from '../components/settings-form-layout'
 
@@ -343,7 +344,7 @@ export function WaffoSettingsSection({
               cell: (m) =>
                 m.icon ? (
                   <img
-                    src={m.icon}
+                    src={siteMedia(m.icon)}
                     alt={m.name}
                     className='h-6 w-6 rounded object-contain'
                   />
@@ -422,7 +423,7 @@ export function WaffoSettingsSection({
             <div className='flex items-center gap-3'>
               {methodForm.icon ? (
                 <img
-                  src={methodForm.icon}
+                  src={siteMedia(methodForm.icon)}
                   alt={methodForm.name || t('Icon')}
                   className='h-10 w-10 rounded border object-contain p-1'
                 />

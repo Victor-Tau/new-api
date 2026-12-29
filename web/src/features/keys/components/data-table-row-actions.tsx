@@ -55,6 +55,7 @@ import { getUserModels } from '@/lib/api'
 import { encodeChannelConnectionInfo } from '@/lib/channel-connection-info'
 import { copyToClipboard } from '@/lib/copy-to-clipboard'
 import { handleServerError } from '@/lib/handle-server-error'
+import { gatewayBase } from '@/lib/site-links'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { updateApiKeyStatus } from '../api'
@@ -62,19 +63,6 @@ import { API_KEY_STATUS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
 import { buildAstrLinkImportUrl, getAstrLinkModelGroups } from '../lib'
 import { apiKeySchema } from '../types'
 import { useApiKeys } from './api-keys-provider'
-
-function getServerAddress(): string {
-  try {
-    const raw = localStorage.getItem('status')
-    if (raw) {
-      const status = JSON.parse(raw)
-      if (status.server_address) return status.server_address as string
-    }
-  } catch {
-    /* empty */
-  }
-  return window.location.origin
-}
 
 type DataTableRowActionsProps<TData> = {
   row: Row<TData>
@@ -146,8 +134,7 @@ export function DataTableRowActions<TData>({
       ])
       if (!realKey) return
 
-      const fallbackOrigin =
-        typeof window !== 'undefined' ? window.location.origin : undefined
+      const fallbackOrigin = gatewayBase()
       const astrLinkUrl = buildAstrLinkImportUrl({
         serverAddress,
         apiKey: realKey,
@@ -333,10 +320,7 @@ export function DataTableRowActions<TData>({
           onClick={async () => {
             const realKey = await resolveRealKey(apiKey.id)
             if (!realKey) return
-            const connStr = encodeChannelConnectionInfo(
-              realKey,
-              getServerAddress()
-            )
+            const connStr = encodeChannelConnectionInfo(realKey, serverAddress)
             const ok = await copyToClipboard(connStr)
             if (ok) toast.success(t('Copied'))
           }}

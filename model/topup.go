@@ -224,7 +224,7 @@ func ValidateTopUpQuotaCapacity(userId int, creditedQuota int) error {
 	}
 
 	var user User
-	if err := DB.Select("quota").Where("id = ?", userId).First(&user).Error; err != nil {
+	if err := DB.Select("quota").Where("id = ? AND account_type = ?", userId, AccountPersonal).First(&user).Error; err != nil {
 		return err
 	}
 	if user.Quota > maxCurrentQuota {
@@ -247,7 +247,7 @@ func creditTopUpQuota(tx *gorm.DB, userId int, creditedQuota int, updates map[st
 	updateFields["quota"] = gorm.Expr("quota + ?", creditedQuota)
 
 	result := tx.Model(&User{}).
-		Where("id = ? AND quota <= ?", userId, maxCurrentQuota).
+		Where("id = ? AND account_type = ? AND quota <= ?", userId, AccountPersonal, maxCurrentQuota).
 		Updates(updateFields)
 	if result.Error != nil {
 		return result.Error
@@ -257,7 +257,7 @@ func creditTopUpQuota(tx *gorm.DB, userId int, creditedQuota int, updates map[st
 	}
 
 	var count int64
-	if err := tx.Model(&User{}).Where("id = ?", userId).Count(&count).Error; err != nil {
+	if err := tx.Model(&User{}).Where("id = ? AND account_type = ?", userId, AccountPersonal).Count(&count).Error; err != nil {
 		return err
 	}
 	if count == 0 {

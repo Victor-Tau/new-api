@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 import { HtmlContent } from '@/components/html-content'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
+import { siteMedia } from '@/lib/site-links'
 import { cn } from '@/lib/utils'
 
 interface FooterLink {
@@ -159,7 +160,7 @@ export function Footer(props: FooterProps) {
     demoSiteEnabled,
   } = useSystemConfig()
 
-  const displayLogo = systemLogo || props.logo || '/logo.png'
+  const displayLogo = siteMedia(systemLogo || props.logo || '/logo.png')
   const displayName = systemName || props.name || 'New API'
   const isDemoSiteMode = Boolean(demoSiteEnabled)
   const [currentYear] = useState(() => new Date().getFullYear())

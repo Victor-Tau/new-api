@@ -23,11 +23,13 @@ import type {
 } from '@tanstack/react-table'
 import { useEffect, useMemo, useState } from 'react'
 
+import { siteKey } from '@/lib/site'
+
 type SearchRecord = Record<string, unknown>
 
 // Page size persists globally under the established storage key (raw number
 // string), so the choice is remembered across tables and upgrades.
-const PAGE_SIZE_STORAGE_KEY = 'page-size'
+const PAGE_SIZE_STORAGE_KEY = siteKey('page-size')
 
 function getStoredPageSize(): number | undefined {
   try {

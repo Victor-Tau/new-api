@@ -27,6 +27,7 @@ import {
 import { normalizeInterfaceLanguage } from '@/i18n/languages'
 import { applyAuthBundle, isAuthBundle } from '@/lib/api'
 import { AuthOperationError } from '@/lib/secure-verification'
+import { sitePath } from '@/lib/site'
 import { useAuthStore, type AuthBundle } from '@/stores/auth-store'
 
 import { isLoginChallenge } from '../secure-verification/api'
@@ -67,7 +68,7 @@ export function useAuthRedirect() {
 
       const targetPath =
         sanitizeAuthRedirect(redirectTo, window.location.origin) ?? '/dashboard'
-      await navigate({ href: targetPath, replace: true })
+      await navigate({ href: sitePath(targetPath), replace: true })
     },
     [navigate, sessionID]
   )

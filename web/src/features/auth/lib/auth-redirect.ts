@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { siteRoot, stripSitePath } from '@/lib/site'
 import type { AuthUser } from '@/stores/auth-store'
 
 const allowedRedirectProtocols = new Set(['http:', 'https:'])
@@ -52,6 +53,15 @@ export function sanitizeAuthRedirect(
   const target = value.trim()
   if (!target || target.includes('\\') || target.startsWith('//')) return null
 
+  // Reject ambiguities before URL parsing can collapse a parent segment.
+  const rawPath = target.split(/[?#]/, 1)[0]
+  if (
+    /%(?:2f|5c|25)/i.test(rawPath) ||
+    rawPath.split('/').some((part) => /^(?:\.|%2e){1,2}$/i.test(part))
+  ) {
+    return null
+  }
+
   let trustedOrigin: URL
   try {
     trustedOrigin = new URL(origin)
@@ -71,10 +81,25 @@ export function sanitizeAuthRedirect(
 
   if (
     !allowedRedirectProtocols.has(redirectURL.protocol) ||
-    redirectURL.origin !== trustedOrigin.origin
+    redirectURL.origin !== trustedOrigin.origin ||
+    redirectURL.username ||
+    redirectURL.password ||
+    redirectURL.pathname.startsWith('//')
   ) {
     return null
   }
 
-  return `${redirectURL.pathname}${redirectURL.search}${redirectURL.hash}`
+  const path = stripSitePath(redirectURL.pathname)
+  if (path.startsWith('//')) return null
+  if (siteRoot !== '/' && path === redirectURL.pathname) {
+    // Absolute callback redirects must name this site. Router-generated
+    // targets are relative and use paths internal to the selected SPA.
+    if (
+      !target.startsWith('/') ||
+      /^\/(?:platform|retail)(?:\/|$)/.test(path)
+    ) {
+      return null
+    }
+  }
+  return `${path}${redirectURL.search}${redirectURL.hash}`
 }

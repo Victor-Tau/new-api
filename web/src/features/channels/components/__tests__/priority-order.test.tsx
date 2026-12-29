@@ -35,6 +35,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { api, type ApiRequestConfig } from '@/lib/api'
+import { siteKey } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { CHANNEL_PRIORITY_GUIDE_KEYS } from '../../constants'
@@ -183,7 +184,7 @@ beforeEach(() => {
 })
 
 async function mount(view: 'table' | 'card' = 'card', enabled = true) {
-  localStorage.setItem('channels:view-mode', view)
+  localStorage.setItem(siteKey('channels:view-mode'), view)
   const root = createRootRoute()
   const authenticated = createRoute({
     getParentRoute: () => root,
@@ -611,7 +612,7 @@ test('moving from a card edge to its center joins the tier despite the moving pl
 })
 
 test('tag grouping disables reorder mode', async () => {
-  localStorage.setItem('enable-tag-mode', 'true')
+  localStorage.setItem(siteKey('enable-tag-mode'), 'true')
   await mount('card', false)
   expect(
     screen.getByRole('button', {
@@ -697,7 +698,7 @@ test('the header places reorder before batch mode while shared display controls 
 })
 
 test('the header honors the saved ID preference and changes the shared sort direction', async () => {
-  localStorage.setItem('channels-id-sort', 'true')
+  localStorage.setItem(siteKey('channels-id-sort'), 'true')
   await mount('card', false)
   const header = within(screen.getByRole('banner'))
   expect(

@@ -21,9 +21,10 @@ import { z } from 'zod'
 import { isHttpUrl } from '@/lib/content-format'
 import type { LocalizedTextValue } from '@/lib/localized-text'
 import { getServerErrorSources } from '@/lib/server-error-message'
+import { siteKey } from '@/lib/site'
 
 /** The callback page hands its result to the login dialog on this channel. */
-export const PLUGIN_LOGIN_BROADCAST_CHANNEL = 'new-api-plugin-login'
+export const PLUGIN_LOGIN_BROADCAST_CHANNEL = siteKey('new-api-plugin-login')
 
 /** RFC 8628 §3.2: clients poll every 5 seconds unless told otherwise. */
 const DEFAULT_POLL_INTERVAL = 5

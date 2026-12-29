@@ -16,7 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { siteKey } from '@/lib/site'
 export type AuthSessionSyncEvent = {
+  scope: string
   kind: 'authenticated' | 'signed_out'
   sid: string
   source: string
@@ -24,8 +26,8 @@ export type AuthSessionSyncEvent = {
   timestamp: number
 }
 
-const AUTH_SYNC_CHANNEL = 'new-api:auth-session'
-const AUTH_SYNC_STORAGE_KEY = 'new-api:auth-session:event'
+const AUTH_SYNC_CHANNEL = siteKey('new-api:auth-session')
+const AUTH_SYNC_STORAGE_KEY = siteKey('new-api:auth-session:event')
 
 function randomIdentifier(): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
@@ -41,6 +43,7 @@ function isAuthSessionSyncEvent(value: unknown): value is AuthSessionSyncEvent {
   if (!value || typeof value !== 'object') return false
   const event = value as Partial<AuthSessionSyncEvent>
   return (
+    event.scope === siteKey('') &&
     (event.kind === 'authenticated' || event.kind === 'signed_out') &&
     typeof event.sid === 'string' &&
     event.sid.length > 0 &&
@@ -56,6 +59,7 @@ export function publishAuthSessionEvent(
 ): void {
   if (typeof window === 'undefined' || !sid) return
   const event: AuthSessionSyncEvent = {
+    scope: siteKey(''),
     kind,
     sid,
     source: authSyncSource,

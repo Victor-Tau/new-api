@@ -66,7 +66,7 @@ func SubscriptionRequestEpay(c *gin.Context) {
 
 	callBackAddress := service.GetCallbackAddress()
 	returnUrl, err := url.Parse(callBackAddress + "/api/subscription/epay/return")
-	if err != nil {
+	if err != nil || callBackAddress == "" {
 		common.ApiErrorT(c, "Callback URL configuration error")
 		return
 	}

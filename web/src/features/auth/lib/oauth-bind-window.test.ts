@@ -18,6 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, expect, test } from 'vitest'
 
+import { siteKey } from '@/lib/site'
+
 import {
   parseTelegramBindCallback,
   postTelegramBindResult,
@@ -114,7 +116,7 @@ describe('OAuth bind popup lifecycle', () => {
     expect(messages).toEqual([
       {
         message: {
-          type: 'telegram:binding:result',
+          type: siteKey('telegram:binding:result'),
           flow_token: 'flow-error',
           success: false,
           code: 'UNKNOWN_CODE',

@@ -42,6 +42,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useDataTable } from '@/components/data-table'
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
+import { siteKey } from '@/lib/site'
 import {
   DEFAULT_CURRENCY_CONFIG,
   useSystemConfigStore,
@@ -370,7 +371,7 @@ it('combines creation and last use while keeping expiry, models and IP restricti
 
 it('restores dates hidden by the old default and preserves unrelated column preferences', async () => {
   localStorage.setItem(
-    'api-keys:column-visibility',
+    siteKey('api-keys:column-visibility'),
     JSON.stringify({
       created_time: false,
       accessed_time: false,

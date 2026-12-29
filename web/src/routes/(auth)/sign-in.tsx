@@ -22,6 +22,7 @@ import { z } from 'zod'
 import { sanitizeAuthRedirect } from '@/features/auth/lib/auth-redirect'
 import { SignIn } from '@/features/auth/sign-in'
 import { resolveAuthentication } from '@/lib/auth-session'
+import { sitePath } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
 const searchSchema = z.object({
@@ -43,7 +44,7 @@ export const Route = createFileRoute('/(auth)/sign-in')({
       const target =
         sanitizeAuthRedirect(search?.redirect, window.location.origin) ??
         '/dashboard'
-      throw redirect({ href: target, replace: true })
+      throw redirect({ href: sitePath(target), replace: true })
     }
   },
 })

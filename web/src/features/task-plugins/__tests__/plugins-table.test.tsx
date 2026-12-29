@@ -27,6 +27,7 @@ import {
   type ModelPricingIssue,
 } from '@/features/system-settings/models/pricing-issues'
 import { api } from '@/lib/api'
+import { siteKey } from '@/lib/site'
 
 import { PluginsTable } from '../components/plugins-table'
 import { COMMUNITY_MARKETPLACE_INDEX_URL } from '../lib/marketplace'
@@ -38,7 +39,7 @@ const clients: QueryClient[] = []
 afterEach(() => {
   for (const client of clients) client.clear()
   clients.length = 0
-  localStorage.removeItem('task-plugins-view-mode')
+  localStorage.removeItem(siteKey('task-plugins-view-mode'))
 })
 
 function renderPlugins(
@@ -47,7 +48,7 @@ function renderPlugins(
   source: TaskPluginListItem['source'] = 'override',
   overrides?: Partial<TaskPluginListItem>
 ) {
-  localStorage.setItem('task-plugins-view-mode', view)
+  localStorage.setItem(siteKey('task-plugins-view-mode'), view)
   const item: TaskPluginListItem = {
     meta: {
       key: 'example',
@@ -423,7 +424,7 @@ test('table view: a request processing only plugin shows its tag instead of a ch
 test.each(['card', 'table'] as const)(
   '%s view: a plugin whose code was taken down from community plugins shows the reason',
   (view) => {
-    localStorage.setItem('task-plugins-view-mode', view)
+    localStorage.setItem(siteKey('task-plugins-view-mode'), view)
     const digest = 'e'.repeat(64)
     const item: TaskPluginListItem = {
       meta: {

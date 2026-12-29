@@ -23,7 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var loginAdmin = PluginLoginIdentity{UserID: 7, SessionID: "session-a"}
+var loginAdmin = PluginLoginIdentity{SiteID: 1, UserID: 7, SessionID: "session-a"}
 
 // visitAuthorize follows the step's URL like the browser does and returns the
 // query the vendor redirects back with.
@@ -92,7 +92,7 @@ func TestPluginLoginRedirect(t *testing.T) {
 	assert.Equal(t, "S256", query.Get("code_challenge_method"))
 	assert.NotEmpty(t, query.Get("code_challenge"))
 	assert.NotEmpty(t, query.Get("nonce"))
-	assert.Equal(t, strings.TrimRight(system_setting.ServerAddress, "/")+"/oauth/plugin/login-redirect/callback", query.Get("redirect_uri"))
+	assert.Equal(t, strings.TrimRight(system_setting.ServerAddress, "/")+"/platform/oauth/plugin/login-redirect/callback", query.Get("redirect_uri"))
 
 	done, err := CompletePluginLoginCallback(context.Background(), loginAdmin, "login-redirect", callbackParams(visitAuthorize(t, started.Step.URL)))
 
@@ -291,9 +291,11 @@ func TestPluginLoginCallbackRejections(t *testing.T) {
 			values.Del("state")
 			return callbackParams(values)
 		}, message: invalid},
-		"another session": {identity: PluginLoginIdentity{UserID: loginAdmin.UserID, SessionID: "session-b"}, message: invalid},
-		"another admin":   {identity: PluginLoginIdentity{UserID: 8, SessionID: loginAdmin.SessionID}, message: invalid},
-		"no session":      {identity: PluginLoginIdentity{UserID: loginAdmin.UserID}, message: invalid},
+		"another site":    {identity: PluginLoginIdentity{SiteID: loginAdmin.SiteID + 1, UserID: loginAdmin.UserID, SessionID: loginAdmin.SessionID}, message: invalid},
+		"missing site":    {identity: PluginLoginIdentity{UserID: loginAdmin.UserID, SessionID: loginAdmin.SessionID}, message: invalid},
+		"another session": {identity: PluginLoginIdentity{SiteID: loginAdmin.SiteID, UserID: loginAdmin.UserID, SessionID: "session-b"}, message: invalid},
+		"another admin":   {identity: PluginLoginIdentity{SiteID: loginAdmin.SiteID, UserID: 8, SessionID: loginAdmin.SessionID}, message: invalid},
+		"no session":      {identity: PluginLoginIdentity{SiteID: loginAdmin.SiteID, UserID: loginAdmin.UserID}, message: invalid},
 		"another plugin":  {plugin: "login-reject-other", message: invalid},
 		"issuer mismatch": {params: func(values url.Values) map[string]string {
 			values.Set("iss", "https://attacker.example")
@@ -384,6 +386,7 @@ func TestPluginLoginFlowLivesFifteenMinutes(t *testing.T) {
 	started := f.start(t)
 	flow := flowRow(t, started.Flow)
 	assert.Equal(t, "login-ttl", flow.Provider)
+	assert.Equal(t, loginAdmin.SiteID, flow.SiteID)
 	assert.Equal(t, loginAdmin.UserID, flow.UserId)
 	assert.Equal(t, loginAdmin.SessionID, flow.SessionId)
 	assert.WithinDuration(t, time.Now().Add(15*time.Minute), flow.ExpiresAt, 5*time.Second)

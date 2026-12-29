@@ -20,6 +20,8 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { sanitizeImageSrc, type ImageNode } from 'stream-markdown-parser'
 
+import { siteMedia } from '@/lib/site-links'
+
 type ResponseImageProps = {
   node: ImageNode
 }
@@ -27,7 +29,7 @@ type ResponseImageProps = {
 export function ResponseImage(props: ResponseImageProps) {
   const { t } = useTranslation()
   const [hasError, setHasError] = useState(false)
-  const src = sanitizeImageSrc(props.node.src)
+  const src = siteMedia(sanitizeImageSrc(props.node.src))
 
   if (!src || hasError) {
     return (

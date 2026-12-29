@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useState, useEffect, useRef, type ReactNode } from 'react'
 
+import { sitePath } from '@/lib/site'
 import { cn } from '@/lib/utils'
 
 type AccentTone = 'emerald' | 'amber' | 'blue' | 'violet'
@@ -269,7 +270,7 @@ export function HeroTerminalDemo(props: HeroTerminalDemoProps) {
               transitioning ? 'opacity-0' : 'opacity-100'
             )}
           >
-            {demo.endpoint}
+            {sitePath(demo.endpoint)}
           </code>
         </div>
 
@@ -330,7 +331,7 @@ function RequestBlock(props: { demo: ApiDemoConfig; transitioning: boolean }) {
       >
         <CodeLine>
           <Command>curl</Command> <Flag>-X</Flag> <Flag>POST</Flag>{' '}
-          <StringText>&quot;{demo.endpoint}&quot;</StringText>{' '}
+          <StringText>&quot;{sitePath(demo.endpoint)}&quot;</StringText>{' '}
           <Muted>{'\\'}</Muted>
         </CodeLine>
         {demo.headers.map((header) => (

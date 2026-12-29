@@ -49,6 +49,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { indexCustomOAuthBindings, type CustomOAuthBinding } from '@/lib/oauth'
 import { AuthOperationError } from '@/lib/secure-verification'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { siteMedia } from '@/lib/site-links'
 import { statusQueryOptions } from '@/lib/status-query'
 
 import {
@@ -154,7 +155,7 @@ function CustomProviderIcon(props: { iconUrl?: string }) {
   if (!props.iconUrl) return <Link2 className='h-4 w-4' />
   return (
     <img
-      src={props.iconUrl}
+      src={siteMedia(props.iconUrl)}
       alt=''
       className='h-4 w-4 rounded-sm object-contain'
       onError={(e) => {

@@ -30,6 +30,7 @@ import {
   getServerErrorMessage,
   safeServerErrorMessage,
 } from '@/lib/server-error-message'
+import { siteEndpoint, siteKey, sitePath, siteRoot } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
 declare module 'axios' {
@@ -47,7 +48,7 @@ declare module 'axios' {
 export type ApiRequestConfig = AxiosRequestConfig
 
 export const api = axios.create({
-  baseURL: '',
+  baseURL: siteRoot,
   withCredentials: true,
   headers: {
     // no-store forbids storage; no-cache also revalidates any older cached response.
@@ -63,7 +64,7 @@ api.get = ((url: string, config: ApiRequestConfig = {}) => {
 
   const params = config.params ? JSON.stringify(config.params) : '{}'
   const sessionSID = useAuthStore.getState().auth.session?.sid || 'anonymous'
-  const key = `${sessionSID}:${url}?${params}`
+  const key = siteKey(`${sessionSID}:${url}?${params}`)
   const existingRequest = inFlightGet.get(key)
   if (existingRequest) return existingRequest
 
@@ -77,9 +78,9 @@ api.get = ((url: string, config: ApiRequestConfig = {}) => {
 function redirectToSignIn(): void {
   if (
     typeof window !== 'undefined' &&
-    window.location.pathname !== '/sign-in'
+    window.location.pathname !== sitePath('/sign-in')
   ) {
-    window.location.replace('/sign-in')
+    window.location.replace(sitePath('/sign-in'))
   }
 }
 
@@ -145,6 +146,8 @@ api.interceptors.response.use(
 )
 
 api.interceptors.request.use(async (config) => {
+  config.baseURL = siteRoot
+  config.url = siteEndpoint(config.url ?? '/')
   if (config.singleUseAuthorization || config.headers.has('X-Security-Proof')) {
     // Refresh before spending a proof/flow, never by replaying its request.
     config.skipAuthRefresh = true

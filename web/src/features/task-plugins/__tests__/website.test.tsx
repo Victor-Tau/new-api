@@ -21,6 +21,8 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { siteKey } from '@/lib/site'
+
 import { MarketplacePluginCard } from '../components/marketplace-plugin-card'
 import { PluginWebsiteLink } from '../components/plugin-website-link'
 import { PluginsTable } from '../components/plugins-table'
@@ -32,7 +34,7 @@ const clients: QueryClient[] = []
 afterEach(() => {
   for (const client of clients) client.clear()
   clients.length = 0
-  localStorage.removeItem('task-plugins-view-mode')
+  localStorage.removeItem(siteKey('task-plugins-view-mode'))
 })
 
 const website = 'https://example.com/plugin'
@@ -61,7 +63,7 @@ test('marketplace card shows the plugin website separately from installation', (
 })
 
 test('installed table shows the same safe website as the plugin card', () => {
-  localStorage.setItem('task-plugins-view-mode', 'table')
+  localStorage.setItem(siteKey('task-plugins-view-mode'), 'table')
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   })

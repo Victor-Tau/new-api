@@ -33,6 +33,7 @@ import { SettingsPageProvider } from '@/features/system-settings/components/sett
 import { ModelPricingEditorPanel } from '@/features/system-settings/models/model-pricing-sheet'
 import { ModelRatioForm } from '@/features/system-settings/models/model-ratio-form'
 import { api } from '@/lib/api'
+import { siteKey } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 import { usePricingPreferencesStore } from '@/stores/pricing-preferences-store'
 
@@ -41,7 +42,7 @@ import type { PricingValues } from '../pricing'
 
 const clients: QueryClient[] = []
 const originalColumnVisibility = localStorage.getItem(
-  'model-ratio-column-visibility'
+  siteKey('model-ratio-column-visibility')
 )
 
 afterEach(() => {
@@ -50,10 +51,10 @@ afterEach(() => {
   clients.length = 0
   useAuthStore.getState().auth.setUser(null)
   if (originalColumnVisibility === null) {
-    localStorage.removeItem('model-ratio-column-visibility')
+    localStorage.removeItem(siteKey('model-ratio-column-visibility'))
   } else {
     localStorage.setItem(
-      'model-ratio-column-visibility',
+      siteKey('model-ratio-column-visibility'),
       originalColumnVisibility
     )
   }
@@ -338,7 +339,7 @@ it.each(['default', 'unset'] as const)(
         vendors: [],
       },
     }))
-    localStorage.removeItem('model-ratio-column-visibility')
+    localStorage.removeItem(siteKey('model-ratio-column-visibility'))
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     })

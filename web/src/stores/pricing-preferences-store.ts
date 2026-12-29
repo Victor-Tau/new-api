@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
+import { siteKey } from '@/lib/site'
+
 export type PricingCurrencyPreference = 'USD' | 'site'
 
 type PricingPreferences = {
@@ -33,7 +35,7 @@ export const usePricingPreferencesStore = create<PricingPreferences>()(
       setCurrency: (currency) => set({ currency }),
     }),
     {
-      name: 'model-pricing-preferences',
+      name: siteKey('model-pricing-preferences'),
       partialize: (state) => ({ currency: state.currency }),
     }
   )

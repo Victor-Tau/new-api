@@ -559,3 +559,23 @@ func TestInvoicePaymentsOnlyVerifiedStripeTopUpsForOwner(t *testing.T) {
 	assert.EqualValues(t, 80001, paid)
 	assert.Equal(t, 2505, getUserQuotaForPaymentGuardTest(t, user.Id))
 }
+
+func TestPaymentRejectsOrganizationRecipient(t *testing.T) {
+	truncateTables(t)
+	user := &User{Username: "org-recipient", AccountType: AccountOrganization, Status: common.UserStatusEnabled, Role: common.RoleCommonUser}
+	require.NoError(t, DB.Create(user).Error)
+	require.Error(t, ValidateTopUpQuotaCapacity(user.Id, 100))
+	insertTopUpForPaymentGuardTest(t, "org-topup", user.Id, PaymentProviderEpay)
+	_, err := RechargeEpay("org-topup", "", "127.0.0.1")
+	require.Error(t, err)
+	assert.Equal(t, common.TopUpStatusPending, getTopUpStatusForPaymentGuardTest(t, "org-topup"))
+	assert.Zero(t, getUserQuotaForPaymentGuardTest(t, user.Id))
+
+	plan := insertSubscriptionPlanForPaymentGuardTest(t, 301)
+	insertSubscriptionOrderForPaymentGuardTest(t, "org-sub", user.Id, plan.Id, PaymentProviderStripe)
+	require.Error(t, CompleteSubscriptionOrder("org-sub", "", PaymentProviderStripe, ""))
+	order := GetSubscriptionOrderByTradeNo("org-sub")
+	require.NotNil(t, order)
+	assert.Equal(t, common.TopUpStatusPending, order.Status)
+	assert.Zero(t, countUserSubscriptionsForPaymentGuardTest(t, user.Id))
+}

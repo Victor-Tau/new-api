@@ -92,11 +92,10 @@ func RenderRegistrationEmail(lang, code string) (EmailMessage, error) {
 }
 
 func RenderPasswordResetEmail(lang, email, token string) (EmailMessage, error) {
-	base, err := url.Parse(system_setting.ServerAddress)
-	if err != nil || base.Host == "" || base.User != nil || (base.Scheme != "https" && base.Scheme != "http") {
+	link, err := url.Parse(common.RetailSiteURL(system_setting.ServerAddress, "user/reset"))
+	if err != nil || link.Host == "" {
 		return EmailMessage{}, errors.New("invalid server address for password reset email")
 	}
-	link := base.JoinPath("user", "reset")
 	link.RawQuery = (url.Values{"email": {email}, "token": {token}}).Encode()
 	link.Fragment = ""
 	params := map[string]any{"SystemName": common.SystemName, "Minutes": common.VerificationValidMinutes}

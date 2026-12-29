@@ -16,8 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { siteKey } from '@/lib/site'
 
-const OAUTH_POPUP_FLOW_KEY_PREFIX = 'oauth_popup_flow:'
+const OAUTH_POPUP_FLOW_KEY_PREFIX = siteKey('oauth_popup_flow:')
 
 export function rememberOAuthLoginRedirect(
   state: string,
@@ -25,7 +26,10 @@ export function rememberOAuthLoginRedirect(
 ): void {
   if (!redirect) return
   try {
-    window.sessionStorage.setItem(`oauth_login_redirect:${state}`, redirect)
+    window.sessionStorage.setItem(
+      siteKey(`oauth_login_redirect:${state}`),
+      redirect
+    )
   } catch {
     // Login can still complete using the default destination.
   }
@@ -33,7 +37,7 @@ export function rememberOAuthLoginRedirect(
 
 export function consumeOAuthLoginRedirect(state: string): string | null {
   try {
-    const key = `oauth_login_redirect:${state}`
+    const key = siteKey(`oauth_login_redirect:${state}`)
     const redirect = window.sessionStorage.getItem(key)
     window.sessionStorage.removeItem(key)
     return redirect

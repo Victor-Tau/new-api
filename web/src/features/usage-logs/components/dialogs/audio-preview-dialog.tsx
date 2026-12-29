@@ -27,6 +27,7 @@ import { Button } from '@/components/ui/button'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Spinner } from '@/components/ui/spinner'
+import { siteMedia } from '@/lib/site-links'
 
 import type { AudioClip } from '../../types'
 
@@ -59,8 +60,8 @@ function AudioClipCard({ clip }: { clip: AudioClip }) {
   const title = clip.title || t('Untitled')
   const tags = clip.tags || clip.metadata?.tags || ''
   const duration = clip.duration || clip.metadata?.duration
-  const imageUrl = clip.image_url || clip.image_large_url
-  const audioUrl = clip.audio_url
+  const imageUrl = siteMedia(clip.image_url || clip.image_large_url)
+  const audioUrl = siteMedia(clip.audio_url)
 
   if (!audioUrl) return null
 
@@ -102,7 +103,9 @@ function AudioClipCard({ clip }: { clip: AudioClip }) {
               variant='outline'
               size='sm'
               className='h-7 gap-1 text-xs'
-              onClick={() => window.open(audioUrl, '_blank')}
+              onClick={() =>
+                window.open(audioUrl, '_blank', 'noopener,noreferrer')
+              }
             >
               <ExternalLink className='h-3 w-3' />
               {t('Open in new tab')}

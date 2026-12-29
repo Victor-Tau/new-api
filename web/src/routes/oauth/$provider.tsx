@@ -49,6 +49,7 @@ import { api } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { AuthOperationError } from '@/lib/secure-verification'
 import { getServerErrorMessageKey } from '@/lib/server-error-message'
+import { sitePath } from '@/lib/site'
 
 type OAuthRequestConfig = AxiosRequestConfig & {
   skipBusinessError?: boolean
@@ -194,7 +195,7 @@ function OAuthCallback() {
     const safeNavigate = (target: unknown, fallback = '/dashboard') => {
       const href =
         sanitizeAuthRedirect(target, window.location.origin) ?? fallback
-      void navigate({ href, replace: true })
+      void navigate({ href: sitePath(href), replace: true })
     }
 
     if (!code && !search.error) {

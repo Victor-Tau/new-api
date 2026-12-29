@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
+import { siteKey } from '@/lib/site'
+
 /**
  * Which site this browser downloads plugins from: `ai` is the main site
  * www.newapi.ai, `pro` the backup site www.newapi.pro. Only the user changes it.
@@ -37,7 +39,7 @@ export const usePluginSiteStore = create<PluginSiteState>()(
       setSite: (site) => set({ site }),
     }),
     {
-      name: 'plugin-site',
+      name: siteKey('plugin-site'),
       version: 1,
       partialize: (state) => ({ site: state.site }),
       // Version 0 also stored `auto`, which switched sites by itself; it now

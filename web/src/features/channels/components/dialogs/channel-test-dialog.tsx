@@ -80,6 +80,7 @@ import {
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { handleServerError } from '@/lib/handle-server-error'
+import { sitePath } from '@/lib/site'
 
 import { updateChannel } from '../../api'
 import { CHANNEL_TYPE_CPR, CHANNEL_TYPE_TASK_PLUGIN } from '../../constants'
@@ -1408,7 +1409,11 @@ function FailureResultContent({
             size='sm'
             className='h-7 w-fit px-2 text-xs'
             onClick={() =>
-              window.open('/system-settings/billing/model-pricing', '_blank')
+              window.open(
+                sitePath('/system-settings/billing/model-pricing'),
+                '_blank',
+                'noopener'
+              )
             }
           >
             <Settings className='mr-1 h-3 w-3 shrink-0' />

@@ -20,6 +20,7 @@ import { queryOptions, type QueryClient } from '@tanstack/react-query'
 
 import { getStatus } from '@/lib/api'
 import { DEFAULT_SYSTEM_NAME, DEFAULT_LOGO } from '@/lib/constants'
+import { siteKey } from '@/lib/site'
 import {
   useSystemConfigStore,
   type CurrencyConfig,
@@ -42,7 +43,7 @@ import {
  */
 export const STATUS_QUERY_KEY = ['status'] as const
 
-export const STATUS_STORAGE_KEY = 'status'
+export const STATUS_STORAGE_KEY = siteKey('status')
 
 /** Status payload shape — loose on purpose; the backend map is open-ended. */
 export type StatusData = Record<string, unknown>

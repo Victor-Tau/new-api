@@ -314,7 +314,7 @@ func TestTaskOnlyPluginLoginServesTasks(t *testing.T) {
 	upstream := newTaskUpstream(t)
 	useCredentialTestDB(t, &model.Channel{}, &model.Ability{}, &model.AuthFlow{})
 	stored := insertCredentialChannel(t, "task-cred-login", upstream.URL, "", false)
-	identity := service.PluginLoginIdentity{UserID: 1, SessionID: "browser-session"}
+	identity := service.PluginLoginIdentity{SiteID: 1, UserID: 1, SessionID: "browser-session"}
 
 	started, err := service.StartPluginLogin(t.Context(), identity, stored.Id, nil, false)
 	require.NoError(t, err)

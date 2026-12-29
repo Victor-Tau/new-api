@@ -73,9 +73,14 @@ func SubscriptionRequestStripePay(c *gin.Context) {
 		}
 	}
 
+	returnURL := paymentReturnPath("/wallet")
+	if returnURL == "" {
+		common.ApiErrorT(c, "Callback URL configuration error")
+		return
+	}
 	params := &stripe.CheckoutSessionParams{
-		SuccessURL: stripe.String(paymentReturnPath("/wallet")),
-		CancelURL:  stripe.String(paymentReturnPath("/wallet")),
+		SuccessURL: stripe.String(returnURL),
+		CancelURL:  stripe.String(returnURL),
 		LineItems: []*stripe.CheckoutSessionLineItemParams{
 			{
 				Price:    stripe.String(plan.StripePriceId),

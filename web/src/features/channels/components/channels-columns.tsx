@@ -58,6 +58,7 @@ import {
   createServerError,
   translateServerText,
 } from '@/lib/server-error-message'
+import { sitePath } from '@/lib/site'
 import { truncateText } from '@/lib/utils'
 
 import { getCodexUsage, updateChannelBalance } from '../api'
@@ -950,7 +951,11 @@ export function useChannelsColumns(
                               return
                             }
                             const targetUrl = `/models/deployments?dFilter=${encodeURIComponent(String(deploymentId))}`
-                            window.open(targetUrl, '_blank', 'noopener')
+                            window.open(
+                              sitePath(targetUrl),
+                              '_blank',
+                              'noopener'
+                            )
                           }}
                         />
                       }

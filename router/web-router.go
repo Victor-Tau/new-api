@@ -1,6 +1,7 @@
 package router
 
 import (
+	"bytes"
 	"embed"
 	"net/http"
 	"strings"
@@ -63,9 +64,33 @@ func SetWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher gin.Han
 		middleware.ServeFrontendFiles(frontendFS),
 		func(c *gin.Context) {
 			c.Header("Cache-Control", "no-store")
-			c.Data(http.StatusOK, "text/html; charset=utf-8", assets.IndexPage)
+			index, err := siteIndex(assets.IndexPage, model.RequestSite(c.Request.Context()))
+			if err != nil {
+				c.AbortWithStatus(http.StatusInternalServerError)
+				return
+			}
+			c.Data(http.StatusOK, "text/html; charset=utf-8", index)
 		},
 	)
+}
+
+// Only interpolate registry values. Place the base before any preload,
+// stylesheet or script, and keep the shared embedded index immutable.
+func siteIndex(src []byte, site *model.Site) ([]byte, error) {
+	if site == nil || !bytes.Contains(src, []byte("<head>")) {
+		return src, nil
+	}
+	key, err := model.NormalizeSitePath(string(site.PathKey))
+	if err != nil || site.ID <= 0 || key != string(site.PathKey) {
+		return nil, model.ErrInvalidSitePath
+	}
+	root := common.SitePath(key)
+	config, err := common.Marshal(gin.H{"id": site.ID, "kind": site.Kind, "root": root, "retailRoot": common.RetailSitePath()})
+	if err != nil {
+		return nil, err
+	}
+	prefix := `<head><base href="` + root + `"><script>window.__NEW_API_SITE__=` + string(config) + `</script>`
+	return bytes.Replace(src, []byte("<head>"), []byte(prefix), 1), nil
 }
 
 func isConsolePage(site *model.Site, path string) bool {
@@ -84,6 +109,10 @@ func isConsolePage(site *model.Site, path string) bool {
 	}
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
 	if kind == model.SitePlatform {
+		if len(parts) == 4 && parts[0] == "oauth" && parts[1] == "plugin" && parts[3] == "callback" {
+			return true
+		}
+
 		switch path {
 		case "/setup", "/dashboard/users", "/invoice-management", "/channels", "/request-processing", "/system-settings",
 			"/cpr-gateways", "/models", "/redemption-codes", "/subscriptions", "/task-plugins", "/system-info", "/risk-audit", "/users":
@@ -105,10 +134,7 @@ func isConsolePage(site *model.Site, path string) bool {
 			"/oauth", "/user/reset", "/reset", "/chat2link", "/keys", "/wallet", "/invoices", "/playground":
 			return true
 		}
-		if len(parts) == 2 && (parts[0] == "chat" || parts[0] == "oauth" || parts[0] == "pricing") {
-			return true
-		}
-		if len(parts) == 4 && parts[0] == "oauth" && parts[1] == "plugin" && parts[3] == "callback" {
+		if len(parts) == 2 && (parts[0] == "chat" || parts[0] == "oauth" && parts[1] != "plugin" || parts[0] == "pricing") {
 			return true
 		}
 	}

@@ -388,7 +388,7 @@ func NewPluginResponsesMachine(taskID, model string, createdAt int64, limits Plu
 		metadata: map[string]string{
 			"task_id":        taskID,
 			"task_status":    pluginResponseStatusQueued,
-			"retrieval_path": "/retail/v1/responses/" + responseID,
+			"retrieval_path": common.RetailSitePath() + "v1/responses/" + responseID,
 		},
 		outputs: make([]dto.PluginResponsesOutput, 0),
 	}
@@ -421,7 +421,7 @@ func (m *PluginResponsesMachine) PendingResponse(taskStatus string) map[string]a
 		"metadata": map[string]string{
 			"task_id":        m.taskID,
 			"task_status":    status,
-			"retrieval_path": "/retail/v1/responses/" + m.responseID,
+			"retrieval_path": common.RetailSitePath() + "v1/responses/" + m.responseID,
 		},
 	}
 }

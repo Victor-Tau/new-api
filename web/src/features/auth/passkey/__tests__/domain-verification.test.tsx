@@ -23,6 +23,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { siteKey } from '@/lib/site'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import type { AuthBundle } from '@/stores/auth-store'
 
@@ -32,7 +33,7 @@ import { useSecureVerification } from '../../secure-verification/hooks/use-secur
 import type { SecurityProof } from '../../secure-verification/types'
 import { PasskeyDomainSelector } from '../components/passkey-domain-selector'
 
-const storageKey = 'passkey:last-successful-rp-id'
+const storageKey = siteKey('passkey:last-successful-rp-id')
 const operation = {
   scope: 'channel.key.read',
   context: { channel_id: 7 },

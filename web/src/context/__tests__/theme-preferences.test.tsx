@@ -26,14 +26,15 @@ import {
 } from '@/context/theme-customization-provider'
 import { ThemeProvider, useTheme } from '@/context/theme-provider'
 import { initializeFrontendCache } from '@/lib/frontend-cache'
+import { siteKey } from '@/lib/site'
 
 const savedPreferences = {
-  'newapi:theme:v1:mode': 'dark',
-  'newapi:theme:v1:preset': 'rose-garden',
-  'newapi:theme:v1:font': 'serif',
-  'newapi:theme:v1:radius': 'lg',
-  'newapi:theme:v1:scale': 'sm',
-  'newapi:theme:v1:content-layout': 'centered',
+  [siteKey('newapi:theme:v1:mode')]: 'dark',
+  [siteKey('newapi:theme:v1:preset')]: 'rose-garden',
+  [siteKey('newapi:theme:v1:font')]: 'serif',
+  [siteKey('newapi:theme:v1:radius')]: 'lg',
+  [siteKey('newapi:theme:v1:scale')]: 'sm',
+  [siteKey('newapi:theme:v1:content-layout')]: 'centered',
 }
 
 function ThemeControls() {
@@ -237,7 +238,9 @@ describe('theme preference persistence', () => {
     for (const [key, value] of Object.entries(savedPreferences)) {
       localStorage.setItem(key, value)
     }
-    localStorage.setItem('stale-ui-cache', 'old')
+    localStorage.setItem(siteKey('stale-ui-cache'), 'old')
+    localStorage.setItem('newapi:site:991:stale-ui-cache', 'foreign')
+    localStorage.setItem('unrelated-site', 'unrelated')
 
     initializeFrontendCache()
     initializeFrontendCache()
@@ -248,7 +251,11 @@ describe('theme preference persistence', () => {
     for (const [key, value] of Object.entries(savedPreferences)) {
       expect(localStorage.getItem(key)).toBe(value)
     }
-    expect(localStorage.getItem('stale-ui-cache')).toBeNull()
+    expect(localStorage.getItem(siteKey('stale-ui-cache'))).toBeNull()
+    expect(localStorage.getItem('newapi:site:991:stale-ui-cache')).toBe(
+      'foreign'
+    )
+    expect(localStorage.getItem('unrelated-site')).toBe('unrelated')
   })
 })
 
@@ -262,7 +269,7 @@ describe('theme font selection', () => {
     render(<ThemeFixture />)
 
     expect(document.body).toHaveAttribute('data-theme-font', 'sans')
-    expect(localStorage.getItem('newapi:theme:v1:font')).toBe('sans')
+    expect(localStorage.getItem(siteKey('newapi:theme:v1:font'))).toBe('sans')
 
     await user.click(screen.getByRole('button', { name: 'Anthropic preset' }))
 
@@ -270,14 +277,14 @@ describe('theme font selection', () => {
   })
 
   it('restores the browser font after selecting Auto and remounting', async () => {
-    localStorage.setItem('newapi:theme:v1:font', 'sans')
+    localStorage.setItem(siteKey('newapi:theme:v1:font'), 'sans')
     const user = userEvent.setup()
     const first = render(<ThemeFixture />)
 
     await user.click(screen.getByRole('button', { name: 'Auto font' }))
 
     expect(document.body).toHaveAttribute('data-theme-font', 'system')
-    expect(localStorage.getItem('newapi:theme:v1:font')).toBeNull()
+    expect(localStorage.getItem(siteKey('newapi:theme:v1:font'))).toBeNull()
 
     first.unmount()
     render(<ThemeFixture />)
@@ -296,6 +303,6 @@ describe('theme font selection', () => {
     await user.click(screen.getByRole('button', { name: 'Default preset' }))
 
     expect(document.body).toHaveAttribute('data-theme-font', 'system')
-    expect(localStorage.getItem('newapi:theme:v1:font')).toBeNull()
+    expect(localStorage.getItem(siteKey('newapi:theme:v1:font'))).toBeNull()
   })
 })

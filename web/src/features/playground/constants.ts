@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { siteKey } from '@/lib/site'
+
 import type { PlaygroundConfig, ParameterEnabled } from './types'
 
 // Message constants
@@ -67,9 +69,9 @@ export const DEFAULT_PARAMETER_ENABLED: ParameterEnabled = {
 
 // Storage keys
 export const STORAGE_KEYS = {
-  CONFIG: 'playground_config',
-  MESSAGES: 'playground_messages',
-  PARAMETER_ENABLED: 'playground_parameter_enabled',
+  CONFIG: siteKey('playground_config'),
+  MESSAGES: siteKey('playground_messages'),
+  PARAMETER_ENABLED: siteKey('playground_parameter_enabled'),
 } as const
 
 // Error messages

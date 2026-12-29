@@ -37,6 +37,7 @@ import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
 import { bindWeChat } from '@/features/profile/api'
+import { siteMedia } from '@/lib/site-links'
 
 import { useAccountSecurity } from '../../hooks/use-account-security'
 
@@ -134,7 +135,7 @@ export function WeChatBindDialog(props: WeChatBindDialogProps) {
             {props.qrCodeUrl ? (
               <div className='flex justify-center'>
                 <img
-                  src={props.qrCodeUrl}
+                  src={siteMedia(props.qrCodeUrl)}
                   alt={t('WeChat login QR code')}
                   className='size-48 rounded-lg border object-contain'
                 />

@@ -621,7 +621,7 @@ export function refresh(ctx) { utils.fetch({url: ctx.baseUrl + "/token", method:
 	channel.SetSetting(dto.ChannelSettings{TaskPluginKey: "tls-verify", TLSInsecureSkipVerify: true})
 	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).Update("setting", channel.Setting).Error)
 
-	_, err = StartPluginLogin(context.Background(), PluginLoginIdentity{UserID: 1, SessionID: "session"}, channel.Id, nil, false)
+	_, err = StartPluginLogin(context.Background(), PluginLoginIdentity{SiteID: 1, UserID: 1, SessionID: "session"}, channel.Id, nil, false)
 	require.ErrorContains(t, err, "Plugin login failed")
 	_, err = RefreshPluginCredential(context.Background(), channel.Id, 0, line)
 	require.Error(t, err)

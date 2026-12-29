@@ -321,7 +321,7 @@ func CreateWaffoPancakeProductForPlan(ctx context.Context, merchantID, privateKe
 				TaxCategory: pancake.TaxCategory("saas"),
 			},
 		},
-		SuccessURL: optionalString(strings.TrimSpace(returnURL)),
+		SuccessURL: optionalString(PaymentOverrideURL(strings.TrimSpace(returnURL))),
 	})
 	if err != nil {
 		return "", fmt.Errorf("create Waffo Pancake plan product: %w", err)
@@ -354,7 +354,7 @@ func CreateWaffoPancakePrimaryProduct(ctx context.Context, merchantID, privateKe
 				TaxCategory: pancake.TaxCategory("saas"),
 			},
 		},
-		SuccessURL: optionalString(strings.TrimSpace(returnURL)),
+		SuccessURL: optionalString(PaymentOverrideURL(strings.TrimSpace(returnURL))),
 	})
 	if err != nil {
 		return "", fmt.Errorf("create Waffo Pancake product: %w", err)

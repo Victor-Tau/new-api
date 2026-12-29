@@ -31,6 +31,7 @@ import {
   createServerError,
   getServerErrorMessageKey,
 } from '@/lib/server-error-message'
+import { siteURL } from '@/lib/site'
 
 // ============================================================================
 // Telegram Bind Dialog Component
@@ -65,9 +66,7 @@ export function TelegramBindDialog({
         throw createServerError(response, t('Failed to start Telegram binding'))
       }
       setFlowToken(response.data.flow_token)
-      setCallbackUrl(
-        new URL(response.data.callback_url, window.location.origin).toString()
-      )
+      setCallbackUrl(siteURL(response.data.callback_url))
     } catch (bindError: unknown) {
       setError(
         bindError instanceof Error

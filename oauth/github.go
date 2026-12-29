@@ -54,12 +54,17 @@ func (p *GitHubProvider) ExchangeToken(ctx context.Context, code string, c *gin.
 		return nil, NewOAuthError(common.NewMessage(msgInvalidCode))
 	}
 
+	redirectURI, err := retailOAuthRedirectURI("github")
+	if err != nil {
+		return nil, err
+	}
 	values := map[string]string{
+		"redirect_uri":  redirectURI,
 		"client_id":     common.GitHubClientId,
 		"client_secret": common.GitHubClientSecret,
 		"code":          code,
 	}
-	jsonData, err := json.Marshal(values)
+	jsonData, err := common.Marshal(values)
 	if err != nil {
 		return nil, err
 	}

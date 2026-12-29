@@ -20,6 +20,8 @@ import i18n from 'i18next'
 import LanguageDetector from 'i18next-browser-languagedetector'
 import { initReactI18next } from 'react-i18next'
 
+import { siteKey } from '@/lib/site'
+
 import { normalizeInterfaceLanguage } from './languages'
 import en from './locales/en.json'
 import zhCN from './locales/zh.json'
@@ -44,6 +46,7 @@ i18n
     },
     detection: {
       order: ['localStorage', 'navigator'],
+      lookupLocalStorage: siteKey('i18nextLng'),
       caches: ['localStorage'],
       convertDetectedLanguage: normalizeInterfaceLanguage,
     },

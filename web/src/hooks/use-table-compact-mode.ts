@@ -18,7 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useState, useEffect, useCallback } from 'react'
 
-const STORAGE_KEY = 'table_compact_modes'
+import { siteKey } from '@/lib/site'
+
+const STORAGE_KEY = siteKey('table_compact_modes')
 
 function getCompactMode(tableKey: string): boolean {
   try {

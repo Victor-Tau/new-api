@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { api, getFreshAuthHeaders, type ApiRequestConfig } from '@/lib/api'
 import { createServerError } from '@/lib/server-error-message'
+import { sitePath } from '@/lib/site'
 
 import type { UsageLog } from './data/schema'
 import { buildQueryParams } from './lib/query-params'
@@ -102,7 +103,7 @@ export async function exportLogs(
     params as unknown as Record<string, unknown>
   )
   const response = await fetch(
-    `${buildApiPath('/api/log', isAdmin)}/export?${queryParams}`,
+    sitePath(`${buildApiPath('/api/log', isAdmin)}/export?${queryParams}`),
     {
       credentials: 'include',
       headers: await getFreshAuthHeaders(),

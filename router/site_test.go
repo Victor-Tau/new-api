@@ -159,7 +159,11 @@ func TestRetailLoginWalletSubscriptionAndInvoice(t *testing.T) {
 	assert.Equal(t, "billing_subscription", send("GET", "/retail/dashboard/billing/subscription", "", "sk-retailkey", 200).Get("object").String())
 	for _, prefix := range []string{"/platform", "/acme"} {
 		send("GET", prefix+"/api/user/self", "", access, 403)
-		send("GET", prefix+"/dashboard/billing/subscription", "", "sk-retailkey", 404)
+		// Platform has no billing route. The organization route now exists
+		// and rejects a valid credential belonging to another site.
+		denied := send("GET", prefix+"/dashboard/billing/subscription", "", "sk-retailkey", map[string]int{"/platform": 404, "/acme": 403}[prefix])
+		assert.False(t, denied.Get("hard_limit_usd").Exists())
+		assert.False(t, denied.Get("object").Exists())
 	}
 	require.NoError(t, db.First(&user).Error)
 	assert.Equal(t, 56789, user.Quota)
@@ -229,4 +233,25 @@ func TestOrganizationKeyCatalogAndSelection(t *testing.T) {
 	assert.Nil(t, selected)
 	assert.NotNil(t, problem)
 	read("/acme/v1/models", 403)
+}
+
+func TestSiteIndexUsesVerifiedPrefix(t *testing.T) {
+	index := []byte(`<!doctype html><html><head><script src="./static/main.js"></script></head></html>`)
+	for i, name := range []string{"企业1", "acme", "retail", "platform"} {
+		kind := model.SiteOrganization
+		if i >= 2 {
+			kind = name
+		}
+		prefix := "/" + url.PathEscape(name) + "/"
+		body, err := siteIndex(index, &model.Site{ID: i + 1, Kind: kind, PathKey: []byte(name)})
+		require.NoError(t, err)
+		assert.Contains(t, string(body), `<head><base href="`+prefix+`"><script>window.__NEW_API_SITE__=`)
+		assert.Contains(t, string(body), `"root":"`+prefix+`"`)
+		assert.Contains(t, string(body), `"kind":"`+kind+`"`)
+		assert.NotContains(t, string(index), "__NEW_API_SITE__")
+	}
+	_, err := siteIndex(index, &model.Site{ID: 3, PathKey: []byte(`</script>`)})
+	require.Error(t, err)
+	assert.True(t, isConsolePage(&model.Site{Kind: model.SitePlatform}, "/oauth/plugin/test/callback"))
+	assert.False(t, isConsolePage(&model.Site{Kind: model.SiteRetail}, "/oauth/plugin/test/callback"))
 }

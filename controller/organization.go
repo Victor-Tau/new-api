@@ -5,9 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
 	"strconv"
-	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/middleware"
@@ -80,7 +78,7 @@ func organizationID(c *gin.Context) (int, bool) {
 }
 
 func organizationView(org model.Organization, site model.Site) gin.H {
-	root := strings.TrimRight(system_setting.ServerAddress, "/") + "/" + url.PathEscape(string(site.PathKey)) + "/"
+	root := common.SiteURL(system_setting.ServerAddress, string(site.PathKey), "")
 	return gin.H{"id": org.ID, "name": org.Name, "status": org.Status, "site_id": site.ID, "path_key": string(site.PathKey), "admin_member_id": org.AdminMemberID,
 		"billing_timezone": org.BillingTimezone, "policy_version": org.PolicyVersion, "root_url": root, "login_url": root + "sign-in", "base_url": root + "v1"}
 }

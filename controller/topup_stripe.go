@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
@@ -455,9 +456,16 @@ func createStripeTopUpSession(ctx context.Context, customerId, email string, quo
 	// Use custom URLs if provided, otherwise use defaults
 	if successURL == "" {
 		successURL = paymentReturnPath("/usage-logs")
+	} else {
+		successURL = service.PaymentOverrideURL(successURL)
 	}
 	if cancelURL == "" {
 		cancelURL = paymentReturnPath("/wallet")
+	} else {
+		cancelURL = service.PaymentOverrideURL(cancelURL)
+	}
+	if successURL == "" || cancelURL == "" {
+		return nil, common.NewMessage("Callback URL configuration error")
 	}
 
 	params := &stripe.CheckoutSessionParams{

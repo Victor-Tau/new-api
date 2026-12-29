@@ -14,12 +14,12 @@ func TestPaymentReturnPathUsesDefaultDashboardRoutes(t *testing.T) {
 
 	assert.Equal(
 		t,
-		"https://dashboard.example.com/wallet?pay=success",
+		"https://dashboard.example.com/retail/wallet?pay=success",
 		paymentReturnPath("/wallet?pay=success"),
 	)
 	assert.Equal(
 		t,
-		"https://dashboard.example.com/usage-logs",
+		"https://dashboard.example.com/retail/usage-logs",
 		paymentReturnPath("/usage-logs"),
 	)
 }

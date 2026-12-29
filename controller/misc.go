@@ -404,3 +404,21 @@ func ResetPassword(c *gin.Context) {
 	})
 	return
 }
+
+// Site login and formatting do not need the retail pricing, integrations,
+// OAuth providers or navigation policy exposed by the retail status API.
+func GetSiteConfig(c *gin.Context) {
+	passkey := system_setting.PasskeySettingsSnapshot()
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	c.Header("Cache-Control", "no-store")
+	common.ApiSuccess(c, gin.H{
+		"system_name": common.SystemName, "logo": common.Logo, "server_address": system_setting.ServerAddress,
+		"turnstile_check": common.TurnstileCheckEnabled, "turnstile_site_key": common.TurnstileSiteKey,
+		"password_login_enabled": common.PasswordLoginEnabled, "password_login_encryption_enabled": common.PasswordLoginEncryptionEnabled,
+		"passkey_login": passkey.Enabled, "passkey_rp_id": passkey.EffectiveRPID(), "passkey_rp_ids": passkey.RelyingPartyIDs(),
+		"quota_per_unit": common.QuotaPerUnit, "quota_display_type": operation_setting.GetQuotaDisplayType(), "usd_exchange_rate": operation_setting.USDExchangeRate,
+		"custom_currency_symbol": operation_setting.GetGeneralSetting().CustomCurrencySymbol, "custom_currency_exchange_rate": operation_setting.GetGeneralSetting().CustomCurrencyExchangeRate,
+		"register_enabled": false,
+	})
+}

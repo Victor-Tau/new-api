@@ -85,6 +85,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/cpr-gateways/:alias":        accessTokenSessionRule,
 	"POST /api/cpr-gateways/":             accessTokenSessionRule,
 	"GET /api/models":                     accessTokenScopeRule("profile:read"),
+	"GET /api/site/config":                accessTokenSessionRule,
 	"GET /api/status/test":                accessTokenScopeRule("log:read"),
 	"GET /api/pricing":                    accessTokenAnyRule,
 	"GET /api/perf-metrics/summary":       accessTokenAnyRule,

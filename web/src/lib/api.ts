@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { api } from '@/lib/http-client'
 import { authRequestOptions, authResult } from '@/lib/secure-verification'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { siteKind } from '@/lib/site'
 
 export {
   applyAuthBundle,
@@ -73,7 +74,9 @@ export async function getUserGroups(): Promise<{
 // ============================================================================
 
 export async function getStatus() {
-  const res = await api.get('/api/status')
+  const res = await api.get(
+    siteKind === 'retail' ? '/api/status' : '/api/site/config'
+  )
   return requireServerSuccess(res.data)?.data as Record<string, unknown>
 }
 

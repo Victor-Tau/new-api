@@ -33,6 +33,7 @@ const (
 
 // PluginLoginIdentity is the administrator session a login flow is bound to.
 type PluginLoginIdentity struct {
+	SiteID    int
 	UserID    int
 	SessionID string
 }
@@ -103,7 +104,7 @@ var vendorErrorCodePattern = regexp.MustCompile(`^[A-Za-z0-9_.\-]{1,64}$`)
 // PluginLoginRedirectURI is the callback address of a plugin's logins. Each
 // plugin has its own, so a callback cannot reach another plugin's flow.
 func PluginLoginRedirectURI(pluginKey string) string {
-	return strings.TrimRight(system_setting.ServerAddress, "/") + "/oauth/plugin/" + pluginKey + "/callback"
+	return common.SiteURL(system_setting.ServerAddress, model.SitePlatform, "oauth/plugin/"+url.PathEscape(pluginKey)+"/callback")
 }
 
 // loginPluginOfChannel returns the plugin of a task plugin channel when it
@@ -135,6 +136,9 @@ func randomURLToken() (string, error) {
 // credential, an index logs in again on that key line. add keeps the account
 // of a single-key channel next to the new one; see StorePluginLoginCredential.
 func StartPluginLogin(ctx context.Context, identity PluginLoginIdentity, channelID int, keyIndex *int, add bool) (PluginLoginResult, error) {
+	if identity.SiteID <= 0 || identity.UserID <= 0 || identity.SessionID == "" {
+		return PluginLoginResult{}, common.NewMessage("Login flow is invalid or has expired")
+	}
 	if add && keyIndex != nil {
 		return PluginLoginResult{}, common.NewMessage("Adding an account cannot target an existing credential")
 	}
@@ -179,12 +183,13 @@ func StartPluginLogin(ctx context.Context, identity PluginLoginIdentity, channel
 		return PluginLoginResult{}, err
 	}
 	token, _, err := model.CreateAuthFlow(model.AuthFlowCreate{
-		Purpose:   model.AuthFlowPurposePluginLogin,
-		Provider:  plugin.Meta.Key,
-		UserId:    identity.UserID,
-		SessionId: identity.SessionID,
-		Payload:   string(encoded),
-		ExpiresAt: now.Add(PluginLoginFlowTTL),
+		SiteBinding: model.SiteBinding{SiteID: identity.SiteID},
+		Purpose:     model.AuthFlowPurposePluginLogin,
+		Provider:    plugin.Meta.Key,
+		UserId:      identity.UserID,
+		SessionId:   identity.SessionID,
+		Payload:     string(encoded),
+		ExpiresAt:   now.Add(PluginLoginFlowTTL),
 	})
 	if err != nil {
 		return PluginLoginResult{}, err
@@ -316,10 +321,11 @@ type pluginLoginFlow struct {
 
 func (f *pluginLoginFlow) match() model.AuthFlowMatch {
 	return model.AuthFlowMatch{
-		Purpose:   model.AuthFlowPurposePluginLogin,
-		Provider:  f.plugin.Meta.Key,
-		UserId:    f.identity.UserID,
-		SessionId: f.identity.SessionID,
+		SiteBinding: model.SiteBinding{SiteID: f.identity.SiteID},
+		Purpose:     model.AuthFlowPurposePluginLogin,
+		Provider:    f.plugin.Meta.Key,
+		UserId:      f.identity.UserID,
+		SessionId:   f.identity.SessionID,
 	}
 }
 
@@ -331,14 +337,15 @@ func (f *pluginLoginFlow) result(step PluginLoginStepView) PluginLoginResult {
 // administrator and session; pluginKey, when set, must be its plugin.
 func loadPluginLoginFlow(identity PluginLoginIdentity, token, pluginKey string) (*pluginLoginFlow, error) {
 	invalid := common.NewMessage("Login flow is invalid or has expired")
-	if token == "" || identity.UserID <= 0 || identity.SessionID == "" {
+	if token == "" || identity.SiteID <= 0 || identity.UserID <= 0 || identity.SessionID == "" {
 		return nil, invalid
 	}
 	stored, err := model.GetAuthFlow(token, model.AuthFlowMatch{
-		Purpose:   model.AuthFlowPurposePluginLogin,
-		Provider:  pluginKey,
-		UserId:    identity.UserID,
-		SessionId: identity.SessionID,
+		SiteBinding: model.SiteBinding{SiteID: identity.SiteID},
+		Purpose:     model.AuthFlowPurposePluginLogin,
+		Provider:    pluginKey,
+		UserId:      identity.UserID,
+		SessionId:   identity.SessionID,
 	})
 	if err != nil {
 		return nil, invalid
@@ -481,6 +488,10 @@ func (f *pluginLoginFlow) claimed() bool {
 
 // call runs login while the flow is claimed and stores its result.
 func (f *pluginLoginFlow) call(ctx context.Context, input any) (PluginLoginStepView, error) {
+	redirectURI := PluginLoginRedirectURI(f.plugin.Meta.Key)
+	if redirectURI == "" {
+		return PluginLoginStepView{}, common.NewMessage("Callback URL configuration error")
+	}
 	codeChallenge := sha256.Sum256([]byte(f.payload.CodeVerifier))
 	hookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pluginCredentialHookTimeout)
 	defer cancel()
@@ -490,7 +501,7 @@ func (f *pluginLoginFlow) call(ctx context.Context, input any) (PluginLoginStepV
 		Nonce:         f.payload.Nonce,
 		CodeVerifier:  f.payload.CodeVerifier,
 		CodeChallenge: base64.RawURLEncoding.EncodeToString(codeChallenge[:]),
-		RedirectURI:   PluginLoginRedirectURI(f.plugin.Meta.Key),
+		RedirectURI:   redirectURI,
 		Session:       f.payload.Session,
 		Config:        f.plugin.ChannelConfigFor(f.channel.GetOtherSettings().PluginConfig),
 	}, f.credential, input)

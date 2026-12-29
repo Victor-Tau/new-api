@@ -271,8 +271,8 @@ func assertEpayCallbacksVerifyBeforeSettlement(t *testing.T, cases []epayCallbac
 		{
 			name: "subscription return", path: "/api/subscription/epay/return", handler: SubscriptionEpayReturn,
 			status:           http.StatusFound,
-			rejectedLocation: "https://dashboard.example.com/wallet?pay=fail",
-			pendingLocation:  "https://dashboard.example.com/wallet?pay=pending",
+			rejectedLocation: "https://dashboard.example.com/retail/wallet?pay=fail",
+			pendingLocation:  "https://dashboard.example.com/retail/wallet?pay=pending",
 		},
 	}
 	router := gin.New()
@@ -376,9 +376,9 @@ func TestEpayRSAModeSignsOrdersAndVerifiesCallbacks(t *testing.T) {
 
 	client := GetEpayClient()
 	require.NotNil(t, client)
-	notifyURL, err := url.Parse("https://dashboard.example.com/api/user/epay/notify")
+	notifyURL, err := url.Parse("https://dashboard.example.com/retail/api/user/epay/notify")
 	require.NoError(t, err)
-	returnURL, err := url.Parse("https://dashboard.example.com/usage-logs")
+	returnURL, err := url.Parse("https://dashboard.example.com/retail/usage-logs")
 	require.NoError(t, err)
 	paymentURL, order, err := client.Purchase(&epay.PurchaseArgs{
 		Type: "alipay", ServiceTradeNo: "order", Name: "TUC1", Money: "1.00",

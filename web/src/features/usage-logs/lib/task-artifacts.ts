@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { siteRoot } from '@/lib/site'
+
 import { TASK_STATUS } from '../constants'
 import type {
   AudioClip,
@@ -90,6 +92,16 @@ function parseContentUrl(value: unknown): string {
       url.password ||
       url.hash ||
       !taskArtifactContentPathPattern.test(url.pathname)
+    ) {
+      throw new TaskArtifactApiError('invalid_content_url')
+    }
+    // Signed URLs are immutable. Reject a mismatched site before using a
+    // provider URL as the source of a media element or a download link.
+    const base = url.pathname.replace(taskArtifactContentPathPattern, '')
+    const segment = base.slice(base.lastIndexOf('/') + 1)
+    if (
+      siteRoot !== '/' &&
+      encodeURIComponent(decodeURIComponent(segment)) !== siteRoot.slice(1, -1)
     ) {
       throw new TaskArtifactApiError('invalid_content_url')
     }

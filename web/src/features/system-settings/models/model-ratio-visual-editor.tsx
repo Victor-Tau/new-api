@@ -57,6 +57,7 @@ import {
 import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
 import { splitPluginBillingExprKey } from '@/features/pricing/lib/plugin-pricing'
 import { useMediaQuery } from '@/hooks'
+import { siteKey } from '@/lib/site'
 
 import { safeJsonParse } from '../utils/json-parser'
 import type { PricingMode } from './model-pricing-core'
@@ -121,7 +122,7 @@ export type ModelRatioVisualEditorHandle = {
   closeEditor: () => void
 }
 
-const STORAGE_KEY = 'model-ratio-column-visibility'
+const STORAGE_KEY = siteKey('model-ratio-column-visibility')
 
 const ModelRatioVisualEditorComponent = forwardRef<
   ModelRatioVisualEditorHandle,

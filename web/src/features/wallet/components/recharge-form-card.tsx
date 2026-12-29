@@ -35,6 +35,8 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { formatNumber } from '@/lib/format'
+import { sitePath } from '@/lib/site'
+import { siteMedia } from '@/lib/site-links'
 import { cn } from '@/lib/utils'
 
 import { PAYMENT_TYPES } from '../constants'
@@ -426,7 +428,7 @@ export function RechargeFormCard({
                         } else if (method.icon) {
                           methodIcon = (
                             <img
-                              src={method.icon}
+                              src={siteMedia(method.icon)}
                               alt={method.name}
                               className='h-4 w-4 object-contain'
                             />
@@ -540,7 +542,7 @@ export function RechargeFormCard({
             <p className='text-muted-foreground text-xs'>
               {t('Need a redemption code?')}{' '}
               <a
-                href={topupLink}
+                href={sitePath(topupLink)}
                 target='_blank'
                 rel='noopener noreferrer'
                 className='inline-flex items-center gap-1 underline-offset-4 hover:underline'

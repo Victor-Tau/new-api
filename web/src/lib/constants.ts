@@ -16,17 +16,18 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { siteKey, sitePath } from '@/lib/site'
 /**
  * Application-wide constants
  */
 
 // System Configuration Defaults
 export const DEFAULT_SYSTEM_NAME = 'New API'
-export const DEFAULT_LOGO = '/logo.png'
+export const DEFAULT_LOGO = sitePath('/logo.png')
 
 // LocalStorage Keys
 export const STORAGE_KEYS = {
-  SYSTEM_NAME: 'system_name',
-  LOGO: 'logo',
-  FOOTER_HTML: 'footer_html',
+  SYSTEM_NAME: siteKey('system_name'),
+  LOGO: siteKey('logo'),
+  FOOTER_HTML: siteKey('footer_html'),
 } as const

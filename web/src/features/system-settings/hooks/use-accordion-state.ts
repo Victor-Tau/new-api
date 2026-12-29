@@ -18,6 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useCallback, useEffect, useState, useMemo } from 'react'
 
+import { siteKey } from '@/lib/site'
+
 // Simple debounce implementation (no external dependencies)
 function debounce(
   fn: (value: string[]) => void,
@@ -44,7 +46,7 @@ function debounce(
  */
 export function useAccordionState(pageId: string) {
   const [openItems, setOpenItems] = useState<string[]>([])
-  const storageKey = `system-settings-${pageId}-accordion`
+  const storageKey = siteKey(`system-settings-${pageId}-accordion`)
 
   // Initialize state from localStorage (immediate)
   useEffect(() => {

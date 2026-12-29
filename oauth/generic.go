@@ -17,7 +17,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
 	"github.com/tidwall/gjson"
@@ -91,11 +90,14 @@ func (p *GenericOAuthProvider) ExchangeToken(ctx context.Context, code string, c
 		return nil, NewOAuthError(common.NewMessage(msgInvalidCode))
 	}
 
-	redirectUri := fmt.Sprintf("%s/oauth/%s", system_setting.ServerAddress, p.config.Slug)
+	redirectURI, err := retailOAuthRedirectURI(p.config.Slug)
+	if err != nil {
+		return nil, err
+	}
 	values := url.Values{}
 	values.Set("grant_type", "authorization_code")
 	values.Set("code", code)
-	values.Set("redirect_uri", redirectUri)
+	values.Set("redirect_uri", redirectURI)
 
 	// Determine auth style
 	authStyle := p.config.AuthStyle
@@ -104,15 +106,12 @@ func (p *GenericOAuthProvider) ExchangeToken(ctx context.Context, code string, c
 		authStyle = AuthStyleInParams
 	}
 
-	var req *http.Request
-	var err error
-
 	if authStyle == AuthStyleInParams {
 		values.Set("client_id", p.config.ClientId)
 		values.Set("client_secret", p.config.ClientSecret)
 	}
 
-	req, err = http.NewRequestWithContext(ctx, "POST", p.config.TokenEndpoint, strings.NewReader(values.Encode()))
+	req, err := http.NewRequestWithContext(ctx, "POST", p.config.TokenEndpoint, strings.NewReader(values.Encode()))
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +125,7 @@ func (p *GenericOAuthProvider) ExchangeToken(ctx context.Context, code string, c
 	}
 
 	logger.LogDebug(ctx, "[OAuth-Generic-%s] ExchangeToken: token_endpoint=%s, redirect_uri=%s, auth_style=%d",
-		p.config.Slug, p.config.TokenEndpoint, redirectUri, authStyle)
+		p.config.Slug, p.config.TokenEndpoint, redirectURI, authStyle)
 
 	client := http.Client{
 		Timeout: 20 * time.Second,

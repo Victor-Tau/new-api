@@ -16,20 +16,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-
 /**
  * Detection of the server's login-session hint cookie.
  *
- * The Refresh Cookie is `HttpOnly` and scoped to `/api/user/auth`, so a page at
- * `/` cannot read it and cannot tell an anonymous visitor from a returning one.
+ * The Refresh Cookie is `HttpOnly` and scoped to the site’s auth API. A page at
+ * the site root cannot read it and cannot tell an anonymous visitor from a returning one.
  * The server therefore writes `new_api_has_session=1` alongside it — same
- * expiry, `Path=/`, not `HttpOnly` — purely so the frontend can skip a refresh
+ * expiry, site root path, not `HttpOnly` — purely so the frontend can skip a refresh
  * that is certain to fail.
  *
  * This is an optimization, never an authorization signal. A present hint means
  * "a Refresh Cookie was issued at some point"; it can be stale after a
  * server-side revocation, and it can be absent while a usable Refresh Cookie
- * still exists (a visitor who cleared site data for `/` only, or any session
+ * still exists (a visitor who cleared site-root cookies only, or any session
  * created before this cookie shipped). Callers must treat a missing hint as
  * "not worth a request right now", not as "signed out", and must still be able
  * to reach the server when authentication actually matters.
@@ -56,7 +55,5 @@ export function readCookie(cookieHeader: string, name: string): string | null {
  */
 export function hasSessionHint(): boolean {
   if (typeof document === 'undefined') return true
-  return (
-    readCookie(document.cookie, SESSION_HINT_COOKIE_NAME) !== null
-  )
+  return readCookie(document.cookie, SESSION_HINT_COOKIE_NAME) !== null
 }

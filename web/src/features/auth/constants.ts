@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { z } from 'zod'
 
 import { accountPasswordSchema } from '@/lib/password-policy'
+import { siteKey } from '@/lib/site'
 
 // ============================================================================
 // Form Schemas
@@ -72,6 +73,6 @@ export const PASSWORD_RESET_COUNTDOWN = 30 // seconds
 // OAuth Constants
 // ============================================================================
 
-export const OAUTH_POPUP_CALLBACK_MESSAGE = 'oauth:popup:callback'
-export const OAUTH_POPUP_RESULT_MESSAGE = 'oauth:popup:result'
-export const TELEGRAM_BIND_RESULT_MESSAGE = 'telegram:binding:result'
+export const OAUTH_POPUP_CALLBACK_MESSAGE = siteKey('oauth:popup:callback')
+export const OAUTH_POPUP_RESULT_MESSAGE = siteKey('oauth:popup:result')
+export const TELEGRAM_BIND_RESULT_MESSAGE = siteKey('telegram:binding:result')

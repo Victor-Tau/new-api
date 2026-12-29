@@ -377,8 +377,16 @@ func RequestEpay(c *gin.Context) {
 	}
 
 	callBackAddress := service.GetCallbackAddress()
-	returnUrl, _ := url.Parse(paymentReturnPath("/usage-logs"))
-	notifyUrl, _ := url.Parse(callBackAddress + "/api/user/epay/notify")
+	returnUrl, err := url.Parse(paymentReturnPath("/usage-logs"))
+	if err != nil || returnUrl.Host == "" || callBackAddress == "" {
+		paymentError(c, common.NewMessage("Callback URL configuration error"))
+		return
+	}
+	notifyUrl, err := url.Parse(callBackAddress + "/api/user/epay/notify")
+	if err != nil {
+		paymentError(c, common.NewMessage("Callback URL configuration error"))
+		return
+	}
 	tradeNo := fmt.Sprintf("%s%d", common.GetRandomString(6), time.Now().Unix())
 	tradeNo = fmt.Sprintf("USR%dNO%s", id, tradeNo)
 	client := GetEpayClient()

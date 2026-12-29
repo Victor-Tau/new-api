@@ -57,6 +57,7 @@ import {
   ADMIN_PERMISSION_RESOURCES,
   hasPermission,
 } from '@/lib/admin-permissions'
+import { siteKey } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -98,7 +99,7 @@ export function ChannelsPrimaryButtons() {
   )
 
   const handleTagModeToggle = (checked: boolean) => {
-    localStorage.setItem('enable-tag-mode', String(checked))
+    localStorage.setItem(siteKey('enable-tag-mode'), String(checked))
     setEnableTagMode(checked)
   }
 

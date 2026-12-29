@@ -40,6 +40,7 @@ import type { RequestPluginInstance } from '@/features/task-plugins/types'
 import { api } from '@/lib/api'
 import { createAppQueryClient } from '@/lib/query-client'
 import { ROLE } from '@/lib/roles'
+import { siteKey } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
 import type { TaskPluginOption } from '../../api'
@@ -3478,7 +3479,7 @@ test.each(['current session', 'saved preference'])(
     editingChannel.model_mapping = '{"existing-alias":"existing-upstream"}'
     if (collapsedIn === 'saved preference') {
       window.localStorage.setItem(
-        'floating-window:channel-model-redirects',
+        siteKey('floating-window:channel-model-redirects'),
         JSON.stringify({
           x: 1000,
           y: 80,

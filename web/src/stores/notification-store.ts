@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
+import { siteKey } from '@/lib/site'
+
 interface NotificationState {
   // Last read Notice content signature (full trimmed message)
   lastReadNotice: string
@@ -77,7 +79,7 @@ export const useNotificationStore = create<NotificationState>()(
       },
     }),
     {
-      name: 'notification-storage',
+      name: siteKey('notification-storage'),
       partialize: (state) => ({
         lastReadNotice: state.lastReadNotice,
         readAnnouncementKeys: state.readAnnouncementKeys,

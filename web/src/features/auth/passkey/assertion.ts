@@ -21,10 +21,11 @@ import {
   prepareCredentialRequestOptions,
 } from '@/lib/passkey'
 import { AuthOperationError } from '@/lib/secure-verification'
+import { siteKey } from '@/lib/site'
 
 import type { PasskeyOptionsPayload } from './types'
 
-const rememberedRPIDKey = 'passkey:last-successful-rp-id'
+const rememberedRPIDKey = siteKey('passkey:last-successful-rp-id')
 
 export interface PasskeyDomains {
   rpID?: string

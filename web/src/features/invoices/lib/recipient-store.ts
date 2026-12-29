@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { z } from 'zod'
 import { createStore } from 'zustand'
 
+import { siteKey } from '@/lib/site'
+
 import type { Recipient } from '../types'
 import { recipientSchema } from './invoice'
 
@@ -29,7 +31,7 @@ type State = {
 }
 
 export function createRecipientStore(userId: number) {
-  const key = `invoice-recipients:${userId}`
+  const key = siteKey(`invoice-recipients:${userId}`)
   function read(): Recipient[] {
     try {
       return z

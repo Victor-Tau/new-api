@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -96,4 +97,23 @@ func TestValidateTaskArtifactBaseURLOnlyAcceptsSafeAbsoluteHTTPURLs(t *testing.T
 	} {
 		assert.Error(t, ValidateTaskArtifactBaseURL(invalid), invalid)
 	}
+}
+
+func TestBuildSiteArtifactContentURLEncodesOrganizationOnce(t *testing.T) {
+	previousSecret, previousAddress := common.CryptoSecret, system_setting.TaskPublicAddress
+	common.CryptoSecret = "test-artifact-secret"
+	system_setting.TaskPublicAddress = "https://media.example/root/"
+	t.Cleanup(func() {
+		common.CryptoSecret, system_setting.TaskPublicAddress = previousSecret, previousAddress
+	})
+	orgID := 23
+	site := &model.Site{ID: 7, Kind: model.SiteOrganization, OrganizationID: &orgID, PathKey: []byte("甲"), Status: "active"}
+	target, err := BuildSiteArtifactContentURL(site, "task-1", "文件")
+	require.NoError(t, err)
+	parsed, err := url.Parse(target)
+	require.NoError(t, err)
+	assert.Equal(t, "/root/%E7%94%B2/v1/tasks/task-1/artifacts/%E6%96%87%E4%BB%B6/content", parsed.EscapedPath())
+	access := parsed.Query().Get(TaskArtifactAccessQueryParameter)
+	assert.True(t, VerifySiteArtifactAccess(site, access, "task-1", "文件"))
+	assert.False(t, VerifyTaskArtifactAccess(access, "task-1", "文件"))
 }

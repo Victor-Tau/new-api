@@ -16,7 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-export function applyFaviconToDom(url: string) {
+import { siteMedia } from '@/lib/site-links'
+export function applyFaviconToDom(source: string) {
+  const url = siteMedia(source)
   if (typeof document === 'undefined' || !url) return
   try {
     const next = new URL(url, window.location.href).href

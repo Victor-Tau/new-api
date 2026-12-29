@@ -48,6 +48,7 @@ import { UpdateCheckerSection } from '@/features/system-settings/maintenance/upd
 import { api } from '@/lib/api'
 import { createAppQueryClient } from '@/lib/query-client'
 import { ROLE } from '@/lib/roles'
+import { siteKey } from '@/lib/site'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -504,14 +505,14 @@ describe('version notification preferences', () => {
     act(() => first.result.current.setIgnored(true))
     expect(first.result.current.hasUpdate).toBe(true)
     expect(first.result.current.shouldNotify).toBe(false)
-    const saved = localStorage.getItem('system-update-preferences:v1')
+    const saved = localStorage.getItem(siteKey('system-update-preferences:v1'))
     expect(saved).not.toBeNull()
     first.unmount()
     client.clear()
     useSystemUpdateStore.setState({ snapshot: null })
     useSystemUpdateStore.persist.clearStorage()
     useSystemUpdatePreferencesStore.setState({ ignoredVersionsByUserId: {} })
-    localStorage.setItem('system-update-preferences:v1', String(saved))
+    localStorage.setItem(siteKey('system-update-preferences:v1'), String(saved))
     await useSystemUpdatePreferencesStore.persist.rehydrate()
     client = createAppQueryClient()
     client.setQueryData(STATUS_QUERY_KEY, { version: 'v1.0.35' })
@@ -593,10 +594,10 @@ describe('version notification preferences', () => {
       version: 0,
     })
     act(() => {
-      localStorage.setItem('system-update-preferences:v1', saved)
+      localStorage.setItem(siteKey('system-update-preferences:v1'), saved)
       window.dispatchEvent(
         new StorageEvent('storage', {
-          key: 'system-update-preferences:v1',
+          key: siteKey('system-update-preferences:v1'),
           newValue: saved,
         })
       )
@@ -604,10 +605,10 @@ describe('version notification preferences', () => {
     expect(first.result.current.shouldNotify).toBe(false)
     expect(second.result.current.shouldNotify).toBe(false)
     act(() => {
-      localStorage.removeItem('system-update-preferences:v1')
+      localStorage.removeItem(siteKey('system-update-preferences:v1'))
       window.dispatchEvent(
         new StorageEvent('storage', {
-          key: 'system-update-preferences:v1',
+          key: siteKey('system-update-preferences:v1'),
           newValue: null,
         })
       )
@@ -636,7 +637,7 @@ describe('version notification preferences', () => {
         })
       } else {
         localStorage.setItem(
-          'system-update-preferences:v1',
+          siteKey('system-update-preferences:v1'),
           state === 'corrupt'
             ? '{bad json'
             : JSON.stringify({
@@ -694,10 +695,10 @@ describe('update cache and scheduling', () => {
     await waitFor(() => expect(first.result.current.hasUpdate).toBe(true))
     first.unmount()
     client.clear()
-    const saved = localStorage.getItem('system-update:v2')
+    const saved = localStorage.getItem(siteKey('system-update:v2'))
     expect(saved).not.toBeNull()
     useSystemUpdateStore.setState({ snapshot: null })
-    localStorage.setItem('system-update:v2', String(saved))
+    localStorage.setItem(siteKey('system-update:v2'), String(saved))
     await useSystemUpdateStore.persist.rehydrate()
     client = createAppQueryClient()
     client.setQueryData(STATUS_QUERY_KEY, { version: 'v1.0.35' })
@@ -729,11 +730,11 @@ describe('update cache and scheduling', () => {
     'keeps checking when persisted storage is %s',
     async (state) => {
       if (state === 'corrupt') {
-        localStorage.setItem('system-update:v2', '{bad json')
+        localStorage.setItem(siteKey('system-update:v2'), '{bad json')
         await useSystemUpdateStore.persist.rehydrate()
       } else if (state === 'future') {
         localStorage.setItem(
-          'system-update:v2',
+          siteKey('system-update:v2'),
           JSON.stringify({
             state: {
               snapshot: {
@@ -1109,7 +1110,7 @@ test('an administrator sees only the official release and cannot select a channe
 test('discards a cached prerelease and checks for an official release on mount', async () => {
   const now = Date.now()
   localStorage.setItem(
-    'system-update:v2',
+    siteKey('system-update:v2'),
     JSON.stringify({
       state: {
         snapshot: {

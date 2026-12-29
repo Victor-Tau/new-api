@@ -24,6 +24,7 @@ import { clearAuthentication } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { AuthOperationError } from '@/lib/secure-verification'
 import { createServerError } from '@/lib/server-error-message'
+import { siteURL } from '@/lib/site'
 
 import { createOAuthAuthorization, createOAuthFlow, logout } from '../api'
 import {
@@ -204,7 +205,7 @@ export function useOAuthLogin(
       const state = await createOAuthFlow(provider.slug, 'login')
       rememberOAuthLoginRedirect(state, redirectTo)
 
-      const redirectUri = `${window.location.origin}/oauth/${provider.slug}`
+      const redirectUri = siteURL(`/oauth/${encodeURIComponent(provider.slug)}`)
       const url = new URL(provider.authorization_endpoint)
       url.searchParams.set('client_id', provider.client_id)
       url.searchParams.set('redirect_uri', redirectUri)

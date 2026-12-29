@@ -100,7 +100,7 @@ func callChannelAPI(t *testing.T, handler gin.HandlerFunc, method, target, body 
 	c.Set("session_id", "browser-session")
 	c.Set("auth_version", int64(1))
 	c.Set("session_version", int64(1))
-	c.Request = httptest.NewRequest(method, target, strings.NewReader(body))
+	c.Request = httptest.NewRequestWithContext(model.WithSite(t.Context(), &model.Site{ID: 1, Kind: model.SitePlatform, Status: "active"}), method, target, strings.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Params = params
 	handler(c)

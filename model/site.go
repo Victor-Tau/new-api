@@ -7,6 +7,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/QuantumNous/new-api/common"
 	"golang.org/x/text/unicode/norm"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -151,7 +152,7 @@ func migrateSites(db *gorm.DB, retailPath string) error {
 	if err := db.AutoMigrate(&Site{}, &Organization{}, &OrganizationMember{}, &OrganizationMemberGroup{}, &OrganizationAudit{}, &OrganizationWallet{}, &ModelGroup{}, &ModelGroupModel{}, &ModelGroupChannel{}, &OrganizationContract{}, &ContractGroup{}, &ContractModelOverride{}, &ContractPriceItem{}, &PriceRevision{}, &MemberUsagePeriod{}, &OrganizationCharge{}, &OrganizationLedger{}, &OrganizationLogDelivery{}); err != nil {
 		return err
 	}
-	return db.Transaction(func(tx *gorm.DB) error {
+	err = db.Transaction(func(tx *gorm.DB) error {
 		for _, kind := range []string{SitePlatform, SiteRetail} {
 			path := kind
 			if kind == SiteRetail {
@@ -171,6 +172,10 @@ func migrateSites(db *gorm.DB, retailPath string) error {
 		}
 		return nil
 	})
+	if err == nil {
+		common.SetRetailSitePath(key)
+	}
+	return err
 }
 
 // createOrganizationSite reserves the path before the caller inserts the

@@ -28,12 +28,13 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { siteKey } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { OverviewDashboard } from '../overview-dashboard'
 
-const storageKey = 'dashboard_overview_setup_guide_expanded'
+const storageKey = siteKey('dashboard_overview_setup_guide_expanded')
 let client: QueryClient
 let keyLookupError: Error | null
 

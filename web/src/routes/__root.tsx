@@ -42,6 +42,8 @@ import {
 } from '@/lib/auth-session'
 import { subscribeAuthSessionEvents } from '@/lib/auth-session-sync'
 import { resolveLegacyRoute } from '@/lib/legacy-route'
+import { sitePath } from '@/lib/site'
+import { siteKind } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
 function RootComponent() {
@@ -117,12 +119,14 @@ export const Route = createRootRouteWithContext<{
   beforeLoad: async ({ location }) => {
     const legacyTarget = resolveLegacyRoute(location.href)
     if (legacyTarget) {
-      throw redirect({ href: legacyTarget, replace: true })
+      throw redirect({ href: sitePath(legacyTarget), replace: true })
     }
 
     const pathname = location?.pathname || ''
     const needsSetupCheck =
-      !setupStatusChecked && !pathname.startsWith('/setup')
+      siteKind === 'platform' &&
+      !setupStatusChecked &&
+      !pathname.startsWith('/setup')
     const authBootstrap = bootstrapAuthentication()
 
     // 只检查 setup 状态（如果需要）

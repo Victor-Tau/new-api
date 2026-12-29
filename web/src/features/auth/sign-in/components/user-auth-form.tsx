@@ -58,6 +58,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { isPasskeySupported as detectPasskeySupport } from '@/lib/passkey'
 import { AuthOperationError } from '@/lib/secure-verification'
 import { createServerError } from '@/lib/server-error-message'
+import { siteMedia } from '@/lib/site-links'
 import { cn } from '@/lib/utils'
 
 export function UserAuthForm({
@@ -459,7 +460,7 @@ export function UserAuthForm({
           {wechatQrCodeUrl ? (
             <div className='flex justify-center'>
               <img
-                src={wechatQrCodeUrl}
+                src={siteMedia(wechatQrCodeUrl)}
                 alt={t('WeChat login QR code')}
                 className='h-40 w-40 rounded-md border object-contain'
               />

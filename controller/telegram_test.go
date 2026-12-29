@@ -121,7 +121,7 @@ func setupTelegramOAuthTest(t *testing.T) *telegramOAuthFixture {
 			code := request.Form.Get("code")
 			grant, ok := fixture.grants[code]
 			if !ok || request.Form.Get("grant_type") != "authorization_code" ||
-				request.Form.Get("client_id") != "12345" || request.Form.Get("redirect_uri") != "https://example.com/oauth/telegram" ||
+				request.Form.Get("client_id") != "12345" || request.Form.Get("redirect_uri") != "https://example.com/retail/oauth/telegram" ||
 				oauth2.S256ChallengeFromVerifier(request.Form.Get("code_verifier")) != grant.challenge {
 				w.WriteHeader(http.StatusBadRequest)
 				return

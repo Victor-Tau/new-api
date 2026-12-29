@@ -126,6 +126,9 @@ func siteRoute(c *gin.Context) {
 }
 
 func siteAllows(kind, method, route string) bool {
+	if method == http.MethodGet && route == "/api/site/config" {
+		return kind == model.SitePlatform || kind == model.SiteOrganization
+	}
 	if kind == model.SiteOrganization && method == http.MethodHead && route == "/v1/tasks/:key/artifacts/:artifact_key/content" {
 		return true
 	}

@@ -17,10 +17,15 @@ export default defineConfig(({ envMode }) => {
 
   const isProd = envMode === 'production'
   const devProxy = Object.fromEntries(
-    (['/api', '/v1', '/mj', '/pg'] as const).map((key) => [
-      key,
-      { target: serverUrl, changeOrigin: true },
-    ])
+    (
+      [
+        '/retail/api',
+        '/retail/v1',
+        '/retail/mj',
+        '/retail/pg',
+        '/retail/dashboard/billing',
+      ] as const
+    ).map((key) => [key, { target: serverUrl, changeOrigin: true, ws: true }])
   ) as Record<string, { target: string; changeOrigin: boolean }>
 
   return {
@@ -72,6 +77,7 @@ export default defineConfig(({ envMode }) => {
       proxy: devProxy,
     },
     output: {
+      assetPrefix: isProd ? './' : '/',
       // Production optimizations
       minify: isProd,
       target: 'web',

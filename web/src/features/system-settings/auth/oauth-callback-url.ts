@@ -16,12 +16,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { retailRoot } from '@/lib/site'
 export function resolveOAuthSiteUrl(
   serverAddress: string,
   fallback: string
 ): string {
   const normalized = serverAddress.trim().replace(/\/+$/, '')
-  return normalized || fallback
+  const base = normalized || fallback
+  const root = retailRoot.slice(0, -1)
+  return base.endsWith(root) ? base : base + root
 }
 
 export function buildOAuthCallbackUrl(

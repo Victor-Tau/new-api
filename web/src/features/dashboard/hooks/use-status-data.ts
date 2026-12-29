@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useStatus } from '@/hooks/use-status'
+import { gatewayAddress } from '@/lib/site-links'
 
 import type { AnnouncementItem, ApiInfoItem, FAQItem } from '../types'
 
@@ -38,7 +39,14 @@ export function useStatusData<T = unknown>(
  * Get API info list
  */
 export function useApiInfo() {
-  return useStatusData<ApiInfoItem>('api_info_enabled', 'api_info')
+  const { items, loading } = useStatusData<ApiInfoItem>(
+    'api_info_enabled',
+    'api_info'
+  )
+  return {
+    items: items.map((item) => ({ ...item, url: gatewayAddress(item.url) })),
+    loading,
+  }
 }
 
 /**
