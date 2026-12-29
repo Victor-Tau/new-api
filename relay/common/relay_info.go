@@ -305,6 +305,7 @@ func (info *RelayInfo) MappedModel(c *gin.Context) (string, error) {
 
 // ForcedServiceTier reads the selected channel from the context. Billing runs
 // before InitChannelMeta, which can still describe the previous attempt.
+// Note: .agents/notes/implemented/feature/2026-12-12-forced-service-tier.md
 func (info *RelayInfo) ForcedServiceTier(c *gin.Context) *dto.ForcedServiceTier {
 	if c == nil || info == nil {
 		return nil

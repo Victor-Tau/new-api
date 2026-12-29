@@ -228,6 +228,7 @@ func normalizeLegacyRejectReason(values map[string]json.RawMessage) bool {
 
 // Only expose first SSE, first text and total durations. Project on read so historical
 // records and future timing fields follow the same rules as new logs.
+// Note: .agents/notes/implemented/feature/2026-12-29-personal-log-timing.md
 func userLogTiming(raw json.RawMessage, isStream bool) json.RawMessage {
 	var stored struct {
 		Transport    string `json:"transport"`

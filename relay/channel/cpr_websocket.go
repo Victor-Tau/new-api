@@ -48,6 +48,7 @@ func allowDirectWS(c *gin.Context, info *relaycommon.RelayInfo, p *cprtransfer.P
 
 // Only this handshake path can switch transport. No connected socket is
 // exposed to the writer until it returns.
+// Note: .agents/notes/implemented/bug-fix/2026-12-28-cpr-capacity-fallback.md
 func dialCPRWebSocket(c *gin.Context, info *relaycommon.RelayInfo, attempt *common.WSAttempt, path string, header http.Header) (*websocket.Conn, error) {
 	ctx := c.Request.Context()
 	p, err := protectedProfile(info, header)

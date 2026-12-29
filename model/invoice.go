@@ -79,6 +79,7 @@ func parseInvoiceMinimum(raw string) (int64, error) {
 	return 0, common.NewMessage("Enter a positive invoice minimum in CNY with up to two decimal places")
 }
 
+// Note: .agents/notes/implemented/feature/2026-12-29-invoice-reservations.md
 func invoiceBalance(tx *gorm.DB, userID int) (InvoiceBalance, error) {
 	var b InvoiceBalance
 	common.OptionMapRWMutex.RLock()

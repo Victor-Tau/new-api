@@ -35,6 +35,7 @@ func countRust(text string, cl100k bool) int {
 	return int(n)
 }
 
+// Note: .agents/notes/implemented/architecture/2026-12-25-tokenkit-native-counting.md
 func countOpenAI(text string, cl100k bool) int {
 	if n := countRust(text, cl100k); n > 0 {
 		return n

@@ -93,6 +93,7 @@ func Status() (State, error) {
 	return s, nil
 }
 
+// Note: .agents/notes/implemented/architecture/2026-12-28-update-rollback-policy.md
 func (s *State) refreshRollback() {
 	if semver.Compare(s.Previous, s.Active) >= 0 {
 		s.Previous = ""

@@ -1,0 +1,29 @@
+# Agent Note: Docker 在线升级区分启动失败恢复与就绪后手动回退
+
+Status: implemented
+
+## Problem
+
+Docker 镜像中的启动进程可以比应用旧多个版本。新版启动失败时，旧应用必须能接管已迁移的数据库。新版开始接收请求后，新增的数据和配置可能超出旧应用的读取能力。两次切换面对的兼容性要求不同。
+
+## Decision
+
+[发布脚本](../../../../scripts/publish)在第 1 版签名清单中保留 `rollback_safe: true`，兼容每次启动都检查该字段的旧进程。`minimum_version` 默认固定为 v0.4.0。只有验证过兼容范围内的旧版能读取新版运行后写入的数据和配置，才通过 `--rollback-safe` 将 `manual_rollback_safe` 设为真。
+
+[应用入口](../../../../main.go)在迁移、端口绑定和数据库连通检查成功后调用 `Ready`，随后启动定时任务和 HTTP 服务。候选进程在 `starting` 阶段退出或三分钟内未就绪时，[启动进程](../../../../internal/update/supervisor_linux.go)尝试恢复原应用。
+
+就绪后，[refreshRollback](../../../../internal/update/runtime.go)每次读取状态都依据当前运行版本的签名清单重算权限。旧启动进程重写状态文件会丢弃新字段，待安装版本的声明也不能决定当前版本能否回退。[canRollBackTo](../../../../internal/update/release.go)仅在旧清单缺少新字段时沿用原回退声明。手动回退只允许切回同一主版本且不低于最低版本的上一运行版本，重启前还须校验旧程序。
+
+## Alternatives considered
+
+- 一个 `rollback_safe` 开关便于所有版本共用校验逻辑。但关闭手动回退会同时阻止旧进程安装并启动新版，即使启动失败时能恢复。
+- 将最低版本默认设为上一发布版可缩小每次发布的兼容性验证范围。但客户端只提供最新正式版，跳过一个补丁就可能失去在线升级路径。
+
+## Consequences
+
+满足最低版本要求的实例可以跨补丁升级，禁用手动回退也不影响启动失败恢复。两种切换都不还原数据库，破坏性迁移必须分阶段执行。若运行环境或迁移要求更高的起始版本，发布时须显式提高最低版本。
+
+## Verification
+
+- `git show a553581ab -- scripts/publish` 可核对两项旧策略。[CPR 验证](../../../../.github/workflows/cpr.yml)将 [TestLegacyPublishedPolicy](../../../../internal/update/legacy_test.go) 放入 v0.5.0 源码，检查旧更新器能下载并校验默认禁止手动回退的发布包。
+- [TestUpgradeDoesNotRequireManualRollback](../../../../internal/update/update_test.go) 覆盖跨版本升级、旧状态丢字段、拒绝回退时保留待安装版本，以及旧程序或当前签名损坏时不触发重启。实际迁移后的数据兼容性仍需单独验证。

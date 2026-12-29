@@ -49,6 +49,7 @@ func getUserVerificationState(tx *gorm.DB, userID int, forUpdate bool) (*UserVer
 // the resulting session together. The user lock serializes credential changes
 // and session issuance, including the per-user session limits. validate runs
 // inside the transaction and may write through tx.
+// Note: .agents/notes/implemented/architecture/2026-09-06-login-challenge-transaction.md
 func CreateUserSessionFromLoginFlow(token string, session *UserSession, validate func(*gorm.DB, *AuthFlow, *UserVerificationState) error) error {
 	if session == nil || validate == nil {
 		return ErrUserSessionInvalid
