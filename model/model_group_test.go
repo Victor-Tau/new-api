@@ -2,6 +2,7 @@ package model
 
 import (
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"math"
@@ -81,7 +82,8 @@ func TestExplicitModelGroupRouting(t *testing.T) {
 
 func TestOrganizationCandidates(t *testing.T) {
 	db, actor := setupOrganizationProvisioning(t)
-	require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}, &OrganizationContract{}, &ContractGroup{}))
+	require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}, &OrganizationContract{}, &ContractGroup{}, &Option{}))
+	require.NoError(t, db.Create(&Option{Key: "ModelPrice", Value: `{"X":1,"Y":2}`}).Error)
 	one, err := ProvisionOrganization(actor, "First", "first", MemberInput{Username: "u1", LimitQuota: 1000}, nil)
 	require.NoError(t, err)
 	two, err := ProvisionOrganization(actor, "Second", "second", MemberInput{Username: "u2"}, nil)
@@ -183,4 +185,82 @@ func TestOrganizationCandidates(t *testing.T) {
 	_, err = ChangeOrganization(actor, orgID, "suspend", MemberInput{})
 	require.NoError(t, err)
 	denied("Y")
+}
+
+func TestContractExpressionAndLegacySnapshots(t *testing.T) {
+	db, actor := setupOrganizationProvisioning(t)
+	require.NoError(t, db.AutoMigrate(&Channel{}, &Option{}))
+	account, err := ProvisionOrganization(actor, "Pricing", "pricing-test", MemberInput{Username: "pricing-test", LimitQuota: 1000}, nil)
+	require.NoError(t, err)
+	require.NoError(t, ActivateMember(&account.Site, account.ActivationToken, "test pricing access"))
+	channel := Channel{Type: 1, Key: "unused", Models: "tier,flat", Status: common.ChannelStatusEnabled}
+	require.NoError(t, db.Create(&channel).Error)
+	group, err := SaveModelGroup(actor, ModelGroupSpec{
+		ModelGroup: ModelGroup{Code: "metered", Name: "Metered", Enabled: true, BaseRatio: 0.5},
+		Models:     []string{"tier", "flat"}, ChannelIDs: []int{channel.Id},
+	})
+	require.NoError(t, err)
+	orgID := account.Organization.ID
+	now := time.Now().Unix()
+	draft := ContractDraft{Mode: "locked", EffectiveAt: now - 60, ExpiresAt: now + 3600,
+		Groups: []ContractGroup{{ModelGroupID: group.ID, Enabled: true}}}
+	_, err = PreviewContract(actor, orgID, draft)
+	require.ErrorIs(t, err, ErrContractPrice)
+
+	options := []Option{
+		{Key: "billing_setting.billing_mode", Value: `{"tier":"tiered_expr"}`},
+		{Key: "billing_setting.billing_expr", Value: `{"tier":"tier(\"base\", p * 10 + c * 20 + cr * 2)"}`},
+		{Key: "ModelRatio", Value: `{"flat":2}`},
+		{Key: "CompletionRatio", Value: `{"flat":3}`},
+		{Key: "CacheRatio", Value: `{"flat":0.25}`},
+		{Key: "QuotaPerUnit", Value: "1000000"},
+		{Key: "quota_setting.pre_consume_multiplier", Value: "1"},
+	}
+	require.NoError(t, db.Create(&options).Error)
+	preview, err := PreviewContract(actor, orgID, draft)
+	require.NoError(t, err)
+	require.Len(t, preview.Prices, 2)
+	draft.PreviewHash = preview.PreviewHash
+	_, err = PublishContract(actor, orgID, draft)
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&OrganizationMemberGroup{OrganizationID: orgID, MemberID: account.Member.ID, ModelGroupID: group.ID}).Error)
+	check := func() {
+		t.Helper()
+		for model, want := range map[string]int{"tier": 104, "flat": 26} {
+			rows, err := OrganizationCandidates(db, &account.Site, account.Member.UserID, 0, model, group.Code)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			price := rows[0].Price
+			assert.Equal(t, 0.5, price.Ratio)
+			assert.Equal(t, "group", price.RatioSource)
+			assert.Equal(t, float64(1_000_000), price.QuotaPerUnit)
+			result, err := price.Settle(billingexpr.TokenParams{P: 10, C: 5, CR: 4, Len: 14}, billingexpr.RequestInput{})
+			require.NoError(t, err)
+			assert.Equal(t, want, result.ActualQuotaAfterGroup, model)
+			_, err = price.Settle(billingexpr.TokenParams{P: -1}, billingexpr.RequestInput{})
+			assert.ErrorIs(t, err, ErrContractPrice)
+			_, _, err = price.Estimate(-1, billingexpr.RequestInput{})
+			assert.ErrorIs(t, err, ErrContractPrice)
+			price.Ratio = 1
+			assert.ErrorIs(t, price.Validate(), ErrContractPrice)
+		}
+	}
+	check()
+	for _, option := range options {
+		require.NoError(t, db.Delete(&option).Error)
+	}
+	group.BaseRatio = 3
+	_, err = SaveModelGroup(actor, *group)
+	require.NoError(t, err)
+	check()
+
+	// Current prices would be usable on their own. They cannot repair a
+	// damaged signed price, even if the external model name still matches.
+	require.NoError(t, db.Create(&Option{Key: "ModelPrice", Value: `{"tier":1,"flat":1}`}).Error)
+	require.NoError(t, db.Model(&PriceRevision{}).Where("id > 0").Update("content", "{}").Error)
+	for _, model := range []string{"tier", "flat"} {
+		rows, err := OrganizationCandidates(db, &account.Site, account.Member.UserID, 0, model, group.Code)
+		require.Error(t, err)
+		assert.Empty(t, rows)
+	}
 }

@@ -168,7 +168,7 @@ func TestOrganizationKeyCatalogAndSelection(t *testing.T) {
 	setupRelayRouterTestDB(t)
 	db := model.DB
 	require.NoError(t, i18n.Init())
-	require.NoError(t, db.AutoMigrate(&model.Site{}, &model.Channel{}, &model.Organization{}, &model.OrganizationMember{}, &model.OrganizationMemberGroup{}, &model.ModelGroup{}, &model.ModelGroupChannel{}, &model.ModelGroupModel{}, &model.OrganizationContract{}, &model.ContractGroup{}, &model.Option{}))
+	require.NoError(t, db.AutoMigrate(&model.Site{}, &model.Channel{}, &model.Organization{}, &model.OrganizationMember{}, &model.OrganizationMemberGroup{}, &model.ModelGroup{}, &model.ModelGroupChannel{}, &model.ModelGroupModel{}, &model.OrganizationContract{}, &model.ContractGroup{}, &model.ContractModelOverride{}, &model.Option{}))
 	org := model.Organization{Name: "Acme", Status: "active"}
 	require.NoError(t, db.Create(&org).Error)
 	site := model.Site{Kind: model.SiteOrganization, PathKey: []byte("acme"), OrganizationID: &org.ID, Status: "active"}

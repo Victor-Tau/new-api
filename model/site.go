@@ -145,7 +145,7 @@ func migrateSites(db *gorm.DB, retailPath string) error {
 			return err
 		}
 	}
-	if err := db.AutoMigrate(&Site{}, &Organization{}, &OrganizationMember{}, &OrganizationMemberGroup{}, &OrganizationAudit{}, &OrganizationWallet{}, &ModelGroup{}, &ModelGroupModel{}, &ModelGroupChannel{}, &OrganizationContract{}, &ContractGroup{}); err != nil {
+	if err := db.AutoMigrate(&Site{}, &Organization{}, &OrganizationMember{}, &OrganizationMemberGroup{}, &OrganizationAudit{}, &OrganizationWallet{}, &ModelGroup{}, &ModelGroupModel{}, &ModelGroupChannel{}, &OrganizationContract{}, &ContractGroup{}, &ContractModelOverride{}, &ContractPriceItem{}, &PriceRevision{}); err != nil {
 		return err
 	}
 	return db.Transaction(func(tx *gorm.DB) error {

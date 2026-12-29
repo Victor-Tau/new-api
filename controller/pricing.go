@@ -49,19 +49,31 @@ func organizationPricing(c *gin.Context) {
 	groups := make(map[string]string)
 	autoGroups := []string{}
 	models := make(map[string][]string)
+	prices := make(map[string][]gin.H)
 	for _, candidate := range candidates {
 		group, name := candidate.Group, candidate.Route.Model
 		if _, exists := groups[group.Code]; !exists {
 			groups[group.Code] = group.Name
 			autoGroups = append(autoGroups, group.Code)
 		}
+		// Expose the applicable rates without provider IDs, variants or private channel configuration.
+		price := candidate.Price
+		prices[name] = append(prices[name], gin.H{
+			"group": group.Code, "mode": candidate.Contract.Mode, "version": candidate.Contract.Version,
+			"ratio": price.Ratio, "ratio_source": price.RatioSource, "billing_mode": price.BillingMode,
+			"model_price": price.ModelPrice, "model_ratio": price.ModelRatio, "completion_ratio": price.CompletionRatio,
+			"cache_ratio": price.CacheRatio, "create_cache_ratio": price.CreateCacheRatio, "image_ratio": price.ImageRatio,
+			"audio_ratio": price.AudioRatio, "audio_completion_ratio": price.AudioCompletionRatio,
+			"expression": price.ExprString, "tools": price.Tools, "quota_per_unit": price.QuotaPerUnit,
+			"image_rules": price.ImageRules, "audio_input_price": price.AudioInputPrice,
+		})
 		if !slices.Contains(models[name], group.Code) {
 			models[name] = append(models[name], group.Code)
 		}
 	}
 	items := make([]gin.H, 0, len(models))
 	for _, name := range slices.Sorted(maps.Keys(models)) {
-		items = append(items, gin.H{"model_name": name, "enable_groups": models[name]})
+		items = append(items, gin.H{"model_name": name, "enable_groups": models[name], "prices": prices[name]})
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"success":      true,

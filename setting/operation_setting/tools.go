@@ -209,9 +209,33 @@ func LoadToolPricesFromJSONString(value string) {
 // RebuildToolPriceIndex rebuilds the lookup index from the current config.
 // Called on init and after config updates. Not on the billing hot path.
 func RebuildToolPriceIndex() {
-	merged := make(map[string]float64, 9+len(toolPriceSetting.Prices))
+	currentIndex.Store(buildToolPriceIndex(toolPriceSetting.Prices))
+}
+
+// SnapshotToolPrices resolves a stored price list using the same defaults and
+// prefix ordering as live requests. It neither reads nor changes the live index.
+func SnapshotToolPrices(raw string) (func(string) map[string]float64, error) {
+	prices, err := decodeToolPricesJSON(raw, false)
+	if err != nil {
+		return nil, err
+	}
+	idx := buildToolPriceIndex(prices)
+	return func(modelName string) map[string]float64 {
+		result := make(map[string]float64, len(idx.defaults))
+		for name, value := range idx.defaults {
+			result[name] = value
+		}
+		for name := range idx.prefixes {
+			result[name] = idx.priceForModel(name, modelName)
+		}
+		return result
+	}, nil
+}
+
+func buildToolPriceIndex(prices map[string]float64) *toolPriceIndex {
+	merged := make(map[string]float64, 9+len(prices))
 	seedHardcodedToolPrices(merged)
-	for k, v := range toolPriceSetting.Prices {
+	for k, v := range prices {
 		if !isValidToolPrice(v) {
 			continue
 		}
@@ -246,7 +270,7 @@ func RebuildToolPriceIndex() {
 		idx.prefixes[tool] = entries
 	}
 
-	currentIndex.Store(idx)
+	return idx
 }
 
 // GetToolPriceForModel returns the price ($/1K calls) for a tool given a model name.
@@ -261,6 +285,10 @@ func GetToolPriceForModel(toolName, modelName string) float64 {
 		}
 	}
 
+	return idx.priceForModel(toolName, modelName)
+}
+
+func (idx *toolPriceIndex) priceForModel(toolName, modelName string) float64 {
 	if entries, ok := idx.prefixes[toolName]; ok && modelName != "" {
 		for _, e := range entries {
 			if strings.HasPrefix(modelName, e.prefix) {

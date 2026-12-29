@@ -1,8 +1,10 @@
 package controller
 
 import (
+	"github.com/tidwall/gjson"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -249,4 +251,29 @@ func TestOrganizationProvisioningHTTP(t *testing.T) {
 	pat.SessionID = model.AccessTokenSessionID(3)
 	assert.Equal(t, 403, request("{}", other, pat, OrganizationMembers, "").Code)
 	assert.Equal(t, 403, request("{}", other, service.AuthIdentity{}, OrganizationMembers, "").Code)
+
+	require.NoError(t, db.AutoMigrate(&model.ModelGroup{}, &model.ModelGroupChannel{}, &model.ModelGroupModel{}, &model.Option{}, &model.OrganizationContract{}, &model.ContractGroup{}, &model.ContractModelOverride{}, &model.ContractPriceItem{}, &model.PriceRevision{}))
+	group := model.ModelGroup{Code: "testgroup", Name: "testgroup", Enabled: true, BaseRatio: 1}
+	require.NoError(t, db.Create(&group).Error)
+	orgID := *other.OrganizationID
+	withID := func(handler gin.HandlerFunc) gin.HandlerFunc {
+		return func(c *gin.Context) { c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(orgID)}}; handler(c) }
+	}
+	draft := `{"expected_version":0,"mode":"floating","effective_at":1,"expires_at":4102444800,"groups":[{"model_group_id":` + strconv.Itoa(group.ID) + `,"enabled":false}],"reason":"test"`
+	preview := request(draft+"}", &site, identity, withID(PreviewOrganizationContract), "")
+	require.Equal(t, 200, preview.Code, preview.Body.String())
+	hash := gjson.GetBytes(preview.Body.Bytes(), "data.preview_hash").String()
+	require.NotEmpty(t, hash)
+	raw := draft + `,"preview_hash":"` + hash + `"}`
+	op, err := service.OrganizationOperation(site.ID, orgID, 0, "publish_contract", []byte(raw))
+	require.NoError(t, err)
+	proof := issueSecurityEnrollmentProof(t, identity, op, service.VerificationMethodTwoFA)
+	publish := func(identity service.AuthIdentity, proof string) int {
+		return request(raw, &site, identity, withID(PublishOrganizationContract), proof).Code
+	}
+	assert.Equal(t, 403, publish(pat, proof))
+	assert.NotEqual(t, 200, publish(identity, ""))
+	require.Equal(t, 200, publish(identity, proof))
+	assert.NotEqual(t, 200, publish(identity, proof))
+	require.Equal(t, 409, request(raw, &site, identity, withID(PreviewOrganizationContract), "").Code)
 }

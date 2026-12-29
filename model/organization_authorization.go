@@ -2,7 +2,6 @@ package model
 
 import (
 	"errors"
-	"math"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -32,6 +31,7 @@ type OrganizationCandidate struct {
 	Group           ModelGroup
 	Route           ModelGroupRoute
 	Contract        OrganizationContract
+	Price           ContractPrice
 	Terms           ContractGroup
 	Auto            bool
 	CrossGroupRetry bool
@@ -46,7 +46,7 @@ func activeOrganizationContract(db *gorm.DB, orgID int) (OrganizationContract, e
 	if err != nil {
 		return OrganizationContract{}, err
 	}
-	if len(rows) != 1 || rows[0].Version <= 0 || rows[0].Mode != "floating" {
+	if len(rows) != 1 || rows[0].Version <= 0 || rows[0].Mode != "floating" && rows[0].Mode != "locked" {
 		return OrganizationContract{}, ErrSiteMismatch
 	}
 	return rows[0], nil
@@ -197,6 +197,10 @@ func OrganizationCandidates(db *gorm.DB, site *Site, userID, tokenID int, modelN
 			limits = token.GetModelLimitsMap()
 		}
 	}
+	resolver, err := newContractResolver(db, contract)
+	if err != nil {
+		return nil, err
+	}
 	candidates := []OrganizationCandidate{}
 	for _, group := range groups {
 		if playgroundGroup != "" && playgroundGroup != "auto" && group.Group.Code != playgroundGroup {
@@ -212,25 +216,19 @@ func OrganizationCandidates(db *gorm.DB, site *Site, userID, tokenID int, modelN
 			}
 			candidate := OrganizationCandidate{Group: group.Group, Route: route, Contract: contract, Terms: group.Terms,
 				Auto: auto, CrossGroupRetry: crossGroupRetry}
-			priced, err := candidatePriced(db, candidate)
+			price, err := resolver.resolve(candidate)
+			if errors.Is(err, ErrContractPrice) {
+				continue
+			}
 			if err != nil {
 				return nil, err
 			}
-			if priced {
-				candidates = append(candidates, candidate)
-			}
+			candidate.Price = price
+			candidates = append(candidates, candidate)
 		}
 	}
 	if modelName != "" && len(candidates) == 0 {
 		return nil, ErrSiteMismatch
 	}
 	return candidates, nil
-}
-
-func candidatePriced(_ *gorm.DB, candidate OrganizationCandidate) (bool, error) {
-	ratio := candidate.Group.BaseRatio
-	if candidate.Terms.Ratio != nil {
-		ratio = *candidate.Terms.Ratio
-	}
-	return candidate.Contract.Mode == "floating" && ratio >= 0 && !math.IsNaN(ratio) && !math.IsInf(ratio, 0), nil
 }
