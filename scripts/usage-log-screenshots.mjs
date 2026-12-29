@@ -93,13 +93,28 @@ const api = new Map([
   ['/api/setup', { status: true }],
   ['/api/notice', ''],
   ['/api/subscription/admin/plans', []],
-  ['/api/status', { system_name: 'New API', version: 'v0.5.3', setup: true, quota_per_unit: 500000 }],
+  ['/api/status', { system_name: 'New API', version: 'v0.5.4', setup: true, quota_per_unit: 500000 }],
   ['/api/user/auth/refresh', auth],
   ['/api/user/self', user],
   ['/api/group', ['default']],
   ['/api/log', { items, page: 1, page_size: 100, total: items.length }],
   ['/api/log/stat', { quota: 7680, rpm: 3, tpm: 6528 }],
 ])
+
+const personal = items.map(item => {
+  const { timing } = JSON.parse(item.other)
+  const { first_event_ms, first_text_ms, elapsed_ms, transport } = timing
+  return {
+    ...item,
+    channel_name: '',
+    other: JSON.stringify({
+      timing: { first_event_ms: transport === 'ws' ? undefined : first_event_ms, first_text_ms, elapsed_ms },
+      model_ratio: 1, group_ratio: 1, completion_ratio: 4, model_price: -1,
+    }),
+  }
+})
+api.set('/api/log/self', { items: personal, page: 1, page_size: 100, total: personal.length })
+api.set('/api/log/self/stat', api.get('/api/log/stat'))
 
 async function fixture(route) {
   const url = new URL(route.request().url())
@@ -114,7 +129,7 @@ async function fixture(route) {
   return route.fulfill({ path: file })
 }
 
-async function capture(browser, name, viewport) {
+async function capture(browser, name, viewport, self) {
   const context = await browser.newContext({
     viewport, locale: 'zh-CN', colorScheme: name === 'mobile' ? 'dark' : 'light', timezoneId: 'Asia/Shanghai', reducedMotion: 'reduce',
     isMobile: name === 'mobile', hasTouch: name === 'mobile', serviceWorkers: 'block',
@@ -134,6 +149,19 @@ async function capture(browser, name, viewport) {
     await page.goto(origin + '/usage-logs/common')
     const timing = page.getByRole('button', { name: /耗时明细|Timing details/ }).first()
     const transfer = page.getByRole('button', { name: /cpr-delta/ }).first()
+    if (self) {
+      const text = page.getByText(/^(首字|First token)$/).first()
+      await text.waitFor()
+      await page.getByText(/^(首 SSE|First SSE)$/).first().waitFor()
+      await page.getByText(/^(总耗时|Total duration)$/).first().waitFor()
+      if (await timing.isVisible() || await transfer.isVisible()) {
+        throw new Error('Unexpected diagnostics in personal view')
+      }
+      await page.evaluate(() => document.fonts.ready.then(() => true))
+      await text.scrollIntoViewIfNeeded()
+      await shot('self')
+      return
+    }
     await transfer.waitFor()
     await timing.waitFor()
     await page.evaluate(() => document.fonts.ready.then(() => true))
@@ -167,7 +195,11 @@ try {
     ['mobile', { width: 390, height: 844 }],
   ]) {
     try {
-      await capture(browser, name, viewport)
+      for (const self of [false, true]) {
+        user.role = self ? 1 : 100
+        user.display_name = self ? '演示用户' : '演示管理员'
+        await capture(browser, name, viewport, self)
+      }
     } catch (error) {
       console.error(error)
       process.exitCode = 1
