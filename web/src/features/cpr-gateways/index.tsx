@@ -93,6 +93,10 @@ export function CprGateways() {
           operation.replacement,
           operation.sha256,
           operation.transport &&
+            t('Raw requests up to {{size}} MiB', {
+              size: operation.transport.max_raw_mib,
+            }),
+          operation.transport &&
             (operation.transport.allow_cache
               ? t(
                   'Request caching enabled for up to {{seconds}} seconds ({{size}} MiB)',

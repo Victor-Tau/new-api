@@ -41,6 +41,7 @@ type config struct {
 	Cert         string `json:"cert_file"`
 	Key          string `json:"key_file"`
 	AllowCache   bool   `json:"allow_cache"`
+	MaxRawMiB    *int   `json:"max_raw_mib,omitempty"`
 }
 
 type endpoint struct {
@@ -92,7 +93,7 @@ func resolve(name, origin string, managed bool) (*Profile, error) {
 	if !managed && cfg.Origin != origin {
 		return nil, ErrOrigin
 	}
-	if cfg.Origin == cfg.Transfer {
+	if cfg.Origin == cfg.Transfer || (cfg.MaxRawMiB != nil && !validRawMiB(*cfg.MaxRawMiB)) {
 		return nil, ErrProfile
 	}
 	ca, e1 := os.ReadFile(cfg.CA)
@@ -191,6 +192,8 @@ type capabilities struct {
 	WS          bool               `json:"private_ws"`
 	WSDelta     bool               `json:"ws_delta"`
 	MovedImages bool               `json:"moved_images"`
+
+	legacyTransport bool
 }
 
 func (p *Profile) Health(ctx context.Context) error {
@@ -234,8 +237,14 @@ func (p *Profile) capabilities(ctx context.Context, force bool) (capabilities, e
 		c.Version != 1 || !validID(c.Epoch) || !slices.Contains(c.Routes, "responses") || !slices.Contains(c.Codecs, "identity") || !slices.Contains(c.Codecs, "zstd") || c.MaxRaw < 1 || c.MaxFrame < 149 || c.MaxZstd <= 0 || (c.Cache && c.TTL <= 0) {
 		return capabilities{}, ErrProtocol
 	}
-	if c.Transport != nil && !c.Transport.Valid() {
-		return capabilities{}, ErrProtocol
+	if c.Transport != nil {
+		if c.Transport.MaxRawMiB == 0 {
+			c.legacyTransport = true
+			c.Transport.MaxRawMiB = defaultRawMiB
+		}
+		if !c.Transport.Valid() {
+			return capabilities{}, ErrProtocol
+		}
 	}
 	// An interrupted sync or a manually changed receiver cannot expand
 	// permissions. Keep the actual remote settings visible for reconciliation.

@@ -30,6 +30,8 @@ import {
   Network,
   PlugZap,
   Radio,
+  Receipt,
+  FileCheck,
   ServerCog,
   Settings,
   ShieldAlert,
@@ -120,6 +122,12 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             icon: Wallet,
           },
           {
+            title: t('Invoices'),
+            url: '/invoices',
+            icon: Receipt,
+            badge: badges.invoices,
+          },
+          {
             title: t('Profile'),
             url: '/profile',
             icon: User,
@@ -160,6 +168,13 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Redemption Codes'),
             url: '/redemption-codes',
             icon: Ticket,
+          },
+          {
+            title: t('Invoice management'),
+            url: '/invoice-management',
+            icon: FileCheck,
+            requiredRole: ROLE.ADMIN,
+            badge: badges.invoiceManagement,
           },
           {
             title: t('Subscriptions'),

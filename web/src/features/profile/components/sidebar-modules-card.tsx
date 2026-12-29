@@ -120,6 +120,11 @@ export function SidebarModulesCard() {
       description: t('User personal functions'),
       modules: [
         {
+          key: 'invoices',
+          title: t('Invoices'),
+          description: t('Request and download electronic invoices.'),
+        },
+        {
           key: 'topup',
           title: t('Wallet Management'),
           description: t('Balance and top-up management'),

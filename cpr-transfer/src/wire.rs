@@ -4,7 +4,6 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 
 pub const HEADER: usize = 148;
-pub const MAX_RAW: usize = 24 << 20;
 pub const MAX_ZSTD: usize = 16 << 20;
 pub type Id = [u8; 16];
 pub type Fingerprint = [u8; 32];
@@ -41,7 +40,16 @@ fn number(v: &str) -> Checked<usize> {
 }
 
 impl Frame {
-    pub fn parse_ws(packet: &[u8], epoch: Id, now: u64, multi: bool) -> Checked<(Self, usize)> {
+    pub fn parse_ws(
+        packet: &[u8],
+        epoch: Id,
+        now: u64,
+        multi: bool,
+        max_raw: usize,
+    ) -> Checked<(Self, usize)> {
+        if packet.len() > max_raw + HEADER {
+            return Err(BAD);
+        }
         let mut header: [u8; HEADER] = packet.get(..HEADER).ok_or(BAD)?.try_into().unwrap();
         let offset = HEADER + header[7] as usize;
         let copies = if header[7] == 0 {
@@ -53,7 +61,14 @@ impl Frame {
             header[7] = 0;
             Some(std::str::from_utf8(packet.get(HEADER..offset).ok_or(BAD)?).map_err(|_| BAD)?)
         };
-        let frame = Self::parse(&header, packet.len() - offset + HEADER, epoch, now, copies)?;
+        let frame = Self::parse(
+            &header,
+            packet.len() - offset + HEADER,
+            epoch,
+            now,
+            copies,
+            max_raw,
+        )?;
         Ok((frame, offset))
     }
 
@@ -63,6 +78,7 @@ impl Frame {
         epoch: Id,
         now: u64,
         copies: Option<&str>,
+        max_raw: usize,
     ) -> Checked<Self> {
         if header.len() != HEADER
             || &header[..4] != b"CPR1"
@@ -95,7 +111,7 @@ impl Frame {
             || frame.scope == [0; 32]
             || frame.expires <= now
             || frame.expires - now > 62000
-            || !(1..=MAX_RAW).contains(&frame.raw_len)
+            || !(1..=max_raw).contains(&frame.raw_len)
             || frame.wire_len.checked_add(HEADER) != Some(total)
         {
             return Err(BAD);
@@ -137,8 +153,8 @@ impl Frame {
         for s in &frame.spans {
             if s.count == 0
                 || s.head < previous
-                || s.offset > MAX_RAW
-                || s.count > MAX_RAW - s.offset
+                || s.offset > max_raw
+                || s.count > max_raw - s.offset
             {
                 return Err(BAD);
             }
@@ -274,7 +290,14 @@ mod tests {
 
     fn decode(data: &[u8], extra: Option<&str>, base: Option<&[u8]>) -> Checked<Option<Bytes>> {
         let expires = u64::from_be_bytes(data[88..96].try_into().unwrap());
-        let frame = Frame::parse(&data[..HEADER], data.len(), [b'E'; 16], expires - 1, extra)?;
+        let frame = Frame::parse(
+            &data[..HEADER],
+            data.len(),
+            [b'E'; 16],
+            expires - 1,
+            extra,
+            24 << 20,
+        )?;
         frame.restore(&data[HEADER..], base, || false)
     }
 
@@ -336,7 +359,8 @@ mod tests {
         let mut packet = frame.clone();
         packet[7] = 5;
         packet.extend_from_slice(b"0,2,0");
-        let (parsed, offset) = Frame::parse_ws(&packet, [b'E'; 16], expires - 1, true).unwrap();
+        let (parsed, offset) =
+            Frame::parse_ws(&packet, [b'E'; 16], expires - 1, true, 24 << 20).unwrap();
         assert_eq!(
             parsed
                 .restore(&packet[offset..], Some(b"abcd"), || false)
@@ -345,9 +369,9 @@ mod tests {
                 .as_ref(),
             b"cdab"
         );
-        assert!(Frame::parse_ws(&packet, [b'E'; 16], expires - 1, false).is_err());
+        assert!(Frame::parse_ws(&packet, [b'E'; 16], expires - 1, false, 24 << 20).is_err());
         packet[7] = 6;
-        assert!(Frame::parse_ws(&packet, [b'E'; 16], expires - 1, true).is_err());
+        assert!(Frame::parse_ws(&packet, [b'E'; 16], expires - 1, true, 24 << 20).is_err());
         for invalid in [
             "0,2,1",
             "0,3,0",
@@ -358,6 +382,32 @@ mod tests {
         ] {
             assert!(decode(&frame, Some(invalid), Some(b"abcd")).is_err());
         }
+    }
+
+    #[test]
+    fn compressed_headers_cannot_exceed_the_configured_raw_limit() {
+        let mut data = vector("/zstd/full_hex");
+        let now = u64::from_be_bytes(data[88..96].try_into().unwrap()) - 1;
+        let epoch = [b'E'; 16];
+        let limit = 32usize << 20;
+        data[96..100].copy_from_slice(&(limit as u32).to_be_bytes());
+        assert!(Frame::parse(&data[..HEADER], data.len(), epoch, now, None, limit).is_ok());
+        assert!(Frame::parse_ws(&data, epoch, now, false, limit).is_ok());
+        data[96..100].copy_from_slice(&(limit as u32 + 1).to_be_bytes());
+        assert!(Frame::parse(&data[..HEADER], data.len(), epoch, now, None, limit).is_err());
+        assert!(Frame::parse_ws(&data, epoch, now, false, limit).is_err());
+        data[112..116].copy_from_slice(&(MAX_ZSTD as u32 + 1).to_be_bytes());
+        assert!(
+            Frame::parse(
+                &data[..HEADER],
+                HEADER + MAX_ZSTD + 1,
+                epoch,
+                now,
+                None,
+                64 << 20
+            )
+            .is_err()
+        );
     }
 
     #[test]

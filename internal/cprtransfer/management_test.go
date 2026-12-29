@@ -17,12 +17,12 @@ import (
 
 func TestCPRPolicyActivationRequiresMatchingNewReceiver(t *testing.T) {
 	dir := t.TempDir()
-	next := TransportSettings{AllowCache: true, MaxCacheMiB: 64, TTLSeconds: 30, MultiCopy: true, PrivateWS: true}
-	var applied atomic.Bool
+	next := TransportSettings{AllowCache: true, MaxRawMiB: 32, MaxCacheMiB: 64, TTLSeconds: 30, MultiCopy: true, PrivateWS: true}
+	var applied, legacy atomic.Bool
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/transfer/v1/capabilities", r.URL.Path)
 		assert.Empty(t, r.Header.Get("Authorization"))
-		c := capabilities{Version: 1, Epoch: strings.Repeat("a", 32), Transport: &TransportSettings{MaxCacheMiB: 128, TTLSeconds: 60}, MaxRaw: maxRaw, MaxFrame: maxRaw + headerSize, MaxZstd: maxEncoded, Routes: []string{"responses"}, Codecs: []string{"zstd", "identity"}}
+		c := capabilities{Version: 1, Epoch: strings.Repeat("a", 32), Transport: &TransportSettings{MaxRawMiB: defaultRawMiB, MaxCacheMiB: 128, TTLSeconds: 60}, MaxRaw: defaultRaw, MaxFrame: defaultRaw + headerSize, MaxZstd: maxEncoded, Routes: []string{"responses"}, Codecs: []string{"zstd", "identity"}}
 		if applied.Load() {
 			c.Epoch = strings.Repeat("b", 32)
 			c.Cache = true
@@ -30,9 +30,14 @@ func TestCPRPolicyActivationRequiresMatchingNewReceiver(t *testing.T) {
 			c.Multi = true
 			c.WS = true
 			c.Transport = &next
+			c.MaxRaw = next.MaxRawMiB << 20
+			c.MaxFrame = c.MaxRaw + headerSize
 			c.Managed = true
 		}
 		b, err := common.Marshal(c)
+		if legacy.Load() {
+			b = []byte(strings.Replace(string(b), `"max_raw_mib":24,`, "", 1))
+		}
 		if assert.NoError(t, err) {
 			_, _ = w.Write(b)
 		}
@@ -56,6 +61,17 @@ func TestCPRPolicyActivationRequiresMatchingNewReceiver(t *testing.T) {
 	p, err := ResolveGateway("west")
 	require.NoError(t, err)
 	path := dir + "/policy"
+	legacy.Store(true)
+	remote, epoch, _, err := p.RemoteTransport(ctx)
+	require.NoError(t, err)
+	assert.NotEmpty(t, epoch)
+	assert.Nil(t, remote, "old receivers reject new configuration fields")
+	assert.Equal(t, "ready", ChannelOptions(ctx, "west", cfg.Origin).Status)
+	assert.Equal(t, "preflight_failed", p.syncPolicy(ctx, path, next, func(string) string {
+		t.Fatal("must update the legacy gateway before writing policy")
+		return ""
+	}))
+	legacy.Store(false)
 	assert.Equal(t, "rolled_back", p.syncPolicy(ctx, path, next, func(string) string { return "rolled_back" }))
 	assert.Equal(t, "sync_failed", p.syncPolicy(ctx, path, next, func(string) string { return "success" }))
 	assert.NoFileExists(t, path)
@@ -72,4 +88,21 @@ func TestCPRPolicyActivationRequiresMatchingNewReceiver(t *testing.T) {
 	foreign, err := readPolicy(path, "another target")
 	require.NoError(t, err)
 	assert.Nil(t, foreign)
+}
+
+func TestCPRLegacyApprovalDefaultsTo24MiB(t *testing.T) {
+	path := t.TempDir() + "/policy"
+	const before = `{"target":"west","settings":{"allow_cache":true,"max_cache_mib":32,"ttl_seconds":10}}`
+	require.NoError(t, os.WriteFile(path, []byte(before), 0600))
+	saved, err := readPolicy(path, "west")
+	require.NoError(t, err)
+	require.NotNil(t, saved)
+	assert.Equal(t, 24, saved.MaxRawMiB)
+	assert.True(t, saved.AllowCache)
+	for _, value := range []string{"0", "-1", "65", "1.5"} {
+		updated := strings.Replace(before, `"allow_cache"`, `"max_raw_mib":`+value+`,"allow_cache"`, 1)
+		require.NoError(t, os.WriteFile(path, []byte(updated), 0600))
+		_, err := readPolicy(path, "west")
+		assert.ErrorIs(t, err, ErrProfile)
+	}
 }

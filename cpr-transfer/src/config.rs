@@ -26,6 +26,8 @@ pub struct Config {
     allowed_peer_cert: PathBuf,
     server_cert: PathBuf,
     server_key: PathBuf,
+    #[serde(default = "default_raw_mib")]
+    max_raw_mib: usize,
     #[serde(default)]
     pub snapshot_bytes: usize,
     #[serde(default = "default_snapshot_ttl")]
@@ -48,18 +50,24 @@ pub struct Config {
     managed: Option<Transport>,
 }
 
-// Only these seven policy fields may override the read-only operator profile.
+// Only these policy fields may override the read-only operator profile.
 // In particular the SSH service user cannot redirect traffic or change TLS.
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Transport {
     allow_cache: bool,
+    #[serde(default = "default_raw_mib")]
+    max_raw_mib: usize,
     max_cache_mib: usize,
     ttl_seconds: u64,
     multi_copy: bool,
     moved_images: bool,
     chat: bool,
     private_ws: bool,
+}
+
+fn default_raw_mib() -> usize {
+    24
 }
 
 fn default_ws_limit() -> usize {
@@ -111,9 +119,12 @@ impl Config {
     fn apply_transport(&mut self, bytes: &[u8]) -> Result<()> {
         let policy: Transport = serde_json::from_slice(bytes)?;
         ensure!(
-            (1..=128).contains(&policy.max_cache_mib) && (1..=60).contains(&policy.ttl_seconds),
+            (1..=64).contains(&policy.max_raw_mib)
+                && (1..=128).contains(&policy.max_cache_mib)
+                && (1..=60).contains(&policy.ttl_seconds),
             "invalid transport limits"
         );
+        self.max_raw_mib = policy.max_raw_mib;
         self.snapshot_bytes = if policy.allow_cache {
             policy.max_cache_mib << 20
         } else {
@@ -128,6 +139,10 @@ impl Config {
         Ok(())
     }
 
+    pub fn max_raw_bytes(&self) -> usize {
+        self.max_raw_mib << 20
+    }
+
     pub fn has_policy(&self) -> bool {
         self.managed.is_some()
     }
@@ -135,6 +150,7 @@ impl Config {
     pub fn transport(&self) -> Transport {
         self.managed.unwrap_or(Transport {
             allow_cache: self.snapshot_bytes > 0,
+            max_raw_mib: self.max_raw_mib,
             max_cache_mib: if self.snapshot_bytes == 0 {
                 128
             } else {
@@ -163,6 +179,10 @@ impl Config {
 
     fn validate(&self) -> Result<()> {
         self.origin_addr()?;
+        ensure!(
+            (1..=64).contains(&self.max_raw_mib),
+            "invalid raw size limit"
+        );
         ensure!(
             (1..=4).contains(&self.ws_sessions)
                 && (2..=4).contains(&self.h2_connections)
@@ -223,20 +243,51 @@ mod tests {
         let mut cfg: Config =
             serde_json::from_str(include_str!("../deploy/transfer.json")).unwrap();
         let mut policy = serde_json::to_value(cfg.transport()).unwrap();
+        assert_eq!(cfg.max_raw_bytes(), 24 << 20);
+        policy["max_raw_mib"] = 32.into();
         policy["allow_cache"] = true.into();
         policy["max_cache_mib"] = 32.into();
         policy["ttl_seconds"] = 15.into();
         cfg.apply_transport(policy.to_string().as_bytes()).unwrap();
+        assert_eq!(cfg.max_raw_bytes(), 32 << 20);
         assert_eq!(cfg.snapshot_bytes, 32 << 20);
         assert_eq!(cfg.snapshot_ttl_ms, 15000);
         policy["allow_cache"] = false.into();
         cfg.apply_transport(policy.to_string().as_bytes()).unwrap();
         assert_eq!(cfg.snapshot_bytes, 0);
         assert_eq!(cfg.transport().max_cache_mib, 32);
-        for (field, value) in [("max_cache_mib", 129), ("ttl_seconds", 0), ("origin", 1)] {
+        for (field, value) in [
+            ("max_raw_mib", 0),
+            ("max_raw_mib", 65),
+            ("max_cache_mib", 129),
+            ("ttl_seconds", 0),
+            ("origin", 1),
+        ] {
             let mut invalid = policy.clone();
             invalid[field] = value.into();
             assert!(cfg.apply_transport(invalid.to_string().as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn standalone_and_legacy_limits() {
+        let mut legacy_cfg: serde_json::Value =
+            serde_json::from_str(include_str!("../deploy/transfer.json")).unwrap();
+        legacy_cfg.as_object_mut().unwrap().remove("max_raw_mib");
+        let mut cfg: Config = serde_json::from_value(legacy_cfg).unwrap();
+        assert_eq!(cfg.max_raw_bytes(), 24 << 20);
+        for valid in [1, 64] {
+            cfg.max_raw_mib = valid;
+            cfg.validate().unwrap();
+            assert_eq!(cfg.transport().max_raw_mib, valid);
+        }
+        let mut legacy = serde_json::to_value(cfg.transport()).unwrap();
+        legacy.as_object_mut().unwrap().remove("max_raw_mib");
+        cfg.apply_transport(legacy.to_string().as_bytes()).unwrap();
+        assert_eq!(cfg.max_raw_bytes(), 24 << 20);
+        for invalid in [0, 65, usize::MAX] {
+            cfg.max_raw_mib = invalid;
+            assert!(cfg.validate().is_err());
         }
     }
 

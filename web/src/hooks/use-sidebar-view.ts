@@ -26,7 +26,10 @@ import type {
   ResolvedSidebarView,
   SidebarBadges,
 } from '@/components/layout/types'
+import { useInvoiceCounts } from '@/features/invoices/hooks/use-invoice-counts'
 import { useModelPricingIssueBadge } from '@/features/system-settings/models/pricing-issues'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -50,11 +53,21 @@ const ROOT_VIEW_KEY = '__root'
  * already enforced at the route level (`beforeLoad` redirects).
  */
 export function useSidebarView(): ResolvedSidebarView {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const pathname = useLocation({ select: (l) => l.pathname })
   const userRole = useAuthStore((s) => s.auth.user?.role)
   const modelPricingBadge = useModelPricingIssueBadge()
-  const badges: SidebarBadges = { modelPricing: modelPricingBadge }
+  const counts = useInvoiceCounts()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const badges: SidebarBadges = {
+    modelPricing: modelPricingBadge,
+    invoices:
+      counts.unconfirmed > 0
+        ? formatNumber(counts.unconfirmed, locale)
+        : undefined,
+    invoiceManagement:
+      counts.pending > 0 ? formatNumber(counts.pending, locale) : undefined,
+  }
   const rootSidebarData = useSidebarData(badges)
   const configFilteredRoot = useSidebarConfig(rootSidebarData.navGroups)
 

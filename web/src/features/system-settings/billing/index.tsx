@@ -87,6 +87,7 @@ const defaultBillingSettings: BillingSettings = {
   StripeWebhookSecret: '',
   StripePriceId: '',
   StripeUnitPrice: 8.0,
+  InvoiceMinimumCNY: 500,
   StripeMinTopUp: 1,
   StripeSmallTopUpFeeSettings: '{}',
   StripePromotionCodesEnabled: false,

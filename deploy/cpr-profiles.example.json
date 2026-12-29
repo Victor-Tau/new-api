@@ -8,6 +8,7 @@
       "ca_file": "/run/cpr/trust.pem",
       "cert_file": "/run/cpr/peer.pem",
       "key_file": "/run/cpr/peer-key.pem",
+      "max_raw_mib": 24,
       "allow_cache": false
     }
   }

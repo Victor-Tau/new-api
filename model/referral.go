@@ -78,8 +78,9 @@ type ReferralInvitee struct {
 
 // WalletTopUpPayment carries the verified amount in the payment currency.
 type WalletTopUpPayment struct {
-	Amount   decimal.Decimal
-	Currency string
+	Amount              decimal.Decimal
+	Currency            string
+	StripePaymentIntent string
 }
 
 func ParseWalletTopUpPayment(amount, code string) WalletTopUpPayment {

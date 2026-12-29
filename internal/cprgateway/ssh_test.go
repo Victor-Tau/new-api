@@ -45,7 +45,7 @@ func TestCPRGatewayInventoryAndSSH(t *testing.T) {
 	assert.Nil(t, hosts["west"].command(t.Context(), "restart"))
 }
 
-const transportFixture = `{"allow_cache":true,"max_cache_mib":128,"ttl_seconds":60,"multi_copy":true,"moved_images":false,"chat":false,"private_ws":true}`
+const transportFixture = `{"allow_cache":true,"max_raw_mib":32,"max_cache_mib":128,"ttl_seconds":60,"multi_copy":true,"moved_images":false,"chat":false,"private_ws":true}`
 
 func TestCPRGatewayTransportActions(t *testing.T) {
 	digest := strings.Repeat("f", 64)
@@ -59,7 +59,7 @@ func TestCPRGatewayTransportActions(t *testing.T) {
 	settings, err := common.Marshal(a.Transport)
 	require.NoError(t, err)
 	assert.JSONEq(t, transportFixture, string(settings))
-	_, ok = ParseAction([]byte(strings.NewReplacer("128", "1", "60", "1", "true", "false").Replace(configure)))
+	_, ok = ParseAction([]byte(strings.NewReplacer("32", "1", "128", "1", "60", "1", "true", "false").Replace(configure)))
 	assert.True(t, ok, "minimum limits and explicit false flags are valid")
 	for _, tc := range []struct{ from, to string }{
 		{digest, ""}, {"configure", "deploy"}, {"configure", "clear"},
@@ -68,6 +68,7 @@ func TestCPRGatewayTransportActions(t *testing.T) {
 		{`"chat":false`, `"chat":null`}, {`"chat":false`, `"chat":"false"`},
 		{`"chat":false`, `"chat":false,"origin":"http://localhost"`},
 		{`"chat":false`, `"other":false`},
+		{"32", "0"}, {"32", "65"}, {"32", "1.5"}, {"32", "null"}, {`"max_raw_mib":32,`, ""},
 		{"128", "0"}, {"128", "129"}, {"60", "0"}, {"60", "61"}, {"60", "1.5"},
 	} {
 		_, ok := ParseAction([]byte(strings.Replace(configure, tc.from, tc.to, 1)))

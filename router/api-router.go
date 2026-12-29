@@ -195,6 +195,20 @@ func SetApiRouter(router *gin.Engine) {
 			}
 		}
 
+		invoices := apiRouter.Group("/invoices", middleware.DisableCache(), middleware.UserAuth())
+		invoices.GET("", controller.ListInvoices)
+		invoices.GET("/balance", controller.GetInvoiceBalance)
+		invoices.GET("/counts", controller.GetInvoiceCounts)
+		invoices.POST("", middleware.UserCriticalRateLimit("invoice-application"), controller.ApplyInvoice)
+		invoices.POST("/:id/withdraw", controller.WithdrawInvoice)
+		invoices.GET("/:id/pdf", controller.DownloadInvoicePDF)
+		invoices.POST("/:id/confirm", controller.ConfirmInvoicePDF)
+		invoiceManagement := apiRouter.Group("/invoice-management", middleware.DisableCache(), middleware.AdminAuth())
+		invoiceManagement.GET("", controller.AdminListInvoices)
+		invoiceManagement.POST("/:id/issue", controller.IssueInvoice)
+		invoiceManagement.POST("/:id/reject", controller.RejectInvoice)
+		invoiceManagement.POST("/:id/pdf", controller.AttachInvoicePDF)
+
 		// Subscription billing (plans, purchase, admin management)
 		subscriptionRoute := apiRouter.Group("/subscription")
 		subscriptionRoute.Use(middleware.UserAuth())

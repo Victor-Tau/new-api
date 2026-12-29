@@ -20,6 +20,7 @@
 | 特性 | 说明 | 主要代码 |
 | --- | --- | --- |
 | Stripe 充值 | 报价与 Checkout 使用同一规则；支持小额服务费和免收门槛、精简格式（thin）事件，订单按 Checkout Session ID 关联 | `controller/topup_stripe.go`、`setting/payment_stripe.go` |
+| 电子发票 | 按 Stripe 已核实的人民币实付和退款计算可申请额度。待审占用开票额度，已开发票可附一份仅申请人可下载的 PDF | `model/invoice.go`、`controller/invoice_payment.go`、`web/src/features/invoices/` |
 | 批量记账 | 钱包与关联令牌在同一事务中结算，失败时隔离重试，启用[钱包写入回执](../deployment/environment-variables.md#钱包写入回执)后可核对提交结果 | `model/wallet_settlement.go`、`model/quota_settlement.go` |
 | 邮件模板 | 注册和找回密码使用统一的 HTML 模板，插图随邮件内嵌发送 | `service/email_template.go`、`common/email_mime.go`、`web/email_assets.go` |
 
@@ -63,6 +64,7 @@
 | `ReferralDefaultRebateRate` | 默认返利比例，单位为万分之一 |
 | `ReferralRebateExchangeRates` | 各币种对美元的汇率 |
 | `ReferralRebateDelayHours`、`InvitationRewardDelayHours` | 返利和邀请奖励的到账延迟（小时） |
+| `InvoiceMinimumCNY` | 单张最低开票金额，单位元，默认 500，最多两位小数 |
 | `StripeSmallTopUpFeeSettings` | Stripe 小额服务费和免收门槛 |
 
 ## 构建与语言

@@ -21,8 +21,8 @@ import { useTranslation } from 'react-i18next'
 
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { SettingsSwitchField } from '@/features/system-settings/components/settings-form-layout'
 
 import type { GatewayCommand, GatewayStatus, TransportSettings } from '../api'
@@ -82,6 +82,7 @@ function TransportEditor(props: PanelProps & { initial: TransportSettings }) {
     ['private_ws', t('Private WebSocket')],
   ] as const
   const limits = [
+    ['max_raw_mib', t('Raw request limit (MiB)'), 64],
     ['max_cache_mib', t('Maximum cache size (MiB)'), 128],
     ['ttl_seconds', t('Cache lifetime (seconds)'), 60],
   ] as const
@@ -114,10 +115,10 @@ function TransportEditor(props: PanelProps & { initial: TransportSettings }) {
           />
         ))}
       </div>
-      <div className='grid gap-4 sm:grid-cols-2'>
+      <FieldGroup className='grid gap-4 lg:grid-cols-3'>
         {limits.map(([field, label, max]) => (
-          <div className='space-y-2' key={field}>
-            <Label htmlFor={id + field}>{label}</Label>
+          <Field key={field}>
+            <FieldLabel htmlFor={id + field}>{label}</FieldLabel>
             <Input
               type='number'
               id={id + field}
@@ -127,6 +128,9 @@ function TransportEditor(props: PanelProps & { initial: TransportSettings }) {
               max={max}
               step={1}
               required
+              aria-describedby={
+                id + (field === 'max_raw_mib' ? 'raw' : 'cache')
+              }
               aria-invalid={
                 !Number.isInteger(draft[field]) ||
                 draft[field] < 1 ||
@@ -136,12 +140,17 @@ function TransportEditor(props: PanelProps & { initial: TransportSettings }) {
                 update({ ...draft, [field]: event.currentTarget.valueAsNumber })
               }
             />
-          </div>
+          </Field>
         ))}
-      </div>
-      <p className='text-muted-foreground text-xs'>
+      </FieldGroup>
+      <p id={`${id}raw`} className='text-muted-foreground text-xs'>
         {t(
-          'Set 1–128 MiB and 1–60 seconds. Caching also requires channel approval.'
+          'Set 1–64 MiB per request. The default is 24 MiB and the recommended limit is 32 MiB. The lower of the sender and receiver limits applies. Compressed payloads are limited to 16 MiB.'
+        )}
+      </p>
+      <p id={`${id}cache`} className='text-muted-foreground text-xs'>
+        {t(
+          'Set the cache size to 1–128 MiB and lifetime to 1–60 seconds. Caching also requires channel approval.'
         )}
       </p>
       <div className='flex flex-wrap items-center justify-between gap-2'>

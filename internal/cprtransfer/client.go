@@ -86,8 +86,8 @@ func privateRoute(req *http.Request) bool {
 	}
 }
 
-func ineligibleReason(req *http.Request, o Options) string {
-	if req.Method != http.MethodPost || !privateRoute(req) || req.GetBody == nil || req.ContentLength <= 0 || req.ContentLength > maxRaw {
+func (p *Profile) ineligibleReason(req *http.Request, o Options) string {
+	if req.Method != http.MethodPost || !privateRoute(req) || req.GetBody == nil || req.ContentLength <= 0 || req.ContentLength > int64(p.maxRawBytes()) {
 		return "unsupported_request"
 	}
 	if !o.Manual {
@@ -176,7 +176,7 @@ func (p *Profile) Prepare(req *http.Request, o Options) (*Attempt, error) {
 	if !private && (!observe || !cacheOK) {
 		return a, nil
 	}
-	if reason := ineligibleReason(req, o); reason != "" {
+	if reason := p.ineligibleReason(req, o); reason != "" {
 		if private {
 			a.FallbackReason = reason
 		}

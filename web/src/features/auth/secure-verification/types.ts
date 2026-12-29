@@ -55,6 +55,7 @@ export type AdminUserManageAction = 'disable' | 'enable' | 'promote' | 'demote'
 
 export type GatewayTransport = {
   allow_cache: boolean
+  max_raw_mib: number
   max_cache_mib: number
   ttl_seconds: number
   multi_copy: boolean

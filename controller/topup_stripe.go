@@ -183,6 +183,18 @@ func StripeWebhook(c *gin.Context) {
 		event.Type = stripe.EventType(strings.TrimPrefix(string(event.Type), "v1."))
 	}
 	switch event.Type {
+	case stripe.EventTypeChargeRefunded:
+		if thin && (notification.RelatedObject.Type != "charge" || !strings.HasPrefix(notification.RelatedObject.ID, "ch_")) {
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+		if err := applyStripeInvoiceRefund(ctx, event.Data, thin, notification.RelatedObject.ID, notification.Livemode); err != nil {
+			logger.LogError(ctx, common.LogText("Stripe invoice refund processing failed event_id=%s", event.ID))
+			c.AbortWithStatus(http.StatusServiceUnavailable)
+			return
+		}
+		c.Status(http.StatusOK)
+		return
 	case stripe.EventTypeCheckoutSessionCompleted, stripe.EventTypeCheckoutSessionExpired,
 		stripe.EventTypeCheckoutSessionAsyncPaymentSucceeded, stripe.EventTypeCheckoutSessionAsyncPaymentFailed:
 	default:
@@ -368,9 +380,12 @@ func fulfillOrder(ctx context.Context, event stripe.Event, referenceId string, c
 
 func stripeWalletPayment(data []byte) model.WalletTopUpPayment {
 	var checkout struct {
-		Amount      int64  `json:"amount_total"`
-		Currency    string `json:"currency"`
-		Presentment *struct {
+		Amount        int64                 `json:"amount_total"`
+		Currency      string                `json:"currency"`
+		LiveMode      bool                  `json:"livemode"`
+		PaymentStatus string                `json:"payment_status"`
+		PaymentIntent *stripe.PaymentIntent `json:"payment_intent"`
+		Presentment   *struct {
 			Amount   int64  `json:"presentment_amount"`
 			Currency string `json:"presentment_currency"`
 		} `json:"presentment_details"`
@@ -382,7 +397,11 @@ func stripeWalletPayment(data []byte) model.WalletTopUpPayment {
 	if checkout.Presentment != nil && checkout.Presentment.Currency != "" {
 		amount, currency = checkout.Presentment.Amount, strings.ToUpper(checkout.Presentment.Currency)
 	}
-	return model.ParseWalletTopUpPayment(decimal.NewFromInt(amount).Shift(-stripeChargeScale(currency)).String(), currency)
+	payment := model.ParseWalletTopUpPayment(decimal.NewFromInt(amount).Shift(-stripeChargeScale(currency)).String(), currency)
+	if checkout.LiveMode && checkout.PaymentStatus == "paid" && checkout.PaymentIntent != nil {
+		payment.StripePaymentIntent = checkout.PaymentIntent.ID
+	}
+	return payment
 }
 
 func stripeChargeScale(currency string) int32 {

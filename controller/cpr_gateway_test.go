@@ -95,7 +95,7 @@ func TestCPRGatewayManagement(t *testing.T) {
 
 	// Use an unregistered alias so the request stops before any SSH job.
 	configure := `{"action":"configure","alias":"east","replacement":"","sha256":"` + strings.Repeat("d", 64) +
-		`","transport":{"allow_cache":true,"max_cache_mib":128,"ttl_seconds":60,"multi_copy":true,"moved_images":false,"chat":false,"private_ws":true}}`
+		`","transport":{"allow_cache":true,"max_raw_mib":32,"max_cache_mib":128,"ttl_seconds":60,"multi_copy":true,"moved_images":false,"chat":false,"private_ws":true}}`
 	const clearCache = `{"action":"clear","alias":"east","replacement":"","sha256":""}`
 	for _, operation := range []string{configure, clearCache} {
 		assert.Contains(t, send(operation, "").Body.String(), "SECURITY_PROOF_REQUIRED")
@@ -104,7 +104,7 @@ func TestCPRGatewayManagement(t *testing.T) {
 	transportProof := prove(configure)
 	for _, change := range []struct{ from, to string }{
 		{"east", "other"}, {strings.Repeat("d", 64), strings.Repeat("e", 64)},
-		{`"allow_cache":true`, `"allow_cache":false`}, {"128", "64"}, {"60", "30"},
+		{`"allow_cache":true`, `"allow_cache":false`}, {"32", "64"}, {"128", "64"}, {"60", "30"},
 		{`"multi_copy":true`, `"multi_copy":false`}, {`"moved_images":false`, `"moved_images":true`},
 		{`"chat":false`, `"chat":true`}, {`"private_ws":true`, `"private_ws":false`},
 	} {

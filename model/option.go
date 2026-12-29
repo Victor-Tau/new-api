@@ -94,6 +94,7 @@ func InitOptionMap() {
 	common.OptionMap["EpayKey"] = ""
 	common.OptionMap["Price"] = strconv.FormatFloat(operation_setting.Price, 'f', -1, 64)
 	common.OptionMap["USDExchangeRate"] = strconv.FormatFloat(operation_setting.USDExchangeRate, 'f', -1, 64)
+	common.OptionMap[invoiceMinimumOption] = defaultInvoiceMinimum
 	common.OptionMap["MinTopUp"] = strconv.Itoa(operation_setting.MinTopUp)
 	common.OptionMap["StripeMinTopUp"] = strconv.Itoa(setting.StripeMinTopUp)
 	common.OptionMap["StripeApiSecret"] = setting.StripeApiSecret
@@ -250,6 +251,9 @@ func validateOptionValue(key string, value string) error {
 	case setting.StripeSmallTopUpFeeOption:
 		_, err := setting.ParseStripeTopUpFeeSettings(value)
 		return err
+	case invoiceMinimumOption:
+		_, err := parseInvoiceMinimum(value)
+		return err
 	case ReferralDefaultRateOption:
 		_, err := ParseReferralRate(value)
 		return err
@@ -331,7 +335,7 @@ func validateOptionValue(key string, value string) error {
 
 func UpdateOption(key string, value string) error {
 	if key == "QuotaPerUnit" || key == vipTierOption || key == emailGroupOption || key == topupRatioOption ||
-		key == ReferralDefaultRateOption || key == ReferralExchangeRatesOption ||
+		key == invoiceMinimumOption || key == ReferralDefaultRateOption || key == ReferralExchangeRatesOption ||
 		key == ReferralRebateDelayOption || key == InvitationRewardDelayOption ||
 		key == setting.StripeSmallTopUpFeeOption {
 		return UpdateOptionsBulk(map[string]string{key: value})

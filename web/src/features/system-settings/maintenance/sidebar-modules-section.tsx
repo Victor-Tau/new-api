@@ -124,6 +124,10 @@ export function SidebarModulesSection({
       },
     },
     personal: {
+      invoices: {
+        title: t('Invoices'),
+        description: t('Request and download electronic invoices.'),
+      },
       topup: {
         title: t('Wallet'),
         description: t('Top up balance and view billing history.'),
@@ -145,6 +149,10 @@ export function SidebarModulesSection({
       models: {
         title: t('Models'),
         description: t('Manage catalog visibility and pricing.'),
+      },
+      invoice_management: {
+        title: t('Invoice management'),
+        description: t('Review invoice requests and attach PDFs.'),
       },
       redemption: {
         title: t('Redeem codes'),

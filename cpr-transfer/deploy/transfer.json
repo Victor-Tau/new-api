@@ -10,6 +10,7 @@
   "connections": 9,
   "h2_connections": 3,
   "ws_sessions": 2,
+  "max_raw_mib": 24,
   "snapshot_bytes": 0,
   "snapshot_ttl_ms": 60000,
   "chat": false,

@@ -154,6 +154,7 @@ impl Lab {
             "server_cert":"server.pem",
             "server_key":"server.key",
             "allowed_peer_cert":"client.pem",
+            "max_raw_mib":32,
             "snapshot_bytes":64,
             "multi_copy":true,
             "chat":true,
@@ -281,6 +282,10 @@ async fn epoch(client: &mut Sender) -> Vec<u8> {
     let (status, _, bytes) = query(client, get("/transfer/v1/capabilities")).await;
     assert_eq!(status, 200);
     let capabilities: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(capabilities["max_raw_bytes"], 32 << 20);
+    assert_eq!(capabilities["max_frame_bytes"], (32 << 20) + 148);
+    assert_eq!(capabilities["max_zstd_bytes"], 16 << 20);
+    assert_eq!(capabilities["transport"]["max_raw_mib"], 32);
     hex::decode(capabilities["epoch"].as_str().unwrap()).unwrap()
 }
 

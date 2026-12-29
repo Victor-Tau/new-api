@@ -104,7 +104,7 @@ describe('security sidebar visibility', () => {
       result.current
         .find((group) => group.id === 'personal')
         ?.items.map((item) => item.title)
-    ).toEqual(['Wallet', 'Profile', 'Security & Access'])
+    ).toEqual(['Wallet', 'Invoices', 'Profile', 'Security & Access'])
     expect(
       result.current
         .flatMap((group) => group.items)
@@ -139,6 +139,20 @@ describe('security sidebar visibility', () => {
         .some((item) => item.title === 'Security & Access')
     ).toBe(true)
   })
+})
+
+it('can hide invoice links independently of the wallet and other admin tools', () => {
+  const { result } = sidebarFor(
+    { admin: { enabled: true, invoice_management: false } },
+    { personal: { invoices: false } }
+  )
+  const links = result.current.flatMap((group) =>
+    group.items.map((item) => item.url)
+  )
+  expect(links).not.toContain('/invoices')
+  expect(links).not.toContain('/invoice-management')
+  expect(links).toContain('/wallet')
+  expect(links).toContain('/redemption-codes')
 })
 
 describe('audit log sidebar entry', () => {
@@ -203,12 +217,15 @@ describe('audit log sidebar entry', () => {
 })
 
 it('legacy admin settings include both root tools and allow independent hiding', () => {
-  const config = parseSidebarModulesAdmin('{"admin":{"enabled":true,"user":true}}')
+  const config = parseSidebarModulesAdmin(
+    '{"admin":{"enabled":true,"user":true}}'
+  )
   expect(config.admin.risk_audit).toBe(true)
   expect(config.admin.cpr_gateways).toBe(true)
   config.admin.risk_audit = false
   const { result } = sidebarFor(config)
-  const tools = result.current.find((group) => group.id === 'admin')?.items ?? []
+  const tools =
+    result.current.find((group) => group.id === 'admin')?.items ?? []
   expect(tools.map((item) => item.title)).not.toContain('Risk audit')
   expect(tools.find((item) => item.title === 'Rust gateways')).toMatchObject({
     url: '/cpr-gateways',
@@ -216,7 +233,7 @@ it('legacy admin settings include both root tools and allow independent hiding',
   })
 })
 
-describe('model pricing badge', () => {
+describe('sidebar badges', () => {
   function issue(modelName: string, pluginKey: string): ModelPricingIssue {
     return {
       model_name: modelName,
@@ -245,12 +262,13 @@ describe('model pricing badge', () => {
   async function renderSidebar(
     path: string,
     role: number,
-    issues: () => ModelPricingIssue[]
+    issues: () => ModelPricingIssue[],
+    counts = { pending: 0, unconfirmed: 0 }
   ) {
     const get = vi.spyOn(api, 'get').mockImplementation(async (url) => ({
       data: {
         success: true,
-        data: url === '/api/option/model_pricing/issues' ? issues() : {},
+        data: url === '/api/option/model_pricing/issues' ? issues() : counts,
       },
     }))
     const client = new QueryClient({
@@ -276,6 +294,15 @@ describe('model pricing badge', () => {
       .getByRole('list', { name: 'Badged entries' })
       .querySelectorAll('li')
   }
+
+  it('shows separate counts for pending reviews and personal downloads', async () => {
+    await renderSidebar('/invoices', ROLE.ADMIN, () => [], {
+      pending: 3,
+      unconfirmed: 1,
+    })
+    expect(await screen.findByText('Invoices: 1')).toBeInTheDocument()
+    expect(screen.getByText('Invoice management: 3')).toBeInTheDocument()
+  })
 
   it('counts each task model once on the System Settings entry of the main sidebar', async () => {
     await renderSidebar('/dashboard/overview', ROLE.SUPER_ADMIN, () => [

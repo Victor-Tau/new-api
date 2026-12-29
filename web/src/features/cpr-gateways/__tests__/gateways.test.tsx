@@ -71,6 +71,7 @@ function openPage(
           transport_status: 'ready',
           transport: {
             allow_cache: false,
+            max_raw_mib: 24,
             max_cache_mib: 128,
             ttl_seconds: 60,
             multi_copy: false,
@@ -303,6 +304,23 @@ test('settings validate limits and bind the complete policy to verification', as
   const save = await screen.findByRole('button', { name: 'Save and sync' })
   expect(save).toBeDisabled()
   expect(screen.getByText('75%')).toBeVisible()
+  const raw = screen.getByRole('spinbutton', {
+    name: 'Raw request limit (MiB)',
+  })
+  expect(raw).toHaveValue(24)
+  expect(raw).toHaveAccessibleDescription(/32 MiB.*16 MiB/)
+  for (const invalid of ['0', '65']) {
+    await user.clear(raw)
+    await user.type(raw, invalid)
+    expect(raw).toHaveAttribute('aria-invalid', 'true')
+    expect(save).toBeDisabled()
+  }
+  for (const valid of ['1', '64', '32']) {
+    await user.clear(raw)
+    await user.type(raw, valid)
+    expect(raw).toHaveAttribute('aria-invalid', 'false')
+    expect(save).toBeEnabled()
+  }
   const size = screen.getByRole('spinbutton', {
     name: 'Maximum cache size (MiB)',
   })
@@ -337,6 +355,7 @@ test('settings validate limits and bind the complete policy to verification', as
     sha256: 'b'.repeat(64),
     transport: {
       allow_cache: true,
+      max_raw_mib: 32,
       max_cache_mib: 64,
       ttl_seconds: 60,
       multi_copy: true,

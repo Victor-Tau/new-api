@@ -34,6 +34,7 @@ taskset -c 0,1 target/debug/cpr-transfer --config deploy/transfer.json
 | `server_cert`、`server_key` | TLS 服务证书链和私钥。客户端应单独校验服务端 CA 和域名 |
 | `origin` | 固定 `http://` 加回环 IP 和端口。禁止域名、用户信息、路径和查询。只在可信的独立命名空间内使用此本机明文段 |
 | `origin_host` | 标准 CPR 业务请求的 Host。无法改变实际拨号目标 |
+| `max_raw_mib` | 私有 HTTP 和 WebSocket create 单次原文上限，整数 1–64，默认 24，建议 32。网关通过 `max_raw_bytes` 声明接收能力，取发送端与接收端的较小值 |
 | `snapshot_bytes` | 默认 0，表示关闭。仅在得到完整正文留存授权后设置，最大 128 MiB。每个 CPR 凭据驻留上限 48 MiB |
 | `snapshot_ttl_ms` | 默认和上限均为 60000。自然过期时禁止引用，每 250 ms 清理，复原后保留总时长最多约 120 秒 |
 | `chat`、`multi_copy`、`moved_images`、`private_ws` | 独立开关，默认均关闭。Go 端另有同步 Responses、Chat JSON、Chat SSE、移动图片等放量开关 |
@@ -44,7 +45,7 @@ taskset -c 0,1 target/debug/cpr-transfer --config deploy/transfer.json
 
 [远程 Rust 网关管理](../docs/deployment/deployment.md#远程-rust-网关)使用专用 systemd 用户服务 `new-api-cpr.service`。用户管理器为服务创建私有的 `RuntimeDirectory=new-api-cpr`。在该模式下，进程初始化配置、TLS 和监听器后，每两秒向运行目录原子写入一次进程号和十三项聚合指标。启动、清缓存、排空和停止事件与部署结果写入专用工作目录下的 `events` 文件。运行事件只含时间与固定事件名。控制台只接受当前主进程的指标，旧进程的样本不参与展示。独立运行不需要该目录，双向 TLS 的探针入口保持不变。
 
-托管服务还会读取工作目录下可选的 `transport.json`。仅支持 `allow_cache`、`max_cache_mib`、`ttl_seconds`、`multi_copy`、`moved_images`、`chat` 和 `private_ws`。未知字段、缺少字段及超出容量和时长上限的配置均会拒绝启动。进程代次用来核对 SSH 与 mTLS 目标，配置更新后再次回读能力。清理快照收到 SIGUSR1 后写入完成标记。
+托管服务还会读取工作目录下可选的 `transport.json`。仅支持 `allow_cache`、`max_raw_mib`、`max_cache_mib`、`ttl_seconds`、`multi_copy`、`moved_images`、`chat` 和 `private_ws`。旧配置缺少 `max_raw_mib` 时沿用 24 MiB。未知字段、缺少其他字段及超出容量和时长范围的配置均会拒绝启动。保存新设置前请先升级网关，旧程序不识别新增字段。进程代次用来核对 SSH 与 mTLS 目标，配置更新后再次回读能力。清理快照收到 SIGUSR1 后写入完成标记。
 
 管理接口按 [OWASP ASVS 5.0.0 的 1.2.5](https://owasp.org/www-project-application-security-verification-standard/) 限定命令及参数，参考[敏感操作授权指南](https://cheatsheetseries.owasp.org/cheatsheets/Transaction_Authorization_Cheat_Sheet.html)将一次性验证绑定到操作、服务器别名、替换目标、传输设置和相应的程序摘要。SSH 仅使用公钥，启用 [BatchMode 和严格主机校验](https://man.openbsd.org/ssh_config.5)，仅读取专用目录中的主机清单、已核对的主机公钥和指定密钥。
 
@@ -52,7 +53,7 @@ taskset -c 0,1 target/debug/cpr-transfer --config deploy/transfer.json
 
 - 仅 TLS 1.3。HTTP/2 使用 ALPN `h2`。`GET /transfer/v1/capabilities` 显示 epoch、路由、编码、限额和能力。`GET /livez`、`/readyz`、`/metrics` 使用相同的双向认证，均不回源。就绪仅表示本机接收器可用。聚合指标不含凭据、摘要、快照标识或提示词。
 - `POST /transfer/v1/responses` 固定转向 `/v1/responses`。`POST /transfer/v1/alpha/search` 固定转向 `/v1/alpha/search`，仅接收未压缩的 FULL + NO_STORE。开启 Chat 后 `POST /transfer/v1/chat/completions` 固定转向 `/v1/chat/completions`。必须提供 Bearer、`Accept-Encoding: identity`、准确长度、`Content-Type: application/vnd.newapi.cpr-transfer.v1` 和 `X-CPRT-Origin-Content-Type: application/json`。
-- 148 字节大端 CPR1 头后跟 identity 或单帧 Zstd 字面量。正文至多 24 MiB，压后至多 16 MiB，窗口至多 8 MiB。第一个复制段写在帧头，额外最多三段由 `X-CPRT-Copies` 传递，各段为十进制 `offset,count,head`，段间用分号分隔。head 是从解码后字面量开头起算的绝对位置，必须非递减。逐段复原后校验长度和整包 SHA-256，通过后才能回源。
+- 148 字节大端 CPR1 头后跟 identity 或单帧 Zstd 字面量。正文上限由 `max_raw_mib` 控制，压后至多 16 MiB，窗口至多 8 MiB。第一个复制段写在帧头，额外最多三段由 `X-CPRT-Copies` 传递，各段为十进制 `offset,count,head`，段间用分号分隔。head 是从解码后字面量开头起算的绝对位置，必须非递减。逐段复原后校验长度和整包 SHA-256，通过后才能回源。
 - 单进程独占一个授权对端和一个固定目标。事务按 tx 登记，补全额外核对 scope、业务路径、凭据、业务头、原文长度、摘要和原期限。只有初次合法 DELTA 的基线缺失才进入 NEED_FULL 并返回空 409 和 `miss_not_sent`。相同事务只能领取一次 FULL 补全。普通 409、连接中断和未知交付均不能重放。防重范围止于该进程 epoch 和事务期限。
 - 每个 HTTP/2 连接最多 16 流，默认最多三条连接、两个收包任务、一个解码任务。CPU 任务在分块边界检查取消。JSON 和 SSE 按下游拉取透传，丢弃逐跳头、私有前缀及 trailer。禁止跟随重定向和连接池重试。NO_STORE 忽略快照路径，仍保留到期前防重所需的事务元数据。
 - 私有 WSS 使用单独的 ALPN `http/1.1`，路径 `/transfer/v1/ws`，每条连接独占一条原生 CPR 连接。默认最多两条并发会话，每条会话串行处理 create，和 HTTP 共用单个解码许可，独立于两个 HTTP 收包名额。二进制 create 经校验后还原为文本。文本控制事件和原生响应保持原样，Ping/Pong 在各自链路处理。连接关闭时透传关闭码，不重连或迁移 create。
@@ -81,4 +82,4 @@ taskset -c 0,1 target/debug/cpr-transfer --config deploy/transfer.json
 
 双向 TLS 端点 `/metrics` 提供进程累计值，SSH 采样仍保留原 13 个字段。资源名为 `connections`、`h2`、`ws`、`uploads`、`decode`。分别查看 `limit_*`、`active_*`、`peak_*`，以及 `*_wait_us`、`*_held_us` 的累计等待和持有微秒数。立即获取的名额不计等待。拒绝及握手失败次数见 `ws_session_busy`、`remote_upload_busy`、`h2_busy`、`ws_handshake_failures`。最后一项统计已进入私有 HTTP/1.1 握手但未升级的非容量失败。
 
-两个 HTTP 和两个 WS 任务各持有一帧及一份还原正文，按每份 24 MiB 约 192 MiB，另计帧头。启用缓存后驻留快照最多 128 MiB。被逐出的快照在解码引用释放前仍可能驻留，四个任务最多另持有约 96 MiB。还需预留单个解码工作区、HTTP/2 连接窗口（默认三条各 8 MiB）、WS 读写缓冲、TLS 和分配器开销。载荷预算无法保证进程峰值。示例 systemd 单元以 `MemoryMax=512M` 限制整个服务。大请求频繁重叠时须按实测缩小缓存或并发，调高连接数前重新核定内存。
+两个 HTTP 和两个 WS 任务各持有一帧及一份还原正文，按默认每份 24 MiB 约 192 MiB，改为 32 或 64 MiB 时分别约 256 或 512 MiB，另计帧头。启用缓存后驻留快照最多 128 MiB。被逐出的快照在解码引用释放前仍可能驻留，默认上限时四个任务最多另持有约 96 MiB。还需预留单个解码工作区、HTTP/2 连接窗口（默认三条各 8 MiB）、WS 读写缓冲、TLS 和分配器开销。载荷预算无法保证进程峰值。示例 systemd 单元以 `MemoryMax=512M` 限制整个服务。设置较高原文上限时，四个任务的收包与还原空间就可能用尽该额度。调高原文上限或连接数前须重新核定内存，按实测调整缓存或并发。

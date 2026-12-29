@@ -47,6 +47,7 @@ const defaults: PaymentValues = {
   StripeWebhookSecret: '',
   StripePriceId: '',
   StripeUnitPrice: 8,
+  InvoiceMinimumCNY: 500,
   StripeMinTopUp: 1,
   StripeSmallTopUpFee: 0,
   StripeSmallTopUpFeeWaiverCNY: 50,
@@ -115,6 +116,26 @@ async function openPaymentTab(
 }
 
 afterEach(() => vi.restoreAllMocks())
+
+it('saves the CNY minimum for new invoice requests with cent precision', async () => {
+  const request = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = await openPaymentTab('Stripe')
+  const minimum = screen.getByRole('spinbutton', {
+    name: 'Minimum invoice amount (CNY)',
+  })
+  expect(minimum).toHaveValue(500)
+  await user.click(minimum)
+  await user.keyboard('{Control>}a{/Control}350.25')
+  await user.click(screen.getByRole('button', { name: 'Save all settings' }))
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith('/api/option/', {
+      key: 'InvoiceMinimumCNY',
+      value: 350.25,
+    })
+  )
+})
 
 describe('Stripe small top-up service fee', () => {
   it('shows the disabled default and saves the fee and CNY threshold', async () => {

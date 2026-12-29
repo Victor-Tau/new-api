@@ -4,7 +4,7 @@ use crate::{
     admission::Lease,
     gateway::{Gateway, IDLE, authorize, clean, single},
     state::random_id,
-    wire::{HEADER, MAX_RAW},
+    wire::HEADER,
 };
 use anyhow::{Result, anyhow, ensure};
 use bytes::Bytes;
@@ -38,12 +38,15 @@ type Socket = WebSocketStream<TcpStream>;
 type Upgrade = (Socket, HeaderMap, Lease);
 type Handshake = Response<Full<Bytes>>;
 
-fn limits() -> WebSocketConfig {
+// Only request size is configurable. Keep the existing limit on native responses.
+const RESPONSE_LIMIT: usize = 24 << 20;
+
+fn limits(read: usize, write: usize) -> WebSocketConfig {
     let mut cfg = WebSocketConfig::default();
-    cfg.max_message_size = Some(MAX_RAW + HEADER);
+    cfg.max_message_size = Some(read + HEADER);
     cfg.max_frame_size = cfg.max_message_size;
     cfg.write_buffer_size = 32 << 10;
-    cfg.max_write_buffer_size = MAX_RAW + (128 << 10);
+    cfg.max_write_buffer_size = write + (128 << 10);
     cfg
 }
 
@@ -110,7 +113,13 @@ async fn handshake(
     )
     .await??;
     tcp.set_nodelay(true)?;
-    let (origin, response) = match client_async_with_config(target, tcp, Some(limits())).await {
+    let (origin, response) = match client_async_with_config(
+        target,
+        tcp,
+        Some(limits(RESPONSE_LIMIT, api.config.max_raw_bytes())),
+    )
+    .await
+    {
         Ok(ok) => ok,
         Err(Error::Http(rejected)) => {
             let (parts, content) = rejected.into_parts();
@@ -181,7 +190,7 @@ pub async fn session(tls: TlsStream<TcpStream>, api: Arc<Gateway>) -> Result<()>
         parts.io.into_inner(),
         parts.read_buf.to_vec(),
         Role::Server,
-        Some(limits()),
+        Some(limits(api.config.max_raw_bytes(), RESPONSE_LIMIT)),
     )
     .await;
     let session = random_id();

@@ -236,6 +236,8 @@ func migrateDB() error {
 		&Log{},
 		&Midjourney{},
 		&TopUp{},
+		&Invoice{},
+		&InvoiceFile{},
 		&ReferralRebate{},
 		&InvitationReward{},
 		&GrowthEvent{},

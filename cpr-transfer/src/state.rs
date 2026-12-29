@@ -286,6 +286,7 @@ mod tests {
             [b'E'; 16],
             expires - 1,
             None,
+            24 << 20,
         )
         .unwrap()
     }

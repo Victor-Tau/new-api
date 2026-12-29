@@ -333,6 +333,7 @@ export type BillingSettings = {
   StripeWebhookSecret: string
   StripePriceId: string
   StripeUnitPrice: number
+  InvoiceMinimumCNY: number
   StripeMinTopUp: number
   StripeSmallTopUpFeeSettings: string
   StripePromotionCodesEnabled: boolean

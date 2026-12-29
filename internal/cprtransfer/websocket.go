@@ -57,6 +57,7 @@ func (p *Profile) WSConnection(epoch string, selected bool, o Options) *WSConnec
 		c.moved = cfg.MovedImages && c.caps.MovedImages
 	}
 	c.caps.Epoch = epoch
+	c.caps.MaxRaw = min(p.maxRawBytes(), c.caps.MaxRaw)
 	return c
 }
 
@@ -123,7 +124,7 @@ func (c *WSConnection) PrepareWS(ctx context.Context, b []byte) (*WSCreate, []by
 	if !validID(c.caps.Epoch) || len(b) == 0 {
 		return nil, nil, ErrProtocol
 	}
-	if len(b) > maxRaw || c.caps.MaxRaw > 0 && len(b) > c.caps.MaxRaw {
+	if len(b) > c.caps.MaxRaw {
 		return nil, nil, ErrWSFrameTooLarge
 	}
 	started := time.Now()
@@ -184,7 +185,7 @@ func (w *WSCreate) packet(ctx context.Context, b []byte, exchange byte, started 
 		f.data = append([][]byte{[]byte(f.extra)}, f.data...)
 		f.size += len(f.extra)
 	}
-	if f.size > maxRaw+headerSize || w.caps.MaxFrame > 0 && f.size > w.caps.MaxFrame {
+	if f.size > w.caps.MaxRaw+headerSize || w.caps.MaxFrame > 0 && f.size > w.caps.MaxFrame {
 		return nil, ErrWSFrameTooLarge
 	}
 	out := make([]byte, f.size)
@@ -239,7 +240,7 @@ func (w *WSCreate) Receipt(ctx context.Context, p []byte) ([]byte, error) {
 }
 
 func WSFrame(ctx context.Context, epoch string, b []byte) ([]byte, error) {
-	c := &WSConnection{caps: capabilities{Epoch: epoch, MaxZstd: maxEncoded}}
+	c := &WSConnection{caps: capabilities{Epoch: epoch, MaxRaw: defaultRaw, MaxZstd: maxEncoded}}
 	_, packet, err := c.PrepareWS(ctx, b)
 	return packet, err
 }

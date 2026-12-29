@@ -71,10 +71,10 @@ func ParseAction(payload []byte) (Action, bool) {
 	if a.Action == "configure" {
 		var settings map[string]common.RawMessage
 		if len(fields) != 5 || a.Transport == nil || !a.Transport.Valid() || a.Replacement != "" || !digestPattern.MatchString(a.SHA256) ||
-			common.Unmarshal(fields["transport"], &settings) != nil || len(settings) != 7 {
+			common.Unmarshal(fields["transport"], &settings) != nil || len(settings) != 8 {
 			return Action{}, false
 		}
-		for _, field := range []string{"allow_cache", "max_cache_mib", "ttl_seconds", "multi_copy", "moved_images", "chat", "private_ws"} {
+		for _, field := range []string{"allow_cache", "max_raw_mib", "max_cache_mib", "ttl_seconds", "multi_copy", "moved_images", "chat", "private_ws"} {
 			if len(settings[field]) == 0 || string(settings[field]) == "null" {
 				return Action{}, false
 			}

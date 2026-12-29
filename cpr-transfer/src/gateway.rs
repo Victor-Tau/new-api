@@ -3,7 +3,7 @@ use crate::{
     config::Config,
     managed::Reporter,
     state::{Binding, Store, now_ms, random_id},
-    wire::{Checked, Frame, HEADER, Id, MAX_RAW, MAX_ZSTD},
+    wire::{Checked, Frame, HEADER, Id, MAX_ZSTD},
     ws,
 };
 use bytes::Bytes;
@@ -452,8 +452,8 @@ impl Gateway {
                 }
                 json!({
                     "version":1, "epoch":hex::encode(self.epoch), "routes":routes,
-                    "codecs":["identity","zstd"], "max_raw_bytes":MAX_RAW,
-                    "max_frame_bytes":MAX_RAW + HEADER, "max_zstd_bytes":MAX_ZSTD,
+                    "codecs":["identity","zstd"], "max_raw_bytes":cfg.max_raw_bytes(),
+                    "max_frame_bytes":cfg.max_raw_bytes() + HEADER, "max_zstd_bytes":MAX_ZSTD,
                     "snapshot_ttl_ms":cfg.snapshot_ttl_ms, "cache_enabled":cfg.snapshot_bytes > 0,
                     "multi_copy":cfg.multi_copy, "private_ws":cfg.private_ws, "chat":cfg.chat,
                     "ws_delta":cfg.private_ws && cfg.snapshot_bytes>0, "moved_images":cfg.moved_images,
@@ -521,7 +521,7 @@ impl Gateway {
         let size = single(&parts.headers, "content-length")?
             .parse::<usize>()
             .map_err(|_| "bad_header")?;
-        if !(HEADER..=HEADER + MAX_RAW).contains(&size) {
+        if !(HEADER..=HEADER + cfg.max_raw_bytes()).contains(&size) {
             return Err("too_large");
         }
         let slot = Arc::new(
@@ -543,6 +543,7 @@ impl Gateway {
             self.epoch,
             now_ms(),
             copies,
+            cfg.max_raw_bytes(),
         )?);
         if path == "/v1/alpha/search" && !frame.identity_no_store() {
             return Err("bad_frame");
@@ -639,7 +640,13 @@ impl Gateway {
         self.exchanges.fetch_add(1, Relaxed);
         let cfg = &self.config;
         let generation = self.store.lock().unwrap().generation;
-        let (frame, offset) = Frame::parse_ws(&packet, self.epoch, now_ms(), cfg.multi_copy)?;
+        let (frame, offset) = Frame::parse_ws(
+            &packet,
+            self.epoch,
+            now_ms(),
+            cfg.multi_copy,
+            cfg.max_raw_bytes(),
+        )?;
         if !frame.no_store && cfg.snapshot_bytes == 0 {
             return Err("bad_frame");
         }

@@ -30,13 +30,19 @@ type TopUp struct {
 	Money           float64  `json:"money"`
 	// Stripe's Money holds credited units for older fulfillment nodes. Keep
 	// the local-currency checkout price separate so they cannot credit it.
-	CheckoutMoney   *float64 `json:"-"`
-	TradeNo         string   `json:"trade_no" gorm:"unique;type:varchar(255);index"`
-	PaymentMethod   string   `json:"payment_method" gorm:"type:varchar(50)"`
-	PaymentProvider string   `json:"payment_provider" gorm:"type:varchar(50);default:''"`
-	CreateTime      int64    `json:"create_time"`
-	CompleteTime    int64    `json:"complete_time"`
-	Status          string   `json:"status"`
+	CheckoutMoney *float64 `json:"-"`
+	// Only verified CNY paid by the customer. NULL denotes an older checkout
+	// awaiting proof, zero an ineligible checkout (including manual credits).
+	StripePaidCents        *int64  `json:"-"`
+	StripePaymentIntent    *string `json:"-" gorm:"size:255;uniqueIndex"`
+	StripeRefundedCents    int64   `json:"-"`
+	StripeRefundUnverified bool    `json:"-"`
+	TradeNo                string  `json:"trade_no" gorm:"unique;type:varchar(255);index"`
+	PaymentMethod          string  `json:"payment_method" gorm:"type:varchar(50)"`
+	PaymentProvider        string  `json:"payment_provider" gorm:"type:varchar(50);default:''"`
+	CreateTime             int64   `json:"create_time"`
+	CompleteTime           int64   `json:"complete_time"`
+	Status                 string  `json:"status"`
 }
 
 const (
@@ -413,6 +419,12 @@ func Recharge(referenceId string, customerId string, callerIp string, payment ..
 
 		topUp.CompleteTime = common.GetTimestamp()
 		topUp.Status = common.TopUpStatusSuccess
+		topUp.StripePaidCents = new(int64)
+		if len(payment) > 0 {
+			if err := topUp.recordStripeReceipt(payment[0]); err != nil {
+				return err
+			}
+		}
 		err = tx.Save(topUp).Error
 		if err != nil {
 			return err
@@ -643,6 +655,9 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 		// 标记完成
 		topUp.CompleteTime = common.GetTimestamp()
 		topUp.Status = common.TopUpStatusSuccess
+		if topUp.PaymentProvider == PaymentProviderStripe {
+			topUp.StripePaidCents = new(int64)
+		}
 		if err := tx.Save(topUp).Error; err != nil {
 			return err
 		}

@@ -16,6 +16,7 @@ import (
 // dial addresses and trust material always come from the read-only inventory.
 type TransportSettings struct {
 	AllowCache  bool `json:"allow_cache"`
+	MaxRawMiB   int  `json:"max_raw_mib"`
 	MaxCacheMiB int  `json:"max_cache_mib"`
 	TTLSeconds  int  `json:"ttl_seconds"`
 	MultiCopy   bool `json:"multi_copy"`
@@ -24,8 +25,12 @@ type TransportSettings struct {
 	PrivateWS   bool `json:"private_ws"`
 }
 
+func validRawMiB(n int) bool {
+	return n >= 1 && n <= 64
+}
+
 func (s TransportSettings) Valid() bool {
-	return s.MaxCacheMiB >= 1 && s.MaxCacheMiB <= 128 && s.TTLSeconds >= 1 && s.TTLSeconds <= 60
+	return validRawMiB(s.MaxRawMiB) && s.MaxCacheMiB >= 1 && s.MaxCacheMiB <= 128 && s.TTLSeconds >= 1 && s.TTLSeconds <= 60
 }
 
 type approval struct {
@@ -53,6 +58,8 @@ func readPolicy(path, target string) (*TransportSettings, error) {
 		return nil, nil
 	}
 	var a approval
+	// Older approvals predate the configurable raw limit.
+	a.Settings.MaxRawMiB = defaultRawMiB
 	if err != nil || len(b) > 2048 || common.Unmarshal(b, &a) != nil || !a.Settings.Valid() {
 		return nil, ErrProfile
 	}
@@ -60,6 +67,16 @@ func readPolicy(path, target string) (*TransportSettings, error) {
 		return nil, nil
 	}
 	return &a.Settings, nil
+}
+
+func (p *Profile) maxRawBytes() int {
+	if p.policy != nil {
+		return p.policy.MaxRawMiB << 20
+	}
+	if p.MaxRawMiB != nil {
+		return *p.MaxRawMiB << 20
+	}
+	return defaultRaw
 }
 
 func (p *Profile) CacheAllowed() bool {
@@ -78,7 +95,7 @@ func (p *Profile) MatchesTransport(remote *TransportSettings, managed bool) bool
 	if managed {
 		return remote != nil && *p.policy == *remote
 	}
-	return remote == nil || p.AllowCache == remote.AllowCache
+	return remote == nil || (p.AllowCache == remote.AllowCache && p.maxRawBytes() == remote.MaxRawMiB<<20)
 }
 
 func (p *Profile) Policy() (TransportSettings, bool) {
@@ -97,7 +114,7 @@ func (p *Profile) Sync(ctx context.Context, next TransportSettings, apply func(e
 
 func (p *Profile) syncPolicy(ctx context.Context, path string, next TransportSettings, apply func(string) string) string {
 	before, err := p.capabilities(ctx, true)
-	if err != nil || before.Transport == nil || !next.Valid() {
+	if err != nil || before.Transport == nil || before.legacyTransport || !next.Valid() {
 		return "preflight_failed"
 	}
 	data, err := common.Marshal(approval{p.targetID, next})
@@ -121,7 +138,7 @@ func (p *Profile) syncPolicy(ctx context.Context, path string, next TransportSet
 		return result
 	}
 	after, err := p.capabilities(ctx, true)
-	if err != nil || !after.Managed || after.Epoch == before.Epoch || after.Transport == nil || *after.Transport != next {
+	if err != nil || !after.Managed || after.Epoch == before.Epoch || after.Transport == nil || after.legacyTransport || *after.Transport != next || after.MaxRaw != next.MaxRawMiB<<20 {
 		return "sync_failed"
 	}
 	current, err := Resolve(p.name, p.Origin)
@@ -138,6 +155,11 @@ func ResolveGateway(name string) (*Profile, error) {
 
 func (p *Profile) RemoteTransport(ctx context.Context) (*TransportSettings, string, bool, error) {
 	c, err := p.capabilities(ctx, true)
+	// Older gateways reject unknown policy fields. Keep serving traffic, but
+	// require an update before exposing configuration writes.
+	if c.legacyTransport {
+		return nil, c.Epoch, c.Managed, err
+	}
 	return c.Transport, c.Epoch, c.Managed, err
 }
 

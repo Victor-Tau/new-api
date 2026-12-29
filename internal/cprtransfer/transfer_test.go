@@ -139,6 +139,7 @@ func TestCPRPlanningAndLease(t *testing.T) {
 }
 
 func TestCPRBoundaries(t *testing.T) {
+	p := &Profile{}
 	o := Options{Session: "s", Stream: true, Config: &dto.CPRChannelConfig{SamplePermyriad: 10000}}
 	for _, boundary := range []int{32 << 10, 256 << 10, 1 << 20, 4 << 20, 10 << 20, 16 << 20, 20 << 20, 24 << 20} {
 		for _, size := range []int{boundary - 1, boundary, boundary + 1} {
@@ -146,8 +147,8 @@ func TestCPRBoundaries(t *testing.T) {
 			req, err := http.NewRequest("POST", "https://origin.test/v1/responses", bytes.NewReader(data))
 			require.NoError(t, err)
 			req.Header.Set("Content-Type", "application/json")
-			assert.Equal(t, size > 0 && size <= maxRaw, ineligibleReason(req, o) == "")
-			if size <= maxRaw {
+			assert.Equal(t, size > 0 && size <= defaultRaw, p.ineligibleReason(req, o) == "")
+			if size <= defaultRaw {
 				tx := newTransaction(strings.Repeat("f", 32), scope("owner"), data)
 				f, err := tx.encode(t.Context(), data, true, [16]byte{}, nil, 0, maxEncoded)
 				require.NoError(t, err)
@@ -165,12 +166,55 @@ func TestCPRBoundaries(t *testing.T) {
 		require.Error(t, err)
 	}
 	req.ContentLength = -1
-	assert.NotEmpty(t, ineligibleReason(req, o))
+	assert.NotEmpty(t, p.ineligibleReason(req, o))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	req.ContentLength = 6
 	_, err = readSource(ctx, req)
 	assert.ErrorIs(t, err, context.Canceled)
+}
+
+func TestCPRRawLimitAppliesBeforeCompressionForHTTPAndWebSocket(t *testing.T) {
+	epoch := strings.Repeat("c", 32)
+	opts := Options{Stream: true, Config: &dto.CPRChannelConfig{Mode: "private", PrivateWS: true, SamplePermyriad: 10000}}
+	body := bytes.Repeat([]byte{'x'}, (32<<20)+1)
+	for _, tc := range []struct {
+		name                       string
+		sender, receiver, expected int
+	}{
+		{"smaller sender", 1, 64, 1},
+		{"smaller receiver", 64, 1, 1},
+		{"raised limit", 32, 32, 32},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &Profile{
+				policy:     &TransportSettings{MaxRawMiB: tc.sender, PrivateWS: true},
+				caps:       capabilities{Epoch: epoch, Routes: []string{"responses"}, WS: true, MaxRaw: tc.receiver << 20, MaxFrame: (tc.receiver << 20) + headerSize, MaxZstd: maxEncoded},
+				checkAfter: time.Now().Add(time.Minute),
+			}
+			session := p.WSConnection(epoch, true, opts)
+			limit := tc.expected << 20
+			for _, size := range []int{limit + 1, limit} {
+				req, err := http.NewRequest(http.MethodPost, "https://origin.test/v1/responses", bytes.NewReader(body[:size]))
+				require.NoError(t, err)
+				req.Header.Set("Content-Type", "application/json")
+				a, err := p.Prepare(req, opts)
+				require.NoError(t, err)
+				assert.Equal(t, size <= limit, a.Private())
+				a.Close()
+				create, packet, err := session.PrepareWS(t.Context(), body[:size])
+				if size > limit {
+					require.ErrorIs(t, err, ErrWSFrameTooLarge)
+					assert.Empty(t, packet)
+					continue
+				}
+				require.NoError(t, err)
+				assert.EqualValues(t, size, binary.BigEndian.Uint32(packet[96:]))
+				assert.LessOrEqual(t, len(packet), headerSize+maxEncoded)
+				create.Finish(true, 0)
+			}
+		})
+	}
 }
 
 func TestCPRIdentityAndMiss(t *testing.T) {
@@ -296,7 +340,7 @@ func TestCPRAdmissionCancellation(t *testing.T) {
 	req, err := http.NewRequest("POST", "https://origin.test/v1/responses", bytes.NewReader(bytes.Repeat([]byte("x"), 10<<20)))
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")
-	p := &Profile{config: config{AllowCache: true}, caps: capabilities{Epoch: strings.Repeat("b", 32), Routes: []string{"responses"}, MaxRaw: maxRaw, Cache: true}, checkAfter: time.Now().Add(time.Minute)}
+	p := &Profile{config: config{AllowCache: true}, caps: capabilities{Epoch: strings.Repeat("b", 32), Routes: []string{"responses"}, MaxRaw: defaultRaw, Cache: true}, checkAfter: time.Now().Add(time.Minute)}
 	o := Options{Channel: 81, Session: "only", Stream: true, Config: &dto.CPRChannelConfig{Mode: "private", CacheRequests: true, SamplePermyriad: 10000}}
 	defer Invalidate(o.Channel)
 	a, err := p.Prepare(req, o)
@@ -365,7 +409,7 @@ func TestCPRStorageQuota(t *testing.T) {
 	defer storage.Close()
 	require.True(t, storage.IsDisk())
 	require.False(t, common.IsDiskCacheAvailable(1))
-	p := &Profile{config: config{AllowCache: true}, caps: capabilities{Epoch: strings.Repeat("e", 32), Routes: []string{"responses"}, MaxRaw: maxRaw}, checkAfter: time.Now().Add(time.Minute)}
+	p := &Profile{config: config{AllowCache: true}, caps: capabilities{Epoch: strings.Repeat("e", 32), Routes: []string{"responses"}, MaxRaw: defaultRaw}, checkAfter: time.Now().Add(time.Minute)}
 	opts := Options{Stream: true, Session: "quota", Config: &dto.CPRChannelConfig{Mode: "private", SamplePermyriad: 10000, OnUnavailable: "direct_mesh"}}
 	body := common.NewReplayableBodyReader(storage)
 	req, err := http.NewRequest("POST", "https://origin.test/v1/responses", body)
@@ -421,7 +465,7 @@ func TestCPRPrivateCompressionBudget(t *testing.T) {
 	require.True(t, bytes.Equal(small, restored))
 	body := base64.StdEncoding.AppendEncode(prefix, image)
 	body = append(body, '"', '}')
-	require.Less(t, len(body), maxRaw)
+	require.Less(t, len(body), defaultRaw)
 	tx := newTransaction(strings.Repeat("a", 32), scope("test"), body)
 	f, err := tx.encode(t.Context(), body, true, [16]byte{}, nil, 0, maxEncoded)
 	require.NoError(t, err)
@@ -438,7 +482,7 @@ func TestCPRWSFrameRejectedBeforeEncoding(t *testing.T) {
 	cancel()
 	_, err := WSFrame(ctx, epoch, []byte("cancelled"))
 	require.ErrorIs(t, err, context.Canceled)
-	_, err = WSFrame(t.Context(), epoch, make([]byte, maxRaw+1))
+	_, err = WSFrame(t.Context(), epoch, make([]byte, defaultRaw+1))
 	require.ErrorIs(t, err, ErrWSFrameTooLarge)
 }
 
@@ -446,7 +490,7 @@ func TestCPRSmallHTTPNoSessionUsesPrivateIdentity(t *testing.T) {
 	req, err := http.NewRequest(http.MethodPost, "https://origin.test/v1/responses", strings.NewReader(`{"model":"demo","stream":true,"input":"hi"}`))
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")
-	p := &Profile{config: config{AllowCache: true}, caps: capabilities{Epoch: strings.Repeat("f", 32), Routes: []string{"responses"}, MaxRaw: maxRaw, Cache: true}, checkAfter: time.Now().Add(time.Minute)}
+	p := &Profile{config: config{AllowCache: true}, caps: capabilities{Epoch: strings.Repeat("f", 32), Routes: []string{"responses"}, MaxRaw: defaultRaw, Cache: true}, checkAfter: time.Now().Add(time.Minute)}
 	o := Options{Channel: 921, Stream: true, Config: &dto.CPRChannelConfig{Mode: "private", SamplePermyriad: 10000, CacheRequests: true}}
 	require.True(t, TryEncoder())
 	defer EndEncoder()
@@ -466,7 +510,7 @@ func TestCPRSmallHTTPNoSessionUsesPrivateIdentity(t *testing.T) {
 func TestCPRWSReusesShiftedImagesAndToolOutput(t *testing.T) {
 	ctx := t.Context()
 	epoch := strings.Repeat("b", 32)
-	p := &Profile{config: config{AllowCache: true}, caps: capabilities{Epoch: epoch, TTL: 60000, Cache: true, WS: true, WSDelta: true, Multi: true, MovedImages: true, MaxZstd: maxEncoded}}
+	p := &Profile{config: config{AllowCache: true}, caps: capabilities{Epoch: epoch, MaxRaw: defaultRaw, TTL: 60000, Cache: true, WS: true, WSDelta: true, Multi: true, MovedImages: true, MaxZstd: maxEncoded}}
 	opts := Options{Channel: 922, Config: &dto.CPRChannelConfig{Mode: "private", PrivateWS: true, MultiCopy: true, MovedImages: true, CacheRequests: true}}
 	defer Invalidate(opts.Channel)
 	session := p.WSConnection(epoch, true, opts)
@@ -546,7 +590,7 @@ func TestCPRWSShortAppendAndMovedImagePolicy(t *testing.T) {
 }
 
 func TestCPRAlphaSearchOnlyUsesNegotiatedIdentityRoute(t *testing.T) {
-	p := &Profile{config: config{AllowCache: true}, caps: capabilities{Epoch: strings.Repeat("e", 32), Routes: []string{"responses"}, MaxRaw: maxRaw, MaxZstd: maxEncoded, Cache: true}, checkAfter: time.Now().Add(time.Minute)}
+	p := &Profile{config: config{AllowCache: true}, caps: capabilities{Epoch: strings.Repeat("e", 32), Routes: []string{"responses"}, MaxRaw: defaultRaw, MaxZstd: maxEncoded, Cache: true}, checkAfter: time.Now().Add(time.Minute)}
 	o := Options{Session: "test", Config: &dto.CPRChannelConfig{Mode: "private", CacheRequests: true, SamplePermyriad: 10000}}
 	raw := `{"query":"` + strings.Repeat("search", 8192) + `"}`
 	prepare := func(path string) *Attempt {
@@ -583,7 +627,7 @@ func TestCPRAlphaSearchOnlyUsesNegotiatedIdentityRoute(t *testing.T) {
 }
 
 func TestCPRStatefulHTTPKeepsPrivateTransportWithoutRetention(t *testing.T) {
-	p := &Profile{config: config{AllowCache: true}, caps: capabilities{Epoch: strings.Repeat("a", 32), Routes: []string{"responses"}, MaxRaw: maxRaw, Cache: true}, checkAfter: time.Now().Add(time.Minute)}
+	p := &Profile{config: config{AllowCache: true}, caps: capabilities{Epoch: strings.Repeat("a", 32), Routes: []string{"responses"}, MaxRaw: defaultRaw, Cache: true}, checkAfter: time.Now().Add(time.Minute)}
 	o := Options{Session: "session", Config: &dto.CPRChannelConfig{Mode: "private", SamplePermyriad: 10000, CacheRequests: true, SyncResponses: true}}
 	for _, body := range []string{`{"model":"m","input":"hi","previous_response_id":"r"}`, `{"model":"m","background":true}`} {
 		req, err := http.NewRequest(http.MethodPost, "https://origin.test/v1/responses", strings.NewReader(body))
@@ -599,7 +643,7 @@ func TestCPRStatefulHTTPKeepsPrivateTransportWithoutRetention(t *testing.T) {
 }
 
 func TestCPRLocalCapacityIsAttributedToTheContendedResource(t *testing.T) {
-	p := &Profile{caps: capabilities{Epoch: strings.Repeat("a", 32), Routes: []string{"responses"}, MaxRaw: maxRaw, MaxZstd: maxEncoded}, checkAfter: time.Now().Add(time.Minute)}
+	p := &Profile{caps: capabilities{Epoch: strings.Repeat("a", 32), Routes: []string{"responses"}, MaxRaw: defaultRaw, MaxZstd: maxEncoded}, checkAfter: time.Now().Add(time.Minute)}
 	o := Options{Stream: true, Config: &dto.CPRChannelConfig{Mode: "private", SamplePermyriad: 10000, OnUnavailable: "direct_mesh"}}
 	request := func(n int) *http.Request {
 		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://origin.test/v1/responses", strings.NewReader(strings.Repeat("x", n)))
@@ -691,7 +735,7 @@ func TestCPRPrivateWaitsForBriefHeaderContention(t *testing.T) {
 		old := buffers.slots
 		buffers.slots = make(chan struct{}, cap(old))
 		defer func() { buffers.slots = old }()
-		p := &Profile{caps: capabilities{Epoch: strings.Repeat("d", 32), Routes: []string{"responses"}, MaxRaw: maxRaw, MaxZstd: maxEncoded}, checkAfter: time.Now().Add(time.Minute)}
+		p := &Profile{caps: capabilities{Epoch: strings.Repeat("d", 32), Routes: []string{"responses"}, MaxRaw: defaultRaw, MaxZstd: maxEncoded}, checkAfter: time.Now().Add(time.Minute)}
 		opts := Options{Stream: true, Config: &dto.CPRChannelConfig{Mode: "private", SamplePermyriad: 10000, OnUnavailable: "direct_mesh"}}
 		prepare := func(size int) *Attempt {
 			r, err := http.NewRequest(http.MethodPost, "https://origin.test/v1/responses", strings.NewReader(strings.Repeat("a", size)))
@@ -752,7 +796,7 @@ func TestCPRPrivateCapacityRejectDoesNotReplayOrTrip(t *testing.T) {
 	server.EnableHTTP2 = true
 	server.StartTLS()
 	defer server.Close()
-	p := &Profile{config: config{Transfer: server.URL}, private: server.Client(), caps: capabilities{Epoch: strings.Repeat("e", 32), Routes: []string{"responses"}, MaxRaw: maxRaw, MaxFrame: maxRaw + headerSize}, checkAfter: time.Now().Add(time.Minute)}
+	p := &Profile{config: config{Transfer: server.URL}, private: server.Client(), caps: capabilities{Epoch: strings.Repeat("e", 32), Routes: []string{"responses"}, MaxRaw: defaultRaw, MaxFrame: defaultRaw + headerSize}, checkAfter: time.Now().Add(time.Minute)}
 	o := Options{Stream: true, Config: &dto.CPRChannelConfig{Mode: "private", SamplePermyriad: 10000, OnUnavailable: "direct_mesh"}}
 	r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://origin.test/v1/responses", strings.NewReader("{}"))
 	require.NoError(t, err)

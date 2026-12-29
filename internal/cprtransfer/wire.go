@@ -16,7 +16,8 @@ import (
 
 const (
 	headerSize    = 148
-	maxRaw        = 24 << 20
+	defaultRawMiB = 24
+	defaultRaw    = defaultRawMiB << 20
 	maxEncoded    = 16 << 20
 	minCompress   = 32 << 10
 	wsEncoderWait = 250 * time.Millisecond

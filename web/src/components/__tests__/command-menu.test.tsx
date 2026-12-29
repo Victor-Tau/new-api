@@ -35,7 +35,13 @@ import { useAuthStore } from '@/stores/auth-store'
 import { CommandMenu } from '../command-menu'
 import { Search } from '../search'
 
-const adminEntries = ['Channels', 'Models', 'Users', 'Redemption Codes']
+const adminEntries = [
+  'Channels',
+  'Models',
+  'Users',
+  'Redemption Codes',
+  'Invoice management',
+]
 const superAdminEntries = [
   'Risk audit',
   'Rust gateways',
@@ -110,7 +116,13 @@ test('regular users only find their own console pages in search', async () => {
   const entries = await searchEntriesFor(ROLE.USER)
 
   expect(entries).toEqual(
-    expect.arrayContaining(['API Keys', 'Usage Logs', 'Wallet', 'Profile'])
+    expect.arrayContaining([
+      'API Keys',
+      'Usage Logs',
+      'Wallet',
+      'Invoices',
+      'Profile',
+    ])
   )
   for (const entry of [...adminEntries, ...superAdminEntries]) {
     expect(entries).not.toContain(entry)
@@ -131,7 +143,9 @@ test('super admins find Request processing right after Plugins', async () => {
 
   expect(entries).toEqual(expect.arrayContaining(superAdminEntries))
   expect(entries.indexOf('Risk audit')).toBe(entries.indexOf('Users') + 1)
-  expect(entries.indexOf('Redemption Codes')).toBe(entries.indexOf('Risk audit') + 1)
+  expect(entries.indexOf('Redemption Codes')).toBe(
+    entries.indexOf('Risk audit') + 1
+  )
   expect(entries.indexOf('Request processing')).toBe(
     entries.indexOf('Plugins') + 1
   )

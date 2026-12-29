@@ -159,6 +159,7 @@ const paymentSchema = z.object({
   StripeWebhookSecret: z.string(),
   StripePriceId: z.string(),
   StripeUnitPrice: z.coerce.number().min(0),
+  InvoiceMinimumCNY: z.number().min(0.01).max(9999999999.99).multipleOf(0.01),
   StripeMinTopUp: z.coerce.number().min(0),
   StripeSmallTopUpFee: z.number().min(0).max(9999999999.99).multipleOf(0.01),
   StripeSmallTopUpFeeWaiverCNY: z
@@ -454,6 +455,7 @@ export function PaymentSettingsSection({
       StripeWebhookSecret: values.StripeWebhookSecret.trim(),
       StripePriceId: values.StripePriceId.trim(),
       StripeUnitPrice: values.StripeUnitPrice,
+      InvoiceMinimumCNY: values.InvoiceMinimumCNY,
       StripeMinTopUp: values.StripeMinTopUp,
       StripePromotionCodesEnabled: values.StripePromotionCodesEnabled,
       CreemApiKey: values.CreemApiKey.trim(),
@@ -501,6 +503,7 @@ export function PaymentSettingsSection({
       StripeWebhookSecret: initialRef.current.StripeWebhookSecret.trim(),
       StripePriceId: initialRef.current.StripePriceId.trim(),
       StripeUnitPrice: initialRef.current.StripeUnitPrice,
+      InvoiceMinimumCNY: initialRef.current.InvoiceMinimumCNY,
       StripeMinTopUp: initialRef.current.StripeMinTopUp,
       StripePromotionCodesEnabled:
         initialRef.current.StripePromotionCodesEnabled,
@@ -636,6 +639,13 @@ export function PaymentSettingsSection({
 
     if (sanitized.StripeUnitPrice !== initial.StripeUnitPrice) {
       updates.push({ key: 'StripeUnitPrice', value: sanitized.StripeUnitPrice })
+    }
+
+    if (sanitized.InvoiceMinimumCNY !== initial.InvoiceMinimumCNY) {
+      updates.push({
+        key: 'InvoiceMinimumCNY',
+        value: sanitized.InvoiceMinimumCNY,
+      })
     }
 
     if (sanitized.StripeMinTopUp !== initial.StripeMinTopUp) {
@@ -1433,6 +1443,9 @@ export function PaymentSettingsSection({
                       <code className='rounded bg-blue-100 px-1 py-0.5 text-xs dark:bg-blue-900'>
                         {t('checkout.session.completed')}
                       </code>{' '}
+                      <code className='rounded bg-blue-100 px-1 py-0.5 text-xs dark:bg-blue-900'>
+                        charge.refunded
+                      </code>{' '}
                       {t('and')}{' '}
                       <code className='rounded bg-blue-100 px-1 py-0.5 text-xs dark:bg-blue-900'>
                         {t('checkout.session.expired')}
@@ -1597,7 +1610,33 @@ export function PaymentSettingsSection({
                     )}
                   />
                 </div>
-                <div className='grid gap-6 md:grid-cols-2'>
+                <div className='grid gap-6 md:grid-cols-3'>
+                  <FormField
+                    control={form.control}
+                    name='InvoiceMinimumCNY'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>
+                          {t('Minimum invoice amount (CNY)')}
+                        </FormLabel>
+                        <FormControl>
+                          <Input
+                            type='number'
+                            min={0.01}
+                            step='0.01'
+                            max={9999999999.99}
+                            {...safeNumberFieldProps(field)}
+                          />
+                        </FormControl>
+                        <FormDescription>
+                          {t(
+                            'Applies to new invoice requests. Subscribe to charge.refunded in Stripe to track refunds.'
+                          )}
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
                   <FormField
                     control={form.control}
                     name='StripeSmallTopUpFee'

@@ -149,6 +149,13 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
+      - name: Verify standalone CPR gateway limits
+        working-directory: cpr-transfer
+        env:
+          CARGO_BUILD_JOBS: '2'
+        run: |
+          cargo fmt --check
+          cargo test --locked
       - name: Verify settings round trips on PostgreSQL
         run: |
           bash scripts/with-test-postgres.sh go test -v -count=1 -run '^TestInferencePresetSettingsAndDatabaseRoundTrip$' ./model | tee "$RUNNER_TEMP/roundtrip"

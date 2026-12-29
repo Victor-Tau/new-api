@@ -71,6 +71,19 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/verify/methods":             accessTokenAnyRule,
 	"POST /api/verify":                    accessTokenAnyRule,
 
+	// Invoices contain personal billing details. Only dashboard sessions may access them.
+	"GET /api/invoices":                       accessTokenSessionRule,
+	"GET /api/invoices/balance":               accessTokenSessionRule,
+	"GET /api/invoices/counts":                accessTokenSessionRule,
+	"POST /api/invoices":                      accessTokenSessionRule,
+	"POST /api/invoices/:id/withdraw":         accessTokenSessionRule,
+	"GET /api/invoices/:id/pdf":               accessTokenSessionRule,
+	"POST /api/invoices/:id/confirm":          accessTokenSessionRule,
+	"GET /api/invoice-management":             accessTokenSessionRule,
+	"POST /api/invoice-management/:id/issue":  accessTokenSessionRule,
+	"POST /api/invoice-management/:id/reject": accessTokenSessionRule,
+	"POST /api/invoice-management/:id/pdf":    accessTokenSessionRule,
+
 	// router/api-router.go: /api/user (self)
 	"GET /api/user/sessions":                       accessTokenSessionRule,
 	"DELETE /api/user/sessions/:sid":               accessTokenSessionRule,

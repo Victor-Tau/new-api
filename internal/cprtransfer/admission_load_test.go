@@ -46,7 +46,7 @@ func TestCPRHTTPAdmissionLoad(t *testing.T) {
 	var peak uint64
 	opts := Options{Channel: 923, Stream: true, Config: &dto.CPRChannelConfig{Mode: "private", SamplePermyriad: 10000, OnUnavailable: "direct_mesh"}}
 	p := &Profile{config: config{Transfer: "https://transfer.test"}, caps: capabilities{
-		Epoch: strings.Repeat("e", 32), Routes: []string{"responses"}, MaxRaw: maxRaw, MaxFrame: maxRaw + headerSize, MaxZstd: maxEncoded,
+		Epoch: strings.Repeat("e", 32), Routes: []string{"responses"}, MaxRaw: defaultRaw, MaxFrame: defaultRaw + headerSize, MaxZstd: maxEncoded,
 	}, checkAfter: time.Now().Add(time.Minute)}
 	for wave := range waves {
 		ready, release := make(chan struct{}, 2), make(chan struct{})

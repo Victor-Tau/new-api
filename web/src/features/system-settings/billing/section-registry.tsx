@@ -176,6 +176,7 @@ const BILLING_SECTIONS = [
           StripeWebhookSecret: settings.StripeWebhookSecret,
           StripePriceId: settings.StripePriceId,
           StripeUnitPrice: settings.StripeUnitPrice,
+          InvoiceMinimumCNY: settings.InvoiceMinimumCNY ?? 500,
           StripeMinTopUp: settings.StripeMinTopUp,
           ...getStripeServiceFeeDefaults(settings.StripeSmallTopUpFeeSettings),
           StripePromotionCodesEnabled: settings.StripePromotionCodesEnabled,
