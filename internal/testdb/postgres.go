@@ -1,4 +1,4 @@
-// Package testdb gives each fixture its own PostgreSQL schema. Never fall
+// Package testdb gives each fixture a PostgreSQL schema or an explicitly requested temporary SQLite database. Never fall
 // back to the application's SQL_DSN, even for tests that restart the app.
 package testdb
 
@@ -6,9 +6,11 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/glebarez/sqlite"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/postgres"
@@ -17,6 +19,13 @@ import (
 )
 
 func schemaDSN() (string, func() error, error) {
+	if os.Getenv("TEST_SQLITE") == "1" {
+		dir, err := os.MkdirTemp("", "newapi-test-")
+		if err != nil {
+			return "", nil, err
+		}
+		return "file:" + filepath.Join(dir, "test.db") + "?_pragma=busy_timeout(5000)&_txlock=immediate", func() error { return os.RemoveAll(dir) }, nil
+	}
 	u, err := url.Parse(os.Getenv("TEST_POSTGRES_DSN"))
 	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") ||
 		(u.Hostname() != "127.0.0.1" && u.Hostname() != "::1") ||
@@ -59,6 +68,9 @@ func DSN(t testing.TB) string {
 }
 
 func connect(dsn string) (*gorm.DB, error) {
+	if strings.HasPrefix(dsn, "file:") {
+		return gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: logger.Discard})
+	}
 	return gorm.Open(postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true}), &gorm.Config{Logger: logger.Discard})
 }
 

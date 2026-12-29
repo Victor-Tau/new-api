@@ -77,6 +77,7 @@ func resolveUserSortOptions(sortOptions []UserSortOptions) UserSortOptions {
 // User if you add sensitive fields, don't forget to clean them in setupLogin function.
 // Otherwise, the sensitive information will be saved on local storage in plain text!
 type User struct {
+	AccountType           string                     `json:"-" gorm:"size:24;not null;default:personal;<-:create"`
 	Id                    int                        `json:"id"`
 	Username              string                     `json:"username" gorm:"unique;index" validate:"max=20"`
 	Password              string                     `json:"password" gorm:"not null;" validate:"min=8,max=128"`

@@ -268,6 +268,9 @@ func migrateDB() error {
 	if err != nil {
 		return err
 	}
+	if err := migrateSites(DB, os.Getenv("RETAIL_SITE_PATH")); err != nil {
+		return fmt.Errorf("initialize site registry: %w", err)
+	}
 	if common.WalletWriteReceipts {
 		if err := DB.AutoMigrate(&WalletWriteReceipt{}); err != nil {
 			return err

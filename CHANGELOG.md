@@ -6,6 +6,7 @@
 
 ## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.5.5...main)
 
+- **升级提示** 首次迁移登记平台和个人站，已有账号保留个人身份。个人站路径默认为 `retail`，如需自定义，请在首次迁移前设置 `RETAIL_SITE_PATH` 并在后续启动时保留该配置。
 - 发布附件改为提供 `NOTICE`。Docker 镜像和桌面安装包保留署名声明，移除单独的项目许可文件和第三方依赖许可清单。
 
 ## [v0.5.5](https://github.com/Victor-Tau/new-api/compare/v0.5.4...v0.5.5) - 2026-12-29

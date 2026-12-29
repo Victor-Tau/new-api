@@ -21,6 +21,7 @@ cp deploy/.env.example .env
 | `CPR_TRANSFER_PROFILES_FILE` | 空 | [独立 CPR 渠道](../guides/channel-settings.md#独立-cpr-渠道)的只读 JSON 配置清单。专属传输仅用于类型 65，不改变其他渠道的请求限制。[远程 Rust 网关管理](./deployment.md#远程-rust-网关)也会核对这份清单，另需只读 SSH 清单。远端的 `RUNTIME_DIRECTORY` 由 systemd 用户服务设置，无需在应用环境中配置 |
 | `HOST` | 空 | 监听地址，空表示所有网卡 |
 | `PORT` | `3000` | 监听端口，优先于 `--port` |
+| `RETAIL_SITE_PATH` | `retail` | 首次迁移登记的个人站路径段，不带斜杠。后续启动须与登记值一致。`retail` 和 `platform` 始终保留 |
 | `SHUTDOWN_TIMEOUT_SECONDS` | `120` | 收到停止信号后等待 HTTP 请求结束的秒数。容器停止宽限期还需为后台任务、退款、记账和看板统计额外预留至少 55 秒，其中看板写入最多等待 5 秒 |
 | `DEFAULT_LANGUAGE` | `en` | 日志语言，以及对方未指定语言时的消息和邮件语言：`en` 或 `zh-CN` |
 | `GIN_MODE` | release | 设为 `debug` 时启用 Gin 调试模式 |

@@ -4,7 +4,7 @@
 
 平台在一个 New API 实例中服务个人用户和多家企业。平台维护一套模型目录和上游渠道，每家企业独立签约、预付和对账。平台管理员在 `/platform/` 开户时为企业设置专属路径。客户通过同一路径访问控制台、管理员工和调用模型，无需复制渠道或另行部署。
 
-> **升级影响**　所有业务请求都必须带站点前缀。原个人 API Key、余额和历史记录保留，旧客户端必须更新 Base URL。以个人站 `/xxxxx/` 为例，OpenAI 兼容地址从 `https://example.com/v1` 改为 `https://example.com/xxxxx/v1`。旧地址不再处理请求。
+> **升级影响**　所有业务请求都必须带站点前缀。原个人 API Key、余额和历史记录保留，旧客户端必须更新 Base URL。以个人站 `/retail/` 为例，OpenAI 兼容地址从 `https://example.com/v1` 改为 `https://example.com/retail/v1`。旧地址不再处理请求。
 
 ## 1. 首版范围
 
@@ -21,16 +21,16 @@
 
 ### 入口与客户端地址
 
-下表用 `example.com` 代表统一域名。每个站点占用域名后的一个路径段。个人站的 `xxxxx` 和两个企业路径均为示例，平台入口预留 `platform`。
+下表用 `example.com` 代表统一域名。每个站点占用域名后的一个路径段。个人站默认使用 `retail`，平台入口固定为 `platform`。两者均禁止企业占用。
 
 | 站点 | 控制台首页 | 登录请求 | OpenAI 兼容 Base URL |
 | --- | --- | --- | --- |
 | 平台管理 | `https://example.com/platform/` | `POST /platform/api/user/login` | 不提供客户中转 |
-| 个人站（ToC） | `https://example.com/xxxxx/` | `POST /xxxxx/api/user/login` | `https://example.com/xxxxx/v1` |
+| 个人站（ToC） | `https://example.com/retail/` | `POST /retail/api/user/login` | `https://example.com/retail/v1` |
 | 甲公司 | `https://example.com/企业1/` | `POST /企业1/api/user/login` | `https://example.com/企业1/v1` |
 | 乙公司 | `https://example.com/企业2/` | `POST /企业2/api/user/login` | `https://example.com/企业2/v1` |
 
-甲公司员工发起 `POST /企业1/v1/responses`，管理员通过 `GET /企业1/api/organization/usage` 查看消费。两者都归甲公司。把任一请求改到 `/企业2/`、`/xxxxx/`、`/platform/` 或去掉前缀都会被拒绝。路径用于选择站点，服务端还要核验身份与站点的对应关系。
+甲公司员工发起 `POST /企业1/v1/responses`，管理员通过 `GET /企业1/api/organization/usage` 查看消费。两者都归甲公司。把任一请求改到 `/企业2/`、`/retail/`、`/platform/` 或去掉前缀都会被拒绝。路径用于选择站点，服务端还要核验身份与站点的对应关系。
 
 ### 示例：两家企业共用 Codex
 
@@ -236,7 +236,7 @@ Key 可用额度 = max(0, Key 限额 − Key 净消费 − Key 在途预留)
 ### 7.2 站点路径的分配与生命周期
 
 - **设置入口。** 建议平台初次设置时指定个人站路径，升级时由平台管理员在开放业务前完成配置。创建企业时提交 `path_key`，例如 `企业1` 或 `acme`，只填一个路径段。平台管理入口固定为 `/platform/`。企业管理员没有修改站点路径的权限。
-- **统一校验。** 建议允许 1 至 32 个汉字、小写英文字母、数字和内部短横线，按 Unicode 字符计数。录入时做 NFC 规范化，英文字母转为小写并预览最终值。禁止分隔符、点段、空白、百分号、查询串和片段。为平台、个人站和已有业务入口保留名称，包括 `platform`、`api`、`v1`、`v1beta`、`pg`、`mj`、`dashboard`、`oauth` 和 `assets`。同时检查已启用的自定义路由，避免旧地址被误认成站点。
+- **统一校验。** 建议允许 1 至 32 个汉字、小写英文字母、数字和内部短横线，按 Unicode 字符计数。录入时做 NFC 规范化，英文字母转为小写并预览最终值。禁止分隔符、点段、空白、百分号、查询串和片段。为平台、个人站和已有业务入口保留名称，包括 `platform`、`retail`、`api`、`v1`、`v1beta`、`pg`、`mj`、`dashboard`、`oauth` 和 `assets`。同时检查已启用的自定义路由，避免旧地址被误认成站点。
 - **唯一性。** 所有站点共用同一张登记表。按规范路径的 UTF-8 字节建立唯一约束，避免依赖数据库默认排序规则。预检查只改善填写体验。创建企业与占用路径同一事务提交，冲突返回 `409`，不留下部分开户记录。提交后刷新路由缓存，无需重新编译、重启或逐家修改反向代理。
 - **稳定性。** 建议首版开通后固定路径。企业改名不改变地址，暂停或注销后仍保留路径归属，防止旧客户端把请求发给另一家企业。账单、任务和审计使用稳定的站点 ID、企业 ID 关联。
 - **中文地址。** 页面展示 `/企业1/`，复制给 SDK 的地址可用 UTF-8 百分号编码，如 `https://example.com/%E4%BC%81%E4%B8%9A1/v1`。两种写法指向同一站点。支持自动拼接 `/v1` 的客户端应复制站点根地址，避免重复追加版本段。

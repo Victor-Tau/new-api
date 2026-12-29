@@ -1,0 +1,102 @@
+package model
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/QuantumNous/new-api/internal/testdb"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+func TestOrganizationPath(t *testing.T) {
+	for _, raw := range []string{"", " ", " A", "b ", "-", "ab-", "-ab", "a/b", "a\\b", ".", "..", "a?", "a#", "a%20", "a_", "a+", "\xff", "😀", strings.Repeat("𠀀", 33)} {
+		_, err := OrganizationPath(raw, nil)
+		assert.ErrorIs(t, err, ErrInvalidSitePath, raw)
+	}
+	for _, raw := range []string{"Platform", "RETAIL", "api", "v1", "v1beta", "pg", "mj", "dashboard", "oauth", "assets", "custom", "自定义"} {
+		_, err := OrganizationPath(raw, []string{"/CUSTOM/x", "/自定义"})
+		assert.ErrorIs(t, err, ErrSitePathConflict, raw)
+	}
+	for raw, want := range map[string]string{"A": "a", "企业1-A": "企业1-a", strings.Repeat("𠀀", 32): strings.Repeat("𠀀", 32), "\u212A": "k"} {
+		got, err := OrganizationPath(raw, nil)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	}
+}
+
+func TestSiteMigrationAndOwnership(t *testing.T) {
+	db := testdb.Open(t)
+	require.NoError(t, db.AutoMigrate(&User{}))
+	require.NoError(t, db.Exec("ALTER TABLE users DROP COLUMN account_type").Error)
+	require.NoError(t, db.Exec("INSERT INTO users (username,password,quota) VALUES ('old','',42)").Error)
+	require.NoError(t, db.AutoMigrate(&User{}))
+	var user User
+	require.NoError(t, db.First(&user).Error)
+	assert.Equal(t, AccountPersonal, user.AccountType)
+	assert.Equal(t, "old", user.Username)
+	assert.Equal(t, 42, user.Quota)
+	for range 2 {
+		require.NoError(t, migrateSites(db, ""))
+	}
+	var sites []Site
+	require.NoError(t, db.Find(&sites).Error)
+	require.Len(t, sites, 2)
+	for _, kind := range []string{"platform", "retail"} {
+		site, err := SiteByPath(db, kind)
+		require.NoError(t, err)
+		assert.Nil(t, site.OrganizationID)
+		assert.Equal(t, kind, site.Kind)
+	}
+	require.ErrorIs(t, migrateSites(db, "other"), ErrSitePathConflict)
+
+	create := func(raw string) error {
+		return db.Transaction(func(tx *gorm.DB) error {
+			_, err := createOrganizationSite(tx, "测试", raw, nil)
+			return err
+		})
+	}
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, raw := range []string{"企业-A", "企业-a"} {
+		go func() { <-start; results <- create(raw) }()
+	}
+	close(start)
+	a, b := <-results, <-results
+	if a != nil {
+		a, b = b, a
+	}
+	require.NoError(t, a)
+	require.ErrorIs(t, b, ErrSitePathConflict)
+	site, err := SiteByPath(db, "企业-a")
+	require.NoError(t, err)
+	require.NotNil(t, site.OrganizationID)
+	var org Organization
+	require.NoError(t, db.First(&org, *site.OrganizationID).Error)
+	assert.Equal(t, "Asia/Shanghai", org.BillingTimezone)
+	require.NoError(t, db.Model(site).Update("status", "suspended").Error)
+	require.ErrorIs(t, create("企业-a"), ErrSitePathConflict)
+	fail := errors.New("provisioning failed")
+	require.ErrorIs(t, db.Transaction(func(tx *gorm.DB) error {
+		_, err := createOrganizationSite(tx, "回滚", "other", nil)
+		if err != nil {
+			return err
+		}
+		return fail
+	}), fail)
+	var count int64
+	require.NoError(t, db.Model(&Organization{}).Count(&count).Error)
+	assert.EqualValues(t, 1, count)
+	require.NoError(t, db.Model(&Site{}).Count(&count).Error)
+	assert.EqualValues(t, 3, count)
+	member := OrganizationMember{OrganizationID: org.ID, UserID: 2}
+	require.NoError(t, db.Create(&member).Error)
+	assert.Zero(t, member.LimitQuota)
+	assert.Equal(t, MemberPending, member.Status)
+	require.Error(t, db.Create(&OrganizationMember{OrganizationID: org.ID + 1, UserID: member.UserID}).Error)
+	grant := OrganizationMemberGroup{OrganizationID: org.ID, MemberID: member.ID, ModelGroupID: 3}
+	require.NoError(t, db.Create(&grant).Error)
+	require.Error(t, db.Create(&grant).Error)
+}
