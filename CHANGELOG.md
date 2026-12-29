@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.5.4...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.5.5...main)
+
+## [v0.5.5](https://github.com/Victor-Tau/new-api/compare/v0.5.4...v0.5.5) - 2026-12-29
 
 - **升级提示** 升级前备份数据库。开票记录和 PDF 保存在主库。修改私网原文上限前先同步更新远端 Rust 网关。
 - **CPR 网关传输** 类型 65 的单次原文上限可配置为 1–64 MiB，默认 24 MiB，建议 32 MiB。实际取发送端与接收端较小值，压缩载荷仍限 16 MiB。调高前请评估并发请求的内存占用。
