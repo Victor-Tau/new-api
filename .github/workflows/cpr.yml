@@ -151,9 +151,9 @@ jobs:
           # Use identical benchmark bodies and load the built-ins in both processes.
           channels=model/channel_constraint_test.go
           plugins=relay/requestplugin/requestplugin_test.go
-          sed -n '/^func BenchmarkGetRandomSatisfiedChannel(/,/^}/p' "$channels" >> "$old/$channels"
+          sed -n '/^func BenchmarkGetRandomSatisfiedChannel(/,/^}$/p' "$channels" >> "$old/$channels"
           sed -i '/^import (/a\    _ "github.com/QuantumNous/new-api/plugins"' "$old/$plugins"
-          sed -n '/^func BenchmarkIngressLargeInlinePNG(/,/^}/p; /^func BenchmarkGeminiNonStreamReplyOff(/,/^}/p' "$plugins" >> "$old/$plugins"
+          sed -n '/^func BenchmarkIngressLargeInlinePNG(/,/^}$/p; /^func BenchmarkGeminiNonStreamReplyOff(/,/^}$/p' "$plugins" >> "$old/$plugins"
           for tree in "$old" "$PWD"; do
             echo "Measuring $tree"
             (cd "$tree" && go test -p 1 -run '^$' -bench '^(BenchmarkGetRandomSatisfiedChannel|BenchmarkIngressLargeInlinePNG|BenchmarkGeminiNonStreamReplyOff)$' -benchmem -benchtime=300ms -count=3 ./model ./relay/requestplugin)
