@@ -1,20 +1,24 @@
 package controller
 
 import (
-	"github.com/tidwall/gjson"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/internal/testdb"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func TestAuthLogoutRejectsRefreshCookieSessionMismatch(t *testing.T) {
@@ -430,7 +434,19 @@ func TestOrganizationFinancialHTTPAndExport(t *testing.T) {
 		assert.Equal(t, byte('\''), organizationCSVText(unsafe)[0])
 	}
 	assert.Equal(t, http.StatusBadRequest, report("?organization_id=1", manager).Code)
-	assert.Equal(t, http.StatusNotFound, report("?member_id=10001", manager).Code)
+	missing := report("?member_id=10001", manager)
+	assert.Equal(t, http.StatusNotFound, missing.Code)
+	tenantB := model.Organization{Name: "not included", Status: "active"}
+	require.NoError(t, db.Create(&tenantB).Error)
+	employeeB := model.User{Username: "other-employee", AccountType: model.AccountOrganization, Password: "unused", AffCode: "other-member"}
+	require.NoError(t, db.Create(&employeeB).Error)
+	memberB := model.OrganizationMember{OrganizationID: tenantB.ID, UserID: employeeB.Id, Status: model.MemberActive}
+	require.NoError(t, db.Create(&memberB).Error)
+	require.NoError(t, db.Create(&model.OrganizationLedger{OrganizationID: tenantB.ID, MemberID: memberB.ID, OperationID: "private operation", Reason: "other company", Kind: model.OrgCredit, Balance: 143}).Error)
+	foreign := report("?member_id="+strconv.Itoa(memberB.ID), manager)
+	assert.Equal(t, missing.Code, foreign.Code)
+	assert.Equal(t, missing.Body.String(), foreign.Body.String())
+	assert.NotContains(t, report("", manager).Body.String(), "other company")
 	assert.Equal(t, http.StatusForbidden, report("", identity).Code)
 	require.NoError(t, db.Model(&model.UserSession{}).Where("sid = ?", manager.SessionID).Update("status", model.UserSessionStatusRevoked).Error)
 	revoked := report("", manager)
@@ -545,4 +561,184 @@ func TestOrganizationMemberViewsHTTP(t *testing.T) {
 	require.NoError(t, db.Model(&org).Update("admin_member_id", staff.ID).Error)
 	assert.Equal(t, 404, request(manager, staff.ID).Code)
 	assert.Equal(t, 404, request(manager, 0).Code)
+}
+
+func TestFourSiteBrowserSessionIsolation(t *testing.T) {
+	admin, _ := setupSecurityEnrollmentTest(t)
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.Site{}, &model.Organization{}, &model.OrganizationMember{}))
+	require.NoError(t, db.Model(admin).Update("role", common.RoleRootUser).Error)
+	require.NoError(t, model.PublishUserAuthCache(admin.Id))
+	oldLogin, oldSecure := common.PasswordLoginEnabled, common.SessionCookieSecure
+	common.PasswordLoginEnabled, common.SessionCookieSecure = true, true
+	t.Cleanup(func() { common.PasswordLoginEnabled, common.SessionCookieSecure = oldLogin, oldSecure })
+
+	// The same personal account signs in to both the platform and retail sites.
+	// Each organization has a separate member, all under one HTTPS origin.
+	type tab struct {
+		key, username, sid, access string
+	}
+	tabs := []tab{
+		{key: model.SitePlatform, username: admin.Username},
+		{key: model.SiteRetail, username: admin.Username},
+		{key: "acme", username: "member-a"},
+		{key: "企业1", username: "member-b"},
+	}
+	for _, current := range tabs {
+		site := model.Site{Kind: current.key, PathKey: []byte(current.key), Status: "active"}
+		if current.username == admin.Username {
+			site.SystemKey = &current.key
+		} else {
+			org := model.Organization{Name: current.key, Status: "active"}
+			require.NoError(t, db.Create(&org).Error)
+			site.Kind, site.OrganizationID = model.SiteOrganization, &org.ID
+			user := model.User{Username: current.username, Password: admin.Password, AccountType: model.AccountOrganization,
+				Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AuthVersion: 1}
+			require.NoError(t, db.Omit("AffCode", "VIPLevel").Create(&user).Error)
+			require.NoError(t, db.Create(&model.OrganizationMember{UserID: user.Id, OrganizationID: org.ID, Status: model.MemberActive}).Error)
+			require.NoError(t, model.PublishUserAuthCache(user.Id))
+		}
+		require.NoError(t, db.Create(&site).Error)
+	}
+
+	engine := gin.New()
+	engine.POST("/api/user/login", Login)
+	engine.GET("/api/user/sessions", middleware.UserAuth(), GetLoginSessions)
+	engine.POST("/api/user/auth/refresh", middleware.SessionCookieOriginGuard(), RefreshAuth)
+	engine.POST("/api/user/auth/logout", middleware.SessionCookieOriginGuard(), AuthLogout)
+	jar, err := cookiejar.New(nil)
+	require.NoError(t, err)
+
+	// net/http/cookiejar compares URL.Path directly with the wire Cookie Path.
+	// Supply the encoded browser path here, including for the Chinese site.
+	address := func(key, path string) *url.URL {
+		return &url.URL{Scheme: "https", Host: "browser.test", Path: "/" + url.PathEscape(key) + path}
+	}
+	refresh := func(current tab) string {
+		t.Helper()
+		cookies := jar.Cookies(address(current.key, "/api/user/auth/refresh"))
+		require.Equal(t, 2, len(cookies), current.key)
+		for _, cookie := range cookies {
+			if cookie.Name == service.RefreshCookieName {
+				sid, ok := service.RefreshTokenSID(cookie.Value)
+				require.True(t, ok && sid == current.sid, current.key)
+				return cookie.Value
+			}
+		}
+		t.Fatal("missing site refresh cookie")
+		return ""
+	}
+
+	// Exercise the actual login, cookie rotation, Origin guard and bearer
+	// middleware in memory. A different source deliberately supplies a valid
+	// session from the wrong site, bypassing the browser's normal path filter.
+	send := func(target, source tab, path string, expected int) gjson.Result {
+		t.Helper()
+		method, body := http.MethodPost, ""
+		if path == "/api/user/sessions" {
+			method = http.MethodGet
+		}
+		if path == "/api/user/login" {
+			payload, err := common.Marshal(LoginRequest{Username: source.username, Password: "enrollment-password"})
+			require.NoError(t, err)
+			body = string(payload)
+		}
+		site, err := model.SiteByPath(db, target.key)
+		require.NoError(t, err)
+		ctx := model.WithSite(t.Context(), site)
+		targetURL := address(target.key, path)
+		req := httptest.NewRequestWithContext(ctx, method, "https://browser.test"+targetURL.Path, strings.NewReader(body))
+		req.Header.Set("Origin", "https://browser.test")
+		req.Header.Set("Content-Type", "application/json")
+		if source.sid != "" {
+			req.Header.Set("X-Auth-Session", source.sid)
+			req.Header.Set("Authorization", "Bearer "+source.access)
+		}
+		for _, cookie := range jar.Cookies(address(source.key, path)) {
+			req.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		http.StripPrefix("/"+target.key, engine).ServeHTTP(w, req)
+		require.Equal(t, expected, w.Code, "%s %s", target.key, path)
+		if source.key != target.key {
+			assert.Zero(t, len(w.Header().Values("Set-Cookie")))
+		}
+		jar.SetCookies(targetURL, w.Result().Cookies())
+		return gjson.ParseBytes(w.Body.Bytes())
+	}
+
+	for i := range tabs {
+		current := &tabs[i]
+		login := send(*current, *current, "/api/user/login", http.StatusOK)
+		require.True(t, login.Get("success").Bool(), current.key)
+		require.Equal(t, current.username, login.Get("data.user.username").String())
+		current.sid, current.access = login.Get("data.session.sid").String(), login.Get("data.access_token").String()
+		require.NotEmpty(t, current.sid)
+		require.NotEmpty(t, current.access)
+	}
+	require.Zero(t, len(jar.Cookies(address("", ""))))
+	for i, target := range tabs {
+		for j, source := range tabs {
+			if i == j {
+				continue
+			}
+			for _, path := range []string{"/api/user/sessions", "/api/user/auth/refresh", "/api/user/auth/logout"} {
+				denied := send(target, source, path, http.StatusForbidden)
+				assert.False(t, denied.Get("data").Exists())
+			}
+		}
+	}
+
+	// Every surviving tab retains its own cookie and can list just its
+	// current session, even when it shares the same user ID with another.
+	checkTabs := func() {
+		t.Helper()
+		for _, other := range tabs {
+			if other.sid == "" {
+				require.Zero(t, len(jar.Cookies(address(other.key, "/api/user/auth/refresh"))))
+				continue
+			}
+			page := jar.Cookies(address(other.key, "/dashboard/overview"))
+			require.Equal(t, 1, len(page))
+			assert.Equal(t, service.SessionHintCookieName, page[0].Name)
+			active := send(other, other, "/api/user/sessions", http.StatusOK).Get("data").Array()
+			require.Equal(t, 1, len(active))
+			assert.Equal(t, other.sid, active[0].Get("sid").String())
+			assert.True(t, active[0].Get("current").Bool())
+		}
+	}
+	checkTabs()
+	cookies := make(map[string]string)
+	for _, current := range tabs {
+		cookies[current.key] = refresh(current)
+	}
+	for i := range tabs {
+		current := &tabs[i]
+		result := send(*current, *current, "/api/user/auth/refresh", http.StatusOK)
+		require.Equal(t, current.sid, result.Get("data.session.sid").String())
+		require.Equal(t, current.username, result.Get("data.user.username").String())
+		current.access = result.Get("data.access_token").String()
+		require.NotEmpty(t, current.access)
+		next := refresh(*current)
+		assert.True(t, cookies[current.key] != next, "the current refresh cookie must rotate")
+		cookies[current.key] = next
+		for _, other := range tabs {
+			assert.True(t, cookies[other.key] == refresh(other), other.key)
+		}
+	}
+	checkTabs()
+	for _, index := range []int{3, 0, 2, 1} {
+		current := &tabs[index]
+		logout := send(*current, *current, "/api/user/auth/logout", http.StatusOK)
+		require.True(t, logout.Get("data.cookie_cleared").Bool())
+		assert.Equal(t, current.sid, logout.Get("data.revoked_sid").String())
+		send(*current, *current, "/api/user/sessions", http.StatusUnauthorized)
+		current.sid = ""
+		for _, other := range tabs {
+			if other.sid != "" {
+				assert.True(t, cookies[other.key] == refresh(other), other.key)
+			}
+		}
+		checkTabs()
+	}
 }

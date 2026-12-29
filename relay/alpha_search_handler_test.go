@@ -162,6 +162,8 @@ func TestDeepSeekToolsHelper(t *testing.T) {
 			require.NoError(t, err, "the routing name is priced out of the box")
 			settlement := &recordedSettlement{}
 			info.Billing = settlement
+			// A synthetic settlement has no backing account or reminder worker.
+			info.UserSetting.QuotaWarningEnabled = new(false)
 
 			apiErr := DeepSeekToolsHelper(c, info)
 			if tc.status == 0 {

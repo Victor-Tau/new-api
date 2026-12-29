@@ -2759,7 +2759,8 @@ func TestResponsesWebSocketRiskBlockBeforeNextTurn(t *testing.T) {
 	})
 	require.NoError(t, model.DB.AutoMigrate(&model.RiskRule{}, &model.RiskEvent{}))
 	t.Cleanup(func() {
-		require.NoError(t, model.DB.Exec("TRUNCATE risk_events, risk_rules").Error)
+		require.NoError(t, model.DB.Exec("DELETE FROM risk_events").Error)
+		require.NoError(t, model.DB.Exec("DELETE FROM risk_rules").Error)
 		require.NoError(t, model.InitRiskAudit())
 	})
 	const message = "Your session is restricted."

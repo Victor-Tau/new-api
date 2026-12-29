@@ -135,12 +135,19 @@ func TestUserAuthNeverFallsBackForRecognizedInvalidInternalJWT(t *testing.T) {
 	setupDashboardAuthMiddlewareTest(t)
 	// Simulate an imported legacy token column wide enough to collide with
 	// the full JWT. The standard CHAR(32) schema cannot represent this case.
-	require.NoError(t, model.DB.Exec("ALTER TABLE users ALTER COLUMN access_token TYPE text").Error)
+	if model.DB.Dialector.Name() == "postgres" {
+		require.NoError(t, model.DB.Exec("ALTER TABLE users ALTER COLUMN access_token TYPE text").Error)
+	}
 	identity := service.AuthIdentity{UserID: 42, SessionID: "session-42", UserAuthVersion: 1, SessionVersion: 1}
 	token, _, err := service.IssueAccessToken(identity)
 	require.NoError(t, err)
 	tampered := tamperDashboardToken(token)
-	createMiddlewarePATUser(t, "jwt-fallback-user", tampered)
+	colliding := createMiddlewarePATUser(t, "jwt-fallback-user", tampered)
+	// SQLite ignores CHAR length. Verify that both dialects actually stored
+	// the entire colliding credential before exercising the fallback guard.
+	var saved string
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", colliding.Id).Pluck("access_token", &saved).Error)
+	require.Equal(t, tampered, saved)
 	router := gin.New()
 	router.GET("/protected", UserAuth(), func(c *gin.Context) {
 		c.Status(http.StatusNoContent)

@@ -33,6 +33,7 @@ type organizationRelayFixture struct {
 	relayHarness
 	org, member, standard, premium int
 	opening                        int64
+	selected                       atomic.Int64
 }
 
 func newOrganizationRelay(t *testing.T, upstream string, auto bool, balance int64) *organizationRelayFixture {
@@ -105,6 +106,13 @@ func newOrganizationRelay(t *testing.T, upstream string, auto bool, balance int6
 	f.tokenID = key.Id
 	engine := gin.New()
 	engine.Use(siteRoute, middleware.RequestId())
+	engine.Use(func(c *gin.Context) {
+		c.Next()
+		if common.GetContextKeyInt(c, constant.ContextKeyChannelId) != 0 {
+			f.selected.Add(1)
+		}
+	})
+	registerOrganizationRoutes(engine.Group("/api"))
 	SetRelayRouter(engine)
 	SetTaskPluginProtocolRouter(engine)
 	SetTaskRouter(engine)
@@ -120,11 +128,21 @@ func newOrganizationRelay(t *testing.T, upstream string, auto bool, balance int6
 
 func (f *organizationRelayFixture) sendRequest(t *testing.T, path, body string, status int) string {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.gateway.URL+"/acme"+path, strings.NewReader(body))
+	return f.siteRequest(t, http.MethodPost, "/acme"+path, "sk-employeekey", body, status)
+}
+
+func (f *organizationRelayFixture) siteRequest(t *testing.T, method, path, credential, body string, status int) string {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), method, f.gateway.URL+path, strings.NewReader(body))
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer sk-employeekey")
-	client := f.gateway.Client()
+	req.Header.Set("Authorization", "Bearer "+credential)
+	if req.URL.RequestURI() != path {
+		// Keep the raw UTF-8 request target distinct from its escaped form on the wire.
+		req.URL.Opaque = path
+	}
+	client := *f.gateway.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	client.Timeout = 10 * time.Second
 	res, err := client.Do(req)
 	require.NoError(t, err)
@@ -132,7 +150,11 @@ func (f *organizationRelayFixture) sendRequest(t *testing.T, path, body string, 
 	reply, err := io.ReadAll(res.Body)
 	require.NoError(t, err)
 	f.waitIdle(t)
-	require.Equal(t, status, res.StatusCode, "%s", reply)
+	require.Equal(t, status, res.StatusCode, "%s %s %s", method, path, reply)
+	if status >= http.StatusBadRequest {
+		assert.Empty(t, res.Header.Values("Set-Cookie"))
+		assert.Empty(t, res.Header.Get("Location"))
+	}
 	return string(reply)
 }
 
@@ -242,6 +264,7 @@ func TestOrganizationRelayAutoRetry(t *testing.T) {
 	}{
 		{"supplement", 500, http.StatusOK, 2},
 		{"insufficient", 150, http.StatusForbidden, 1},
+		{"revoked", 500, http.StatusForbidden, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			upstream := newFakeUpstream(t)
@@ -250,6 +273,12 @@ func TestOrganizationRelayAutoRetry(t *testing.T) {
 				if n == 1 {
 					assert.Equal(t, "Bearer standard", req.Header.Get("Authorization"))
 					f.held(t, 100)
+					if tc.name == "revoked" {
+						// Revoke only the next group while the first request is in flight.
+						result := model.DB.Where("organization_id = ? AND member_id = ? AND model_group_id = ?", f.org, f.member, f.premium).Delete(&model.OrganizationMemberGroup{})
+						assert.NoError(t, result.Error)
+						assert.EqualValues(t, 1, result.RowsAffected)
+					}
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusServiceUnavailable)
 					_, _ = io.WriteString(w, `{"error":{"type":"server_error","message":"temporarily unavailable"}}`)
@@ -270,6 +299,10 @@ func TestOrganizationRelayAutoRetry(t *testing.T) {
 				f.checkAccounting(t, 200, 1)
 			} else {
 				assert.Equal(t, model.ChargeReleased, charges[0].Status)
+				assert.Equal(t, f.standard, charges[0].ModelGroupID)
+				var raised int64
+				require.NoError(t, model.DB.Model(&model.OrganizationLedger{}).Where("reserved_delta > ?", 0).Count(&raised).Error)
+				assert.EqualValues(t, 1, raised)
 				f.checkAccounting(t, 0, 0)
 			}
 		})
@@ -403,8 +436,8 @@ func newOrganizationTask(t *testing.T, terminal string) (*organizationRelayFixtu
 	monthEnd := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, zone).Add(-time.Second)
 	require.NoError(t, db.Model(&model.OrganizationContract{}).Where("organization_id = ?", f.org).Update("effective_at", monthEnd.Unix()-60).Error)
 	originalClock := db.Config.NowFunc
-	db.Config.NowFunc = func() time.Time {return monthEnd}
-	defer func() {db.Config.NowFunc = originalClock}()
+	db.Config.NowFunc = func() time.Time { return monthEnd }
+	defer func() { db.Config.NowFunc = originalClock }()
 	reply := f.sendRequest(t, path, `{"model":"X","seconds":2}`, http.StatusOK)
 	id := gjson.Get(reply, "task_id").String()
 	require.NotEmpty(t, id)
@@ -438,7 +471,7 @@ func TestOrganizationTaskOriginalPeriodAndPrice(t *testing.T) {
 	require.NoError(t, db.Model(&model.Token{}).Where("id = ?", task.PrivateData.TokenId).Update("status", common.TokenStatusDisabled).Error)
 	require.NoError(t, db.Model(&model.OrganizationContract{}).Where("id = ?", charge.ContractID).Updates(map[string]any{"version": 2, "status": "expired"}).Error)
 	require.NoError(t, db.Model(&model.ModelGroup{}).Where("id = ?", charge.ModelGroupID).Update("base_ratio", 5).Error)
-	require.NoError(t, db.Model(&model.Option{}).Where("key = ?", "billing_setting.plugin_billing_expr").Update("value", "{}").Error)
+	require.NoError(t, db.Model(&model.Option{}).Where(map[string]any{"key": "billing_setting.plugin_billing_expr"}).Update("value", "{}").Error)
 	require.Equal(t, 1, service.RunTaskPollingOnce(t.Context(), nil).UnfinishedTasks)
 	require.NoError(t, db.First(task, task.ID).Error)
 	require.Equal(t, model.TaskStatus(model.TaskStatusSuccess), task.Status)
@@ -530,4 +563,149 @@ func TestOrganizationTaskArtifactAccess(t *testing.T) {
 	read(link.Path, "otherkey", 404)
 	require.NoError(t, db.Model(&model.OrganizationMember{}).Where("id = ?", f.member).Update("status", model.MemberDisabled).Error)
 	read(link.RequestURI(), "", 404)
+}
+
+func TestOrganizationRelayChineseSite(t *testing.T) {
+	upstream := newFakeUpstream(t)
+	f := newOrganizationRelay(t, upstream.URL, false, 500)
+	db := model.DB
+	const prefix = "甲公司"
+	var site model.Site
+	require.NoError(t, db.Where("organization_id = ?", f.org).Take(&site).Error)
+	require.NoError(t, db.Model(&site).Update("path_key", []byte(prefix)).Error)
+	for _, address := range []string{prefix, url.PathEscape(prefix)} {
+		reply := f.siteRequest(t, http.MethodPost, "/"+address+"/v1/chat/completions", "sk-employeekey", organizationChat, http.StatusOK)
+		assert.Equal(t, "chatcmpl-1", gjson.Get(reply, "id").String())
+	}
+	requests := upstream.captured()
+	require.Len(t, requests, 2)
+	for _, req := range requests {
+		assert.Equal(t, http.MethodPost, req.Method)
+		assert.Equal(t, "/v1/chat/completions", req.URL)
+		assert.Equal(t, "Bearer standard", req.Header.Get("Authorization"))
+	}
+	assert.EqualValues(t, 2, f.selected.Load())
+	var charges []model.OrganizationCharge
+	require.NoError(t, db.Find(&charges).Error)
+	require.Len(t, charges, 2)
+	for _, charge := range charges {
+		assert.Equal(t, site.ID, charge.SiteID)
+		assert.Equal(t, f.org, charge.OrganizationID)
+		assert.Equal(t, f.member, charge.MemberID)
+		assert.Equal(t, f.tokenID, charge.TokenID)
+	}
+	f.checkAccounting(t, 200, 2)
+}
+
+func TestOrganizationRelayCrossSite(t *testing.T) {
+	upstream := newFakeUpstream(t)
+	f := newOrganizationRelay(t, upstream.URL, false, 500)
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.UserSession{}))
+	beta := model.Organization{Name: "Beta", Status: "active"}
+	require.NoError(t, db.Create(&beta).Error)
+	require.NoError(t, db.Create(&model.OrganizationWallet{OrganizationID: beta.ID, Balance: 400}).Error)
+	require.NoError(t, db.Create(&model.Site{Kind: model.SiteOrganization, PathKey: []byte("beta"), OrganizationID: &beta.ID, Status: "active"}).Error)
+	retail, platform := model.SiteRetail, model.SitePlatform
+	store := model.Site{Kind: retail, PathKey: []byte(retail), SystemKey: &retail, Status: "active"}
+	require.NoError(t, db.Create(&store).Error)
+	require.NoError(t, db.Create(&model.Site{Kind: platform, PathKey: []byte(platform), SystemKey: &platform, Status: "active"}).Error)
+	personal := model.User{AccountType: model.AccountPersonal, Username: "shopper", AffCode: "shopper", Status: common.UserStatusEnabled, Role: common.RoleCommonUser, Quota: 600}
+	require.NoError(t, db.Create(&personal).Error)
+	key := model.Token{SiteID: store.ID, UserId: personal.Id, Key: "shopperkey", Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: 300}
+	require.NoError(t, db.Create(&key).Error)
+
+	// Both credentials must work on their home site before a cross-site denial is meaningful.
+	valid, err := model.ValidateSiteToken(model.WithSite(t.Context(), &store), key.Key)
+	require.NoError(t, err)
+	require.Equal(t, key.Id, valid.Id)
+	catalog := f.siteRequest(t, http.MethodGet, "/acme/v1/models", "sk-employeekey", "", http.StatusOK)
+	require.Equal(t, "X", gjson.Get(catalog, "data.0.id").String())
+	var employeeKey model.Token
+	require.NoError(t, db.First(&employeeKey, f.tokenID).Error)
+	session, err := service.CreateSiteLoginSession(employeeKey.Binding(), f.userID, 0, "password", "127.0.0.1", "test")
+	require.NoError(t, err)
+	overview := f.siteRequest(t, http.MethodGet, "/acme/api/organization/overview", session.AccessToken, "", http.StatusOK)
+	require.EqualValues(t, f.member, gjson.Get(overview, "data.member_id").Int())
+	assert.False(t, gjson.Get(overview, "data.admin").Bool())
+
+	for _, tc := range []struct {
+		path, credential string
+		status           int
+	}{
+		{"/beta", "sk-employeekey", http.StatusForbidden},
+		{"/retail", "sk-employeekey", http.StatusForbidden},
+		{"/platform", "sk-employeekey", http.StatusNotFound},
+		{"/acme", "sk-shopperkey", http.StatusForbidden},
+	} {
+		for _, req := range []struct{ method, route, body string }{
+			{http.MethodGet, "/v1/models", ""},
+			{http.MethodPost, "/v1/chat/completions", organizationChat},
+		} {
+			reply := f.siteRequest(t, req.method, tc.path+req.route, tc.credential, req.body, tc.status)
+			assert.Empty(t, reply, tc.path+req.route)
+		}
+	}
+	for _, path := range []string{"/platform/api/admin/organizations", "/beta/api/organization/overview"} {
+		reply := f.siteRequest(t, http.MethodGet, path, session.AccessToken, "", http.StatusForbidden)
+		assert.False(t, gjson.Get(reply, "success").Bool())
+		assert.False(t, gjson.Get(reply, "data").Exists())
+		assert.NotContains(t, reply, beta.Name)
+	}
+	f.siteRequest(t, http.MethodGet, "/acme/api/admin/organizations", session.AccessToken, "", http.StatusNotFound)
+	assert.Zero(t, f.selected.Load())
+	assert.Empty(t, upstream.captured())
+	for _, table := range []any{&model.OrganizationCharge{}, &model.OrganizationLedger{}, &model.MemberUsagePeriod{}, &model.SubscriptionPreConsumeRecord{}} {
+		var n int64
+		require.NoError(t, db.Model(table).Count(&n).Error)
+		assert.Zero(t, n, "%T", table)
+	}
+	for orgID, opening := range map[int]int64{f.org: f.opening, beta.ID: 400} {
+		var wallet model.OrganizationWallet
+		require.NoError(t, db.Where("organization_id = ?", orgID).Take(&wallet).Error)
+		assert.Equal(t, opening, wallet.Balance)
+		assert.Zero(t, wallet.Reserved)
+	}
+	for id, remaining := range map[int]int{f.tokenID: 700, key.Id: key.RemainQuota} {
+		var saved model.Token
+		require.NoError(t, db.First(&saved, id).Error)
+		assert.Equal(t, remaining, saved.RemainQuota)
+		assert.Zero(t, saved.ReservedQuota)
+		assert.Zero(t, saved.UsedQuota)
+	}
+	var account model.User
+	require.NoError(t, db.First(&account, personal.Id).Error)
+	assert.Equal(t, personal.Quota, account.Quota)
+	assert.Zero(t, account.UsedQuota)
+}
+
+func TestOrganizationRelayAutoRetryWithinGroup(t *testing.T) {
+	upstream := newFakeUpstream(t)
+	f := newOrganizationRelay(t, upstream.URL, true, 500)
+	// Prefer the existing channel deterministically, then try the group's backup.
+	db := model.DB
+	require.NoError(t, db.Model(&model.Channel{}).Where("name = ?", "standard").Update("priority", 10).Error)
+	backup := model.Channel{Key: "fallback", Name: "fallback", Type: constant.ChannelTypeOpenAI, Group: "unrelated", Models: "X", Status: common.ChannelStatusEnabled, BaseURL: &upstream.URL}
+	require.NoError(t, db.Create(&backup).Error)
+	require.NoError(t, db.Create(&model.ModelGroupChannel{ModelGroupID: f.standard, ChannelID: backup.Id}).Error)
+	upstream.respond = func(w http.ResponseWriter, attempt int, req capturedRequest) {
+		f.held(t, 100)
+		if attempt == 1 {
+			assert.Equal(t, "Bearer standard", req.Header.Get("Authorization"))
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":{"type":"server_error","message":"temporarily unavailable"}}`)
+			return
+		}
+		assert.Equal(t, "Bearer fallback", req.Header.Get("Authorization"))
+		writeChat(w, req)
+	}
+	f.sendRequest(t, "/v1/chat/completions", organizationChat, http.StatusOK)
+	require.Len(t, upstream.captured(), 2)
+	var charges []model.OrganizationCharge
+	require.NoError(t, db.Find(&charges).Error)
+	require.Len(t, charges, 1)
+	assert.Equal(t, f.standard, charges[0].ModelGroupID)
+	assert.Equal(t, backup.Id, charges[0].ChannelID)
+	f.checkAccounting(t, 100, 1)
 }

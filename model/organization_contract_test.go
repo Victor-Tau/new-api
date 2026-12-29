@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestContractFloatingAndLocked(t *testing.T) {
@@ -116,6 +117,37 @@ func TestContractFloatingAndLocked(t *testing.T) {
 	assert.EqualValues(t, 1, current.Contract.Version)
 	assert.EqualValues(t, 2, next.Contract.Version)
 	check(quote(b), 750)
+
+	// Use a per-session clock to check both ends of each published window.
+	// Alpha renews at the very second Beta loses access.
+	at := func(o *ProvisionResult, when int64, version int64) ContractPrice {
+		t.Helper()
+		clock := db.Session(&gorm.Session{NowFunc: func() time.Time { return time.Unix(when, 0) }})
+		rows, err := OrganizationCandidates(clock, &o.Site, o.Member.UserID, 0, "X", "auto")
+		if version == 0 {
+			require.ErrorIs(t, err, ErrSiteMismatch)
+			require.Empty(t, rows)
+			return ContractPrice{}
+		}
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		assert.Equal(t, o.Organization.ID, rows[0].Contract.OrganizationID)
+		assert.Equal(t, version, rows[0].Contract.Version)
+		return rows[0].Price
+	}
+	transition := next.Contract.EffectiveAt
+	require.Equal(t, first.Contract.ExpiresAt, transition)
+	require.Equal(t, second.Contract.ExpiresAt, transition)
+	inFlight := at(a, transition-1, 1)
+	inFlightLocked := at(b, transition-1, 1)
+	check(at(a, transition, 2), 0)
+	at(b, transition, 0)
+	check(at(a, next.Contract.ExpiresAt-1, 2), 0)
+	at(a, next.Contract.ExpiresAt, 0)
+	check(inFlight, 720)
+	check(inFlightLocked, 750)
+	check(original, 600)
+
 	require.NoError(t, db.Model(&ch).Update("model_mapping", `{"X":"Y"}`).Error)
 	_, err = OrganizationCandidates(db, &b.Site, b.Member.UserID, 0, "X", "")
 	require.ErrorIs(t, err, ErrSiteMismatch)

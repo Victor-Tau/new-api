@@ -136,6 +136,9 @@ func migrateTokenKeyUniqueness(db *gorm.DB) error {
 		return fmt.Errorf("parse token schema: %w", err)
 	}
 	tableName := statement.Schema.Table
+	if db.Dialector.Name() == "sqlite" {
+		return migrateSQLiteTokenKey(db, tableName)
+	}
 	constraints, err := inspectTokenKeyUniqueConstraints(db, tableName)
 	if err != nil {
 		return err

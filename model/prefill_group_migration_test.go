@@ -13,6 +13,10 @@ import (
 )
 
 func TestMigratePrefillGroupUniquenessPostgreSQL(t *testing.T) {
+	if DB.Dialector.Name() == "sqlite" {
+		t.Run("sqlite", testSQLitePrefillUniqueness)
+		return
+	}
 	type indexDefinition struct {
 		Name       string `gorm:"column:indexname"`
 		Definition string `gorm:"column:indexdef"`
@@ -252,4 +256,94 @@ WHERE schemaname = current_schema()
 			assert.EqualValues(t, 2, totalRows)
 		})
 	}
+}
+
+func testSQLitePrefillUniqueness(t *testing.T) {
+	for _, scenario := range []string{"fresh", "legacy", "target_name", "missing_column", "wrong_definition", "other_table", "referenced"} {
+		t.Run(scenario, func(t *testing.T) {
+			db := testdb.Open(t)
+			require.NoError(t, migratePrefillGroupUniqueness(db))
+			require.NoError(t, db.AutoMigrate(&PrefillGroup{}))
+			row := PrefillGroup{Name: "shared", Type: "model", Items: JSONValue(`["m"]`), Description: "original"}
+			require.NoError(t, db.Create(&row).Error)
+			m := db.Migrator()
+			if scenario != "fresh" {
+				require.NoError(t, m.DropIndex(&PrefillGroup{}, prefillGroupNameIndex))
+				require.NoError(t, db.Exec(`CREATE UNIQUE INDEX "old ""custom"" name" ON prefill_groups(name)`).Error)
+			}
+			missing := scenario == "missing_column" || scenario == "other_table"
+			if missing {
+				require.NoError(t, m.DropIndex(&PrefillGroup{}, "idx_prefill_groups_deleted_at"))
+				require.NoError(t, db.Exec("ALTER TABLE prefill_groups DROP COLUMN deleted_at").Error)
+			}
+			for _, sql := range []string{
+				"CREATE INDEX keep_name_lookup ON prefill_groups(name)",
+				"CREATE UNIQUE INDEX keep_name_type ON prefill_groups(name,type)",
+				"CREATE UNIQUE INDEX keep_name_expression ON prefill_groups(name,lower(type))",
+				"CREATE UNIQUE INDEX keep_lower_name ON prefill_groups(lower(name)) WHERE id < 0",
+			} {
+				require.NoError(t, db.Exec(sql).Error)
+			}
+			switch scenario {
+			case "target_name":
+				require.NoError(t, db.Exec("CREATE UNIQUE INDEX uk_prefill_name ON prefill_groups(name)").Error)
+			case "wrong_definition":
+				require.NoError(t, db.Exec("CREATE UNIQUE INDEX uk_prefill_name ON prefill_groups(name) WHERE deleted_at IS NOT NULL").Error)
+			case "other_table":
+				require.NoError(t, db.Exec("CREATE TABLE other_groups (name TEXT)").Error)
+				require.NoError(t, db.Exec("CREATE INDEX uk_prefill_name ON other_groups(name)").Error)
+			case "referenced":
+				require.NoError(t, db.Exec("CREATE TABLE dependencies (name TEXT REFERENCES prefill_groups(name))").Error)
+				require.NoError(t, db.Exec("INSERT INTO dependencies (name) VALUES ('shared')").Error)
+			}
+			indexes := func() []string {
+				t.Helper()
+				var sql []string
+				require.NoError(t, db.Raw(`SELECT sql FROM sqlite_master WHERE type='index'
+					AND tbl_name='prefill_groups' AND sql IS NOT NULL ORDER BY name`).Scan(&sql).Error)
+				return sql
+			}
+			before := indexes()
+			if scenario == "wrong_definition" || scenario == "other_table" || scenario == "referenced" {
+				require.Error(t, migratePrefillGroupUniqueness(db))
+				assert.Equal(t, before, indexes())
+				assert.Equal(t, !missing, m.HasColumn(&PrefillGroup{}, "DeletedAt"))
+				var name string
+				require.NoError(t, db.Raw("SELECT name FROM prefill_groups WHERE id=?", row.Id).Row().Scan(&name))
+				assert.Equal(t, row.Name, name)
+				return
+			}
+			recorder := &migrationSQLRecorder{}
+			migration := db.Session(&gorm.Session{Logger: recorder})
+			for i := range 2 {
+				recorder.reset()
+				require.NoError(t, migratePrefillGroupUniqueness(migration))
+				require.NoError(t, migration.AutoMigrate(&PrefillGroup{}))
+				if i == 1 {
+					assert.Empty(t, recorder.schemaMutations())
+				}
+			}
+			for _, name := range []string{"keep_name_lookup", "keep_name_type", "keep_name_expression", "keep_lower_name"} {
+				assert.True(t, m.HasIndex(&PrefillGroup{}, name), name)
+			}
+			var columns []string
+			require.NoError(t, db.Raw("SELECT name FROM pragma_index_info(?) ORDER BY seqno", prefillGroupNameIndex).Scan(&columns).Error)
+			assert.Equal(t, []string{"name"}, columns)
+			var original PrefillGroup
+			require.NoError(t, db.First(&original, row.Id).Error)
+			assert.Equal(t, row, original)
+			require.Error(t, db.Create(&PrefillGroup{Name: row.Name, Type: "tag", Items: JSONValue(`[]`)}).Error)
+			require.NoError(t, db.Delete(&row).Error)
+			require.NoError(t, db.Create(&PrefillGroup{Name: row.Name, Type: "tag", Items: JSONValue(`[]`)}).Error)
+			var count int64
+			require.NoError(t, db.Unscoped().Model(&PrefillGroup{}).Count(&count).Error)
+			assert.EqualValues(t, 2, count)
+		})
+	}
+	t.Run("inline_constraint", func(t *testing.T) {
+		db := testdb.Open(t)
+		require.NoError(t, db.Exec("CREATE TABLE prefill_groups (id INTEGER PRIMARY KEY, name TEXT UNIQUE)").Error)
+		require.ErrorContains(t, migratePrefillGroupUniqueness(db), "inline unique constraint")
+		assert.False(t, db.Migrator().HasColumn(&PrefillGroup{}, "DeletedAt"))
+	})
 }

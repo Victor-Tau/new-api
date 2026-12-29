@@ -113,6 +113,9 @@ func migratePrefillGroupUniqueness(db *gorm.DB) error {
 		return fmt.Errorf("parse prefill group schema: %w", err)
 	}
 	tableName := statement.Schema.Table
+	if db.Dialector.Name() == "sqlite" {
+		return migrateSQLitePrefillName(db, tableName)
+	}
 	conflicts, err := inspectConflictingPrefillGroupUniqueness(db, tableName)
 	if err != nil {
 		return err

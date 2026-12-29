@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/internal/testdb"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -22,15 +23,28 @@ func useModelDatabase(t *testing.T, tables ...any) *gorm.DB {
 	return db
 }
 
-// Exercise the production PostgreSQL migrator and error handling.
+// Exercise the database error translator and migration code. Only tests can
+// inject a temporary SQLite dialector, never the application's SQL_DSN.
 func openMigrationDatabase(t *testing.T) *gorm.DB {
 	t.Helper()
-	t.Setenv("MIGRATION_TEST_DSN", testdb.DSN(t))
+	dsn := testdb.DSN(t)
+	if strings.HasPrefix(dsn, "file:") {
+		return openSQLiteMigrationDatabase(t, dsn)
+	}
+	t.Setenv("MIGRATION_TEST_DSN", dsn)
 	db, err := openPostgres("MIGRATION_TEST_DSN")
 	require.NoError(t, err)
 	pool, err := db.DB()
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	return db
+}
+
+func openSQLiteMigrationDatabase(t *testing.T, dsn string) *gorm.DB {
+	t.Helper()
+	db, err := OpenDatabase(sqlite.Open(dsn))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, closeDB(db)) })
 	return db
 }
 
@@ -45,10 +59,18 @@ func TestPostgresConfiguration(t *testing.T) {
 		require.Same(t, oldDB, DB)
 	}
 
-	t.Setenv("SQL_DSN", testdb.DSN(t))
-	require.NoError(t, OpenPrimaryDatabase())
+	dsn := testdb.DSN(t)
+	t.Setenv("SQL_DSN", dsn)
+	if strings.HasPrefix(dsn, "file:") {
+		require.ErrorContains(t, OpenPrimaryDatabase(), "SQL_DSN")
+		require.Same(t, oldDB, DB)
+		DB = openSQLiteMigrationDatabase(t, dsn)
+	} else {
+		require.NoError(t, OpenPrimaryDatabase())
+		primary := DB
+		t.Cleanup(func() { require.NoError(t, closeDB(primary)) })
+	}
 	primary := DB
-	t.Cleanup(func() { require.NoError(t, closeDB(primary)) })
 	t.Setenv("LOG_SQL_DSN", "")
 	require.NoError(t, InitLogDB())
 	require.Same(t, primary, LOG_DB)
@@ -60,10 +82,19 @@ func TestPostgresConfiguration(t *testing.T) {
 	require.NotContains(t, err.Error(), "private")
 	require.Same(t, primary, LOG_DB)
 
-	t.Setenv("LOG_SQL_DSN", strings.Replace(testdb.DSN(t), "postgres://", "postgresql://", 1))
-	require.NoError(t, InitLogDB())
+	logDSN := strings.Replace(testdb.DSN(t), "postgres://", "postgresql://", 1)
+	t.Setenv("LOG_SQL_DSN", logDSN)
+	if strings.HasPrefix(logDSN, "file:") {
+		require.ErrorContains(t, InitLogDB(), "LOG_SQL_DSN")
+		require.Same(t, primary, LOG_DB)
+		LOG_DB = openSQLiteMigrationDatabase(t, logDSN)
+		require.NoError(t, migrateLOGDB())
+	} else {
+		require.NoError(t, InitLogDB())
+		logs := LOG_DB
+		t.Cleanup(func() { require.NoError(t, closeDB(logs)) })
+	}
 	logs := LOG_DB
-	t.Cleanup(func() { require.NoError(t, closeDB(logs)) })
 	require.NotSame(t, primary, logs)
 	require.True(t, logs.Migrator().HasTable(&AuditLog{}))
 	require.True(t, logs.Migrator().HasTable(&Log{}))

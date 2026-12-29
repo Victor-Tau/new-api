@@ -160,6 +160,11 @@ func decodeAPIResponse(t *testing.T, recorder *httptest.ResponseRecorder) tokenA
 func tokenColumnType(t *testing.T, db *gorm.DB, column string) string {
 	t.Helper()
 	var dataType string
+	if db.Dialector.Name() == "sqlite" {
+		// Keep the declared width. SQLite reports the affinity separately.
+		require.NoError(t, db.Raw(`SELECT type FROM pragma_table_info('tokens') WHERE name = ?`, column).Row().Scan(&dataType))
+		return strings.ToLower(dataType)
+	}
 	var maxLength sql.NullInt64
 	require.NoError(t, db.Raw(`SELECT data_type, character_maximum_length FROM information_schema.columns
 		WHERE table_schema = current_schema() AND table_name = 'tokens' AND column_name = ?`,

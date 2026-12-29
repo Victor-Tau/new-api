@@ -84,7 +84,13 @@ func TestUpdateAuthFlowPayloadSwapsOnlyTheExpectedPayload(t *testing.T) {
 }
 
 func TestUpdateChannelLocked(t *testing.T) {
-	truncateTables(t)
+	sqlite := DB.Dialector.Name() == "sqlite"
+	if sqlite {
+		useScheduledChannelDatabase(t)
+		configureSQLiteLockProbe(t, DB)
+	} else {
+		truncateTables(t)
+	}
 	originalMemoryCache := common.MemoryCacheEnabled
 	common.MemoryCacheEnabled = true
 	t.Cleanup(func() { common.MemoryCacheEnabled = originalMemoryCache; InitChannelCache() })
@@ -112,16 +118,22 @@ func TestUpdateChannelLocked(t *testing.T) {
 
 	_, err = UpdateChannelLocked(channel.Id, func(stored *Channel) error {
 		assert.Equal(t, "second", stored.Key, "the failed update rolled back")
-		// A writer on a separate connection must wait for the row lock.
+		// A second connection cannot write until the first commits.
 		writeErr := DB.Transaction(func(tx *gorm.DB) error {
-			if err := tx.Exec("SET LOCAL lock_timeout = '250ms'").Error; err != nil {
-				return err
+			if !sqlite {
+				if err := tx.Exec("SET LOCAL lock_timeout = '250ms'").Error; err != nil {
+					return err
+				}
 			}
 			return tx.Model(&Channel{}).Where("id = ?", stored.Id).Update("key", "edited").Error
 		})
-		var lockErr *pgconn.PgError
-		if assert.ErrorAs(t, writeErr, &lockErr) {
-			assert.Equal(t, "55P03", lockErr.Code)
+		if sqlite {
+			assertSQLiteBusy(t, writeErr)
+		} else {
+			var lockErr *pgconn.PgError
+			if assert.ErrorAs(t, writeErr, &lockErr) {
+				assert.Equal(t, "55P03", lockErr.Code)
+			}
 		}
 		stored.Key = "third"
 		return nil
@@ -472,6 +484,10 @@ func TestScheduledChannelLockedCancellation(t *testing.T) {
 
 func TestScheduledChannelDatabaseRowLock(t *testing.T) {
 	useScheduledChannelDatabase(t)
+	sqlite := DB.Dialector.Name() == "sqlite"
+	if sqlite {
+		configureSQLiteLockProbe(t, DB)
+	}
 	channel := Channel{Type: constant.ChannelTypeTaskPlugin, Name: "concurrent update", Key: "old", Status: common.ChannelStatusAutoDisabled}
 	require.NoError(t, channel.Insert())
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -487,7 +503,12 @@ func TestScheduledChannelDatabaseRowLock(t *testing.T) {
 			return tx.Model(&Channel{}).Where("id = ?", channel.Id).Updates(map[string]any{"key": "new", "status": common.ChannelStatusEnabled}).Error
 		})
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case err := <-first:
+		require.NoError(t, err)
+		t.Fatal("first transaction exited before reading the channel")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	called := false
@@ -496,7 +517,11 @@ func TestScheduledChannelDatabaseRowLock(t *testing.T) {
 		return nil
 	})
 	close(release)
-	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	if sqlite {
+		assertSQLiteBusy(t, err)
+	} else {
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+	}
 	assert.False(t, called, "persistence does not apply to an uncommitted row")
 	require.NoError(t, <-first)
 	_, err = UpdateScheduledChannelLocked(context.Background(), channel.Id, func(stored *Channel) error {

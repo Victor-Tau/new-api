@@ -81,9 +81,14 @@ func TestUserSessionPreviousRefreshHashMigrationPostgreSQL(t *testing.T) {
 
 	require.NoError(t, db.Table(tableName).AutoMigrate(&previousRefreshHashMigrationLegacy{}))
 	digest := strings.Repeat("a", 60)
+	storedDigest := digest
+	if db.Dialector.Name() == "sqlite" {
+		// SQLite stores CHAR values verbatim. Seed the bytes returned by a padded driver.
+		storedDigest += strings.Repeat(" ", 4)
+	}
 	require.NoError(t, db.Table(tableName).Create(&previousRefreshHashMigrationLegacy{
 		SID:                 "legacy-session",
-		PreviousRefreshHash: digest,
+		PreviousRefreshHash: storedDigest,
 	}).Error)
 
 	require.NoError(t, db.Table(tableName).AutoMigrate(&previousRefreshHashMigrationTarget{}))

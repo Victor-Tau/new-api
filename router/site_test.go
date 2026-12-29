@@ -2,9 +2,7 @@ package router
 
 import (
 	"fmt"
-	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/i18n"
-	"github.com/tidwall/gjson"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,12 +10,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/internal/testdb"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func TestSiteDispatch(t *testing.T) {
@@ -254,4 +259,130 @@ func TestSiteIndexUsesVerifiedPrefix(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, isConsolePage(&model.Site{Kind: model.SitePlatform}, "/oauth/plugin/test/callback"))
 	assert.False(t, isConsolePage(&model.Site{Kind: model.SiteRetail}, "/oauth/plugin/test/callback"))
+}
+
+func TestRetailLegacyKeyPriceAndRelay(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, i18n.Init())
+	t.Setenv("RETAIL_SITE_PATH", "retail")
+	root := common.RetailSiteKey()
+	unit, memory, batch, log := common.QuotaPerUnit, common.MemoryCacheEnabled, common.BatchUpdateEnabled, common.LogConsumeEnabled
+	count, rate := constant.CountToken, setting.ModelRequestRateLimitEnabled
+	prices := ratio_setting.ModelPrice2JSONString()
+	groups, overrides := ratio_setting.GroupRatio2JSONString(), ratio_setting.GroupGroupRatio2JSONString()
+	t.Cleanup(func() {
+		common.SetRetailSitePath(root)
+		common.QuotaPerUnit, common.MemoryCacheEnabled, common.BatchUpdateEnabled, common.LogConsumeEnabled = unit, memory, batch, log
+		constant.CountToken, setting.ModelRequestRateLimitEnabled = count, rate
+		assert.NoError(t, ratio_setting.UpdateModelPriceByJSONString(prices))
+		assert.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(groups))
+		assert.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(overrides))
+	})
+	common.QuotaPerUnit, common.MemoryCacheEnabled, common.BatchUpdateEnabled, common.LogConsumeEnabled = 100, false, false, true
+	constant.CountToken, setting.ModelRequestRateLimitEnabled = false, false
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"VIP0":1}`))
+	require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(`{}`))
+	service.InitHttpClient()
+
+	// Recreate the pre-site user and key tables. The migration must supply the
+	// binding without reissuing the key or moving any of the personal balance.
+	db := model.DB
+	user := model.User{Username: "legacy-relay", Group: "VIP2", Status: common.UserStatusEnabled,
+		Role: common.RoleCommonUser, Quota: 100000, UsedQuota: 400, RequestCount: 3}
+	require.NoError(t, db.Create(&user).Error)
+	key := model.Token{UserId: user.Id, Key: relayTestToken, Status: common.TokenStatusEnabled,
+		ExpiredTime: -1, RemainQuota: 5000, UsedQuota: 150}
+	require.NoError(t, db.Create(&key).Error)
+	require.NoError(t, db.Exec("ALTER TABLE users DROP COLUMN account_type").Error)
+	for _, column := range []string{"site_id", "organization_id", "member_id", "reserved_quota"} {
+		require.NoError(t, db.Exec("ALTER TABLE tokens DROP COLUMN "+column).Error)
+	}
+	for range 2 {
+		require.NoError(t, model.MigratePrimaryDatabase())
+	}
+	site, err := model.SiteByPath(db, "retail")
+	require.NoError(t, err)
+	assert.Equal(t, model.SiteRetail, site.Kind)
+	verify := func(spent, calls int) {
+		t.Helper()
+		var owner model.User
+		var stored model.Token
+		require.NoError(t, db.First(&owner, user.Id).Error)
+		require.NoError(t, db.First(&stored, key.Id).Error)
+		assert.Equal(t, model.AccountPersonal, owner.AccountType)
+		assert.Equal(t, user.Group, owner.Group)
+		require.NotNil(t, owner.VIPLevel)
+		assert.Equal(t, 2, *owner.VIPLevel)
+		assert.Equal(t, user.Quota-spent, owner.Quota)
+		assert.Equal(t, user.UsedQuota+spent, owner.UsedQuota)
+		assert.Equal(t, user.RequestCount+calls, owner.RequestCount)
+		assert.Equal(t, key.Key, stored.Key)
+		assert.Equal(t, user.Id, stored.UserId)
+		assert.Equal(t, model.SiteBinding{SiteID: site.ID}, stored.Binding())
+		assert.Empty(t, stored.Group)
+		assert.Equal(t, key.RemainQuota-spent, stored.RemainQuota)
+		assert.Equal(t, key.UsedQuota+spent, stored.UsedQuota)
+		assert.Zero(t, stored.ReservedQuota)
+		for _, table := range []any{&model.Organization{}, &model.OrganizationMember{}, &model.OrganizationWallet{}, &model.OrganizationCharge{}, &model.OrganizationLedger{}} {
+			var rows int64
+			require.NoError(t, db.Model(table).Count(&rows).Error)
+			assert.Zero(t, rows, "%T", table)
+		}
+	}
+	verify(0, 0)
+
+	h := &relayHarness{upstream: newFakeUpstream(t), userID: user.Id, tokenID: key.Id}
+	h.upstream.respond = func(w http.ResponseWriter, _ int, req capturedRequest) {
+		assert.Equal(t, "/v1/chat/completions", req.URL)
+		assert.Equal(t, "X", gjson.Get(req.Body, "model").String())
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, strings.Replace(chatReply, relayTestModel, "X", 1))
+	}
+	channel := h.newChannel(constant.ChannelTypeOpenAI, "retail-upstream")
+	channel.Models = "X"
+	require.NoError(t, channel.Insert())
+	engine := gin.New()
+	engine.Use(siteRoute, middleware.RequestId())
+	SetRelayRouter(engine)
+	dispatch := DispatchSite(engine)
+	h.gateway = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.active.Add(1)
+		defer h.active.Add(-1)
+		dispatch.ServeHTTP(w, r)
+	}))
+	t.Cleanup(h.gateway.Close)
+
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"X":10}`))
+	req, err := http.NewRequestWithContext(t.Context(), "GET", h.gateway.URL+"/retail/v1/models", nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer sk-"+key.Key)
+	res, err := h.gateway.Client().Do(req)
+	require.NoError(t, err)
+	body, err := io.ReadAll(res.Body)
+	require.NoError(t, res.Body.Close())
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, res.StatusCode, "%s", body)
+	require.EqualValues(t, 1, gjson.GetBytes(body, "data.#").Int())
+	assert.Equal(t, "X", gjson.GetBytes(body, "data.0.id").String())
+	assert.Empty(t, h.upstream.captured())
+	verify(0, 0)
+
+	// The same billable request at the personal multiplier of one follows
+	// the current platform price, even for a key that predates the cutover.
+	for i, want := range []int{1000, 1200} {
+		if i == 1 {
+			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"X":12}`))
+		}
+		reply := h.post(t, "/retail/v1/chat/completions", organizationChat)
+		require.Equal(t, http.StatusOK, reply.status, reply.body)
+		assert.Equal(t, "chatcmpl-1", gjson.Get(reply.body, "id").String())
+		assert.Equal(t, want, reply.quota)
+		assert.Equal(t, want, reply.log.Quota)
+		assert.Equal(t, user.Id, reply.log.UserId)
+		assert.Equal(t, key.Id, reply.log.TokenId)
+		assert.Zero(t, reply.log.OrganizationID)
+		assert.Nil(t, reply.log.OrganizationEventID)
+		assert.Len(t, h.upstream.captured(), i+1)
+		verify([]int{1000, 2200}[i], i+1)
+	}
 }

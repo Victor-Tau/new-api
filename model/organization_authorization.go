@@ -39,7 +39,7 @@ type OrganizationCandidate struct {
 
 // Fail closed even if inconsistent imported data contains overlapping contracts.
 func activeOrganizationContract(db *gorm.DB, orgID int) (OrganizationContract, error) {
-	now := time.Now().Unix()
+	now := db.NowFunc().Unix()
 	var rows []OrganizationContract
 	err := db.Where("organization_id = ? AND status = ? AND effective_at <= ? AND expires_at > ?",
 		orgID, "published", now, now).Limit(2).Find(&rows).Error

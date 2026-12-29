@@ -12,7 +12,7 @@ import (
 
 // TestAuditLogSortIndexDatabaseMatrix verifies audit ordering after fresh and upgrade migrations.
 func TestAuditLogSortIndexDatabaseMatrix(t *testing.T) {
-	t.Run("postgres", func(t *testing.T) {
+	t.Run(DB.Dialector.Name(), func(t *testing.T) {
 		for _, upgrade := range []bool{false, true} {
 			t.Run(fmt.Sprintf("upgrade=%v", upgrade), func(t *testing.T) {
 				db := testdb.Open(t)
@@ -34,11 +34,15 @@ func TestAuditLogSortIndexDatabaseMatrix(t *testing.T) {
 				readIndexes := func() map[string]string {
 					t.Helper()
 					var rows []struct{ Name, Definition string }
-					require.NoError(t, db.Raw(`
+					if db.Dialector.Name() == "sqlite" {
+						require.NoError(t, db.Raw("SELECT name, sql AS definition FROM sqlite_master WHERE type = 'index' AND tbl_name = 'audit_logs' AND sql IS NOT NULL").Scan(&rows).Error)
+					} else {
+						require.NoError(t, db.Raw(`
 SELECT indexname AS name, indexdef AS definition
 FROM pg_catalog.pg_indexes
 WHERE schemaname = current_schema() AND tablename = 'audit_logs'
 `).Scan(&rows).Error)
+					}
 					indexes := make(map[string]string, len(rows))
 					for _, row := range rows {
 						indexes[row.Name] = row.Definition
@@ -52,7 +56,10 @@ WHERE schemaname = current_schema() AND tablename = 'audit_logs'
 				byName := readIndexes()
 				require.Contains(t, byName, "idx_audit_time_event")
 				var columns []string
-				require.NoError(t, db.Raw(`
+				if db.Dialector.Name() == "sqlite" {
+					require.NoError(t, db.Raw("SELECT name FROM pragma_index_info(?) ORDER BY seqno", "idx_audit_time_event").Scan(&columns).Error)
+				} else {
+					require.NoError(t, db.Raw(`
 SELECT attribute.attname
 FROM pg_catalog.pg_index AS index_meta
 CROSS JOIN LATERAL unnest(index_meta.indkey) WITH ORDINALITY AS index_column(attnum, ordinal_position)
@@ -61,6 +68,7 @@ JOIN pg_catalog.pg_attribute AS attribute
 WHERE index_meta.indexrelid = to_regclass(?)
 ORDER BY index_column.ordinal_position
 `, "idx_audit_time_event").Scan(&columns).Error)
+				}
 				assert.Equal(t, []string{"created_at", "event_id"}, columns)
 				for name, definition := range originalIndexes {
 					assert.Equal(t, definition, byName[name], name)

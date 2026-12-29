@@ -579,13 +579,27 @@ func TestStripePaidWebhookRetries(t *testing.T) {
 	assert.Equal(t, http.StatusServiceUnavailable, deliver("cs_wallet", completed, "paid", true))
 	require.NoError(t, db.Migrator().RenameTable("unavailable_orders", "subscription_orders"))
 
-	require.NoError(t, db.Exec("ALTER TABLE users ADD CONSTRAINT fail_credit CHECK (quota = 7)").Error)
+	// SQLite cannot add CHECK constraints in place. Abort the same writes
+	// inside the real webhook transaction, then drop the fault before retry.
+	failCredit := "ALTER TABLE users ADD CONSTRAINT fail_credit CHECK (quota = 7)"
+	restoreCredit := "ALTER TABLE users DROP CONSTRAINT fail_credit"
+	failPlan := "ALTER TABLE user_subscriptions ADD CONSTRAINT fail_plan CHECK (false)"
+	restorePlan := "ALTER TABLE user_subscriptions DROP CONSTRAINT fail_plan"
+	if db.Dialector.Name() == "sqlite" {
+		failCredit = `CREATE TRIGGER fail_credit BEFORE UPDATE OF quota ON users
+			WHEN NEW.quota <> 7 BEGIN SELECT RAISE(ABORT, 'fail_credit'); END`
+		restoreCredit = "DROP TRIGGER fail_credit"
+		failPlan = `CREATE TRIGGER fail_plan BEFORE INSERT ON user_subscriptions
+			BEGIN SELECT RAISE(ABORT, 'fail_plan'); END`
+		restorePlan = "DROP TRIGGER fail_plan"
+	}
+	require.NoError(t, db.Exec(failCredit).Error)
 	assert.Equal(t, http.StatusServiceUnavailable, deliver("cs_wallet", completed, "paid", true))
 	require.NoError(t, db.First(&topup, topup.Id).Error)
 	require.Equal(t, common.TopUpStatusPending, topup.Status)
 	require.NoError(t, db.First(&u, u.Id).Error)
 	assert.Equal(t, 7, u.Quota)
-	require.NoError(t, db.Exec("ALTER TABLE users DROP CONSTRAINT fail_credit").Error)
+	require.NoError(t, db.Exec(restoreCredit).Error)
 	assert.Equal(t, http.StatusOK, deliver("cs_wallet", completed, "paid", true))
 	assert.Equal(t, http.StatusOK, deliver("cs_wallet", asyncPaid, "paid", true))
 	require.NoError(t, db.First(&u, u.Id).Error)
@@ -596,11 +610,11 @@ func TestStripePaidWebhookRetries(t *testing.T) {
 
 	sub := model.SubscriptionOrder{UserId: u.Id, PlanId: plan.Id, TradeNo: stripeTradeNo("cs_plan"), Money: 2, PaymentProvider: model.PaymentProviderStripe, PaymentMethod: model.PaymentMethodStripe, Status: common.TopUpStatusPending}
 	require.NoError(t, sub.Insert())
-	require.NoError(t, db.Exec("ALTER TABLE user_subscriptions ADD CONSTRAINT fail_plan CHECK (false)").Error)
+	require.NoError(t, db.Exec(failPlan).Error)
 	assert.Equal(t, http.StatusServiceUnavailable, deliver("cs_plan", asyncPaid, "paid", true))
 	require.NoError(t, db.First(&sub, sub.Id).Error)
 	assert.Equal(t, common.TopUpStatusPending, sub.Status)
-	require.NoError(t, db.Exec("ALTER TABLE user_subscriptions DROP CONSTRAINT fail_plan").Error)
+	require.NoError(t, db.Exec(restorePlan).Error)
 	for range 2 {
 		assert.Equal(t, http.StatusOK, deliver("cs_plan", asyncPaid, "paid", true))
 	}

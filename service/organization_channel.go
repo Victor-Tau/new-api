@@ -2,6 +2,7 @@ package service
 
 import (
 	"slices"
+	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -170,6 +171,19 @@ func pickOrganizationChoice(c *gin.Context, modelName string, retry int, choices
 	// Candidates are in Auto order, then descending priority. Retry never
 	// resets the outer budget and an affinity hit consumes no priority tier.
 	tier := max(0, retry-c.GetInt(ginKeyChannelAffinityRetryOffset))
+	if retry > 0 && choices[0].candidate.Auto {
+		// Revocation can shorten the candidate list after a failed attempt.
+		// Start at the first remaining Auto choice, never the last tried
+		// channel. Channels in the same group retain their priority and weight.
+		used := c.GetStringSlice("use_channel")
+		choices = slices.DeleteFunc(choices, func(choice organizationChoice) bool {
+			return slices.Contains(used, strconv.Itoa(choice.channel.Id))
+		})
+		if len(choices) == 0 {
+			return organizationChoice{}, model.ErrSiteMismatch
+		}
+		tier = 0
+	}
 	start := 0
 	for i := 1; i < len(choices); i++ {
 		a, b := choices[start].candidate, choices[i].candidate

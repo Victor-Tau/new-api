@@ -19,6 +19,14 @@ func useTestSessionSecret(t *testing.T) {
 	t.Cleanup(func() { common.SessionSecret = previous })
 }
 
+func seedProofSession(t *testing.T, identity AuthIdentity) {
+	t.Helper()
+	require.NoError(t, model.DB.Create(&model.UserSession{
+		SID: identity.SessionID, UserID: identity.UserID, UserAuthVersion: identity.UserAuthVersion, Version: identity.SessionVersion,
+		Status: model.UserSessionStatusActive, ExpiresAt: time.Now().Add(time.Minute).Unix(), RefreshHash: "test",
+	}).Error)
+}
+
 func TestAccessTokenRoundTripAndPurposeIsolation(t *testing.T) {
 	setupAuthSessionTestDB(t)
 	useTestSessionSecret(t)
@@ -34,6 +42,7 @@ func TestAccessTokenRoundTripAndPurposeIsolation(t *testing.T) {
 
 	binding, err := BindVerificationOperation(VerificationOperation{Scope: "channel.key.read", Context: []byte(`{"channel_id":123}`)})
 	require.NoError(t, err)
+	seedProofSession(t, identity)
 	proof, _, err := IssueSecurityProof(identity, "2fa", binding)
 	require.NoError(t, err)
 	_, err = ParseAccessToken(proof)
@@ -94,9 +103,9 @@ func TestDashboardAccessTokenClassification(t *testing.T) {
 
 	binding, err := BindVerificationOperation(VerificationOperation{Scope: "channel.key.read", Context: []byte(`{"channel_id":123}`)})
 	require.NoError(t, err)
-	proof, _, err := IssueSecurityProof(AuthIdentity{
-		UserID: 42, SessionID: "session-1", UserAuthVersion: 1, SessionVersion: 1,
-	}, "2fa", binding)
+	identity = AuthIdentity{UserID: 42, SessionID: "session-1", UserAuthVersion: 1, SessionVersion: 1}
+	seedProofSession(t, identity)
+	proof, _, err := IssueSecurityProof(identity, "2fa", binding)
 	require.NoError(t, err)
 	_, internal, err = ParseDashboardAccessToken(proof)
 	assert.True(t, internal)
@@ -128,10 +137,7 @@ func TestSecurityProofBindsIdentityAndOperation(t *testing.T) {
 	setupAuthSessionTestDB(t)
 	useTestSessionSecret(t)
 	identity := AuthIdentity{UserID: 42, SessionID: "session-1", UserAuthVersion: 3, SessionVersion: 2}
-	require.NoError(t, model.DB.Create(&model.UserSession{
-		SID: identity.SessionID, UserID: identity.UserID, UserAuthVersion: identity.UserAuthVersion, Version: identity.SessionVersion,
-		Status: model.UserSessionStatusActive, ExpiresAt: time.Now().Add(time.Minute).Unix(), RefreshHash: "test",
-	}).Error)
+	seedProofSession(t, identity)
 	operation := VerificationOperation{Scope: "channel.key.read", Context: []byte(`{"channel_id":123}`)}
 	binding, err := BindVerificationOperation(operation)
 	require.NoError(t, err)

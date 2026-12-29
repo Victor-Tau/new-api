@@ -391,6 +391,10 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 	if err != nil || channel == nil {
 		timing.Reject("channel_selection")
 	}
+	if errors.Is(err, model.ErrSiteMismatch) {
+		return nil, types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgDistributorTokenNoModelAccess)), types.ErrorCodeAccessDenied,
+			http.StatusForbidden, types.ErrOptionWithSkipRetry())
+	}
 	if errors.Is(err, model.ErrResponsesWebSocketRequired) {
 		return nil, service.ResponsesWebSocketRequiredError()
 	}

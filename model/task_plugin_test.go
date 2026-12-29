@@ -149,8 +149,21 @@ func TestTaskPluginOrderSQLQuotesKeyColumn(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Len(t, sqls, 2)
-	for _, sql := range sqls {
-		assert.Contains(t, sql, `"key"`)
+	quote := `"`
+	switch db.Dialector.Name() {
+	case "sqlite", "mysql":
+		quote = "`"
+	}
+	column := func(name string) string {
+		return "(" + quote + "task_plugins" + quote + `\.)?` + quote + name + quote
+	}
+	orders := []string{
+		column("key") + `,[[:space:]]*` + column("created_at") + ` DESC,[[:space:]]*` + column("id") + " DESC",
+		column("key") + `,[[:space:]]*` + column("version") + `,[[:space:]]*` + column("id"),
+	}
+	for i, sql := range sqls {
+		assert.Contains(t, sql, quote+"key"+quote)
+		assert.Regexp(t, `ORDER BY[[:space:]]+`+orders[i]+`[[:space:]]*$`, sql)
 		assert.NotRegexp(t, `(?i)ORDER BY[[:space:]]+key([[:space:],]|$)`, sql)
 	}
 }

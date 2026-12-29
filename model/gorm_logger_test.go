@@ -56,7 +56,14 @@ func TestSanitizeDBErrorPostgresDriver(t *testing.T) {
 	require.Error(t, execErr)
 
 	got := sanitizeDBError(execErr)
-	assert.Equal(t, "postgres error SQLSTATE 42P01", got.Error())
+	if db.Dialector.Name() == "sqlite" {
+		var cause interface{ Code() int }
+		require.ErrorAs(t, execErr, &cause)
+		assert.Equal(t, 1, cause.Code())
+		assert.EqualError(t, got, "sqlite error code 1")
+	} else {
+		assert.Equal(t, "postgres error SQLSTATE 42P01", got.Error())
+	}
 	assert.NotContains(t, got.Error(), "secret-value")
 }
 
@@ -81,13 +88,22 @@ func TestGormLoggerEndToEndSanitizedOutput(t *testing.T) {
 
 	common.DebugEnabled = false
 	out := execQuery()
-	assert.Contains(t, out, "k = $1")
+	if DB.Dialector.Name() == "sqlite" {
+		assert.Contains(t, out, "k = ?")
+		assert.Contains(t, out, "sqlite error code 1")
+	} else {
+		assert.Contains(t, out, "k = $1")
+		assert.Contains(t, out, "postgres error SQLSTATE 42P01")
+	}
 	assert.NotContains(t, out, "secret-value")
-	assert.Contains(t, out, "postgres error SQLSTATE 42P01")
 	assert.Contains(t, out, "gorm_logger_test.go")
 
 	common.DebugEnabled = true
 	debugOut := execQuery()
 	assert.Contains(t, debugOut, "secret-value")
-	assert.Contains(t, debugOut, "SQLSTATE 42P01")
+	if DB.Dialector.Name() == "sqlite" {
+		assert.Contains(t, debugOut, "no such table: missing_table")
+	} else {
+		assert.Contains(t, debugOut, "SQLSTATE 42P01")
+	}
 }

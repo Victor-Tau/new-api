@@ -252,6 +252,16 @@ func IssueInvoice(reviewerID, id int, number string, pdf []byte) error {
 		if pg, ok := errors.AsType[*pgconn.PgError](err); ok && pg.Code == "23505" && pg.ConstraintName == "idx_invoice_number" {
 			return errInvoiceDuplicate
 		}
+		// SQLite reports the unique column rather than the index name.
+		if tx.Dialector.Name() == "sqlite" {
+			var cause interface {
+				error
+				Code() int
+			}
+			if errors.As(err, &cause) && cause.Code() == 2067 && strings.Contains(cause.Error(), "UNIQUE constraint failed: invoices.invoice_number (") {
+				return errInvoiceDuplicate
+			}
+		}
 		if err != nil || pdf == nil {
 			return err
 		}

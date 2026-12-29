@@ -98,7 +98,7 @@ func openPostgres(envName string) (*gorm.DB, error) {
 	}
 	common.SysLog(common.LogText("using PostgreSQL as database"))
 	// Avoid named prepared statements on transaction-pooling proxies.
-	return openDatabase(postgresMigrationDialector{postgres.Dialector{Config: &postgres.Config{
+	return OpenDatabase(postgresMigrationDialector{postgres.Dialector{Config: &postgres.Config{
 		DSN: dsn, PreferSimpleProtocol: true,
 	}}})
 }
@@ -107,6 +107,12 @@ func InitDB() error {
 	if err := OpenPrimaryDatabase(); err != nil {
 		return err
 	}
+	return MigratePrimaryDatabase()
+}
+
+// MigratePrimaryDatabase applies the same startup migrations when the caller
+// already owns an isolated connection. The server always uses openPostgres.
+func MigratePrimaryDatabase() error {
 	common.SysLog(common.LogText("database migration started"))
 	return migrateDB()
 }
@@ -208,11 +214,13 @@ func migrateDB() error {
 	if err := migratePrefillGroupUniqueness(DB); err != nil {
 		return err
 	}
-	// Migrate price_amount column from float/double to decimal for existing tables
-	migrateSubscriptionPlanPriceAmount()
-	// Migrate model_limits column from varchar to text for existing tables
-	if err := migrateTokenModelLimitsToText(); err != nil {
-		return err
+	// Legacy ALTER COLUMN and catalog inspection are PostgreSQL-specific.
+	// SQLite and MySQL test databases reconcile these columns via AutoMigrate.
+	if DB.Dialector.Name() == "postgres" {
+		migrateSubscriptionPlanPriceAmount()
+		if err := migrateTokenModelLimitsToText(); err != nil {
+			return err
+		}
 	}
 	if err := migrateOptionPrimaryKey(DB); err != nil {
 		common.SysError(common.LogText("failed to migrate options primary key: %s", err.Error()))

@@ -15,7 +15,7 @@ import (
 )
 
 func TestBatchUpdateRetryDatabaseMatrix(t *testing.T) {
-	t.Run("postgres", func(t *testing.T) {
+	t.Run(DB.Dialector.Name(), func(t *testing.T) {
 		db := openMigrationDatabase(t)
 		sqlDB, err := db.DB()
 		require.NoError(t, err)
@@ -539,35 +539,50 @@ func testAccountingDelayedCommit(t *testing.T, db *gorm.DB) {
 			require.NoError(t, err)
 			defer conn.Close()
 			retry.Statement.ConnPool = conn
-			var connectionID int64
-			idQuery := "SELECT pg_backend_pid()"
-			require.NoError(t, conn.QueryRowContext(ctx, idQuery).Scan(&connectionID))
-			done := make(chan error, 1)
-			go func() {
-				done <- applyAccountingBatch(retry, writerID, batchID, func(tx *gorm.DB) error {
+			runRetry := func() error {
+				return applyAccountingBatch(retry, writerID, batchID, func(tx *gorm.DB) error {
 					return updateUserQuotaUsedQuotaAndRequestCount(tx, user.Id, -100, 100, 1)
 				})
-			}()
-			waitQuery := "SELECT COUNT(*) FROM pg_stat_activity WHERE pid = ? AND wait_event_type = 'Lock'"
-			poll := time.NewTicker(200 * time.Millisecond)
-			defer poll.Stop()
-			for {
-				select {
-				case err := <-done:
-					t.Fatalf("retry completed before old COMMIT: %v", err)
-				case <-ctx.Done():
-					t.Fatal("retry did not wait on the old transaction")
-				case <-poll.C:
-				}
-				var waiting int64
-				require.NoError(t, db.WithContext(ctx).Raw(waitQuery, connectionID).Scan(&waiting).Error)
-				if waiting != 0 {
-					break
-				}
 			}
-			releaseOnce.Do(func() { close(release) })
-			require.NoError(t, <-finished)
-			require.NoError(t, <-done)
+			if db.Dialector.Name() == "sqlite" {
+				// The original transaction still owns the SQLite writer slot.
+				// Require an actual lock refusal before allowing COMMIT, then
+				// use this same connection to resolve the uncertain receipt.
+				_, err = conn.ExecContext(ctx, "PRAGMA busy_timeout = 0")
+				require.NoError(t, err)
+				assertSQLiteBusy(t, runRetry())
+				releaseOnce.Do(func() { close(release) })
+				require.NoError(t, <-finished)
+				require.NoError(t, runRetry())
+				_, err = conn.ExecContext(ctx, "PRAGMA busy_timeout = 5000")
+				require.NoError(t, err)
+			} else {
+				var connectionID int64
+				idQuery := "SELECT pg_backend_pid()"
+				require.NoError(t, conn.QueryRowContext(ctx, idQuery).Scan(&connectionID))
+				done := make(chan error, 1)
+				go func() { done <- runRetry() }()
+				waitQuery := "SELECT COUNT(*) FROM pg_stat_activity WHERE pid = ? AND wait_event_type = 'Lock'"
+				poll := time.NewTicker(200 * time.Millisecond)
+				defer poll.Stop()
+				for {
+					select {
+					case err := <-done:
+						t.Fatalf("retry completed before old COMMIT: %v", err)
+					case <-ctx.Done():
+						t.Fatal("retry did not wait on the old transaction")
+					case <-poll.C:
+					}
+					var waiting int64
+					require.NoError(t, db.WithContext(ctx).Raw(waitQuery, connectionID).Scan(&waiting).Error)
+					if waiting != 0 {
+						break
+					}
+				}
+				releaseOnce.Do(func() { close(release) })
+				require.NoError(t, <-finished)
+				require.NoError(t, <-done)
+			}
 			require.NoError(t, applyAccountingBatch(db.WithContext(ctx), writerID, batchID, func(tx *gorm.DB) error {
 				return updateUserQuotaUsedQuotaAndRequestCount(tx, user.Id, -100, 100, 1)
 			}))

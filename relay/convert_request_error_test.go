@@ -782,6 +782,7 @@ func TestBase64MediaVariantsAndClientErrorClassification(t *testing.T) {
 					Request:         req,
 				}
 
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
 				apiErr := PrepareRequestBilling(c, info)
 				require.NotNil(t, apiErr)
 				assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode)
