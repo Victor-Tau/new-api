@@ -52,7 +52,12 @@ func (info *RelayInfo) CountBillableToolCall(itemType string, functionName strin
 		if _, reserved := reservedBillableToolNames[functionName]; reserved || operation_setting.IsBuiltInToolPriceKey(functionName) {
 			return
 		}
-		if operation_setting.GetToolPriceForModel(functionName, info.GetBillingModelName()) <= 0 {
+		if info.OrganizationPrice != nil {
+			price, ok := info.OrganizationPrice.(interface{ ToolPrice(string) float64 })
+			if !ok || price.ToolPrice(functionName) <= 0 {
+				return
+			}
+		} else if operation_setting.GetToolPriceForModel(functionName, info.GetBillingModelName()) <= 0 {
 			return
 		}
 		info.incrementBillableToolCall(functionName)

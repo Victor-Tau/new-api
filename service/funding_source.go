@@ -4,16 +4,17 @@ import (
 	"errors"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 )
 
 // ---------------------------------------------------------------------------
-// FundingSource — 资金来源接口（钱包 or 订阅）
+// FundingSource — 资金来源接口（个人钱包、订阅或企业钱包）
 // ---------------------------------------------------------------------------
 
 // FundingSource 抽象了预扣费的资金来源。
 type FundingSource interface {
-	// Source 返回资金来源标识："wallet" 或 "subscription"
+	// Source 返回资金来源标识："wallet"、"subscription" 或 "organization"
 	Source() string
 	// PreConsume 从该资金来源预扣 amount 额度
 	PreConsume(amount int) error
@@ -21,6 +22,43 @@ type FundingSource interface {
 	Settle(delta int, token *model.SettlementToken) error
 	// Refund 退还所有预扣费
 	Refund() error
+}
+
+// OrganizationFunding is owned by one BillingSession. The session mutex
+// serializes its fields, while the ledger enforces cross-process correctness.
+type OrganizationFunding struct {
+	chargeID  string
+	requestID string
+	attempt   model.OrganizationCharge
+	sequence  int
+	total     int // largest authorized total, including confirmed segments
+	segmented bool
+	review    bool
+}
+
+func (f *OrganizationFunding) Source() string { return BillingSourceOrganization }
+
+func (f *OrganizationFunding) Settle(delta int, token *model.SettlementToken) error {
+	if token != nil || delta < -f.total || delta > common.MaxQuota-f.total {
+		return model.ErrOrganizationOperation
+	}
+	return f.settleTotal(f.total+delta, "")
+}
+
+func (f *OrganizationFunding) settleTotal(quota int, usage string) error {
+	if f.review {
+		return model.ErrOrganizationConflict
+	}
+	_, err := model.ApplyOrganizationOperation(f.operation(model.OrgSettle, quota, usage))
+	return err
+}
+
+func (f *OrganizationFunding) Refund() error {
+	if f.review || f.segmented {
+		return model.ErrOrganizationConflict
+	}
+	_, err := model.ApplyOrganizationOperation(f.operation(model.OrgRelease, 0, ""))
+	return err
 }
 
 // ---------------------------------------------------------------------------

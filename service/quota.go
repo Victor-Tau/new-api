@@ -86,6 +86,9 @@ func calculateAudioQuota(info QuotaInfo) (int, *common.QuotaClamp) {
 // PreWssConsumeQuota charges the usage of one Realtime response and returns
 // the quota it charged.
 func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.RealtimeUsage) (int, error) {
+	if requiresOrganizationBilling(ctx, relayInfo) {
+		return organizationRealtimeCharge(ctx, relayInfo, usage)
+	}
 	if relayInfo.RealtimeCommitUnknown {
 		return 0, model.ErrSettlementCommitUnknown
 	}
@@ -173,6 +176,10 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, modelName string,
 	usage *dto.RealtimeUsage, extraContent []*common.Message) {
 
+	if requiresOrganizationBilling(ctx, relayInfo) {
+		finishOrganizationRealtime(ctx, relayInfo)
+		return
+	}
 	if billingModel := relayInfo.GetBillingModelName(); billingModel != "" {
 		modelName = billingModel
 	}
@@ -279,10 +286,14 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 }
 
 func CalcOpenRouterCacheCreateTokens(usage dto.Usage, priceData types.PriceData) int {
+	return openRouterCacheCreateTokens(usage, priceData, common.QuotaPerUnit)
+}
+
+func openRouterCacheCreateTokens(usage dto.Usage, priceData types.PriceData, unit float64) int {
 	if priceData.CacheCreationRatio == 1 {
 		return 0
 	}
-	quotaPrice := priceData.ModelRatio / common.QuotaPerUnit
+	quotaPrice := priceData.ModelRatio / unit
 	promptCacheCreatePrice := quotaPrice * priceData.CacheCreationRatio
 	promptCacheReadPrice := quotaPrice * priceData.CacheRatio
 	completionPrice := quotaPrice * priceData.CompletionRatio
@@ -305,6 +316,10 @@ func CalcOpenRouterCacheCreateTokens(usage dto.Usage, priceData types.PriceData)
 }
 
 func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []*common.Message) {
+	if requiresOrganizationBilling(ctx, relayInfo) {
+		postOrganizationUsage(ctx, relayInfo, usage, true)
+		return
+	}
 	if usage == nil {
 		usage = &dto.Usage{PromptTokens: relayInfo.GetEstimatePromptTokens(), TotalTokens: relayInfo.GetEstimatePromptTokens()}
 	}
@@ -415,6 +430,9 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 }
 
 func PreConsumeTokenQuota(relayInfo *relaycommon.RelayInfo, quota int) error {
+	if requiresOrganizationBilling(nil, relayInfo) {
+		return model.ErrOrganizationOperation
+	}
 	if quota < 0 {
 		return errors.New("quota cannot be negative")
 	}
@@ -437,6 +455,9 @@ func PreConsumeTokenQuota(relayInfo *relaycommon.RelayInfo, quota int) error {
 }
 
 func PostConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int, sendEmail bool) error {
+	if requiresOrganizationBilling(nil, relayInfo) {
+		return model.ErrOrganizationOperation
+	}
 	token := settlementToken(relayInfo)
 	if relayInfo.BillingSource == BillingSourceSubscription {
 		if relayInfo.SubscriptionId == 0 {

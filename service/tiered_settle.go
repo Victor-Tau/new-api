@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -181,6 +182,15 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon.RelayInfo) *types.NewAPIError {
 	if relayInfo == nil {
 		return nil
+	}
+	if relayInfo.OrganizationPrice != nil {
+		if relayInfo.BillingRequestInput == nil {
+			return types.NewErrorWithStatusCode(model.ErrContractPrice, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		if relayInfo.RetryIndex == 0 {
+			return nil
+		}
+		return PrepareOrganizationBilling(c, relayInfo, *relayInfo.BillingRequestInput)
 	}
 	snap := relayInfo.TieredBillingSnapshot
 	if snap == nil || snap.BillingMode != "tiered_expr" {

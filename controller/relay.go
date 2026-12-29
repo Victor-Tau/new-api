@@ -297,6 +297,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		newAPIError = service.NormalizeViolationFeeError(newAPIError)
 		relayInfo.LastError = newAPIError
+		if relay.AmbiguousOrganizationFailure(c, relayInfo, newAPIError) {
+			break
+		}
 		if relayInfo.IsStream && c.Request.Context().Err() != nil && newAPIError.GetErrorCode() == "request_cancelled" {
 			// The client left before headers. Refund normally, without
 			// retrying the request or penalizing the selected channel.
@@ -405,7 +408,9 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 		}
 	}
 
-	info.PriceData.GroupRatioInfo = helper.HandleGroupRatio(c, info)
+	if info.OrganizationPrice == nil {
+		info.PriceData.GroupRatioInfo = helper.HandleGroupRatio(c, info)
+	}
 
 	service.RequestPolicy(c).BeginAttempt(channel, selectGroup)
 	newAPIError := middleware.SetupContextForSelectedChannel(c, channel, info.OriginModelName)
@@ -558,6 +563,15 @@ func RelayTaskPluginEndpoint(c *gin.Context, fallback gin.HandlerFunc) {
 		fallback(c)
 		return
 	}
+	if c.Request != nil {
+		if site := model.RequestSite(c.Request.Context()); site != nil && site.Kind == model.SiteOrganization {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": gin.H{
+				"message": i18n.T(c, i18n.MsgRelayRequestRejected),
+				"type":    "new_api_error", "code": types.ErrorCodeAccessDenied,
+			}})
+			return
+		}
+	}
 	pinned, ok := pinnedValue.(pluginruntime.PinnedEndpoint)
 	if !ok || pinned.Plugin == nil || pinned.Generation == nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -603,6 +617,12 @@ type taskSubmissionOutcome struct {
 }
 
 func RelayTask(c *gin.Context) {
+	if site := model.RequestSite(c.Request.Context()); site != nil && site.Kind == model.SiteOrganization {
+		respondTaskError(c, &taskdto.TaskError{
+			StatusCode: http.StatusForbidden, Code: string(types.ErrorCodeAccessDenied), Message: i18n.T(c, i18n.MsgRelayRequestRejected),
+		})
+		return
+	}
 	var relayInfo *relaycommon.RelayInfo
 	var taskErr *taskdto.TaskError
 	// Registered first so that it runs last: the request plugins' report

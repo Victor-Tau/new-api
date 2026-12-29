@@ -128,8 +128,14 @@ func siteRoute(c *gin.Context) {
 func siteAllows(kind, method, route string) bool {
 	if kind == model.SiteOrganization && method == http.MethodGet {
 		switch route {
-		case "/v1/models", "/v1/models/:model", "/v1/codex/models", "/v1beta/models", "/v1beta/openai/models",
+		case "/v1/responses", "/v1/realtime", "/v1/models", "/v1/models/:model", "/v1/codex/models", "/v1beta/models", "/v1beta/openai/models",
 			"/api/user/self/groups", "/api/user/models", "/api/pricing":
+			return true
+		}
+	}
+	if kind == model.SiteOrganization && method == http.MethodPost {
+		switch route {
+		case "/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/messages", "/v1/embeddings", "/v1/audio/speech", "/v1/audio/transcriptions", "/v1/audio/translations", "/pg/chat/completions":
 			return true
 		}
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
+	"github.com/tidwall/gjson"
 )
 
 func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.NewAPIError, *dto.RealtimeUsage) {
@@ -122,6 +123,12 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 					return
 				}
 				logger.LogInfo(c, common.LogText("type: %s, textToken: %d, audioToken: %d", realtimeEvent.Type, textToken, audioToken))
+				if info.OrganizationPrice != nil {
+					if err = usage.admit(c, info, message, textToken, audioToken, realtimeEvent.Type); err != nil {
+						errChan <- err
+						return
+					}
+				}
 				usage.record(textToken, audioToken, true)
 
 				err = writeTarget(message)
@@ -182,7 +189,7 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 						info.IsFirstRequest = false
 						usage.record(textToken, audioToken, true)
 					}
-					quota, err = usage.chargeResponse(c, info, realtimeUsage)
+					quota, err = usage.chargeResponse(c, info, realtimeUsage, realtimeEvent.EventId)
 					if err != nil {
 						errChan <- fmt.Errorf("error consume usage: %w", err)
 						return
@@ -228,16 +235,18 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 		}
 	})
 
+	interrupted := false
 	select {
 	case <-clientClosed:
 	case <-targetClosed:
 	case err := <-errChan:
+		interrupted = true
 		//return service.OpenAIErrorWrapper(err, "realtime_error", http.StatusInternalServerError), nil
 		logger.LogError(c, common.LogText("realtime error: %s", err.Error()))
 	case <-c.Done():
+		interrupted = true
 	}
-
-	return nil, usage.finish(c, info)
+	return nil, usage.finish(c, info, interrupted)
 }
 
 // The client can disconnect while response.done is charging on the upstream
@@ -268,11 +277,19 @@ func (u *realtimeUsageTracker) record(text, audio int, input bool) {
 	}
 }
 
-func (u *realtimeUsageTracker) chargeResponse(c *gin.Context, info *relaycommon.RelayInfo, reported *dto.RealtimeUsage) (int, error) {
+func (u *realtimeUsageTracker) chargeResponse(c *gin.Context, info *relaycommon.RelayInfo, reported *dto.RealtimeUsage, eventID string) (int, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.closed {
 		return 0, nil
+	}
+	if info.OrganizationPrice != nil {
+		info.OrganizationRealtimeEventID = eventID
+		if reported == nil || eventID == "" {
+			info.RealtimeCommitUnknown = true
+			_ = service.ReviewOrganizationBilling(info)
+			return 0, fmt.Errorf("missing realtime usage receipt")
+		}
 	}
 	if reported == nil {
 		local := u.local
@@ -286,13 +303,17 @@ func (u *realtimeUsageTracker) chargeResponse(c *gin.Context, info *relaycommon.
 	return quota, err
 }
 
-func (u *realtimeUsageTracker) finish(c *gin.Context, info *relaycommon.RelayInfo) *dto.RealtimeUsage {
+func (u *realtimeUsageTracker) finish(c *gin.Context, info *relaycommon.RelayInfo, interrupted bool) *dto.RealtimeUsage {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.closed {
 		return &u.total
 	}
 	u.closed = true
+	if info.OrganizationPrice != nil && (interrupted || u.pending != nil || u.local.TotalTokens != 0) {
+		info.RealtimeCommitUnknown = true
+		_ = service.ReviewOrganizationBilling(info)
+	}
 	if info.RealtimeCommitUnknown {
 		return &u.total
 	}
@@ -321,4 +342,19 @@ func preConsumeUsage(ctx *gin.Context, info *relaycommon.RelayInfo, usage *dto.R
 	totalUsage.OutputTokenDetails.AudioTokens += usage.OutputTokenDetails.AudioTokens
 	// clear usage
 	return service.PreWssConsumeQuota(ctx, info, usage)
+}
+
+// Recheck the locked route before forwarding every billable client event.
+// Serialize the reservation with the response.done reader and finalizer.
+func (u *realtimeUsageTracker) admit(c *gin.Context, info *relaycommon.RelayInfo, message []byte, text, audio int, kind string) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.closed || text < 0 || audio < 0 || text > common.MaxQuota || audio > common.MaxQuota ||
+		gjson.GetBytes(message, "model").Exists() || gjson.GetBytes(message, "session.model").Exists() || gjson.GetBytes(message, "response.model").Exists() {
+		return fmt.Errorf("invalid realtime event")
+	}
+	if err := service.OrganizationRealtimeLimit(c, info, text+audio, kind == dto.RealtimeEventTypeResponseCreate); err != nil {
+		return err
+	}
+	return service.AdmitOrganizationRealtimeEvent(c, info, text, audio)
 }

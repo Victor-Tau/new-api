@@ -2116,3 +2116,151 @@ func TestPostTextConsumeQuotaLogsMissingUsageAsStructuredContent(t *testing.T) {
 		map[string]any{"key": "Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"},
 	}, other["content_parts"])
 }
+
+func TestOrganizationUsageSettlement(t *testing.T) {
+	db := testdb.Open(t)
+	old, oldLog, redis := model.DB, model.LOG_DB, common.RedisEnabled
+	model.DB, model.LOG_DB, common.RedisEnabled = db, nil, false
+	t.Cleanup(func() { model.DB, model.LOG_DB, common.RedisEnabled = old, oldLog, redis })
+	require.NoError(t, db.AutoMigrate(&model.Site{}, &model.Organization{}, &model.OrganizationMember{}, &model.OrganizationMemberGroup{},
+		&model.User{}, &model.Token{}, &model.Channel{}, &model.Option{}, &model.ModelGroup{}, &model.ModelGroupModel{}, &model.ModelGroupChannel{},
+		&model.OrganizationContract{}, &model.ContractGroup{}, &model.ContractModelOverride{},
+		&model.OrganizationWallet{}, &model.MemberUsagePeriod{}, &model.OrganizationCharge{}, &model.OrganizationLedger{}))
+	create := func(value any) {
+		t.Helper()
+		require.NoError(t, db.Create(value).Error)
+	}
+	org := model.Organization{Name: "usage", Status: "active", BillingTimezone: "Asia/Shanghai"}
+	create(&org)
+	site := model.Site{Kind: model.SiteOrganization, PathKey: []byte("usage"), OrganizationID: &org.ID, Status: "active"}
+	create(&site)
+	user := model.User{Username: "employee", AccountType: model.AccountOrganization, Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Quota: 314}
+	create(&user)
+	member := model.OrganizationMember{UserID: user.Id, OrganizationID: org.ID, Status: model.MemberActive, LimitQuota: 500}
+	create(&member)
+	create(&model.OrganizationWallet{OrganizationID: org.ID, Balance: 500})
+	group := model.ModelGroup{Code: "group-a", Name: "A", Enabled: true, BaseRatio: 2}
+	create(&group)
+	channel := model.Channel{Type: 1, Models: "X", Key: "private-upstream", Status: common.ChannelStatusEnabled}
+	create(&channel)
+	create(&model.ModelGroupChannel{ModelGroupID: group.ID, ChannelID: channel.Id})
+	create(&model.ModelGroupModel{ModelGroupID: group.ID, Model: "X"})
+	create(&model.OrganizationMemberGroup{OrganizationID: org.ID, MemberID: member.ID, ModelGroupID: group.ID})
+	contract := model.OrganizationContract{OrganizationID: org.ID, Version: 1, Mode: "floating", EffectiveAt: 1, ExpiresAt: time.Now().Unix() + 3600, Status: "published"}
+	create(&contract)
+	create(&model.ContractGroup{ContractID: contract.ID, ModelGroupID: group.ID, Enabled: true})
+	create(&model.Option{Key: "ModelRatio", Value: `{"X":1}`})
+	create(&model.Option{Key: "AudioRatio", Value: `{"X":4}`})
+	create(&model.Option{Key: "QuotaPerUnit", Value: "1000"})
+	create(&model.Option{Key: operation_setting.ToolPriceOptionKey, Value: `{"custom_frozen_tool":3}`})
+	key := model.Token{SiteID: site.ID, OrganizationID: org.ID, MemberID: member.ID, UserId: user.Id, Key: "private-downstream",
+		RemainQuota: 500, Group: group.Code, Status: common.TokenStatusEnabled, ExpiredTime: -1}
+	create(&key)
+	start := func(t *testing.T) (*gin.Context, *relaycommon.RelayInfo) {
+		t.Helper()
+		ctx := newBillingTestContext(t)
+		ctx.Request = ctx.Request.WithContext(model.WithSite(ctx.Request.Context(), &site))
+		candidates, err := model.OrganizationCandidates(db, &site, user.Id, key.Id, "X", "")
+		require.NoError(t, err)
+		require.Len(t, candidates, 1)
+		ctx.Set("id", user.Id)
+		ctx.Set("token_id", key.Id)
+		ctx.Set("channel_id", channel.Id)
+		ctx.Set("group", group.Code)
+		ctx.Set("organization_candidate", candidates[0])
+		input := billingexpr.RequestInput{Body: []byte(`{"prompt":"private-body"}`), Headers: map[string]string{"authorization": "private-header"}}
+		price := candidates[0].Price
+		data, snapshot, err := price.Estimate(10, input)
+		require.NoError(t, err)
+		info := &relaycommon.RelayInfo{UserId: user.Id, TokenId: key.Id, TokenKey: key.Key, UsingGroup: group.Code,
+			ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channel.Id, ChannelType: channel.Type}, OriginModelName: "X",
+			PriceData: data, TieredBillingSnapshot: snapshot, BillingRequestInput: &input, OrganizationPrice: price, StartTime: time.Now()}
+		require.Nil(t, PreConsumeBilling(ctx, 20, info))
+		require.Equal(t, BillingSourceOrganization, info.BillingSource)
+		return ctx, info
+	}
+	check := func(t *testing.T, info *relaycommon.RelayInfo, status string, charged, reserved int64) *model.OrganizationCharge {
+		t.Helper()
+		row, err := OrganizationBillingCharge(info)
+		require.NoError(t, err)
+		assert.Equal(t, status, row.Status)
+		assert.Equal(t, charged, row.Charged)
+		assert.Equal(t, reserved, row.Reserved)
+		assert.NotContains(t, row.Usage, "private-")
+		return row
+	}
+	event := &dto.RealtimeUsage{InputTokens: 3, TotalTokens: 3, InputTokenDetails: dto.InputTokenDetails{TextTokens: 3}}
+	t.Run("realtime counts distinct responses only", func(t *testing.T) {
+		ctx, info := start(t)
+		for i, id := range []string{"private-event", "private-event", "private-other"} {
+			info.OrganizationRealtimeEventID = id
+			charged, err := PreWssConsumeQuota(ctx, info, event)
+			require.NoError(t, err)
+			assert.Equal(t, []int{6, 0, 6}[i], charged)
+		}
+		check(t, info, model.ChargeReserved, 12, 8)
+		// The transport accumulated the repeated frame too.
+		total := &dto.RealtimeUsage{InputTokens: 9, TotalTokens: 9}
+		PostWssConsumeQuota(ctx, info, "X", total, nil)
+		PostWssConsumeQuota(ctx, info, "X", total, nil)
+		row := check(t, info, model.ChargeSettled, 12, 0)
+		var usage organizationUsage
+		require.NoError(t, common.UnmarshalJsonStr(row.Usage, &usage))
+		assert.Equal(t, 2, usage.Segments)
+		assert.Equal(t, 6, usage.PromptTokens)
+		var count int64
+		require.NoError(t, db.Model(&model.OrganizationLedger{}).Where("charge_id = ? AND kind = ?", row.ChargeID, model.OrgSegment).Count(&count).Error)
+		assert.EqualValues(t, 2, count)
+	})
+	t.Run("conflicting response retains remainder", func(t *testing.T) {
+		ctx, info := start(t)
+		info.OrganizationRealtimeEventID = "private-event"
+		_, err := PreWssConsumeQuota(ctx, info, event)
+		require.NoError(t, err)
+		_, err = PreWssConsumeQuota(ctx, info, &dto.RealtimeUsage{TotalTokens: 4, InputTokens: 4})
+		require.ErrorIs(t, err, model.ErrOrganizationConflict)
+		PostWssConsumeQuota(ctx, info, "X", event, nil)
+		info.Billing.Refund(ctx)
+		check(t, info, model.ChargeReview, 6, 14)
+	})
+	t.Run("SSE and frozen tool price", func(t *testing.T) {
+		ctx, info := start(t)
+		info.IsStream = true
+		info.StreamStatus = relaycommon.NewStreamStatus()
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDone, nil)
+		info.CountBillableToolCall(dto.BuildInCallFunctionCall, "custom_frozen_tool")
+		PostTextConsumeQuota(ctx, info, &dto.Usage{PromptTokens: 2, TotalTokens: 2, Cost: "private-cost"}, nil)
+		row := check(t, info, model.ChargeSettled, 10, 0)
+		var usage organizationUsage
+		require.NoError(t, common.UnmarshalJsonStr(row.Usage, &usage))
+		require.Len(t, usage.Tools, 1)
+		assert.Equal(t, 1, usage.Tools[0].Count)
+	})
+	t.Run("audio uses frozen rates", func(t *testing.T) {
+		ctx, info := start(t)
+		PostAudioConsumeQuota(ctx, info, &dto.Usage{PromptTokens: 3, CompletionTokens: 1, TotalTokens: 4,
+			PromptTokensDetails:    dto.InputTokenDetails{TextTokens: 1, AudioTokens: 2},
+			CompletionTokenDetails: dto.OutputTokenDetails{AudioTokens: 1}}, nil)
+		check(t, info, model.ChargeSettled, 26, 0)
+	})
+	t.Run("interrupted stream cannot be refunded", func(t *testing.T) {
+		ctx, info := start(t)
+		info.IsStream = true
+		info.StreamStatus = relaycommon.NewStreamStatus()
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, nil)
+		PostTextConsumeQuota(ctx, info, &dto.Usage{}, nil)
+		info.Billing.Refund(ctx)
+		check(t, info, model.ChargeReview, 0, 20)
+	})
+	t.Run("missing price cannot fall through to personal wallet", func(t *testing.T) {
+		ctx, info := start(t)
+		info.OrganizationPrice = nil
+		PostTextConsumeQuota(ctx, info, &dto.Usage{PromptTokens: 3, TotalTokens: 3}, nil)
+		info.Billing.Refund(ctx)
+		check(t, info, model.ChargeReview, 0, 20)
+	})
+	var actual model.User
+	require.NoError(t, db.First(&actual, user.Id).Error)
+	assert.Equal(t, 314, actual.Quota)
+	assert.Zero(t, actual.UsedQuota)
+}

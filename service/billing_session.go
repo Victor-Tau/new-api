@@ -51,6 +51,9 @@ func (s *BillingSession) Settle(actualQuota int) error {
 func (s *BillingSession) settle(actualQuota int, recordWalletUsage bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if f, ok := s.funding.(*OrganizationFunding); ok {
+		return s.settleOrganizationLocked(f, actualQuota, "")
+	}
 	if s.settled || s.refunded {
 		return nil
 	}
@@ -94,9 +97,31 @@ func (s *BillingSession) settle(actualQuota int, recordWalletUsage bool) error {
 	return nil
 }
 
-// Refund 退还所有预扣费，幂等安全，异步执行。
+// Refund 释放未交付请求的预扣费。企业同步写流水，个人异步退款。
 func (s *BillingSession) Refund(c *gin.Context) {
 	s.mu.Lock()
+	if f, ok := s.funding.(*OrganizationFunding); ok {
+		defer s.mu.Unlock()
+		if s.settled || s.refunded {
+			return
+		}
+		if f.review || f.segmented || s.relayInfo.RealtimeCommitUnknown {
+			if err := s.reviewOrganizationLocked(f); err != nil {
+				common.SysLog(common.LogText("error settling billing: %s", err.Error()))
+			}
+			return
+		}
+		// Synchronous release covers all three holds in a single operation.
+		if err := f.Refund(); err != nil {
+			common.SysLog(common.LogText("error refunding billing source: %s", err.Error()))
+			if reviewErr := s.reviewOrganizationLocked(f); reviewErr != nil {
+				common.SysLog(common.LogText("error settling billing: %s", reviewErr.Error()))
+			}
+			return
+		}
+		s.refunded = true
+		return
+	}
 	if s.settled || s.refunded || !s.needsRefundLocked() {
 		s.mu.Unlock()
 		return
@@ -149,6 +174,10 @@ func (s *BillingSession) needsRefundLocked() bool {
 	if s.settled || s.refunded || s.settlementDelta != 0 || s.relayInfo.RealtimeCommitUnknown {
 		return false
 	}
+	if f, ok := s.funding.(*OrganizationFunding); ok {
+		// Explicitly free requests still have a reservation to close.
+		return !f.review && !f.segmented
+	}
 	if s.tokenConsumed > 0 {
 		return true
 	}
@@ -161,6 +190,11 @@ func (s *BillingSession) needsRefundLocked() bool {
 
 // GetPreConsumedQuota 返回实际预扣的额度。
 func (s *BillingSession) GetPreConsumedQuota() int {
+	if _, ok := s.funding.(*OrganizationFunding); ok {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.preConsumedQuota
+	}
 	return s.preConsumedQuota + s.relayInfo.RealtimeChargedQuota
 }
 
@@ -177,6 +211,12 @@ func (s *BillingSession) reserve(targetQuota int, requireAvailableQuota bool) er
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if f, ok := s.funding.(*OrganizationFunding); ok {
+		if err := s.reserveOrganizationLocked(f, f.attempt, targetQuota); err != nil {
+			return err
+		}
+		return nil
+	}
 	if s.relayInfo != nil {
 		_, imageRequest := s.relayInfo.Request.(*dto.ImageRequest)
 		requireAvailableQuota = requireAvailableQuota || imageRequest || s.relayInfo.ImageRequestCount > 0
@@ -381,6 +421,9 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 		return nil, types.NewError(fmt.Errorf("relayInfo is nil"), types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 	}
 
+	if requiresOrganizationBilling(c, relayInfo) {
+		return reserveOrganizationBilling(c, relayInfo, preConsumedQuota)
+	}
 	pref := common.NormalizeBillingPreference(relayInfo.UserSetting.BillingPreference)
 
 	// 钱包路径需要先检查用户额度

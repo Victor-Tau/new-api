@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -24,7 +25,9 @@ import (
 func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
 	start := time.Now()
 	meta := &types.TokenCountMeta{TokenType: types.TokenTypeTokenizer}
-	if info.Request != nil && constant.CountToken {
+	site := model.RequestSite(c.Request.Context())
+	enterprise := site != nil && site.Kind == model.SiteOrganization
+	if info.Request != nil && (constant.CountToken || enterprise) {
 		meta = info.Request.GetTokenCountMeta()
 	} else {
 		// Avoid building CombineText when only the pricing quantities are needed.
@@ -40,7 +43,11 @@ func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.N
 		}
 	}
 
-	tokens, err := service.EstimateRequestToken(c, meta, info)
+	estimate := service.EstimateRequestToken
+	if enterprise {
+		estimate = service.CountRequestToken
+	}
+	tokens, err := estimate(c, meta, info)
 	common.GetRelayTiming(c).RecordTokenCount(start)
 	if err != nil {
 		if service.IsMediaInputError(err) {
@@ -50,6 +57,25 @@ func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.N
 	}
 	info.SetEstimatePromptTokens(tokens)
 
+	if enterprise {
+		// Preserve input for other authorized Auto variants too. Never persist headers or bodies.
+		_, image := info.Request.(*dto.ImageRequest)
+		input, err := helper.ResolveIncomingBillingExprRequestInput(c, info, !image)
+		if image && err == nil {
+			input, err = helper.ResolveImageBillingRequestInput(c, info, input)
+		}
+		if err != nil {
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		if problem := service.AdmitOrganizationRequest(c, info, tokens); problem != nil {
+			return problem
+		}
+		if problem := service.PrepareOrganizationBilling(c, info, input); problem != nil {
+			service.FinishOrganizationRequest(c, info)
+			return problem
+		}
+		return nil
+	}
 	priceData, err := helper.ModelPriceHelper(c, info, tokens, meta)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeModelPriceError, types.ErrOptionWithStatusCode(http.StatusBadRequest))
@@ -64,6 +90,21 @@ func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.N
 // RefundFailedRequestBilling applies the common final-failure policy after all
 // eligible attempts have ended. A settled BillingSession never refunds again.
 func RefundFailedRequestBilling(c *gin.Context, info *relaycommon.RelayInfo, apiErr *types.NewAPIError) *types.NewAPIError {
+	if info != nil && info.OrganizationPrice != nil {
+		defer service.FinishOrganizationRequest(c, info)
+		if info.Billing == nil || !info.Billing.NeedsRefund() {
+			return apiErr
+		}
+		// Missing delivery confirmation is not evidence of a free failure.
+		if apiErr == nil || AmbiguousOrganizationFailure(c, info, apiErr) {
+			if err := service.ReviewOrganizationBilling(info); err != nil {
+				logger.LogError(c, common.LogText("error settling billing: %s", err.Error()))
+			}
+		} else {
+			info.Billing.Refund(c)
+		}
+		return apiErr
+	}
 	if apiErr == nil {
 		return nil
 	}
@@ -103,4 +144,19 @@ func WaiveEmptyStreamFailure(c *gin.Context, info *relaycommon.RelayInfo) *types
 		options = append(options, types.ErrOptionWithSkipRetry())
 	}
 	return types.NewErrorWithStatusCode(errors.New(message), types.ErrorCodeEmptyResponse, http.StatusBadGateway, options...)
+}
+
+// Stop before another upstream attempt once a response may have been delivered.
+func AmbiguousOrganizationFailure(c *gin.Context, info *relaycommon.RelayInfo, problem *types.NewAPIError) bool {
+	if info == nil || info.OrganizationPrice == nil || problem == nil {
+		return false
+	}
+	if c.Request.Context().Err() != nil || c.GetBool("relay_response_write_failed") || info.RealtimeCommitUnknown || c.Writer.Size() > 0 {
+		return true
+	}
+	switch problem.GetErrorCode() {
+	case types.ErrorCodeDoRequestFailed, types.ErrorCodeChannelResponseTimeExceeded, types.ErrorCodeReadResponseBodyFailed, types.ErrorCodeBadResponseBody, types.ErrorCodeBadResponse:
+		return true
+	}
+	return false
 }

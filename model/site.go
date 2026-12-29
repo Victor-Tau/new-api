@@ -60,6 +60,9 @@ type OrganizationMember struct {
 	Status         string `gorm:"size:16;not null;default:pending"`
 	LimitType      string `gorm:"size:16;not null;default:monthly"`
 	LimitQuota     int64  `gorm:"not null;default:0"`
+	MaxConcurrent  int    `gorm:"not null;default:0"`
+	RPM            int    `gorm:"not null;default:0"`
+	TPM            int    `gorm:"not null;default:0"`
 	Version        int64  `gorm:"not null;default:1"`
 	CreatedAt      int64
 }

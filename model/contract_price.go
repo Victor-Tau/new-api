@@ -540,6 +540,17 @@ func (p ContractPrice) Estimate(promptTokens int, input billingexpr.RequestInput
 	}
 }
 
+// ToolPrice lets response adaptors count only custom tools that were
+// priced on admission, even if their live rate was later removed.
+func (p ContractPrice) ToolPrice(name string) float64 {
+	for _, rule := range p.Tools {
+		if rule.Name == name {
+			return rule.PricePerThousand
+		}
+	}
+	return 0
+}
+
 // TokenVariables supplies BuildTieredTokenParams with the categories consumed
 // independently. In ratio mode all cache-write lifetimes have separate prices.
 func (p ContractPrice) TokenVariables() map[string]bool {

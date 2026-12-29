@@ -47,6 +47,7 @@ func TestSiteDispatch(t *testing.T) {
 	}
 	engine.GET("/v1/models", echo)
 	engine.GET("/v1/responses", echo)
+	engine.GET("/v1/responses/compact", echo)
 	engine.GET("/api/status", echo)
 	engine.POST("/api/user/login", echo)
 	engine.POST("/api/user/register", echo)
@@ -74,7 +75,7 @@ func TestSiteDispatch(t *testing.T) {
 		assert.Equal(t, 200, rec.Code, path)
 		assert.Equal(t, "console", rec.Body.String(), path)
 	}
-	for _, path := range []string{"/", "/v1/models", "/unknown/", "/retail/retail/", "/retail/retail/v1/models", "/retail/platform/", "/retail/api/setup", "/retail/api/unknown", "/retail/api/missing", "/retail/assets/missing.js", "/retail/invalid", "/platform/v1/models", "/平台/", "/acme/v1/responses", "/acme/custom", "/platform/custom", "/retail/api/user/2", "/retail/v1/models/"} {
+	for _, path := range []string{"/", "/v1/models", "/unknown/", "/retail/retail/", "/retail/retail/v1/models", "/retail/platform/", "/retail/api/setup", "/retail/api/unknown", "/retail/api/missing", "/retail/assets/missing.js", "/retail/invalid", "/platform/v1/models", "/平台/", "/acme/v1/responses/compact", "/acme/custom", "/platform/custom", "/retail/api/user/2", "/retail/v1/models/"} {
 		rec := request("GET", path)
 		assert.Equal(t, http.StatusNotFound, rec.Code, path)
 		assert.NotContains(t, rec.Body.String(), "console", path)

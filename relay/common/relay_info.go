@@ -155,8 +155,12 @@ type RelayInfo struct {
 	RealtimeCommitUnknown bool
 	// Confirmed response charges count towards the final cumulative bill.
 	RealtimeChargedQuota int
-	// BillingSource indicates whether this request is billed from wallet quota or subscription.
-	// "" or "wallet" => wallet; "subscription" => subscription
+	// The model package owns the executable contract price. The realtime
+	// response tracker alone accesses the event ID and deduplicated totals.
+	OrganizationPrice           any    `json:"-"`
+	OrganizationRealtimeEventID string `json:"-"`
+	OrganizationRealtimeState   any    `json:"-"`
+	// BillingSource is wallet (also the empty default), subscription or organization.
 	BillingSource string
 	// SubscriptionId is the user_subscriptions.id used when BillingSource == "subscription"
 	SubscriptionId int
