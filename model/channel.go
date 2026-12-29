@@ -422,24 +422,15 @@ func GetChannelsByTag(tag string, idSort bool, selectAll bool, sortOptions ...Ch
 	return channels, err
 }
 
-func SearchChannels(keyword string, group string, model string, idSort bool, sortOptions ...ChannelSortOptions) ([]*Channel, error) {
-	var channels []*Channel
-	order := resolveChannelSortOptions(idSort, sortOptions)
-
-	// 构造基础查询
-	baseQuery := DB.Model(&Channel{}).Omit("key")
-
-	// 构造WHERE子句
-	whereClause := "(id = ? OR name LIKE ? OR " + commonKeyCol + " = ? OR base_url LIKE ?) AND models LIKE ?"
-	args := []any{common.String2Int(keyword), "%" + keyword + "%", keyword, "%" + keyword + "%", "%" + model + "%"}
-	baseQuery = ApplyChannelGroupFilter(baseQuery.Where(whereClause, args...), group)
-
-	// 执行查询
-	err := order.Apply(baseQuery).Find(&channels).Error
-	if err != nil {
-		return nil, err
+func ApplyChannelSearchFilter(query *gorm.DB, keyword, model string, tagMode bool) *gorm.DB {
+	condition := "(id = ? OR name LIKE ? OR " + commonKeyCol + " = ? OR base_url LIKE ?) AND models LIKE ?"
+	pattern := "%" + keyword + "%"
+	matches := query.Session(&gorm.Session{}).Where(condition, common.String2Int(keyword), pattern, keyword, pattern, "%"+model+"%")
+	if !tagMode {
+		return matches
 	}
-	return channels, nil
+	// A keyword or model match selects the tag, including its other channels in this group.
+	return query.Where("tag IN (?)", matches.Select("tag").Where("tag != ''"))
 }
 
 // GetChannelById loads a channel directly from the database, bypassing the
@@ -1017,37 +1008,6 @@ func GetPaginatedChannelTags(query *gorm.DB, offset int, limit int) ([]*string, 
 		Limit(limit).
 		Find(&tags).Error
 	return tags, err
-}
-
-func SearchTags(keyword string, group string, model string, idSort bool) ([]*string, error) {
-	var tags []*string
-	order := "priority desc"
-	if idSort {
-		order = "id desc"
-	}
-
-	// 构造基础查询
-	baseQuery := DB.Model(&Channel{}).Omit("key")
-
-	// 构造WHERE子句
-	whereClause := "(id = ? OR name LIKE ? OR " + commonKeyCol + " = ? OR base_url LIKE ?) AND models LIKE ?"
-	args := []any{common.String2Int(keyword), "%" + keyword + "%", keyword, "%" + keyword + "%", "%" + model + "%"}
-	baseQuery = ApplyChannelGroupFilter(baseQuery.Where(whereClause, args...), group)
-
-	subQuery := baseQuery.
-		Select("tag").
-		Where("tag != ''").
-		Order(order)
-
-	err := DB.Table("(?) as sub", subQuery).
-		Select("DISTINCT tag").
-		Find(&tags).Error
-
-	if err != nil {
-		return nil, err
-	}
-
-	return tags, nil
 }
 
 func (channel *Channel) ValidateSettings() error {
