@@ -6,7 +6,7 @@ This directory contains the Electron wrapper for New API, providing a native des
 
 Push the source branch to GitHub. In **Actions → Build Electron App → Run workflow**, select the pushed branch. Confirm the run uses the expected commit, then download the `windows-build` artifact and extract the installer.
 
-The [Electron workflow](../.github/workflows/electron-build.yml) builds the frontend and embeds it in the Go binary (`new-api`, or `new-api.exe` on Windows) before packaging the app. The current workflow builds Windows development artifacts only. A binary for another platform, such as `new-api-macos`, requires a corresponding GitHub-hosted build job.
+The [Electron workflow](../.github/workflows/electron-build.yml) embeds the frontend in the Go binary and produces Windows development artifacts only. The [packaging configuration](./package.json) copies `../new-api.exe` to `bin/new-api.exe` on Windows. The macOS and Linux targets expect `../new-api` and require a corresponding GitHub-hosted build job.
 
 All compilation and packaging must run in GitHub Actions. For the standalone gateway and its embedded web console, use the [remote build guide](../docs/deployment/local-development.md).
 
@@ -20,7 +20,7 @@ const PORT = 3000; // Change to desired port
 
 ### PostgreSQL
 
-Before starting the packaged application, create a PostgreSQL database and grant the gateway account permission to create and migrate tables. Set `SQL_DSN` in the environment inherited by the app or in `.env` inside Electron's `userData` directory. Launching without either setting opens a dialog showing the expected file path.
+Before starting the packaged application, create a PostgreSQL database and grant the gateway account permission to create and migrate tables. Set `SQL_DSN` in the environment inherited by the app or in `.env` inside Electron's `userData` directory. If the environment lacks `SQL_DSN` and the file is missing, Electron shows the expected file path. If the file exists, the gateway validates the database configuration at startup.
 
 ```dotenv
 SQL_DSN=postgresql://user:password@127.0.0.1:5432/new-api

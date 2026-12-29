@@ -1,17 +1,22 @@
 # Task plugin API v1
 
-Task plugins are single-file synchronous ECMAScript modules. The plugin contract
-is currently unreleased; [`v1.schema.json`](./v1.schema.json) and
-[`v1.d.ts`](./v1.d.ts) are the authoritative v1 contract.
+Plugins are single-file synchronous ECMAScript modules. See the [v1 contract](./v1.md),
+[`v1.schema.json`](./v1.schema.json) for metadata and [`v1.d.ts`](./v1.d.ts) for hook signatures.
 
 ## Contract and lifecycle
 
-Every plugin exports `meta`, `buildSubmitRequest`, `parseSubmitResponse`, and
-`parseTaskResult`. A `per_task` plugin also exports `buildQueryRequest`; a
-`batch` plugin exports `buildBatchQueryRequest` and `parseBatchResult`.
+Every plugin exports `meta` and provides at least one of three parts. A single
+plugin can combine them.
+
+- A task driver exports `buildSubmitRequest`, `parseSubmitResponse` and
+  `parseTaskResult`. It also exports `buildQueryRequest` for `per_task` or
+  `buildBatchQueryRequest` and `parseBatchResult` for `batch`.
+- A [provider](./v1.md#provider-part) declares ordinary relay routes in `meta.relay`.
+- A [request processor](./v1.md#request-processing-part) exports one or more of
+  `ingress`, `request`, `outbound`, `egress`, `reply` and `report`.
+
 `meta.author.name` is required and `meta.author.url`, when present, must be an
-absolute HTTP(S) URL. This is self-declared attribution; a future marketplace's
-verified publisher identity is a separate host-owned record.
+absolute HTTP(S) URL. The author supplies this attribution.
 Plugins may declare authenticated vendor-native `meta.routes` and claim
 host-owned names through `meta.protocols`. Submit and dynamic routes name a
 `native` decoder and presenter; query routes name only a presenter. Protocol
@@ -19,12 +24,10 @@ bindings are registered once by the host registry, and protocol decoders receive
 the host-parsed `body` union plus the pinned model. Shared protocol hooks are
 synchronous transformations; Go owns connections and wire framing.
 
-The host selects a channel, invokes the request-building hook, validates the
-returned URL against the channel host, performs HTTP, and gives the decoded
-response to the matching parse hook. It owns persistence, retries, polling,
-billing, and settlement. Plugins only transform data and report usage facts.
-See [v1.d.ts](./v1.d.ts) for signatures and
-[v1.schema.json](./v1.schema.json) for machine-readable shapes.
+For a task, the host selects a channel, invokes the request-building hook and
+checks the URL against the channel host and `meta.allowedHosts`. It sends the
+request and gives the decoded response to the matching parse hook. The host
+owns persistence, retries, polling, billing and settlement.
 
 Plugins that expose task outputs export `listArtifacts(task)` and
 `buildContentRequest(ctx)` together. Artifacts are projected on explicit reads
@@ -94,7 +97,8 @@ console output cannot be redacted by the host.
 
 A fixture case is `{name?, hook, member?, args, expected?, expectedError?}`.
 Keep deterministic cases for every exported hook, its main error branch, batch
-behavior, renderers, usage, and content requests. Run a fixture locally with:
+behavior, renderers, usage, and content requests. Run these commands on a
+GitHub-hosted Actions runner with the `new-api` binary on `PATH`.
 
 ```sh
 new-api plugin lint plugin.js
@@ -104,8 +108,10 @@ new-api plugin test plugin.js --fixture golden.json
 Root administrators can open the plugin detail Sandbox tab, choose a hook, and
 submit an `args` JSON array. `POST /api/plugin/task/:key/dryrun` compiles the
 active database source or factory source in a temporary registry and invokes
-only that synchronous function. Dry runs never execute a request descriptor and
-therefore never contact an upstream service.
+only that synchronous function. It does not execute returned request descriptors.
+Calls to `utils.fetch` throw. The request processor's separate
+`POST /api/request_plugin/dry_run` can make network calls through
+`utils.fetch` in `ingress`, `egress` and, with a sample reply, `reply`.
 
 ## Upload and release
 
@@ -115,8 +121,9 @@ v1 metadata and required exports, and rejects invalid source before saving it.
 Use semantic plugin versions. Reusing a key/version with different source is
 rejected; activate or roll back a stored version through the management page.
 
-For a third-party platform, create a channel of type `Task Plugin`, select the
-plugin key, provide an explicit base URL, and configure models. Clients may use
+For a third-party task driver, create a channel of type `Task Plugin` (61),
+select the plugin key and configure models. Set the base URL or leave it blank
+to use the plugin's `meta.baseUrl` when provided. Clients may use
 the plugin's declared native routes. The generic management surface remains
 `POST /v1/tasks/:pluginKey`, `GET /v1/tasks/:taskId`, and
 `GET /v1/tasks/:taskId/artifacts` plus
@@ -126,11 +133,11 @@ the plugin's declared native routes. The generic management surface remains
 
 Plugins have no global `fetch`, filesystem, `require`, imports, async
 functions, code compiled from strings (`eval` and the `Function` constructors
-throw an `EvalError`), or environment access. A few driver hooks may read
-upstream data with [`utils.fetch`](./v1.md#reading-upstream-data-with-utilsfetch):
-`GET` or `HEAD` only, to the hosts a request descriptor may address. The host
-limits execution time, concurrency, input size, allowed request hosts, and
-resolves OAuth credentials outside JavaScript.
+throw an `EvalError`), or environment access. Selected task driver hooks may
+use [`utils.fetch`](./v1.md#reading-upstream-data-with-utilsfetch) for
+`GET` or `HEAD` on hosts a request descriptor may address. Some provider and
+request processing hooks may also `POST`. The host limits execution time,
+concurrency, input size and fetch destinations.
 Multipart files enter JavaScript only as opaque references.
 
 This is not a hard memory-isolation boundary. A plugin sees data needed for the

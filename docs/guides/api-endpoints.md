@@ -31,8 +31,10 @@ curl --fail-with-body http://localhost:3000/v1/models \
 
 | 接口 | 端点 |
 | --- | --- |
-| 模型列表 | `GET /v1/models`、`GET /v1/models/{model}`、`GET /v1beta/models` |
+| 模型列表 | `GET /v1/models`、`GET /v1/models/{model}`、`GET /v1beta/models`、`GET /v1beta/openai/models` |
 | Codex 模型目录 | `GET /v1/codex/models` |
+| Codex 独立搜索 | `POST /v1/alpha/search` |
+| DeepSeek 搜索与抓取 | `POST /v1/tools/search`、`POST /v1/tools/fetch` |
 | OpenAI Chat Completions | `POST /v1/chat/completions` |
 | OpenAI Responses | `POST /v1/responses`、`POST /v1/responses/compact`、`GET /v1/responses`（WebSocket） |
 | OpenAI Completions | `POST /v1/completions` |
@@ -59,6 +61,7 @@ curl --fail-with-body http://localhost:3000/v1/models \
 | `404` | 可用分组中没有配置该模型 |
 | `426` | 匹配的渠道只接受 Responses WebSocket |
 | `429` | 触发限流 |
+| `503` | 模型已配置但没有可用渠道，或请求排队失败、等待超时、渠道并发达到上限 |
 
 管理 API 使用登录会话或个人访问令牌（PAT），见[用户鉴权与登录会话](../architecture/authentication.md#pat-调用契约)。
 

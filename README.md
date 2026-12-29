@@ -55,12 +55,11 @@
 
 New API is a self-hosted AI gateway for applications, agents, and teams. Connect upstream model services such as OpenAI, Anthropic, Google Gemini, Azure OpenAI, AWS Bedrock, Vertex AI, DeepSeek, and Qwen, expose a consistent API to your clients, and manage routing, access, usage, and costs in one place.
 
-This repository is a customized fork of [QuantumNous/new-api](https://github.com/QuantumNous/new-api) that regularly merges upstream.
+This repository is a customized fork of [QuantumNous/new-api](https://github.com/QuantumNous/new-api). Use the [fork releases](https://github.com/Victor-Tau/new-api/releases) for the Linux amd64 server. The project badges above refer to upstream.
 
 > [!IMPORTANT]
 > - This project is intended solely for lawful and authorized AI API gateway, organization-level authentication, multi-model management, usage analytics, cost accounting, and private deployment scenarios.
 > - Users must lawfully obtain upstream API keys, accounts, model services, and interface permissions, and must comply with upstream terms of service and applicable laws and regulations.
-> - Users should ensure their use complies with upstream terms of service and applicable laws and regulations.
 > - When providing generative AI services to the public, users should comply with applicable regulatory requirements and fulfill all filing, licensing, content safety, real-name verification, log retention, tax, and upstream authorization obligations required by their jurisdiction.
 
 <!-- -->
@@ -80,7 +79,8 @@ This repository is a customized fork of [QuantumNous/new-api](https://github.com
 | --- | --- |
 | Membership | VIP levels with rolling growth points, top-up discounts by level, discount groups by verified email domain |
 | Referrals | Invitation rewards and top-up rebates, credited automatically after a configurable delay |
-| Payments and email | Stripe top-ups with a small-amount service fee, thin webhook events, and HTML account emails |
+| Payments and email | Stripe top-ups with a small-amount service fee, thin webhook events, [electronic invoices](./docs/guides/api-endpoints.md#电子发票) for verified CNY payments, and HTML account emails |
+| Private transport | [CPR gateway](./cpr-transfer/README.md) for HTTP and WebSocket requests on channel type 65 |
 | Routing | Forced service tier per channel, WebSocket-only Responses channels, model mapping during body passthrough |
 | Codex | Model catalog at `GET /v1/codex/models`, usage log labels for subagent and context compaction requests |
 
@@ -105,26 +105,23 @@ Available features depend on the channel, upstream model, and conversion path. S
 
 The published `calciumion/new-api` image contains the upstream project without the fork features. The installer in the [Docker installation guide](./docs/deployment/deployment.md) starts PostgreSQL and Redis and sets the gateway's required `SQL_DSN` automatically.
 
-For a local trial with an existing PostgreSQL server, create an empty database reachable from Docker. Export `SQL_DSN` with its `postgres://` or `postgresql://` URL in the shell. Use the prebuilt Linux amd64 image from GitHub Actions.
+For a local trial with an existing PostgreSQL server, create an empty database reachable from Docker. Export `SQL_DSN` with its `postgres://` or `postgresql://` URL in the shell. Generate a secret once with `openssl rand -hex 32`, save it securely and export it as `SESSION_SECRET`. Run the prebuilt image from an empty working directory.
 
 ```bash
-git clone https://github.com/Victor-Tau/new-api.git
-cd new-api
-docker pull ghcr.io/victor-tau/new-api:latest
-docker tag ghcr.io/victor-tau/new-api:latest new-api:local
-
-mkdir -p data
 : "${SQL_DSN:?Export the PostgreSQL connection URL first}"
-docker run --name new-api -d --restart unless-stopped \
+: "${SESSION_SECRET:?Export a persistent random session secret first}"
+mkdir -p data updates
+docker run --platform linux/amd64 --name new-api -d --restart unless-stopped \
   -p 127.0.0.1:3000:3000 \
   -e TZ=Asia/Shanghai \
   -e SQL_DSN \
-  -e SESSION_SECRET="$(openssl rand -hex 32)" \
+  -e SESSION_SECRET \
   -v "$(pwd)/data:/data" \
-  new-api:local
+  -v "$(pwd)/updates:/updates" \
+  ghcr.io/victor-tau/new-api:latest
 ```
 
-Open [http://localhost:3000](http://localhost:3000) and complete the setup wizard to create the administrator account. Back up PostgreSQL separately from the `data` directory. Reuse the same `SESSION_SECRET` when you recreate the container, or users must sign in again.
+Open [http://localhost:3000](http://localhost:3000) and complete the setup wizard to create the administrator account. Back up PostgreSQL separately from the `data` and `updates` directories. Reuse the same `SESSION_SECRET` when you recreate the container, or users must sign in again.
 
 To make the first request:
 
@@ -158,6 +155,8 @@ For production, use the [Compose configuration](./docker-compose.yml) with Postg
 │                            HTTP routes, access checks, API handlers
 ├── service/ model/          Business logic and persistence
 ├── relay/                   Upstream adapters and request relay
+├── internal/                Updates, CPR transport and test infrastructure
+├── cpr-transfer/            Standalone Rust gateway for channel type 65
 ├── setting/ common/ constant/ dto/ types/ logger/ i18n/ oauth/
 │                            Settings, shared code, translations, sign-in providers
 ├── pkg/                     Internal libraries (billing expressions, plugin registry, ...)
@@ -174,7 +173,7 @@ For production, use the [Compose configuration](./docker-compose.yml) with Postg
 └── Dockerfile.dev, docker-compose.dev.yml, makefile
 ```
 
-All compilation runs on GitHub-hosted runners. Each successful server build publishes a new GitHub Release in the same workflow. Use CI for branch and pull request checks. The [development guide](./docs/deployment/local-development.md) (中文) explains how to run CI, verify the commit, and download the prebuilt application. Read [AGENTS.md](./AGENTS.md) before contributing.
+All compilation runs on GitHub-hosted runners. [CI](./.github/workflows/ci.yml) and [CPR verification](./.github/workflows/cpr.yml) check changes without publishing. The [release workflow](./.github/workflows/release.yml) builds and publishes the server in the same run. The [development guide](./docs/deployment/local-development.md) (中文) explains how to run CI, verify the commit, and download the prebuilt application. Read [AGENTS.md](./AGENTS.md) before contributing.
 
 To merge upstream changes, add the original project as a remote:
 
@@ -194,7 +193,7 @@ Start with the [documentation index](./docs/README.md). Guides under `docs/` are
 | Deployment | [Deployment](./docs/deployment/deployment.md) · [Environment variables](./docs/deployment/environment-variables.md) · [Development and remote builds](./docs/deployment/local-development.md) · [BT Panel](./docs/deployment/bt-panel.md) |
 | Usage | [API endpoints](./docs/guides/api-endpoints.md) · [Channel settings](./docs/guides/channel-settings.md) · OpenAPI: [management](./docs/openapi/api.json), [relay](./docs/openapi/relay.json) |
 | Extensions | [Task plugins](./pluginkit/README.md) · [Task Plugin API v1](./pluginkit/v1.md) · [RelayKit](./relaykit/README.md) · [TokenKit](./tokenkit/README.md) · [Desktop app](./electron/README.md) |
-| Contributing | [AGENTS.md](./AGENTS.md) · [Frontend conventions](./web/AGENTS.md) · [Security policy](./.github/SECURITY.md) |
+| Contributing | [AGENTS.md](./AGENTS.md) · [Documentation and decisions](./.agents/rules/documentation.md) · [Frontend conventions](./web/AGENTS.md) · [Security policy](./.github/SECURITY.md) |
 
 Upstream resources:
 

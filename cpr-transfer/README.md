@@ -29,13 +29,13 @@ taskset -c 0,1 target/debug/cpr-transfer --config deploy/transfer.json
 | 配置 | 含义 |
 | --- | --- |
 | `listen` | 仅允许带端口的回环、私网或 CGNAT 地址，拒绝通配监听 |
-| `transfer_host` | 客户端 URL 的完整 authority，包含显式端口，域名同时必须与 TLS SNI 一致 |
+| `transfer_host` | 必须与客户端 URL 的 authority 完全一致。若 URL 显式指定端口，此处也要带端口。域名须与 TLS SNI 一致 |
 | `client_ca`、`allowed_peer_cert` | PEM 格式的客户端专用 CA 和单个授权客户端叶证书。先验证信任链，再核对叶证书字节 |
 | `server_cert`、`server_key` | TLS 服务证书链和私钥。客户端应单独校验服务端 CA 和域名 |
 | `origin` | 固定 `http://` 加回环 IP 和端口。禁止域名、用户信息、路径和查询。只在可信的独立命名空间内使用此本机明文段 |
 | `origin_host` | 标准 CPR 业务请求的 Host。无法改变实际拨号目标 |
 | `max_raw_mib` | 私有 HTTP 和 WebSocket create 单次原文上限，整数 1–64，默认 24，建议 32。网关通过 `max_raw_bytes` 声明接收能力，取发送端与接收端的较小值 |
-| `snapshot_bytes` | 默认 0，表示关闭。仅在得到完整正文留存授权后设置，最大 128 MiB。每个 CPR 凭据驻留上限 48 MiB |
+| `snapshot_bytes` | 默认 0，表示关闭。仅在得到完整正文留存授权后设置，最大 128 MiB。队列中同一 CPR 凭据的快照合计上限 48 MiB |
 | `snapshot_ttl_ms` | 默认和上限均为 60000。自然过期时禁止引用，每 250 ms 清理，复原后保留总时长最多约 120 秒 |
 | `chat`、`multi_copy`、`moved_images`、`private_ws` | 独立开关，默认均关闭。Go 端另有同步 Responses、Chat JSON、Chat SSE、移动图片等放量开关 |
 
@@ -82,4 +82,4 @@ taskset -c 0,1 target/debug/cpr-transfer --config deploy/transfer.json
 
 双向 TLS 端点 `/metrics` 提供进程累计值，SSH 采样新增原文总量 `raw_bytes` 和私有帧总量 `wire_bytes`。两项均汇总私有 HTTP 和 WebSocket create 流量。传输量包括帧头和未命中的 DELTA，原文仅在还原成功时计入一次。节省比例为 `(raw_bytes − wire_bytes) / raw_bytes`，负值表示流量增加。实际节省字节数 `saved_bytes` 最低为零。资源名为 `connections`、`h2`、`ws`、`uploads`、`decode`。分别查看 `limit_*`、`active_*`、`peak_*`，以及 `*_wait_us`、`*_held_us` 的累计等待和持有微秒数。立即获取的名额不计等待。拒绝及握手失败次数见 `ws_session_busy`、`remote_upload_busy`、`h2_busy`、`ws_handshake_failures`。最后一项统计已进入私有 HTTP/1.1 握手但未升级的非容量失败。
 
-两个 HTTP 和两个 WS 任务各持有一帧及一份还原正文，按默认每份 24 MiB 约 192 MiB，改为 32 或 64 MiB 时分别约 256 或 512 MiB，另计帧头。启用缓存后驻留快照最多 128 MiB。被逐出的快照在解码引用释放前仍可能驻留，默认上限时四个任务最多另持有约 96 MiB。还需预留单个解码工作区、HTTP/2 连接窗口（默认三条各 8 MiB）、WS 读写缓冲、TLS 和分配器开销。载荷预算无法保证进程峰值。示例 systemd 单元以 `MemoryMax=512M` 限制整个服务。设置较高原文上限时，四个任务的收包与还原空间就可能用尽该额度。调高原文上限或连接数前须重新核定内存，按实测调整缓存或并发。
+两个 HTTP 和两个 WS 任务各持有一帧及一份还原正文，按默认每份 24 MiB 约 192 MiB，改为 32 或 64 MiB 时分别约 256 或 512 MiB，另计帧头。启用缓存后，快照正文共用最多 128 MiB 的容量。被逐出的快照在最后一个解码引用释放前[仍占用这份容量](src/state.rs)。还需预留单个解码工作区、HTTP/2 连接窗口（默认三条各 8 MiB）、WS 读写缓冲、TLS 和分配器开销。载荷预算无法保证进程峰值。示例 systemd 单元以 `MemoryMax=512M` 限制整个服务。设置较高原文上限时，四个任务的收包与还原空间就可能用尽该额度。调高原文上限或连接数前须重新核定内存，按实测调整缓存或并发。

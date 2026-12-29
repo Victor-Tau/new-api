@@ -3,7 +3,7 @@
 本文档说明如何使用宝塔面板的 Docker 功能部署 New API。
 
 > [!NOTE]
-> 宝塔应用商店和 `calciumion/new-api` 镜像提供的是上游版本，不包含本仓库的[定制特性](../architecture/fork-features.md)。部署定制版本时，请先按[部署指南](./deployment.md#docker)选择发布镜像，再使用方法二。
+> 宝塔应用商店和 `calciumion/new-api` 镜像提供的是上游版本，不包含本仓库的[定制特性](../architecture/fork-features.md)。本仓库仅发布 Linux amd64 服务端镜像，每套数据只运行一个网关容器。请先按[部署指南](./deployment.md#docker)选择本仓库的发布镜像，再使用方法二。
 
 > 📖 官方文档：[宝塔面板部署](https://docs.newapi.ai/zh/docs/installation/deployment-methods/bt-docker-installation)
 
@@ -59,8 +59,8 @@
 ```yaml
 services:
   new-api:
-    # Upstream: calciumion/new-api:latest
     image: ghcr.io/victor-tau/new-api:latest
+    platform: linux/amd64
     stop_grace_period: 180s
     container_name: new-api
     restart: always
@@ -129,13 +129,14 @@ head -c 32 /dev/urandom | xxd -p -c 64
 
 ### Q4：如何更新版本？
 
-```bash
-# 拉取当前 Compose 配置指定的镜像
-docker compose pull new-api
+更新前备份数据库、配置、数据目录和 `updates/`。方法二的示例跟随 `latest`，可在项目目录拉取并重建网关。
 
-# 用新镜像重建容器
-docker compose up -d
+```bash
+docker compose pull new-api &&
+docker compose up -d new-api
 ```
+
+Release 提供的 `compose.yaml` 固定镜像摘要，离线导入的镜像也可能固定为版本标签。请先按[部署指南](./deployment.md#从旧版迁移)核对迁移条件并更新镜像引用，或在符合条件时使用[在线升级](./deployment.md#在线升级)。
 
 ***
 

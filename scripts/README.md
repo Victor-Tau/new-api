@@ -12,7 +12,7 @@
 
 ## 中转负载测试
 
-将以下步骤放入 GitHub Actions 工作流并推送分支。Linux 运行器需要非 root 用户、Go、PostgreSQL 10 或以上版本的服务端与客户端工具、`redis-server`、`redis-cli` 和 `taskset`。
+将以下步骤放入 GitHub Actions 工作流并推送分支。Linux 运行器需要非 root 用户、Go、支持 `jit=off` 的 PostgreSQL 服务端和配套客户端工具（如 PostgreSQL 16）、`redis-server`、`redis-cli` 和 `taskset`。
 
 ```bash
 ./scripts/relay_load.sh > "$RUNNER_TEMP/relay-results.jsonl"
@@ -46,9 +46,9 @@
 | `redis.calls`、`redis.commands` | 客户端调用次数与命令数。流水线计一次调用，内部命令分别计数 |
 | `main_wait_us`、`log_wait_us` | 主库、日志库连接池的累计等待时间，单位为微秒 |
 
-上表的请求耗时数组依次为 P50、P95、P99，单位为微秒。没有样本的分组返回 `null`。历史逐轮数据保存在 [testdata](./testdata/)，比较前请核对并发数、缓存模式和计时终点。实测结果见[短请求与高并发收尾](../docs/architecture/relay-performance.md#短请求与高并发收尾)。
+上表的请求耗时数组依次为 P50、P95、P99，单位为微秒。没有样本的分组返回 `null`。历史逐轮数据保存在 [testdata](./testdata/)，比较前请核对并发数、缓存模式和计时终点。解读方法见[短请求与高并发收尾](../docs/architecture/relay-performance.md#短请求与高并发收尾)。
 
 ## 其他工具
 
-- [`electron/build.sh`](../electron/build.sh) 供 GitHub Actions 在 `electron/` 目录构建桌面安装包。
+- [`electron/build.sh`](../electron/build.sh) 可由 GitHub 托管任务在 `electron/` 目录单独调用。[现有 Windows 工作流](../.github/workflows/electron-build.yml)直接运行 `npm run build:win` 打包。
 - [`web/scripts/`](../web/scripts/) 提供前端翻译同步、版权头和格式化工具，由 `web/package.json` 的脚本调用。

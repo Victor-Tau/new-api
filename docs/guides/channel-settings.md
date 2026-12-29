@@ -30,7 +30,7 @@
 | `responses_websocket_enabled` | 布尔 | 允许使用 Responses WebSocket |
 | `responses_websocket_required` | 布尔 | 只接受 Responses WebSocket；须同时开启上一项 |
 | `http_protocol` | 字符串 | `auto`（默认）或 `http1` |
-| `http2_connection_shards` | 整数 | HTTP/2 连接分片数，1–8；使用 `http1` 时忽略 |
+| `http2_connection_shards` | 整数 | HTTP/2 连接分片数，范围 1–8，省略或填 0 时使用 1。使用 `http1` 时保存大于 1 的值会被拒绝 |
 | `tls_insecure_skip_verify` | 布尔 | 仅对该渠道跳过上游证书校验 |
 | `no_charge_empty_failure` | 布尔 | 上游没有发送任何事件就结束流时，不收取费用 |
 | `task_plugin_key` | 字符串 | 任务插件渠道绑定的插件 |
@@ -100,7 +100,7 @@
 
 ### 独立 CPR 渠道
 
-类型 65 默认提供原生 Responses、Chat Completions、Alpha Search、Responses WebSocket 和模型发现。原来的类型 58 及其 CPR 保护继续可用。新增类型无需建表。回退到不认识类型 65 的旧版本之前，先停用并移除新渠道的路由、自动测试和模型更新任务，排空连接，保留可恢复的配置备份。
+类型 65 默认提供原生 Responses、Chat Completions、Alpha Search、Responses WebSocket 和模型发现。该类型的 `http_protocol` 只能留空或设为 `auto`，`http2_connection_shards` 只能省略或填 0、1。类型 58 及其 CPR 保护继续可用。回退到不认识类型 65 的旧版本之前，先停用并移除新渠道的路由、自动测试和模型更新任务，排空连接，保留可恢复的配置备份。
 
 1. 在隔离验证环境中准备两个不同的 HTTPS 域名、对应的私网地址和可信 TLS 1.3 证书。参考[服务端配置清单](../../deploy/cpr-profiles.example.json)设置 `CPR_TRANSFER_PROFILES_FILE`。示例的回环 IP 只用于同机验证。拨号地址必须是回环、私网或 CGNAT IP 加端口。证书按域名验证，服务不查询公网 DNS，不使用环境代理，也不跟随重定向。管理端不接收证书路径。用只读文件提供独立的信任链、客户端证书与私钥。每次请求重新匹配清单，内容变更后建立新连接池。文件缺失或更新不完整会拒绝请求。
 2. 在渠道管理中新增 **Codex Proxy RS (CPR)**，填写清单键名（示例为 `lab`）、匹配的 `origin`、分组、模型及 CPR 客户端密钥。保留默认直连和关闭缓存。「高级自定义路由」预填 `/v1/responses`、`/v1/chat/completions`、`/v1/alpha/search` 和 `/v1/models`。修改并确认后，可按模型配置入口、转换器和同源路径。模型发现只使用模型列表路由，停用该路由后不再拉取。固定使用渠道的 Bearer 凭据，禁止切换到其他源站、配置代理、自定义请求头覆盖或跳过证书校验。变更受信目标时需提供替换密钥。

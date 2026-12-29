@@ -15,7 +15,7 @@
 ## 接口与数据流
 
 - `compileBillingExpression(source)`：返回 `ready`（源文本、AST、依赖、规则位置）或带诊断的失败结果。
-- `evaluateBillingExpression(sourceOrCompiled, context)`：返回 `success`（`cost`、`matchedTier`、`requestRules`），或 `invalid` / `unsupported` / `missing_context`。
+- `evaluateBillingExpression(sourceOrCompiled, context)` 成功时返回 `status: 'success'`、`cost`、`billingUnit`、`matchedTier` 和 `requestRules`，按需附带 `fixedPrice` 和 `imageCount`。失败时状态为 `invalid` / `unsupported` / `missing_context`。
 - `display.ts`：只识别完整的标准 token 阶梯、schema 支持的任务枚举阶梯，以及标准阶梯外层的时间分支。任务阶梯中引用 schema 未声明枚举值的分支视为不可达并跳过，其余档位照常识别；`task-display.ts` 对这类比较按恒不成立处理。
 - `structure.ts`：无损拆分顶层表达式；字符串内的括号、运算符和转义不作为表达式结构。
 - `condition-display.ts`：从 AST 将星期范围、小时区间、条件组合及补集转换为本地化说明。详情、分组表、日志和模拟规则共用；原始源码只在无法识别的条件上回退。
@@ -29,6 +29,7 @@
 
 ```ts
 {
+  imageCount?: number
   tokens?: Partial<Record<TokenVariable, number>>
   request?: { body?: unknown; headers?: Record<string, string> }
   usage?: Record<string, unknown>
@@ -36,9 +37,10 @@
 }
 ```
 
-- `tokens` 是已归一化的计费变量；模拟器不再次减缓存。`p`、`c` 与现有预估输入含义相同。
-- 基础预估的 `len` 默认沿用 `p + cr + cc + cc1h + cc12h`，可显式覆盖；不从请求 JSON 推断 token。
-- 表达式给 `cc` 定价、未给 `cc1h` 或 `cc12h` 定价时，基础预估与后端一样把 1 小时写入的 6/3.75 倍、12 小时写入的 2 倍计入 `cc`，`cc` 本身未定价时这些写入不计费。
+- 普通图片表达式从 `imageCount` 读取 `image_count`，取值为 1 到 128 的整数，默认 1。任务图片数量通过 `u("image_count")` 读取。
+- `tokens` 是已归一化的计费变量，模拟器不再次减缓存。`p`、`c` 与现有预估输入含义相同。
+- `tier-expr.ts` 的 `buildEstimatorTokens` 按原始输入计算 `len = p + cr + img_cr + img + ai + cc + cc1h + cc12h`，可显式覆盖，不从请求 JSON 推断 token。
+- 表达式给 `cc` 定价、未给 `cc1h` 或 `cc12h` 定价时，基础预估把 1 小时写入的 6/3.75 倍、12 小时写入的 2 倍计入 `cc`。未给 `cc` 定价时，预估器直接使用传入的 `p`，不会把未单独计价的写入再加回 `p`。
 - 省略 `request` 表示没有模拟请求上下文；显式 `{}` 表示一个没有请求头、请求体字段的请求。只有开启请求模拟后，界面才提供空请求。
 - `usage` 对应任务 `u()` 字段；不从请求体猜测任务用量。
 - `now` 是一次求值共享的绝对时刻，省略时在开始求值时取得当前时间。
@@ -48,7 +50,7 @@
 
 支持默认版本和 `v1:`，十进制数及科学计数法、单/双引号字符串及常用转义、`true` / `false` / `nil`、括号、`+ - * / %`、比较、`!`、`&&`、`||` 和三元条件。
 
-函数：`tier`、`param`、`header`、`has`、`u`、`hour`、`minute`、`weekday`、`month`、`day`、`min`、`max`、`abs`、`ceil`、`floor`。
+支持的函数包括 `tier`、`fixed`、`param`、`header`、`has`、`u`、`hour`、`minute`、`weekday`、`month`、`day`、`min`、`max`、`abs`、`ceil`、`floor`。
 
 - 逻辑运算与条件分支短路执行；条件必须为布尔值，不采用 JavaScript 的 truthy 规则。
 - 数值与字符串不做 JavaScript 隐式转换。除法返回数值；取模要求整数操作数，token 和 JSON 数值按后端浮点语义处理。

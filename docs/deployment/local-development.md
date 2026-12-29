@@ -6,11 +6,11 @@
 
 ## 远程编译与发布
 
-**每次服务端远程编译成功后，必须在同一工作流中直接发布新版 GitHub Release。** 收到服务端编译请求时，按[维护者发布流程](./deployment.md#维护者发布)准备新版本。禁止只生成开发包，也不要将开发产物重新编译后再发布。
+**正式服务端构建与 GitHub Release 发布必须在同一工作流中完成。** 按[维护者发布流程](./deployment.md#维护者发布)准备新版本。禁止只生成开发包，也不要将开发产物重新编译后再发布。CI 和 CPR 验证不发布、不部署。
 
 1. 在已与远端同步的 `main` 上核对变更和更新日志。用相同选项依次执行 `scripts/publish --check <tag>` 和 `scripts/publish <tag>`，由脚本原子推送发布提交与新标签。
 2. [Release (Linux amd64)](../../.github/workflows/release.yml) 并行准备前端、Rust 网关、更新策略检查及 TokenKit。全部通过后，工作流将同一次运行、同一提交的组件链接到一个程序，用它制作镜像、在线更新包和离线安装包。
-3. 工作流完成校验和签名后直接发布。核对 GitHub Release、镜像摘要、签名和安装文件。失败时检查运行日志，不得移动已有标签或覆盖已发布的版本。
+3. 工作流完成校验和签名后默认直接发布。使用 `--stage` 时，先按维护者发布流程验收草稿。核对 GitHub Release、镜像摘要、签名和安装文件。失败时检查运行日志，不得移动已有标签或覆盖已发布的版本。
 
 普通分支推送不会生成独立的服务端安装包。只需验证代码时，在已推送的分支上手动运行 [CI](../../.github/workflows/ci.yml)，或通过拉取请求触发检查。推送到 `codex/cpr-transfer` 会运行 [CPR 验证](../../.github/workflows/cpr.yml)，通过临时版本检查组件组装、程序版本和校验和。该流程无发布权限，后续推送会取消同分支尚未完成的旧验证。
 
@@ -30,10 +30,10 @@ gh run watch RUN_ID --exit-status
 在 Linux amd64 上下载并校验正式版二进制。请在空目录中执行以下命令，示例版本可替换为需要核对的标签。
 
 ```bash
-tag=v0.2.4
-gh release download "$tag" -R Victor-Tau/new-api -p "new-api-$tag" -p checksums-linux.txt
-sha256sum --check checksums-linux.txt
-chmod +x "new-api-$tag"
+tag=v0.5.5
+gh release download "$tag" -R Victor-Tau/new-api -p "new-api-$tag" -p checksums-linux.txt &&
+sha256sum --check checksums-linux.txt &&
+chmod +x "new-api-$tag" &&
 "./new-api-$tag" --version
 ```
 
@@ -45,15 +45,25 @@ chmod +x "new-api-$tag"
 | --- | --- |
 | Release (Linux amd64) | 带签名的镜像和更新清单、二进制及校验和、Docker 安装包、Compose 配置和安装脚本 |
 | CI 后端 | 根模块及三个独立 Go 模块的 vet、构建和测试，Rust 与 Go 计数对照 |
-| CI 前端 | 变更文件的 lint、Bun 类型检查和测试。前后端任务并行执行，每项任务最多使用两核 |
+| CI 前端 | 变更文件的 lint 和格式检查、Bun 类型检查和测试。前后端任务并行执行，每项任务最多使用两核 |
+| CI 传输验证 | 仅手动触发 CI 时运行，检查独立 CPR 网关、PostgreSQL 配置往返、HTTPS 代理、中转和并发取消 |
+| [Verify Agent Notes](../../.github/workflows/verify-notes.yml) | 拉取请求或推送到 `main` 时校验笔记目录、格式、相对链接和归档封印。提交前按[文档规范](../../.agents/rules/documentation.md)运行 `make verify-notes` |
 | [Build Electron App](../../.github/workflows/electron-build.yml) | 手动选择分支，下载 Windows 桌面开发安装包 |
 
 专项测试、基准和其他编译步骤也应放在工作流中，先推送再验证。涉及数据库行为的改动须在隔离的 PostgreSQL 实例上验证，覆盖日志共用主库和独立日志库两种配置，详见 [AGENTS.md](../../AGENTS.md)。
 
 ## 使用已有开发镜像
 
-可用 `docker load` 导入已由 GitHub Actions 构建的镜像，确保本地镜像名为 `new-api-dev:local` 后运行 `make dev-api`。该命令使用 `--no-build`。[开发 Compose](../../docker-compose.dev.yml) 启动独立的 PostgreSQL 和 Redis，并为网关设置 `SQL_DSN`。单独启动预编译网关时必须提供 PostgreSQL 连接地址，见[数据库环境变量](./environment-variables.md#数据库)。
+在 Linux amd64 上可使用已发布的镜像。运行前确保端口 3000 可用，开发环境仅供隔离使用。
+
+```bash
+docker pull ghcr.io/victor-tau/new-api:latest &&
+docker tag ghcr.io/victor-tau/new-api:latest new-api-dev:local &&
+make dev-api
+```
+
+也可以用 `docker load` 导入[发布镜像包](./deployment.md#docker)，将导入的版本标签重新标记为 `new-api-dev:local` 后运行 `make dev-api`。该命令使用 `--no-build`。[开发 Compose](../../docker-compose.dev.yml) 启动独立的 PostgreSQL 和 Redis，并为网关设置 `SQL_DSN`。单独启动预编译网关时必须提供 PostgreSQL 连接地址，见[数据库环境变量](./environment-variables.md#数据库)。
 
 ## 重置安装向导
 
-仅限隔离的开发环境。在仓库根目录执行 `make reset-setup` 会删除开发 Compose 中 PostgreSQL 的安装记录和超级管理员账号，并重启开发网关。不要对生产数据库执行。
+仅限隔离的开发环境。在仓库根目录执行 `make reset-setup` 会检查正在运行的开发数据库容器名是否为 `new-api-dev-pg`，删除其中的安装记录、超级管理员账号以及 `SelfUseModeEnabled` 和 `DemoSiteEnabled` 两项设置，再重启开发网关。不要对生产数据库执行。

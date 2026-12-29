@@ -1,12 +1,12 @@
 # 用户鉴权与登录会话
 
-面板鉴权采用短期 Access Token、HttpOnly Refresh Cookie 与服务端登录会话控制面的组合。面板请求不再依赖 Gin session，也不再要求 `New-Api-User` 请求头。
+面板鉴权采用短期 Access Token、HttpOnly Refresh Cookie 与服务端登录会话控制面的组合。面板请求无需 `New-Api-User` 请求头。
 
 ## 鉴权模型
 
 - Access Token 是有效期 15 分钟的 JWT，只保存在浏览器内存中，通过 `Authorization: Bearer <token>` 发送。
 - Refresh Token 是随机不透明值，有效期最长 30 天。浏览器只通过 `HttpOnly`、`SameSite=Strict` Cookie 持有它；服务端仅保存 HMAC 摘要，并在每次刷新时轮换。
-- `new_api_has_session` 是 Refresh Cookie 的会话提示，值恒为 `1`，`Path=/`、非 `HttpOnly`，与 Refresh Cookie 同时写入、同时清除、同一过期时间。它只声明"曾签发过 Refresh Cookie"，不含任何凭据，也不参与任何鉴权判定；伪造它唯一的效果是自费一次注定失败的 refresh。它存在的原因是 Refresh Cookie 被 `HttpOnly` 和 `Path=/api/user/auth` 双重限制，`/` 上的页面无法判断自己是否匿名，否则每次冷启动都要发一次注定 401 的 refresh，而该请求还会占用按 IP 计数的 `CriticalRateLimit` 配额。
+- `new_api_has_session=1` 是脚本可读的会话提示，路径为 `/`。它与 Refresh Cookie 同时设置、过期和清除，不含凭据，不参与服务端鉴权。
 - `user_sessions` 是登录会话控制面，记录设备、IP、登录方式、最后活跃时间、到期时间和撤销状态。数据库中的 Session 状态是最终权威；缓存只用于加速读取。
 - 用户的密码、状态、角色或安全因子发生安全相关变化时，`auth_version` 会递增并使旧登录会话失效。订阅带来的分组升降级只刷新授权缓存，不会退出任何登录设备。
 - Redis 缓存保存用户鉴权快照和登录会话快照。版本栅栏和撤销 tombstone 防止旧缓存重新授权；Session 快照使用跟随 `SYNC_FREQUENCY` 的短 TTL，缓存未命中或未启用 Redis 时回退到数据库校验。
@@ -21,11 +21,16 @@
 
 中转层的[入站会话 ID](../guides/api-endpoints.md#请求与会话标识)由 API 客户端提供，仅用于关联日志和执行该用户的风险规则。它不能证明用户身份。登录会话的密钥和 Cookie 不参与入站会话 ID 采集。
 
-在线更新仅允许超级管理员通过浏览器会话操作。`system.update` 的一次性验证凭据绑定会话、操作和目标版本。为兼容原有验证流程，`channel` 字段固定为 `stable`。下载、重启、回退分别验证，个人访问令牌无法调用这些接口。
+管理员可在浏览器会话中查看版本和更新状态，只有超级管理员可以执行更新操作。`system.update` 的一次性验证凭据绑定会话、操作和目标版本。为兼容原有验证流程，`channel` 字段固定为 `stable`。下载、重启、回退分别验证，个人访问令牌无法调用这些接口。
 
 ## 浏览器接口
 
-登录成功后，密码登录、2FA、Passkey、OAuth、WeChat 和 Telegram 登录均返回统一数据：
+密码、OAuth（含 Telegram）或微信完成首步登录后，若响应中的 `data.require_verification` 为 `true`，客户端按 `methods` 选择可用方式，在五分钟内使用 `flow_token` 完成验证。此时尚未签发登录会话。
+
+- 验证码走 `POST /api/user/login/verify`。
+- 选择 Passkey 完成追加验证时，依次调用 `POST /api/user/login/passkey/begin` 和 `POST /api/user/login/passkey/finish`。直接使用 Passkey 登录走 `/api/user/passkey/login/` 下的 `begin` 和 `finish`，无需再输入 2FA 码。
+
+登录完成后，客户端收到以下结构的响应。
 
 ```json
 {
@@ -67,15 +72,16 @@
 
 前端将冷启动状态与登录状态分开管理。网络或服务端临时故障允许后续导航重试 refresh；服务端确认 Refresh Cookie 无效时才进入已完成的匿名状态。内存 SID 与 Cookie SID 不一致时，客户端清除旧内存身份并在不携带旧 SID 的情况下重试一次。
 
-公开页面的冷启动会先读 `new_api_has_session`：提示不存在且内存中没有任何身份时跳过 refresh，直接按匿名渲染，且**不**把这次跳过记为已完成的匿名判定——跳过只是延后，不是服务端结论。会依据鉴权结果做跳转的位置（受保护路由与登录页）不看提示，内存为空时一律回源。因此提示缺失但 Refresh Cookie 有效的用户（该 Cookie 上线前建立的会话，或只清理了 `/` 站点数据的浏览器）会在公开页显示为匿名，并在进入上述任一位置时自动恢复登录态，不需要重新输入密码。提示因服务端撤销而过期时，那次 refresh 返回 401 并在同一响应里清除提示，浪费的请求只发生一次。
+公开页冷启动时，若内存中没有身份且缺少会话提示，前端会跳过 refresh，避免匿名访问消耗 IP 限流额度。需要根据身份跳转的路由仍会主动刷新。提示缺失但 Refresh Cookie 有效的用户可在进入受保护页面时恢复会话。
 
 ## Session 签发限额与保留策略
 
-服务端在所有登录方式的统一 Session 签发出口执行两级账户限制：
+签发 Session 时，服务端检查两项账户限制。
 
 - `USER_SESSION_ACTIVE_LIMIT`（默认 `50`）：单用户未过期且状态为 active 的 Session 上限。达到上限时新登录返回 `409 AUTH_SESSION_LIMIT`。
 - `USER_SESSION_ISSUANCE_LIMIT`（默认 `100`）和 `USER_SESSION_ISSUANCE_WINDOW_SECONDS`（默认 `86400`）：统计窗口内该用户创建的所有 Session，包含已撤销和旧鉴权版本的记录。达到上限时返回 `429 AUTH_SESSION_ISSUANCE_LIMIT`。
-- 这两次计数与插入不加跨数据库锁；极端并发登录可能出现少量超额，但计数失败会拒绝签发，不会降级放行。
+
+[直接签发](../../service/auth_session.go)在插入前分别计数，并发时可能少量超额。[完成登录挑战](../../model/login_verification.go)则在同一事务内锁定用户行、核对验证状态、检查两项上限并写入会话。两条路径在计数失败时都拒绝签发。
 
 升级时已经超过活跃上限的账户不会被自动下线或挤掉旧会话；限制只作用于后续的新 Session 签发。
 
@@ -96,7 +102,7 @@ refresh/logout 的 Origin 防护与 Refresh Cookie 的 Secure 模式绑定：
 
 Secure 模式的 Origin 校验不信任客户端直接发送的 `X-Forwarded-Proto`。TLS 在反向代理终止时，应将面板的公开 HTTPS Origin 明确写入 `SESSION_COOKIE_TRUSTED_URL`。
 
-`SESSION_COOKIE_TRUSTED_URL` 现在具有明确的新语义：它是 refresh/logout Cookie 端点的可信 Origin 列表，不是 CORS 白名单。配置规则如下：
+`SESSION_COOKIE_TRUSTED_URL` 只列出 refresh/logout Cookie 端点信任的 Origin。
 
 - 仅在 `SESSION_COOKIE_SECURE=true` 时配置；多个值用英文逗号分隔。
 - 每项必须是精确的 HTTPS Origin，例如 `https://panel.example.com` 或 `https://panel.example.com:8443`。
@@ -119,8 +125,6 @@ SESSION_COOKIE_SECURE=true
 SESSION_COOKIE_TRUSTED_URL=https://panel.example.com,https://admin.example.com
 ```
 
-该开关只控制面板 Refresh Cookie 和 refresh/logout 的 OriginGuard，不会修改 relay、旧 billing dashboard、`/api/usage/token` 或 `/api/log/token` 的 CORS 行为。
-
 ## 可信代理与 IP 限流
 
 Gin 默认会信任所有代理提供的客户端 IP 请求头。本项目改为兼顾常见反代拓扑和公网直连安全的三态配置：
@@ -131,11 +135,9 @@ Gin 默认会信任所有代理提供的客户端 IP 请求头。本项目改为
 
 Gin 只在请求的直连来源属于可信代理时解析客户端 IP 请求头，并从转发链右侧向左寻找首个非可信地址。因此常见 Nginx `$proxy_add_x_forwarded_for` 链中的公网客户端地址会阻止更左侧的伪造前缀生效。默认信任私网的残余风险是：能够从同一私网直接访问应用的其他机器或容器仍可伪造这些请求头；需要消除此风险时应使用 `none` 或配置精确代理地址。
 
-Redis 限流使用原子 Lua 固定窗口，替代旧的近似滑动窗口 List 实现。这是有意的语义变化：窗口边界两侧可分别打满一次，极短时间内通过量最高约为配置值的两倍。例如 `20 次/20 分钟` 在边界可通过约 40 次。帐户级 Session 上限和签发窗口继续控制数据库增长；如未来需要严格抑制边界突发，需单独迁移为 ZSET 滑动窗口。
+Redis 通用限流使用 Lua 固定窗口，窗口交界处可能短时通过两倍配额。用户级模型成功请求限流使用 Redis List 近似滑动窗口，时间戳为 UTC。
 
-用户级模型成功请求限流仍使用原有 Redis List 近似滑动窗口，但列表时间戳统一写为 UTC。
-
-开放注册仍会受 Critical IP 限流保护，但分布式 IP 多账号攻击不能仅靠 IP 限流阻止。公网开放注册的部署应同时启用 Turnstile 和邮箱验证；更强的设备或多维风控需作为独立安全项目设计。
+开放注册时，建议同时启用 Turnstile 和邮箱验证。IP 限流只约束同一来源的请求。
 
 ## PAT 调用契约
 
@@ -153,9 +155,9 @@ Redis 限流使用原子 Lua 固定窗口，替代旧的近似滑动窗口 List 
 
 ## 临时鉴权流程与二次验证
 
-OAuth state、2FA pending、Passkey ceremony、Telegram bind 等临时状态存放在 `auth_flows`。客户端只持有随机 `flow_token`，数据库仅保存 HMAC 摘要；流程具有用途、provider、intent、用户和登录会话绑定，并且只能原子消费一次。OAuth 注册的 affiliate code 也随登录 AuthFlow 保存。
+OAuth 状态、登录挑战和 Passkey 验证等临时流程存放在 `auth_flows`。客户端持有随机 `flow_token`，数据库保存其 HMAC 摘要。服务端按用途核对提供方、意图、用户或会话等约束，并原子消费流程。OAuth 登录流程还可携带邀请信息。
 
-标准 OAuth 绑定回调由 popup 通过同源 `postMessage` 交给 opener；只有 opener 使用自身内存中的 Bearer 调用后端绑定接口。Telegram 绑定先由已登录前端创建绑定 AuthFlow，再让 widget 回调携带路径中的 `flow_token`，回调时会重新确认原登录会话仍有效。Telegram 的已签名 widget assertion 也会登记为一次性凭据，重复回放会被拒绝。
+标准 OAuth 绑定弹窗通过同源 `postMessage` 把回调交给原窗口，由原窗口使用内存中的 Bearer 调用绑定接口。Telegram 使用[统一 OAuth 路由](../../router/api-router.go)，沿用已有账号绑定。[旧 Widget 登录与绑定入口](../../controller/telegram.go)返回 HTTP 410 和 `TELEGRAM_LEGACY_AUTH_REMOVED`，客户端需重新发起 OAuth。
 
 敏感操作使用有效期 1 分钟、只能使用一次的 `X-Security-Proof`：
 
@@ -184,16 +186,12 @@ Proof 同时绑定用户、登录会话、用户鉴权版本、会话版本和 s
 
 注册 Passkey 时，register begin 必须携带有效的 `passkey.register` Proof，首次注册也不例外。用户已启用 2FA 或已有 Passkey 时使用其中一种方式验证，否则使用密码；没有密码时使用已绑定的 OAuth。begin 会把授权结果保存到一次性 AuthFlow，finish 不再需要该请求头，只重新校验保存的授权。
 
-## 升级注意事项
+## 从旧认证机制迁移
 
-- 旧 `session` Cookie 不再使用；升级后现有面板登录会失效，用户需要重新登录。
+- 从 Gin session 迁移时，旧 `session` Cookie 失效，用户需要重新登录。
 - 数据库迁移会新增 `user_sessions`、`auth_flows`、`external_identity_claims` 和 `users.auth_version`，并为已有用户初始化鉴权版本、回填 Telegram 账号唯一归属；若历史数据中同一 Telegram ID 已绑定多个用户，迁移会拒绝继续启动，需先消除歧义。
 - 数据库迁移会为 Session 签发计数和分批清理新增索引；已有 `user_sessions` 很大时应为首次启动预留维护窗口。
 - `user_sessions.previous_refresh_hash` 会从定长 `char(64)` 迁移为 `varchar(64)`。应用会兼容读取历史定长字段留下的空格填充；迁移后的目标结构必须保持幂等，连续启动不应反复执行列类型变更。
-- 服务定时清理过期登录会话、超过配置保留期的 revoked 会话和已过保留期的 AuthFlow。
-- 未配置 `TRUSTED_PROXIES` 时会兼容信任回环和常见私网代理；使用公网负载均衡器、`100.64.0.0/10`、链路本地地址或自定义 CNI 网段的部署仍需显式配置。需要严格忽略所有转发头时设置为 `none`。
-- Redis 限流从近似滑动窗口改为原子固定窗口，存在明确的边界双倍突发语义。
-- 用户级模型成功请求限流的 UTC 时间戳在滚动升级期间存在一个窗口的混合格式过渡，期间可能临时误放行或误拒绝。
 - 自建客户端应按新的 AuthBundle、`flow_token` 和 Security Proof 契约升级；PAT 客户端可直接移除 `New-Api-User`。
 - 旧版 PAT 保留在 `users.access_token` 中，自新版首次启动起 30 天内照常可用，之后自动停用并返回 401 `ACCESS_TOKEN_LEGACY_RETIRED`。停用日期记录在 `options` 表的 `LegacyAccessTokenRetireAt`，由服务端写入，不能通过设置接口修改。过渡期内不能再生成旧版令牌，但可以撤销。
 - 删除了 `/api/user/token*` 接口，改为 `/api/user/access_tokens`。

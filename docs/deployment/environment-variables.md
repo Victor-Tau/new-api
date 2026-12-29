@@ -1,6 +1,6 @@
 # 环境变量
 
-本页列出服务端代码读取的全部环境变量。程序启动时会读取工作目录下的 `.env`，已存在的系统环境变量优先。样例见 [`deploy/.env.example`](../../deploy/.env.example)：
+本页列出服务端部署配置。程序启动时会读取工作目录下的 `.env`，已存在的系统环境变量优先。[任务产物配置](#任务产物)在读取该文件前初始化。配置样例见 [`deploy/.env.example`](../../deploy/.env.example)。
 
 ```bash
 cp deploy/.env.example .env
@@ -18,7 +18,7 @@ cp deploy/.env.example .env
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `CPR_TRANSFER_PROFILES_FILE` | 空 | [独立 CPR 渠道](../guides/channel-settings.md#独立-cpr-渠道)的只读 JSON 配置清单。仅类型 65 读取，不改变其他渠道的请求限制。[远程 Rust 网关](./deployment.md#远程-rust-网关)另用只读 SSH 清单，远端的 `RUNTIME_DIRECTORY` 由 systemd 用户服务设置，无需在应用环境中配置 |
+| `CPR_TRANSFER_PROFILES_FILE` | 空 | [独立 CPR 渠道](../guides/channel-settings.md#独立-cpr-渠道)的只读 JSON 配置清单。专属传输仅用于类型 65，不改变其他渠道的请求限制。[远程 Rust 网关管理](./deployment.md#远程-rust-网关)也会核对这份清单，另需只读 SSH 清单。远端的 `RUNTIME_DIRECTORY` 由 systemd 用户服务设置，无需在应用环境中配置 |
 | `HOST` | 空 | 监听地址，空表示所有网卡 |
 | `PORT` | `3000` | 监听端口，优先于 `--port` |
 | `SHUTDOWN_TIMEOUT_SECONDS` | `120` | 收到停止信号后等待 HTTP 请求结束的秒数。容器停止宽限期还需为后台任务、退款、记账和看板统计额外预留至少 55 秒，其中看板写入最多等待 5 秒 |
@@ -156,6 +156,22 @@ cp deploy/.env.example .env
 | `TASK_PLUGIN_PROTOCOL_TICK_JITTER_MILLISECONDS` | `500` | 上述间隔的随机抖动 |
 | `TASK_PLUGIN_PROTOCOL_HEARTBEAT_SECONDS` | `15` | 等待期间的心跳间隔 |
 
+### 任务产物
+
+以下设置在进程初始化时读取。直接运行网关时需在启动前设置进程环境变量。仓库的 Compose 配置通过 `env_file` 在容器启动前注入。匿名访问限制要求正整数，无效值回退到默认值。
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `TASK_ARTIFACT_INVALID_RATE_LIMIT_PER_MINUTE` | `60` | 每个 IP 每分钟允许的无效访问次数 |
+| `TASK_ARTIFACT_GLOBAL_CONCURRENCY` | `128` | 单进程匿名访问总并发上限 |
+| `TASK_ARTIFACT_IP_CONCURRENCY` | `64` | 同一 IP 的匿名访问并发上限 |
+| `TASK_ARTIFACT_OBJECT_CONCURRENCY` | `16` | 同一任务 ID 和产物键的匿名访问并发上限 |
+
+`TASK_ARTIFACT_STORE_MODE` 默认为 `upstream`。本版[产物存储](../../service/task_artifact_store.go)只支持上游代理，设置 `s3` 也会回退到 `upstream`。以下参数只做[配置校验](../../setting/system_setting/task_artifact_store.go)，无需提供凭据。
+
+- `TASK_ARTIFACT_STORE_S3_ENDPOINT`、`TASK_ARTIFACT_STORE_S3_BUCKET`、`TASK_ARTIFACT_STORE_S3_REGION`、`TASK_ARTIFACT_STORE_S3_PREFIX`、`TASK_ARTIFACT_STORE_S3_ACCESS_KEY` 和 `TASK_ARTIFACT_STORE_S3_SECRET_KEY` 默认为空。
+- `TASK_ARTIFACT_STORE_S3_PRESIGN_TTL` 默认 900 秒，允许 1 至 604800 秒。
+
 ## 渠道与元数据
 
 | 变量 | 默认值 | 说明 |
@@ -165,6 +181,9 @@ cp deploy/.env.example .env
 | `CHANNEL_TEST_ENABLED` | 空 | 覆盖控制台的自动测试开关 |
 | `POLLING_INTERVAL` | `0` | 逐个测试渠道或更新余额时的间隔，单位秒 |
 | `CHANNEL_UPSTREAM_MODEL_UPDATE_TASK_ENABLED` | `true` | 是否定期检查上游模型列表 |
+| `CHANNEL_UPSTREAM_MODEL_UPDATE_TASK_INTERVAL_MINUTES` | `30` | 上游模型列表定时任务的运行间隔，单位分钟，小于 1 时使用默认值 |
+| `CHANNEL_UPSTREAM_MODEL_UPDATE_MIN_CHECK_INTERVAL_SECONDS` | `300` | 定时任务检查同一渠道的最短间隔，单位秒。负数回退到默认值，0 关闭间隔限制 |
+| `ALI_ANTHROPIC_MESSAGES_MODELS` | `qwen,deepseek-v4,kimi,glm,minimax-m` | 阿里渠道处理 Claude 请求时，按逗号分隔的子串匹配上游模型名，忽略大小写。命中走原生 Messages，否则转为 Chat |
 | `SYNC_UPSTREAM_BASE` | `https://basellm.github.io/llm-metadata` | 模型元数据来源 |
 | `SYNC_HTTP_TIMEOUT_SECONDS` | `10` / `15` | 元数据同步超时：连接为 10 秒，整个请求为 15 秒；设置后两者使用同一值 |
 | `SYNC_HTTP_RETRY` | `3` | 元数据同步尝试次数 |

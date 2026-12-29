@@ -19,6 +19,8 @@ New API 是用 Go 编写的 AI API 网关：对外提供统一的模型接口，
 | `i18n/` | 后端文案（英语、简体中文） |
 | `logger/` | 日志输出 |
 | `pkg/` | 内部库：计费表达式、插件注册与路由、缓存、模型映射、性能指标等 |
+| `internal/cprtransfer/`、`internal/cprgateway/` | 类型 65 的专属传输与远程网关管理。独立 Rust 网关见 [cpr-transfer](../../cpr-transfer/README.md) |
+| `internal/update/` | 单实例 Docker 部署的在线更新与回退 |
 | `plugins/tasks/` | 内置 JavaScript 任务插件 |
 | `web/` | React 控制台 |
 | `electron/` | 桌面端封装 |
@@ -36,10 +38,10 @@ New API 是用 Go 编写的 AI API 网关：对外提供统一的模型接口，
 
 以 `POST /v1/chat/completions` 为例：
 
-1. `router/relay-router.go` 匹配路由，并依次执行系统负载检查、API 令牌鉴权和模型请求限流。
-2. `middleware.Distribute` 解析模型名，检查令牌的模型与分组权限，然后按优先级和权重选择渠道。
-3. `controller.Relay` 预扣额度，把请求交给 `relay/` 中对应的处理器；失败时按重试设置更换渠道。
-4. 处理器应用模型映射，用 `relaykit/` 转换协议，再由 `relay/channel/` 的适配器请求上游。
+1. [中转路由](../../router/relay-router.go)先检查系统负载。启用全局并发限制时，`ChatAdmission` 在 API 令牌鉴权和模型请求限流之前分配名额，处理器结束时释放。
+2. `middleware.Distribute` 解析模型名，检查令牌的模型与分组权限，按[请求过滤规则](../guides/channel-settings.md#渠道请求过滤)、优先级和权重选择渠道。若启用用户或渠道并发限制，`ChatTargetAdmission` 在选路后检查名额，超限时直接拒绝。
+3. `controller.Relay` 调用 `relay.PrepareRequestBilling` 估算费用并按需预扣，再把请求交给对应的中转处理器。失败时根据错误类型和剩余重试次数决定是否重新选路。
+4. 处理器应用模型映射，按需用 `relaykit/` 转换协议，再由 `relay/channel/` 的适配器请求上游。
 5. 响应返回客户端后，`service/` 按实际用量结算，并写入使用日志。
 
 `GET /v1/responses`（WebSocket）在收到首个 `response.create` 事件后才选择渠道，限流按事件执行。
@@ -72,6 +74,8 @@ New API 是用 Go 编写的 AI API 网关：对外提供统一的模型接口，
 | `i18n/locales/*.yaml` | `i18n/i18n.go` |
 | `common/log_text.zh-CN.json` | `common/log_text.go` |
 | `common/limiter/lua/rate_limit.lua` | `common/limiter/limiter.go` |
+| `internal/cprgateway/remote.sh` | `internal/cprgateway/ssh.go` |
+| `internal/cprgateway/dist/cpr-transfer` | `internal/cprgateway/package.go`，仅在启用 `cpr_gateway` 构建标签时嵌入 |
 
 `web/dist` 不进入 Git。[GitHub Actions](../deployment/local-development.md) 先编译前端，再将产物嵌入网关。仅检查后端时，CI 在运行器上创建占位文件。
 

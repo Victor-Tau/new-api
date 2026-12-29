@@ -240,15 +240,15 @@ the actual values to `other`. An explicit zero price is present in these fields.
 Older snapshots and logs need no migration. The expression remains the sole
 pricing configuration.
 
-### Request Rules (appended after `|||`)
+### Request Rules
 
-Request-conditional multipliers are appended to the expression after a `|||` separator:
+Multiply the base expression by a conditional factor for each request rule.
+For example, this expression applies a factor of 6 when the header contains
+`fast-mode` and a factor of 1 otherwise.
 
 ```
-tier("base", p * 5 + c * 25)|||when(header("anthropic-beta") has "fast-mode") * 6
+(tier("base", p * 5 + c * 25)) * (has(header("anthropic-beta"), "fast-mode") ? 6 : 1)
 ```
-
-These factors are stored as ordinary multiplication in the final expression (for example, `(tier(...)) * (condition ? 6 : 1)`) and run in the same billing program.
 
 ### 渠道强制服务等级
 
@@ -441,8 +441,8 @@ Credit, second, and count fields keep the bare `u("<field>") * <unit price>`
 shape. Tier conditions are equality checks
 between declared enum fields and values, optionally joined by `&&`, with
 chained ternaries following the same ordering rules as token tiers. Numeric
-range tiers are not part of the current canonical shape. Request rules after
-`|||` remain orthogonal and use the same syntax as token expressions.
+range tiers are not part of the current canonical shape. Multiply the task
+expression by [request rule factors](#request-rules) as for token expressions.
 
 Before saving, the host compiles every expression, rejects literal `u()` keys
 that the selected task plugin did not declare, and smoke-tests usage vectors.
@@ -484,13 +484,17 @@ The editor outputs a billing expression string and an optional request rule expr
 
 **File**: `setting/billing_setting/tiered_billing.go`
 
-Two option maps stored in the `options` DB table:
-- `ModelBillingMode`: `{ "model-name": "tiered_expr" }` — activates tiered billing for a model
-- `ModelBillingExpr`: `{ "model-name": "tier(\"base\", p * 2.5 + c * 15)" }` — the expression
+The `options` table stores three maps.
 
-On save, the expression is validated:
-1. Compiled via `billingexpr.CompileFromCache()` — syntax check
-2. Smoke-tested with sample token vectors — ensures non-negative results
+| Option key | Map entries |
+| --- | --- |
+| `billing_setting.billing_mode` | Model name to billing mode, such as `tiered_expr` |
+| `billing_setting.billing_expr` | Model name to expression, such as `tier("base", p * 2.5 + c * 15)` |
+| `billing_setting.plugin_billing_expr` | `<pluginKey>::<model>` to [task usage expression](#task-usage-expressions) |
+
+When saving a new expression, the host checks syntax with
+`billingexpr.CompileFromCache()` and exercises sample token or task usage
+vectors. Each evaluated result must be finite and non-negative.
 
 ### 3. Pre-consume (Quota Estimation)
 

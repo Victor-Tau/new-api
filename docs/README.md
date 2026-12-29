@@ -9,7 +9,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [系统架构](./architecture/overview.md) | 模块职责、请求链路、后台任务、内嵌资源 |
-| [中转性能分析与 Rust 分词实测](./architecture/relay-performance.md) | 两核基准、SSE 写入对照、线上排队与回压排查 |
+| [中转计时与性能排查](./architecture/relay-performance.md) | 首字与首事件、分段耗时、排队和回压排查 |
 | [定制特性](./architecture/fork-features.md) | 相对上游新增或改变的功能、接口、配置项和代码位置 |
 | [用户鉴权与登录会话](./architecture/authentication.md) | Access Token、Refresh Cookie、PAT、二次验证、可信代理 |
 
@@ -19,7 +19,7 @@
 | --- | --- |
 | [部署指南](./deployment/deployment.md) | Docker 单实例部署、版本发布、在线升级与回退 |
 | [开发与远程编译](./deployment/local-development.md) | GitHub Actions 检查、远程编译与发布、下载和验证产物 |
-| [环境变量](./deployment/environment-variables.md) | 服务端读取的全部环境变量及默认值 |
+| [环境变量](./deployment/environment-variables.md) | 服务端配置、默认值和生效条件 |
 | [宝塔面板部署](./deployment/bt-panel.md) | 使用宝塔 Docker 功能部署 |
 
 ## 使用指南
@@ -41,6 +41,7 @@ OpenAPI 描述文件：[管理接口](./openapi/api.json)、[模型接口](./ope
 | [pluginkit/README.md](../pluginkit/README.md) | 任务插件概览 |
 | [pluginkit/v1.md](../pluginkit/v1.md) | 插件 API v1 参考，配套 [JSON Schema](../pluginkit/v1.schema.json) 和 [TypeScript 声明](../pluginkit/v1.d.ts) |
 | [relaykit/README.md](../relaykit/README.md) | 协议 DTO 与转换模块 |
+| [cpr-transfer/README.md](../cpr-transfer/README.md) | 类型 65 独立网关运行、配置与资源限制 |
 | [tokenkit/README.md](../tokenkit/README.md) | Token 计数与估算模块 |
 | [pkg/billingexpr/expr.md](../pkg/billingexpr/expr.md) | 计费表达式 |
 | [前端计费表达式](../web/src/features/pricing/lib/billing-expression/README.md) | 前端对计费表达式的解析与编辑 |
@@ -51,11 +52,11 @@ OpenAPI 描述文件：[管理接口](./openapi/api.json)、[模型接口](./ope
 
 ## 协作与治理
 
-[AGENTS.md](../AGENTS.md)（开发规范）、[web/AGENTS.md](../web/AGENTS.md)（前端规范）、[CHANGELOG.md](../CHANGELOG.md)（更新日志）、[安全策略](../.github/SECURITY.md)、[行为准则](../.github/CODE_OF_CONDUCT.md)。
+[AGENTS.md](../AGENTS.md)（开发规范）、[文档与决策笔记](../.agents/rules/documentation.md)、[web/AGENTS.md](../web/AGENTS.md)（前端规范）、[CHANGELOG.md](../CHANGELOG.md)（更新日志）、[安全策略](../.github/SECURITY.md)、[行为准则](../.github/CODE_OF_CONDUCT.md)。
 
 ## 归档
 
-[archive/](./archive/README.md) 保存已过时但可能有参考价值的文件，不再维护。
+[历史文件说明](./archive/README.md)列出旧版 SQL 和图片。当前版本迁移请按[部署指南](./deployment/deployment.md#从旧版迁移)操作。
 
 ## 控制台截图
 

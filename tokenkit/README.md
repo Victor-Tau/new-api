@@ -109,7 +109,9 @@ Claude 4.7 及以后的 tokenizer 对同样的文本多出约 30% 的 token，�
 | 模型 | 计算方式 |
 |---|---|
 | gpt-5.2 及以后、gpt-6 | 32px patch × 1.2，按模型和 detail 缩放；不传 detail 时 gpt-5.5 及以后按 `original` 计算 |
-| gpt-5、gpt-5.1、gpt-4o、gpt-4.1、o1、o3 | 512px tile，加 base tokens |
+| gpt-5-mini、gpt-5-nano | 32px patch，分别乘 1.2、1.5 |
+| gpt-4.1-mini、gpt-4.1-nano、o4-mini | 32px patch，分别乘 1.62、2.46、1.72 |
+| gpt-5、gpt-5.1、gpt-4o、gpt-4.1、o1、o3（不含上列变体） | 512px tile，加 base tokens。`detail=low` 时只计 base tokens |
 | Claude 4.7 之前 | ⌈宽/28⌉ × ⌈高/28⌉，最长边 1568，最多 1568 个 patch，另加 4 |
 | Claude 4.7 及以后 | 同上，最长边 2576，最多 4784 个 patch，另加 3 |
 | Gemini 3 | 与尺寸无关，按 media resolution：280 / 560 / 1120 / 2240，默认 1120 |

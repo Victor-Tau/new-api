@@ -2,7 +2,7 @@
 
 RelayKit 是一个 Go 模块，在 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages 和 Gemini `generateContent` 四种协议之间转换请求、非流式响应和流式事件。
 
-它从 [new-api](https://github.com/QuantumNous/new-api) 中拆出，模块路径是 `github.com/QuantumNous/new-api/relaykit`，运行时依赖是 uuid、lo、gjson 和 sjson 四个包。它做协议数据的建模和转换，HTTP 收发、SSE 读写、渠道选择、鉴权和计费由宿主程序完成，所以可以嵌进其他 Go 网关或代理。
+它从 [new-api](https://github.com/QuantumNous/new-api) 中拆出，模块路径是 `github.com/QuantumNous/new-api/relaykit`，直接运行时依赖为 [go.mod](./go.mod) 中的 `MoeForge/moego`、`google/uuid` 和 `samber/lo`。它做协议数据的建模和转换，HTTP 收发、SSE 读写、渠道选择、鉴权和计费由宿主程序完成，所以可以嵌进其他 Go 网关或代理。
 
 ## 支持矩阵
 
@@ -219,6 +219,7 @@ meta := &convmeta.Values{
 | `Claude.WebSearchToolVersion` | 转 Claude 时 web search 工具的版本，空值用 `web_search_20250305` |
 | `Gemini.FunctionCallThoughtSignatureEnabled` | 给 function call 部分附加 thoughtSignature |
 | `Gemini.SupportsImagine` | 判断模型是否支持生图，支持时切换响应模态 |
+| `Gemini.SupportsJSONSchema` | 判断模型是否支持 `parametersJsonSchema` 和 `responseJsonSchema`。支持时可原样传递 Gemini 类型化 Schema 无法完整表示的结构 |
 | `Gemini.SafetySetting` | 按分类返回 safetySettings 的阈值 |
 | `ToolLossPolicy` | 跨协议丢失工具行为时的处理，见下文 |
 | `OpenRouterDialect` | 上游是 OpenRouter 时打开，转换器会输出它额外接受的字段 |
