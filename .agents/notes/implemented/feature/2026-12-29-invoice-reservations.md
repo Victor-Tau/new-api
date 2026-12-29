@@ -21,6 +21,8 @@ Status: implemented
 
 ## Consequences
 
+企业消费使用[独立流水](../architecture/2026-12-29-organization-ledger.md)，不能增加个人可开票额度。
+
 并发申请不能重复使用同一版本。用户有时需要刷新后重新提交，同一账户的审核与凭证写入也会相互等待。外部退款不会自动减少额度，财务必须另行核对。若引入退款，要同时重审凭证、额度版本和待审占用的处理方式。
 
 ## Verification

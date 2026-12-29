@@ -130,6 +130,7 @@ func organizationSession(info *relaycommon.RelayInfo) (*BillingSession, *Organiz
 	return s, f, nil
 }
 
+// Note: .agents/notes/implemented/architecture/2026-12-29-organization-ledger.md
 func reserveOrganizationBilling(c *gin.Context, info *relaycommon.RelayInfo, estimate int) (*BillingSession, *types.NewAPIError) {
 	lang := i18n.StatedLang(c)
 	attempt, err := organizationAttempt(c, info)

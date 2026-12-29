@@ -206,6 +206,7 @@ func organizationReceipt(tx *gorm.DB, op OrganizationOperation, fingerprint stri
 	return &receipt, nil
 }
 
+// Note: .agents/notes/implemented/architecture/2026-12-29-organization-ledger.md
 func ApplyOrganizationOperation(op OrganizationOperation) (*OrganizationLedger, error) {
 	return applyOrganizationOperationAt(op, time.Time{})
 }

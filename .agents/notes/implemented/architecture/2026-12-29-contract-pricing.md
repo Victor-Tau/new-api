@@ -19,6 +19,8 @@ Status: implemented
 
 ## Consequences
 
+请求放行后，[企业钱包与结算](./2026-12-29-organization-ledger.md)保留当次候选价格，追加预留只使用仍获授权的候选。
+
 合同需要保存每个获准变体的价格内容。更换映射或渠道配置可能要求重新签约。读取授权和发布时增加主库查询。现有 [CPR 满载回退](../bug-fix/2026-12-28-cpr-capacity-fallback.md)只解决特定传输的容量问题，切换渠道仍需独立通过授权。
 
 ## Verification
