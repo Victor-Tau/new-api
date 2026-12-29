@@ -157,7 +157,11 @@ func recordLoginAudit(user *model.User, c *gin.Context) {
 // pending legacy GitHub binding rewrite travels inside the challenge and is
 // written only when the verification completes.
 func setupLogin(user *model.User, migration *service.LegacyGitHubMigration, c *gin.Context) {
-	challenge, err := service.StartLoginVerification(user, loginMethodFromContext(c), migration)
+	binding, ok := loginSiteBinding(c, user.Id)
+	if !ok {
+		return
+	}
+	challenge, err := service.StartSiteLoginVerification(binding, user, loginMethodFromContext(c), migration)
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return
@@ -170,6 +174,19 @@ func setupLogin(user *model.User, migration *service.LegacyGitHubMigration, c *g
 	setupLoginAtAuthVersion(user, user.AuthVersion, c)
 }
 
+func loginSiteBinding(c *gin.Context, userID int) (model.SiteBinding, bool) {
+	site := model.RequestSite(c.Request.Context())
+	if site == nil {
+		return model.SiteBinding{}, true
+	}
+	binding, err := model.ResolveSiteUser(model.DB, site, userID)
+	if err != nil {
+		common.ApiErrorT(c, "Username or password is incorrect, or user has been banned")
+		return model.SiteBinding{}, false
+	}
+	return binding, true
+}
+
 func setupLoginAtAuthVersion(user *model.User, expectedAuthVersion int64, c *gin.Context) {
 	if user == nil || user.Id <= 0 || user.Status != common.UserStatusEnabled {
 		common.ApiErrorT(c, "User has been banned")
@@ -180,23 +197,11 @@ func setupLoginAtAuthVersion(user *model.User, expectedAuthVersion int64, c *gin
 		common.ApiError(c, err)
 		return
 	}
-	var bundle *service.AuthBundle
-	if expectedAuthVersion > 0 {
-		bundle, err = service.CreateLoginSessionAtAuthVersion(
-			user.Id,
-			expectedAuthVersion,
-			loginMethodFromContext(c),
-			c.ClientIP(),
-			c.Request.UserAgent(),
-		)
-	} else {
-		bundle, err = service.CreateLoginSession(
-			user.Id,
-			loginMethodFromContext(c),
-			c.ClientIP(),
-			c.Request.UserAgent(),
-		)
+	binding, ok := loginSiteBinding(c, user.Id)
+	if !ok {
+		return
 	}
+	bundle, err := service.CreateSiteLoginSession(binding, user.Id, expectedAuthVersion, loginMethodFromContext(c), c.ClientIP(), c.Request.UserAgent())
 	if err != nil {
 		writeAuthSessionError(c, err)
 		return
@@ -352,6 +357,10 @@ func Register(c *gin.Context) {
 			RemainQuota:        500000, // 示例额度
 			UnlimitedQuota:     true,
 			ModelLimitsEnabled: false,
+		}
+		if err := token.BindToSite(c.Request.Context()); err != nil {
+			common.ApiErrorT(c, "Failed to create default token")
+			return
 		}
 		token.AllowUserQuotaQuery = true
 		if setting.DefaultUseAutoGroup {

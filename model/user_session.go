@@ -18,7 +18,7 @@ const (
 	UserSessionStatusRevoking = "revoking"
 	UserSessionStatusRevoked  = "revoked"
 
-	userSessionCacheSchema      = 1
+	userSessionCacheSchema      = 2
 	userSessionListLimit        = 100
 	userSessionRevokeBatchSize  = 500
 	userSessionCleanupScanLimit = 1000
@@ -40,6 +40,7 @@ var (
 // RefreshHash values are HMAC digests supplied by the service layer; opaque
 // refresh secrets are never persisted.
 type UserSession struct {
+	SiteBinding
 	SID                 string `json:"sid" gorm:"column:sid;type:varchar(64);primaryKey"`
 	UserID              int    `json:"user_id" gorm:"column:user_id;not null;index:idx_user_sessions_user_status_expiry,priority:1;index:idx_user_sessions_user_created,priority:1"`
 	Version             int64  `json:"version" gorm:"type:bigint;not null;default:1"`
@@ -68,26 +69,28 @@ func (session *UserSession) AfterFind(_ *gorm.DB) error {
 }
 
 type userSessionCacheEntry struct {
-	SID             string
-	UserID          int
-	Version         int64
-	UserAuthVersion int64
-	Status          string
-	LoginMethod     string
-	IP              string
-	UserAgent       string
-	CreatedAt       int64
-	LastActiveAt    int64
-	ExpiresAt       int64
-	RevokedAt       int64
-	RevokedReason   string
-	CacheSchema     int
-	CacheExpiresAt  int64
-	CacheMAC        string `json:"-"`
+	SiteID, OrganizationID, MemberID int
+	SID                              string
+	UserID                           int
+	Version                          int64
+	UserAuthVersion                  int64
+	Status                           string
+	LoginMethod                      string
+	IP                               string
+	UserAgent                        string
+	CreatedAt                        int64
+	LastActiveAt                     int64
+	ExpiresAt                        int64
+	RevokedAt                        int64
+	RevokedReason                    string
+	CacheSchema                      int
+	CacheExpiresAt                   int64
+	CacheMAC                         string `json:"-"`
 }
 
 func (session *UserSession) cacheEntry() *userSessionCacheEntry {
 	return &userSessionCacheEntry{
+		SiteID: session.SiteID, OrganizationID: session.OrganizationID, MemberID: session.MemberID,
 		SID:             session.SID,
 		UserID:          session.UserID,
 		Version:         session.Version,
@@ -107,6 +110,7 @@ func (session *UserSession) cacheEntry() *userSessionCacheEntry {
 
 func (entry *userSessionCacheEntry) session() *UserSession {
 	return &UserSession{
+		SiteBinding:     SiteBinding{SiteID: entry.SiteID, OrganizationID: entry.OrganizationID, MemberID: entry.MemberID},
 		SID:             entry.SID,
 		UserID:          entry.UserID,
 		Version:         entry.Version,
@@ -346,7 +350,7 @@ redis.call('HSET', KEYS[1],
   'LoginMethod', ARGV[6], 'IP', ARGV[7], 'UserAgent', ARGV[8],
   'CreatedAt', ARGV[9], 'LastActiveAt', ARGV[10], 'ExpiresAt', ARGV[11],
   'RevokedAt', ARGV[12], 'RevokedReason', ARGV[13], 'CacheSchema', ARGV[14],
-  'CacheExpiresAt', ARGV[16], 'CacheMAC', ARGV[17])
+  'CacheExpiresAt', ARGV[16], 'CacheMAC', ARGV[17], 'SiteID', ARGV[18], 'OrganizationID', ARGV[19], 'MemberID', ARGV[20])
 if ARGV[5] == 'active' then
   redis.call('PEXPIREAT', KEYS[1], ARGV[15])
 else
@@ -357,7 +361,7 @@ return 1`
 		entry.SID, entry.UserID, entry.Version, entry.UserAuthVersion, entry.Status,
 		entry.LoginMethod, entry.IP, entry.UserAgent, entry.CreatedAt, entry.LastActiveAt,
 		entry.ExpiresAt, entry.RevokedAt, entry.RevokedReason, entry.CacheSchema, redisExpiration,
-		entry.CacheExpiresAt, mac,
+		entry.CacheExpiresAt, mac, entry.SiteID, entry.OrganizationID, entry.MemberID,
 	).Int()
 	if err != nil {
 		return err
@@ -414,7 +418,11 @@ func writeUserSessionDenyFence(session *UserSession, status string, now int64, r
 	return writeUserSessionCache(entry, time.Time{})
 }
 
-func ListActiveUserSessions(userID int, currentSID string, now int64) ([]UserSession, error) {
+func ListActiveUserSessions(userID int, currentSID string, now int64, sites ...*Site) ([]UserSession, error) {
+	base := DB
+	if len(sites) == 1 && sites[0] != nil {
+		base = DB.Where("site_id = ?", sites[0].ID).Session(&gorm.Session{})
+	}
 	if userID <= 0 {
 		return nil, ErrUserSessionInvalid
 	}
@@ -431,7 +439,7 @@ func ListActiveUserSessions(userID int, currentSID string, now int64) ([]UserSes
 	sessions := make([]UserSession, 0, userSessionListLimit)
 	if currentSID != "" {
 		var current []UserSession
-		if err := DB.Where(
+		if err := base.Where(
 			"user_id = ? AND user_auth_version = ? AND status = ? AND expires_at > ? AND sid = ?",
 			userID,
 			authVersion,
@@ -447,7 +455,7 @@ func ListActiveUserSessions(userID int, currentSID string, now int64) ([]UserSes
 	}
 	remainingLimit := userSessionListLimit - len(sessions)
 
-	otherQuery := DB.Where(
+	otherQuery := base.Where(
 		"user_id = ? AND user_auth_version = ? AND status = ? AND expires_at > ?",
 		userID,
 		authVersion,
@@ -722,15 +730,15 @@ func AdvanceUserSessionAuthVersion(userID int, sid string, expectedSessionVersio
 	return &session, nil
 }
 
-func RevokeOtherUserSessions(userID int, currentSID, reason string) (int64, error) {
-	return revokeUserSessions(userID, currentSID, reason)
+func RevokeOtherUserSessions(userID int, currentSID, reason string, sites ...*Site) (int64, error) {
+	return revokeUserSessions(userID, currentSID, reason, sites...)
 }
 
 func RevokeAllUserSessions(userID int, reason string) (int64, error) {
 	return revokeUserSessions(userID, "", reason)
 }
 
-func revokeUserSessions(userID int, excludedSID, reason string) (int64, error) {
+func revokeUserSessions(userID int, excludedSID, reason string, sites ...*Site) (int64, error) {
 	if userID <= 0 {
 		return 0, ErrUserSessionInvalid
 	}
@@ -738,6 +746,9 @@ func revokeUserSessions(userID int, excludedSID, reason string) (int64, error) {
 	var totalAffected int64
 	for {
 		query := DB.Where("user_id = ? AND status = ? AND expires_at > ?", userID, UserSessionStatusActive, now)
+		if len(sites) == 1 && sites[0] != nil {
+			query = query.Where("site_id = ?", sites[0].ID)
+		}
 		if excludedSID != "" {
 			query = query.Where("sid <> ?", excludedSID)
 		}

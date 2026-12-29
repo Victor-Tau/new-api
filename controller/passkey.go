@@ -298,7 +298,7 @@ func PasskeyLoginBegin(c *gin.Context) {
 	flowToken, expiresAt, err := passkeysvc.CreateSessionDataFlow(
 		model.AuthFlowPurposePasskeyLogin,
 		passkeysvc.FlowSecurity{},
-		sessionData,
+		sessionData, model.RequestSite(c.Request.Context()).Binding(),
 	)
 	if err != nil {
 		writeSecurityOperationError(c, err)
@@ -337,7 +337,7 @@ func PasskeyLoginFinish(c *gin.Context) {
 	sessionData, _, err := passkeysvc.PopSessionDataFlow(
 		request.FlowToken,
 		model.AuthFlowPurposePasskeyLogin,
-		service.AuthIdentity{},
+		service.AuthIdentity{}, model.RequestSite(c.Request.Context()).Binding(),
 	)
 	if err != nil {
 		writeSecurityOperationError(c, err)

@@ -11,6 +11,13 @@ import (
 	"gorm.io/gorm"
 )
 
+func flowBinding(bindings []model.SiteBinding) model.SiteBinding {
+	if len(bindings) == 1 {
+		return bindings[0]
+	}
+	return model.SiteBinding{}
+}
+
 const passkeyFlowTTL = 5 * time.Minute
 
 type flowPayload struct {
@@ -27,7 +34,7 @@ type FlowSecurity struct {
 	LoginExpiresAt int64                        `json:"login_expires_at,omitempty"`
 }
 
-func CreateSessionDataFlow(purpose string, security FlowSecurity, data *webauthn.SessionData) (string, int64, error) {
+func CreateSessionDataFlow(purpose string, security FlowSecurity, data *webauthn.SessionData, bindings ...model.SiteBinding) (string, int64, error) {
 	if data == nil {
 		return "", 0, errors.New("passkey session data is empty")
 	}
@@ -50,7 +57,7 @@ func CreateSessionDataFlow(purpose string, security FlowSecurity, data *webauthn
 		expiresAt = time.Unix(security.LoginExpiresAt, 0)
 	}
 	token, _, err := model.CreateAuthFlow(model.AuthFlowCreate{
-		Purpose:   purpose,
+		SiteBinding: flowBinding(bindings), Purpose: purpose,
 		UserId:    security.UserID,
 		SessionId: security.SessionID,
 		Payload:   string(payload),
@@ -62,10 +69,10 @@ func CreateSessionDataFlow(purpose string, security FlowSecurity, data *webauthn
 	return token, expiresAt.Unix(), nil
 }
 
-func PopSessionDataFlow(token, purpose string, identity model.AuthSessionIdentity) (*webauthn.SessionData, *FlowSecurity, error) {
+func PopSessionDataFlow(token, purpose string, identity model.AuthSessionIdentity, bindings ...model.SiteBinding) (*webauthn.SessionData, *FlowSecurity, error) {
 	var payload flowPayload
 	_, err := model.ConsumeAuthFlowWithAction(token, model.AuthFlowMatch{
-		Purpose:   purpose,
+		SiteBinding: flowBinding(bindings), Purpose: purpose,
 		UserId:    identity.UserID,
 		SessionId: identity.SessionID,
 	}, func(tx *gorm.DB, flow *model.AuthFlow) error {

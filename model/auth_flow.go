@@ -44,6 +44,7 @@ var (
 // AuthFlow stores one-time, short-lived state for authentication ceremonies.
 // TokenHash is an HMAC of the opaque token; the token itself is never persisted.
 type AuthFlow struct {
+	SiteBinding
 	Id         int64      `json:"id" gorm:"primaryKey"`
 	TokenHash  string     `json:"-" gorm:"type:char(64);not null;uniqueIndex"`
 	Purpose    string     `json:"purpose" gorm:"type:varchar(32);not null;index:idx_auth_flow_purpose_expiry"`
@@ -62,6 +63,7 @@ func (AuthFlow) TableName() string {
 }
 
 type AuthFlowCreate struct {
+	SiteBinding
 	Purpose   string
 	Provider  string
 	Intent    string
@@ -72,6 +74,7 @@ type AuthFlowCreate struct {
 }
 
 type AuthFlowMatch struct {
+	SiteBinding
 	Purpose   string
 	Provider  string
 	Intent    string
@@ -126,6 +129,12 @@ func ValidateAuthSessionWithTx(tx *gorm.DB, identity AuthSessionIdentity) error 
 
 func applyAuthFlowMatch(query *gorm.DB, token string, match AuthFlowMatch) *gorm.DB {
 	query = query.Where("token_hash = ? AND purpose = ?", authFlowTokenHash(token), match.Purpose)
+	if match.SiteID != 0 {
+		query = query.Where("site_id = ? AND organization_id = ?", match.SiteID, match.OrganizationID)
+	}
+	if match.MemberID != 0 {
+		query = query.Where("member_id = ?", match.MemberID)
+	}
 	if match.Provider != "" {
 		query = query.Where("provider = ?", match.Provider)
 	}
@@ -158,15 +167,25 @@ func createAuthFlowWithTx(tx *gorm.DB, input AuthFlowCreate) (string, *AuthFlow,
 		return "", nil, fmt.Errorf("generate auth flow token: %w", err)
 	}
 	token := base64.RawURLEncoding.EncodeToString(random)
+	if input.SessionId != "" && input.SiteID == 0 {
+		if _, pat := ParseAccessTokenSessionID(input.SessionId); !pat {
+			var session UserSession
+			if err := tx.Select("site_id", "organization_id", "member_id").Where("sid = ? AND user_id = ?", input.SessionId, input.UserId).Take(&session).Error; err != nil {
+				return "", nil, err
+			}
+			input.SiteBinding = session.SiteBinding
+		}
+	}
 	flow := &AuthFlow{
-		TokenHash: authFlowTokenHash(token),
-		Purpose:   input.Purpose,
-		Provider:  input.Provider,
-		Intent:    input.Intent,
-		UserId:    input.UserId,
-		SessionId: input.SessionId,
-		Payload:   input.Payload,
-		ExpiresAt: input.ExpiresAt,
+		SiteBinding: input.SiteBinding,
+		TokenHash:   authFlowTokenHash(token),
+		Purpose:     input.Purpose,
+		Provider:    input.Provider,
+		Intent:      input.Intent,
+		UserId:      input.UserId,
+		SessionId:   input.SessionId,
+		Payload:     input.Payload,
+		ExpiresAt:   input.ExpiresAt,
 	}
 	if err := tx.Create(flow).Error; err != nil {
 		return "", nil, err

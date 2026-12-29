@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,6 +12,9 @@ import (
 )
 
 type Token struct {
+	SiteID             int            `json:"-" gorm:"not null;default:0"`
+	OrganizationID     int            `json:"-" gorm:"not null;default:0"`
+	MemberID           int            `json:"-" gorm:"not null;default:0"`
 	Id                 int            `json:"id"`
 	UserId             int            `json:"user_id" gorm:"index"`
 	Key                string         `json:"key" gorm:"type:varchar(128);uniqueIndex"`
@@ -219,11 +223,29 @@ func SearchUserTokens(userId int, keyword string, token string, offset int, limi
 	return tokens, total, nil
 }
 
-func ValidateUserToken(key string) (token *Token, err error) {
+func SiteTokenByKey(ctx context.Context, key string) (*Token, error) {
+	site := RequestSite(ctx)
+	token, err := GetTokenByKey(key, site != nil && site.Kind == SiteOrganization)
+	if err != nil {
+		return nil, err
+	}
+	if err := token.Binding().Check(ctx, token.UserId); err != nil {
+		return nil, err
+	}
+	return token, nil
+}
+
+func ValidateUserToken(key string) (*Token, error) {
+	return ValidateSiteToken(context.Background(), key)
+}
+func ValidateSiteToken(ctx context.Context, key string) (token *Token, err error) {
 	if key == "" {
 		return nil, ErrTokenNotProvided
 	}
-	token, err = GetTokenByKey(key, false)
+	token, err = SiteTokenByKey(ctx, key)
+	if errors.Is(err, ErrSiteMismatch) {
+		return nil, err
+	}
 	if err == nil {
 		if token.Status == common.TokenStatusExhausted ||
 			token.Status == common.TokenStatusExpired ||

@@ -52,6 +52,7 @@ func registerModelTestPlugin(t *testing.T, source, key string) {
 
 func TestUpdateAuthFlowPayloadSwapsOnlyTheExpectedPayload(t *testing.T) {
 	truncateTables(t)
+	require.NoError(t, DB.Create(&UserSession{SID: "session", UserID: 1, UserAuthVersion: 1, Version: 1, Status: UserSessionStatusActive, ExpiresAt: time.Now().Add(time.Minute).Unix(), RefreshHash: "test"}).Error)
 	match := AuthFlowMatch{Purpose: AuthFlowPurposePluginLogin, Provider: "plugin", UserId: 1, SessionId: "session"}
 	token, flow, err := CreateAuthFlow(AuthFlowCreate{Purpose: AuthFlowPurposePluginLogin, Provider: "plugin", UserId: 1, SessionId: "session",
 		Payload: `{"seq":1}`, ExpiresAt: time.Now().Add(time.Minute)})

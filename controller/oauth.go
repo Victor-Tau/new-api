@@ -118,7 +118,7 @@ func GenerateOAuthCode(c *gin.Context) {
 	}
 	expiresAt := time.Now().Add(oauthAuthFlowTTL)
 	state, _, err := model.CreateAuthFlow(model.AuthFlowCreate{
-		Purpose:   model.AuthFlowPurposeOAuth,
+		SiteBinding: model.RequestSite(c.Request.Context()).Binding(), Purpose: model.AuthFlowPurposeOAuth,
 		Provider:  request.Provider,
 		Intent:    request.Intent,
 		UserId:    userID,
@@ -154,7 +154,7 @@ func HandleOAuth(c *gin.Context) {
 	// 1. Validate state (CSRF protection)
 	state := c.Query("state")
 	pendingFlow, err := model.GetAuthFlow(state, model.AuthFlowMatch{
-		Purpose:  model.AuthFlowPurposeOAuth,
+		SiteBinding: model.RequestSite(c.Request.Context()).Binding(), Purpose: model.AuthFlowPurposeOAuth,
 		Provider: providerName,
 	})
 	if err != nil {
@@ -163,7 +163,7 @@ func HandleOAuth(c *gin.Context) {
 	}
 
 	consumeMatch := model.AuthFlowMatch{
-		Purpose:  model.AuthFlowPurposeOAuth,
+		SiteBinding: model.RequestSite(c.Request.Context()).Binding(), Purpose: model.AuthFlowPurposeOAuth,
 		Provider: providerName,
 		Intent:   pendingFlow.Intent,
 	}

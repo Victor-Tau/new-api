@@ -43,6 +43,9 @@ type LoginVerification struct {
 }
 
 func StartLoginVerification(user *model.User, loginMethod string, migration *LegacyGitHubMigration) (*LoginChallenge, error) {
+	return StartSiteLoginVerification(model.SiteBinding{}, user, loginMethod, migration)
+}
+func StartSiteLoginVerification(binding model.SiteBinding, user *model.User, loginMethod string, migration *LegacyGitHubMigration) (*LoginChallenge, error) {
 	if user == nil || user.Id <= 0 || user.AuthVersion <= 0 || loginMethod == "" {
 		return nil, model.ErrAuthFlowInvalid
 	}
@@ -79,7 +82,7 @@ func StartLoginVerification(user *model.User, loginMethod string, migration *Leg
 	}
 	expiresAt := time.Now().Add(LoginVerificationTTL)
 	token, _, err := model.CreateAuthFlow(model.AuthFlowCreate{
-		Purpose: model.AuthFlowPurposeLoginVerification, UserId: user.Id,
+		SiteBinding: binding, Purpose: model.AuthFlowPurposeLoginVerification, UserId: user.Id,
 		Payload: string(encoded), ExpiresAt: expiresAt,
 	})
 	if err != nil {
@@ -89,9 +92,20 @@ func StartLoginVerification(user *model.User, loginMethod string, migration *Leg
 }
 
 func RequireLoginVerification(token, method string) (*LoginVerification, error) {
-	flow, err := model.GetAuthFlow(token, model.AuthFlowMatch{Purpose: model.AuthFlowPurposeLoginVerification})
+	return RequireSiteLoginVerification(nil, token, method)
+}
+func RequireSiteLoginVerification(site *model.Site, token, method string) (*LoginVerification, error) {
+	flow, err := model.GetAuthFlow(token, model.AuthFlowMatch{SiteBinding: site.Binding(), Purpose: model.AuthFlowPurposeLoginVerification})
 	if err != nil {
 		return nil, err
+	}
+	if site != nil {
+		current, err := model.ResolveSiteUser(model.DB, site, flow.UserId)
+		if err != nil || current != flow.SiteBinding {
+			return nil, model.ErrAuthFlowInvalid
+		}
+	} else if flow.SiteID != 0 {
+		return nil, model.ErrAuthFlowInvalid
 	}
 	var payload loginFlowPayload
 	if err := common.UnmarshalJsonStr(flow.Payload, &payload); err != nil || payload.AuthVersion <= 0 || payload.LoginMethod == "" {
@@ -128,7 +142,10 @@ func requireLoginVerificationMethod(state *model.UserVerificationState, method s
 }
 
 func VerifyLoginCode(token, code, ip, userAgent string) (*AuthBundle, *LegacyGitHubMigration, error) {
-	verification, err := RequireLoginVerification(token, VerificationMethodTwoFA)
+	return VerifySiteLoginCode(nil, token, code, ip, userAgent)
+}
+func VerifySiteLoginCode(site *model.Site, token, code, ip, userAgent string) (*AuthBundle, *LegacyGitHubMigration, error) {
+	verification, err := RequireSiteLoginVerification(site, token, VerificationMethodTwoFA)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -155,6 +172,7 @@ func CompleteLoginVerification(token string, verification *LoginVerification, me
 	if err != nil {
 		return nil, nil, err
 	}
+	session.SiteBinding = verification.Flow.SiteBinding
 	var migration *LegacyGitHubMigration
 	if err := model.CreateUserSessionFromLoginFlow(token, session, func(tx *gorm.DB, flow *model.AuthFlow, state *model.UserVerificationState) error {
 		var payload loginFlowPayload

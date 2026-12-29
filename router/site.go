@@ -130,6 +130,11 @@ func siteAllows(kind, method, route string) bool {
 	}
 	platform := kind == model.SitePlatform
 	retail := kind == model.SiteRetail
+	if kind == model.SiteOrganization {
+		return route == "/api/organization/activate" || route == "/api/user/self" && method == http.MethodGet ||
+			under(route, "/api/user/login", "/api/user/auth", "/api/user/passkey", "/api/user/sessions", "/api/verify") ||
+			under(route, "/api/user/2fa") && route != "/api/user/2fa/stats"
+	}
 	if !platform && !retail {
 		return false
 	}

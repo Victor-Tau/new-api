@@ -31,7 +31,7 @@ func VerifyLogin(c *gin.Context) {
 		writeSecurityOperationError(c, service.ErrProofMethod)
 		return
 	}
-	bundle, migration, err := service.VerifyLoginCode(request.FlowToken, request.Code, c.ClientIP(), c.Request.UserAgent())
+	bundle, migration, err := service.VerifySiteLoginCode(model.RequestSite(c.Request.Context()), request.FlowToken, request.Code, c.ClientIP(), c.Request.UserAgent())
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return
@@ -48,7 +48,7 @@ func LoginPasskeyBegin(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	verification, err := service.RequireLoginVerification(request.FlowToken, service.VerificationMethodPasskey)
+	verification, err := service.RequireSiteLoginVerification(model.RequestSite(c.Request.Context()), request.FlowToken, service.VerificationMethodPasskey)
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return
@@ -76,7 +76,7 @@ func LoginPasskeyBegin(c *gin.Context) {
 	token, expiresAt, err := passkeysvc.CreateSessionDataFlow(model.AuthFlowPurposeLoginPasskey, passkeysvc.FlowSecurity{
 		AuthSessionIdentity: model.AuthSessionIdentity{UserID: user.Id, UserAuthVersion: verification.State.AuthVersion},
 		LoginFlowID:         verification.Flow.Id, LoginExpiresAt: verification.Flow.ExpiresAt.Unix(),
-	}, sessionData)
+	}, sessionData, verification.Flow.SiteBinding)
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return
@@ -94,7 +94,7 @@ func LoginPasskeyFinish(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	verification, err := service.RequireLoginVerification(request.FlowToken, service.VerificationMethodPasskey)
+	verification, err := service.RequireSiteLoginVerification(model.RequestSite(c.Request.Context()), request.FlowToken, service.VerificationMethodPasskey)
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return
@@ -105,7 +105,7 @@ func LoginPasskeyFinish(c *gin.Context) {
 		return
 	}
 	identity := model.AuthSessionIdentity{UserID: verification.State.UserID, UserAuthVersion: verification.State.AuthVersion}
-	sessionData, security, err := passkeysvc.PopSessionDataFlow(request.PasskeyFlowToken, model.AuthFlowPurposeLoginPasskey, identity)
+	sessionData, security, err := passkeysvc.PopSessionDataFlow(request.PasskeyFlowToken, model.AuthFlowPurposeLoginPasskey, identity, verification.Flow.SiteBinding)
 	if err != nil {
 		writeSecurityOperationError(c, err)
 		return

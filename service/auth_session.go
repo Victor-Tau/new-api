@@ -1,9 +1,11 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -50,17 +52,21 @@ type AuthBundle struct {
 }
 
 func CreateLoginSession(userID int, loginMethod, ip, userAgent string) (*AuthBundle, error) {
-	return createLoginSession(userID, 0, loginMethod, ip, userAgent)
+	return createLoginSession(userID, 0, loginMethod, ip, userAgent, model.SiteBinding{})
 }
 
 func CreateLoginSessionAtAuthVersion(userID int, expectedAuthVersion int64, loginMethod, ip, userAgent string) (*AuthBundle, error) {
 	if expectedAuthVersion <= 0 {
 		return nil, ErrLoginSessionInvalid
 	}
-	return createLoginSession(userID, expectedAuthVersion, loginMethod, ip, userAgent)
+	return createLoginSession(userID, expectedAuthVersion, loginMethod, ip, userAgent, model.SiteBinding{})
 }
 
-func createLoginSession(userID int, expectedAuthVersion int64, loginMethod, ip, userAgent string) (*AuthBundle, error) {
+func CreateSiteLoginSession(binding model.SiteBinding, userID int, expectedAuthVersion int64, loginMethod, ip, userAgent string) (*AuthBundle, error) {
+	return createLoginSession(userID, expectedAuthVersion, loginMethod, ip, userAgent, binding)
+}
+
+func createLoginSession(userID int, expectedAuthVersion int64, loginMethod, ip, userAgent string, binding model.SiteBinding) (*AuthBundle, error) {
 	user, err := model.GetUserCache(userID)
 	if err != nil {
 		return nil, err
@@ -90,6 +96,7 @@ func createLoginSession(userID int, expectedAuthVersion int64, loginMethod, ip, 
 	if err != nil {
 		return nil, err
 	}
+	session.SiteBinding = binding
 	if err := model.CreateUserSession(session); err != nil {
 		return nil, err
 	}
@@ -232,6 +239,10 @@ func advanceCurrentSessionToVersion(identity AuthIdentity, nextUserAuthVersion i
 }
 
 func RefreshLoginSession(rawRefreshToken, expectedSID, ip, userAgent string) (*AuthBundle, *model.User, error) {
+	return RefreshSiteLoginSession(context.Background(), rawRefreshToken, expectedSID, ip, userAgent)
+}
+
+func RefreshSiteLoginSession(ctx context.Context, rawRefreshToken, expectedSID, ip, userAgent string) (*AuthBundle, *model.User, error) {
 	sid, secret, ok := splitRefreshToken(rawRefreshToken)
 	if !ok {
 		return nil, nil, ErrRefreshTokenInvalid
@@ -245,6 +256,9 @@ func RefreshLoginSession(rawRefreshToken, expectedSID, ip, userAgent string) (*A
 			return nil, nil, ErrLoginSessionRevoked
 		}
 		return nil, nil, ErrRefreshTokenInvalid
+	}
+	if err := session.SiteBinding.Check(ctx, session.UserID); err != nil {
+		return nil, nil, err
 	}
 	if session.Status != model.UserSessionStatusActive || session.RevokedAt != 0 || session.ExpiresAt <= time.Now().Unix() {
 		return nil, nil, ErrLoginSessionRevoked
@@ -310,8 +324,8 @@ func RefreshTokenSID(rawRefreshToken string) (string, bool) {
 	return sid, ok
 }
 
-func ListLoginSessions(userID int, currentSID string) ([]LoginSessionView, error) {
-	sessions, err := model.ListActiveUserSessions(userID, currentSID, time.Now().Unix())
+func ListLoginSessions(userID int, currentSID string, sites ...*model.Site) ([]LoginSessionView, error) {
+	sessions, err := model.ListActiveUserSessions(userID, currentSID, time.Now().Unix(), sites...)
 	if err != nil {
 		return nil, err
 	}
@@ -320,6 +334,15 @@ func ListLoginSessions(userID int, currentSID string) ([]LoginSessionView, error
 		views = append(views, sessionView(&sessions[i], sessions[i].SID == currentSID))
 	}
 	return views, nil
+}
+
+func siteCookieRoot(c *gin.Context) string {
+	if c.Request != nil {
+		if site := model.RequestSite(c.Request.Context()); site != nil {
+			return "/" + url.PathEscape(string(site.PathKey)) + "/"
+		}
+	}
+	return "/"
 }
 
 func WriteRefreshCookie(c *gin.Context, rawToken string) {
@@ -333,7 +356,7 @@ func WriteRefreshCookie(c *gin.Context, rawToken string) {
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     RefreshCookieName,
 		Value:    rawToken,
-		Path:     "/api/user/auth",
+		Path:     siteCookieRoot(c) + "api/user/auth",
 		MaxAge:   maxAge,
 		Expires:  expiresAt,
 		HttpOnly: true,
@@ -347,7 +370,7 @@ func ClearRefreshCookie(c *gin.Context) {
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     RefreshCookieName,
 		Value:    "",
-		Path:     "/api/user/auth",
+		Path:     siteCookieRoot(c) + "api/user/auth",
 		MaxAge:   -1,
 		Expires:  time.Unix(1, 0),
 		HttpOnly: true,
@@ -359,7 +382,7 @@ func ClearRefreshCookie(c *gin.Context) {
 
 // writeSessionHintCookie mirrors the Refresh Cookie's lifetime with a
 // script-readable marker. The Refresh Cookie itself is HttpOnly and scoped to
-// /api/user/auth, so a page at / cannot tell whether a login session exists;
+// the current site’s auth path, so the site root cannot see the credential;
 // without this hint the frontend has to POST /api/user/auth/refresh on every
 // cold boot just to learn that an anonymous visitor is anonymous. That request
 // is guaranteed to 401 and still consumes a slot of the IP-keyed
@@ -378,7 +401,7 @@ func writeSessionHintCookie(c *gin.Context, maxAge int, expiresAt time.Time) {
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     SessionHintCookieName,
 		Value:    SessionHintCookieValue,
-		Path:     "/",
+		Path:     siteCookieRoot(c),
 		MaxAge:   maxAge,
 		Expires:  expiresAt,
 		HttpOnly: false,
@@ -391,7 +414,7 @@ func clearSessionHintCookie(c *gin.Context) {
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name:     SessionHintCookieName,
 		Value:    "",
-		Path:     "/",
+		Path:     siteCookieRoot(c),
 		MaxAge:   -1,
 		Expires:  time.Unix(1, 0),
 		HttpOnly: false,

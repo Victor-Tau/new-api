@@ -2,6 +2,8 @@ package service
 
 import (
 	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -24,6 +26,7 @@ const (
 	VerificationMethodOAuth              = "oauth"
 	VerificationMethodSession            = "session"
 	VerificationScopeSystemUpdate        = "system.update"
+	VerificationScopeOrganization        = "organization.manage"
 	VerificationScopeCPRGateway          = "cpr.gateway"
 	VerificationScopeChannelKeyRead      = "channel.key.read"
 	VerificationScopePasskeyRegister     = "passkey.register"
@@ -75,6 +78,54 @@ type VerificationOperation struct {
 
 type ChannelKeyReadContext struct {
 	ChannelID int `json:"channel_id"`
+}
+
+// OrganizationVerificationContext binds a browser proof to the exact bytes of
+// one command. Only the keyed context hash is carried in the signed proof.
+type OrganizationVerificationContext struct {
+	SiteID         int    `json:"site_id"`
+	OrganizationID int    `json:"organization_id"`
+	TargetID       int    `json:"target_id"`
+	Action         string `json:"action"`
+	PayloadSHA256  string `json:"payload_sha256"`
+}
+
+func (ctx OrganizationVerificationContext) valid() bool {
+	if ctx.SiteID <= 0 || ctx.TargetID < 0 || len(ctx.PayloadSHA256) != sha256.Size*2 {
+		return false
+	}
+	if _, err := hex.DecodeString(ctx.PayloadSHA256); err != nil || strings.ToLower(ctx.PayloadSHA256) != ctx.PayloadSHA256 {
+		return false
+	}
+	switch ctx.Action {
+	case "create":
+		return ctx.OrganizationID == 0 && ctx.TargetID == 0
+	case "replace_admin", "suspend", "resume", "credit", "reverse", "publish_contract",
+		"create_member", "batch_grant", "batch_disable":
+		return ctx.OrganizationID > 0
+	case "update_member", "disable_member", "restore_member", "resend_activation", "disable_key":
+		return ctx.OrganizationID > 0 && ctx.TargetID > 0
+	default:
+		return false
+	}
+}
+
+// OrganizationOperation must use the authenticated site, route parameters and
+// actual request body. Never accept a digest supplied by the action request.
+func OrganizationOperation(siteID, organizationID, targetID int, action string, payload []byte) (VerificationOperation, error) {
+	digest := sha256.Sum256(payload)
+	ctx := OrganizationVerificationContext{
+		SiteID: siteID, OrganizationID: organizationID, TargetID: targetID,
+		Action: action, PayloadSHA256: hex.EncodeToString(digest[:]),
+	}
+	if !ctx.valid() {
+		return VerificationOperation{}, ErrVerificationContextInvalid
+	}
+	data, err := common.Marshal(ctx)
+	if err != nil {
+		return VerificationOperation{}, err
+	}
+	return VerificationOperation{Scope: VerificationScopeOrganization, Context: data}, nil
 }
 
 type AccountBindingContext struct {
@@ -168,6 +219,14 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 	}
 	var normalized any
 	switch operation.Scope {
+	case VerificationScopeOrganization:
+		var ctx OrganizationVerificationContext
+		if len(fields) != 5 || fields["site_id"] == nil || fields["action"] == nil || fields["payload_sha256"] == nil ||
+			common.GetJsonType(fields["organization_id"]) != "number" || common.GetJsonType(fields["target_id"]) != "number" ||
+			common.Unmarshal(operation.Context, &ctx) != nil || !ctx.valid() {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = ctx
 	case VerificationScopeCPRGateway:
 		action, ok := cprgateway.ParseAction(operation.Context)
 		if !ok {
@@ -336,6 +395,10 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 		methods = append(methods, VerificationMethodPasskey)
 	}
 	switch scope {
+	case VerificationScopeOrganization:
+		if len(methods) == 0 {
+			return nil, ErrVerificationUnavailable
+		}
 	case VerificationScopeChannelKeyRead, VerificationScopePasskeyDelete, VerificationScopeLogin:
 	case VerificationScopeTwoFADisable, VerificationScopeTwoFABackupCodes:
 		if !state.HasTwoFA {
@@ -400,6 +463,11 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 	}
 	if err := requireAccessTokenVerificationScope(identity, scope); err != nil {
 		return nil, err
+	}
+	if scope == VerificationScopeOrganization {
+		if err := requireOrganizationAdmin(model.DB, identity, nil); err != nil {
+			return nil, err
+		}
 	}
 	methods, err := securityVerificationPolicy(scope, *state)
 	if err != nil {
@@ -519,6 +587,62 @@ func CompleteSecurityVerification(identity AuthIdentity, binding VerificationBin
 	return &SecurityProof{ProofToken: token, ExpiresAt: expiresAt, Method: method, Scope: binding.Scope}, nil
 }
 
+// Recheck the live administrator assignment on both issuance and redemption.
+// The action handler still authorizes the particular operation and target.
+func requireOrganizationAdmin(db *gorm.DB, identity AuthIdentity, ctx *OrganizationVerificationContext) error {
+	if _, pat := model.ParseAccessTokenSessionID(identity.SessionID); pat || identity.SessionID == "" {
+		return ErrVerificationForbidden
+	}
+	var session model.UserSession
+	if err := db.Where("sid = ? AND user_id = ?", identity.SessionID, identity.UserID).Take(&session).Error; err != nil {
+		return err
+	}
+	if session.SiteID <= 0 || (ctx != nil && ctx.SiteID != session.SiteID) {
+		return ErrVerificationForbidden
+	}
+	var site model.Site
+	if err := db.Where("id = ? AND status = ?", session.SiteID, "active").Take(&site).Error; err != nil {
+		return err
+	}
+	var count int64
+	switch site.Kind {
+	case model.SitePlatform:
+		if session.OrganizationID != 0 || session.MemberID != 0 || site.OrganizationID != nil {
+			return ErrVerificationForbidden
+		}
+		if err := db.Model(&model.User{}).Where("id = ? AND account_type = ? AND role >= ?", identity.UserID, model.AccountPersonal, common.RoleAdminUser).Count(&count).Error; err != nil {
+			return err
+		}
+	case model.SiteOrganization:
+		if session.OrganizationID <= 0 || session.MemberID <= 0 || site.OrganizationID == nil || *site.OrganizationID != session.OrganizationID {
+			return ErrVerificationForbidden
+		}
+		if ctx != nil {
+			if ctx.OrganizationID != session.OrganizationID {
+				return ErrVerificationForbidden
+			}
+			switch ctx.Action {
+			case "create_member", "update_member", "disable_member", "restore_member", "batch_grant", "batch_disable", "resend_activation", "disable_key":
+			default:
+				return ErrVerificationForbidden
+			}
+		}
+		err := db.Model(&model.OrganizationMember{}).
+			Joins("JOIN organizations o ON o.id = organization_members.organization_id AND o.admin_member_id = organization_members.id").
+			Where("o.id = ? AND o.status = ? AND organization_members.id = ? AND organization_members.user_id = ? AND organization_members.status = ?",
+				session.OrganizationID, "active", session.MemberID, identity.UserID, model.MemberActive).Count(&count).Error
+		if err != nil {
+			return err
+		}
+	default:
+		return ErrVerificationForbidden
+	}
+	if count != 1 {
+		return ErrVerificationForbidden
+	}
+	return nil
+}
+
 // ConsumeOperationProof accepts a proof at most once. The consumption commits
 // before the caller performs its action; an action failure must not restore it.
 func ConsumeOperationProof(raw string, identity AuthIdentity, operation VerificationOperation) (*model.AuthFlowAuthorization, error) {
@@ -539,7 +663,17 @@ func ConsumeOperationProof(raw string, identity AuthIdentity, operation Verifica
 	flow, err := model.ConsumeAuthFlowWithAction(claims.ID, model.AuthFlowMatch{
 		Purpose: model.AuthFlowPurposeSecurityProof, UserId: identity.UserID, SessionId: identity.SessionID,
 	}, func(tx *gorm.DB, _ *model.AuthFlow) error {
-		return model.ValidateAuthSessionWithTx(tx, identity)
+		if err := model.ValidateAuthSessionWithTx(tx, identity); err != nil {
+			return err
+		}
+		if binding.Scope == VerificationScopeOrganization {
+			var ctx OrganizationVerificationContext
+			if err := common.Unmarshal(operation.Context, &ctx); err != nil {
+				return ErrVerificationContextInvalid
+			}
+			return requireOrganizationAdmin(tx, identity, &ctx)
+		}
+		return nil
 	})
 	switch {
 	case errors.Is(err, model.ErrAuthFlowConsumed):
@@ -613,7 +747,7 @@ func VerifySecurityInput(identity AuthIdentity, input VerificationInput) (*Secur
 			return nil, ErrVerificationFailed
 		}
 	case VerificationMethodTwoFA:
-		if input.Scope == VerificationScopeTwoFABackupCodes {
+		if input.Scope == VerificationScopeTwoFABackupCodes || input.Scope == VerificationScopeOrganization {
 			if _, err := common.ValidateNumericCode(input.Code); err != nil {
 				return nil, ErrVerificationFailed
 			}

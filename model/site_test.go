@@ -100,3 +100,34 @@ func TestSiteMigrationAndOwnership(t *testing.T) {
 	require.NoError(t, db.Create(&grant).Error)
 	require.Error(t, db.Create(&grant).Error)
 }
+
+func TestSiteBindingUpgrade(t *testing.T) {
+	db := useModelDatabase(t, &User{}, &Token{}, &Task{}, &UserSession{}, &AuthFlow{})
+	require.NoError(t, migrateSites(db, ""))
+	retail, err := SiteByPath(db, SiteRetail)
+	require.NoError(t, err)
+	user := User{Username: "legacy", Password: "unused", Quota: 450}
+	require.NoError(t, db.Create(&user).Error)
+	key := Token{Key: "legacy", UserId: user.Id, RemainQuota: 225, Group: "auto"}
+	require.NoError(t, db.Create(&key).Error)
+	task := Task{UserId: user.Id, TaskID: "old-task"}
+	require.NoError(t, db.Create(&task).Error)
+	session := UserSession{SID: "old", UserID: user.Id, UserAuthVersion: 1, Status: UserSessionStatusActive, RefreshHash: "unused"}
+	require.NoError(t, db.Create(&session).Error)
+	for range 2 {
+		require.NoError(t, migrateSiteBindings(db))
+	}
+	require.NoError(t, db.First(&session).Error)
+	assert.Equal(t, UserSessionStatusRevoked, session.Status)
+	require.NoError(t, db.First(&task).Error)
+	assert.Equal(t, retail.ID, task.SiteID)
+	token, err := ValidateSiteToken(WithSite(t.Context(), retail), key.Key)
+	require.NoError(t, err)
+	assert.Equal(t, retail.ID, token.SiteID)
+	assert.Equal(t, 225, token.RemainQuota)
+	assert.Equal(t, "auto", token.Group)
+	platform, err := SiteByPath(db, SitePlatform)
+	require.NoError(t, err)
+	_, err = ValidateSiteToken(WithSite(t.Context(), platform), key.Key)
+	assert.ErrorIs(t, err, ErrSiteMismatch)
+}

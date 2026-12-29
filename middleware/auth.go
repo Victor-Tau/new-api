@@ -212,7 +212,10 @@ func classifyDashboardCredential(c *gin.Context) (*model.UserBase, service.AuthI
 		if err != nil {
 			return nil, service.AuthIdentity{}, dashboardCredentialInternal, err
 		}
-		_, user, err := service.ValidateLoginSession(identity)
+		session, user, err := service.ValidateLoginSession(identity)
+		if err == nil {
+			err = session.SiteBinding.Check(c.Request.Context(), identity.UserID)
+		}
 		if err != nil {
 			return nil, service.AuthIdentity{}, dashboardCredentialInternal, err
 		}
@@ -230,6 +233,14 @@ func classifyDashboardCredential(c *gin.Context) (*model.UserBase, service.AuthI
 	}
 	if lookup.user == nil {
 		return nil, service.AuthIdentity{}, dashboardCredentialUnmatched, nil
+	}
+	if site := model.RequestSite(c.Request.Context()); site != nil {
+		if site.Kind != model.SiteRetail {
+			return nil, service.AuthIdentity{}, dashboardCredentialPAT, model.ErrSiteMismatch
+		}
+		if _, err := model.ResolveSiteUser(model.DB, site, lookup.user.Id); err != nil {
+			return nil, service.AuthIdentity{}, dashboardCredentialPAT, model.ErrSiteMismatch
+		}
 	}
 	return lookup.user, service.AuthIdentity{UserID: lookup.user.Id, UserAuthVersion: lookup.user.AuthVersion}, dashboardCredentialPAT, nil
 }
@@ -383,6 +394,10 @@ func abortWithWebMessage(c *gin.Context, status int, code string, message *commo
 }
 
 func writeDashboardAuthError(c *gin.Context, err error) {
+	if errors.Is(err, model.ErrSiteMismatch) {
+		abortWithWebMessage(c, http.StatusForbidden, "AUTH_INSUFFICIENT_PRIVILEGE", common.NewMessage("Unauthorized, insufficient privileges"))
+		return
+	}
 	if errors.Is(err, model.ErrAccessTokenExpired) {
 		abortWithWebMessage(c, http.StatusUnauthorized, "ACCESS_TOKEN_EXPIRED", common.NewMessage("Unauthorized, the access token has expired"))
 		return
@@ -438,7 +453,10 @@ func TokenOrUserAuth() func(c *gin.Context) {
 				writeDashboardAuthError(c, err)
 				return
 			}
-			_, user, err := service.ValidateLoginSession(identity)
+			session, user, err := service.ValidateLoginSession(identity)
+			if err == nil {
+				err = session.SiteBinding.Check(c.Request.Context(), identity.UserID)
+			}
 			if err != nil {
 				writeDashboardAuthError(c, err)
 				return
@@ -471,7 +489,11 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 		parts := strings.Split(key, "-")
 		key = parts[0]
 
-		token, err := model.GetTokenByKey(key, false)
+		token, err := model.SiteTokenByKey(c.Request.Context(), key)
+		if errors.Is(err, model.ErrSiteMismatch) {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				common.ApiErrorStatus(c, http.StatusUnauthorized, errors.New(common.TranslateMessage(c, i18n.MsgTokenInvalid)))
@@ -575,7 +597,11 @@ func TokenAuth() func(c *gin.Context) {
 			parts = strings.Split(key, "-")
 			key = parts[0]
 		}
-		token, err := model.ValidateUserToken(key)
+		token, err := model.ValidateSiteToken(c.Request.Context(), key)
+		if errors.Is(err, model.ErrSiteMismatch) {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
 		if token != nil {
 			id := c.GetInt("id")
 			if id == 0 {
@@ -594,6 +620,7 @@ func TokenAuth() func(c *gin.Context) {
 			return
 		}
 
+		c.Set("organization_member_id", token.MemberID)
 		allowIps := token.GetIpLimits()
 		if len(allowIps) > 0 {
 			clientIp := c.ClientIP()

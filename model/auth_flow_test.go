@@ -12,6 +12,7 @@ import (
 
 func TestAuthFlowIsBoundAndConsumedOnce(t *testing.T) {
 	truncateTables(t)
+	require.NoError(t, DB.Create(&UserSession{SID: "session-a", UserID: 42, UserAuthVersion: 1, Version: 1, Status: UserSessionStatusActive, ExpiresAt: time.Now().Add(time.Minute).Unix(), RefreshHash: "test"}).Error)
 
 	token, created, err := CreateAuthFlow(AuthFlowCreate{
 		Purpose:   AuthFlowPurposeOAuth,
@@ -83,6 +84,7 @@ func TestExternalAuthAssertionCanOnlyBeClaimedOnce(t *testing.T) {
 
 func TestConsumeAuthFlowWithActionRollsBackTogether(t *testing.T) {
 	truncateTables(t)
+	require.NoError(t, DB.Create(&UserSession{SID: "session-a", UserID: 42, UserAuthVersion: 1, Version: 1, Status: UserSessionStatusActive, ExpiresAt: time.Now().Add(time.Minute).Unix(), RefreshHash: "test"}).Error)
 	token, _, err := CreateAuthFlow(AuthFlowCreate{
 		Purpose:   AuthFlowPurposeTelegramBind,
 		UserId:    42,

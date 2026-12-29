@@ -56,7 +56,7 @@ func CreateUserSessionFromLoginFlow(token string, session *UserSession, validate
 	}
 	cacheDeadline := userSessionCacheDeadline()
 	_, err := ConsumeAuthFlowWithAction(token, AuthFlowMatch{
-		Purpose: AuthFlowPurposeLoginVerification, UserId: session.UserID,
+		SiteBinding: session.SiteBinding, Purpose: AuthFlowPurposeLoginVerification, UserId: session.UserID,
 	}, func(tx *gorm.DB, flow *AuthFlow) error {
 		state, err := getUserVerificationState(tx, session.UserID, true)
 		if err != nil {
@@ -64,6 +64,9 @@ func CreateUserSessionFromLoginFlow(token string, session *UserSession, validate
 		}
 		if state.Status != common.UserStatusEnabled || state.AuthVersion != session.UserAuthVersion {
 			return ErrUserSessionInactive
+		}
+		if flow.SiteBinding != session.SiteBinding {
+			return ErrSiteMismatch
 		}
 		if err := validate(tx, flow, state); err != nil {
 			return err

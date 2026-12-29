@@ -22,8 +22,12 @@ func RefreshAuth(c *gin.Context) {
 		writeAuthSessionError(c, service.ErrRefreshTokenInvalid)
 		return
 	}
-	bundle, user, err := service.RefreshLoginSession(rawRefreshToken, c.GetHeader("X-Auth-Session"), c.ClientIP(), c.Request.UserAgent())
+	bundle, user, err := service.RefreshSiteLoginSession(c.Request.Context(), rawRefreshToken, c.GetHeader("X-Auth-Session"), c.ClientIP(), c.Request.UserAgent())
 	if err != nil {
+		if errors.Is(err, model.ErrSiteMismatch) {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
 		if errors.Is(err, service.ErrRefreshTokenInvalid) || errors.Is(err, service.ErrLoginSessionRevoked) {
 			service.ClearRefreshCookie(c)
 		}
@@ -49,6 +53,9 @@ func AuthLogout(c *gin.Context) {
 	expectedSID := strings.TrimSpace(c.GetHeader("X-Auth-Session"))
 	rawRefreshToken, cookieErr := c.Cookie(service.RefreshCookieName)
 	cookieSID, hasCookieSID := service.RefreshTokenSID(rawRefreshToken)
+	if hasCookieSID && !sessionOnSite(c, cookieSID) {
+		return
+	}
 	if expectedSID != "" && cookieErr == nil && hasCookieSID && cookieSID != expectedSID {
 		writeAuthSessionError(c, service.ErrLoginSessionMismatch)
 		return
@@ -58,6 +65,9 @@ func AuthLogout(c *gin.Context) {
 		if identity, err := service.ParseAccessToken(rawAccessToken); err == nil {
 			if expectedSID != "" && expectedSID != identity.SessionID {
 				writeAuthSessionError(c, service.ErrLoginSessionMismatch)
+				return
+			}
+			if !sessionOnSite(c, identity.SessionID) {
 				return
 			}
 			if _, err := model.RevokeUserSession(identity.UserID, identity.SessionID, "logout"); err != nil {
@@ -94,12 +104,25 @@ func AuthLogout(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
 }
 
+func sessionOnSite(c *gin.Context, sid string) bool {
+	site := model.RequestSite(c.Request.Context())
+	if site == nil {
+		return true
+	}
+	session, err := model.GetUserSessionBySID(sid)
+	if err != nil || session.SiteID != site.ID {
+		c.AbortWithStatus(http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
 func GetLoginSessions(c *gin.Context) {
 	identity, ok := requireBrowserSession(c)
 	if !ok {
 		return
 	}
-	sessions, err := service.ListLoginSessions(identity.UserID, identity.SessionID)
+	sessions, err := service.ListLoginSessions(identity.UserID, identity.SessionID, model.RequestSite(c.Request.Context()))
 	if err != nil {
 		writeAuthSessionError(c, err)
 		return
@@ -116,6 +139,13 @@ func DeleteLoginSession(c *gin.Context) {
 	if sid == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "code": "AUTH_SESSION_ID_REQUIRED", "message": "session id is required"})
 		return
+	}
+	if site := model.RequestSite(c.Request.Context()); site != nil {
+		session, err := model.GetUserSessionBySID(sid)
+		if err != nil || session.UserID != identity.UserID || session.SiteID != site.ID {
+			c.JSON(http.StatusNotFound, gin.H{"success": false, "code": "AUTH_SESSION_NOT_FOUND", "message": "session not found"})
+			return
+		}
 	}
 	revoked, err := model.RevokeUserSession(identity.UserID, sid, "user_revoked")
 	if err != nil {
@@ -140,7 +170,7 @@ func RevokeOtherLoginSessions(c *gin.Context) {
 	if !ok {
 		return
 	}
-	count, err := model.RevokeOtherUserSessions(identity.UserID, identity.SessionID, "user_revoked_others")
+	count, err := model.RevokeOtherUserSessions(identity.UserID, identity.SessionID, "user_revoked_others", model.RequestSite(c.Request.Context()))
 	if err != nil {
 		writeAuthSessionError(c, err)
 		return
@@ -199,4 +229,19 @@ func dashboardBearer(header string) (string, bool) {
 		return "", false
 	}
 	return parts[1], true
+}
+
+// ActivateOrganizationMember returns the same error for malformed, unknown,
+// expired and already consumed credentials. Activation never signs a user in.
+func ActivateOrganizationMember(c *gin.Context) {
+	setAuthNoStore(c)
+	var request struct {
+		Token    string `json:"token"`
+		Password string `json:"password"`
+	}
+	if common.DecodeJson(c.Request.Body, &request) != nil || request.Token == "" || len(request.Token) > 128 || model.ActivateMember(model.RequestSite(c.Request.Context()), request.Token, request.Password) != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	common.ApiSuccess(c, nil)
 }

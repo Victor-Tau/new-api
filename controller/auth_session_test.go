@@ -150,3 +150,62 @@ func TestSessionLimitDoesNotRecordRejectedLoginAsSuccessful(t *testing.T) {
 	require.NoError(t, db.First(&stored, user.Id).Error)
 	assert.Equal(t, previousLastLoginAt, stored.LastLoginAt)
 }
+
+func TestSiteSessionCookieAndCredentialIsolation(t *testing.T) {
+	user, _ := setupSecurityEnrollmentTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Token{}, &model.Site{}, &model.Organization{}, &model.OrganizationMember{}))
+	org := model.Organization{Name: "Acme", Status: "active"}
+	require.NoError(t, model.DB.Create(&org).Error)
+	site := model.Site{Kind: model.SiteOrganization, PathKey: []byte("企业1"), Status: "active", OrganizationID: &org.ID}
+	require.NoError(t, model.DB.Create(&site).Error)
+	other := &model.Site{ID: site.ID + 1, Kind: model.SiteRetail, PathKey: []byte("retail"), Status: "active"}
+	_, err := model.ResolveSiteUser(model.DB, &site, user.Id)
+	require.ErrorIs(t, err, model.ErrSiteMismatch)
+	employee := model.User{AccountType: model.AccountOrganization, Username: "employee", Password: "unused", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "employee"}
+	require.NoError(t, model.DB.Create(&employee).Error)
+	member := model.OrganizationMember{OrganizationID: org.ID, UserID: employee.Id, Status: model.MemberActive}
+	require.NoError(t, model.DB.Create(&member).Error)
+	binding, err := model.ResolveSiteUser(model.DB, &site, employee.Id)
+	require.NoError(t, err)
+	require.Equal(t, member.ID, binding.MemberID)
+	bundle, err := service.CreateSiteLoginSession(binding, employee.Id, employee.AuthVersion, "password", "", "")
+	require.NoError(t, err)
+	ctx := model.WithSite(t.Context(), &site)
+	wrong := model.WithSite(t.Context(), other)
+	_, _, err = service.RefreshSiteLoginSession(wrong, bundle.RefreshToken, "", "", "")
+	require.ErrorIs(t, err, model.ErrSiteMismatch)
+	updated, _, err := service.RefreshSiteLoginSession(ctx, bundle.RefreshToken, "", "", "")
+	require.NoError(t, err)
+	token := model.Token{UserId: employee.Id, Key: "sitekey", UnlimitedQuota: true}
+	require.NoError(t, token.BindToSite(ctx))
+	require.NoError(t, token.Insert())
+	_, err = model.ValidateSiteToken(wrong, token.Key)
+	require.ErrorIs(t, err, model.ErrSiteMismatch)
+	_, err = model.ValidateSiteToken(ctx, token.Key)
+	require.NoError(t, err)
+	for _, clear := range []bool{false, true} {
+		response := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(response)
+		c.Request = httptest.NewRequestWithContext(ctx, "POST", "/api/user/auth/refresh", nil)
+		if clear {
+			service.ClearRefreshCookie(c)
+		} else {
+			service.WriteRefreshCookie(c, updated.RefreshToken)
+		}
+		cookies := response.Result().Cookies()
+		require.Len(t, cookies, 2)
+		assert.Equal(t, "/%E4%BC%81%E4%B8%9A1/api/user/auth", cookies[0].Path)
+		assert.True(t, cookies[0].HttpOnly)
+		assert.Equal(t, "/%E4%BC%81%E4%B8%9A1/", cookies[1].Path)
+		for _, cookie := range cookies {
+			assert.Equal(t, clear, cookie.MaxAge < 0)
+			assert.Equal(t, http.SameSiteStrictMode, cookie.SameSite)
+			assert.Equal(t, common.SessionCookieSecure, cookie.Secure)
+		}
+	}
+	require.NoError(t, model.DB.Model(&member).Update("status", model.MemberDisabled).Error)
+	_, err = model.ValidateSiteToken(ctx, token.Key)
+	require.ErrorIs(t, err, model.ErrSiteMismatch)
+	_, _, err = service.RefreshSiteLoginSession(ctx, updated.RefreshToken, "", "", "")
+	require.ErrorIs(t, err, model.ErrSiteMismatch)
+}

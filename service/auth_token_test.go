@@ -128,6 +128,10 @@ func TestSecurityProofBindsIdentityAndOperation(t *testing.T) {
 	setupAuthSessionTestDB(t)
 	useTestSessionSecret(t)
 	identity := AuthIdentity{UserID: 42, SessionID: "session-1", UserAuthVersion: 3, SessionVersion: 2}
+	require.NoError(t, model.DB.Create(&model.UserSession{
+		SID: identity.SessionID, UserID: identity.UserID, UserAuthVersion: identity.UserAuthVersion, Version: identity.SessionVersion,
+		Status: model.UserSessionStatusActive, ExpiresAt: time.Now().Add(time.Minute).Unix(), RefreshHash: "test",
+	}).Error)
 	operation := VerificationOperation{Scope: "channel.key.read", Context: []byte(`{"channel_id":123}`)}
 	binding, err := BindVerificationOperation(operation)
 	require.NoError(t, err)
@@ -181,4 +185,71 @@ func TestSecurityProofBindsAccessTokenSession(t *testing.T) {
 		_, err = verifySecurityProof(proof, other, binding)
 		assert.ErrorIs(t, err, ErrAuthTokenInvalid, sessionID)
 	}
+}
+
+func TestOrganizationProofBindsSiteActionTargetAndBody(t *testing.T) {
+	useTestSessionSecret(t)
+	user := setupAuthSessionTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Site{}, &model.PasskeyCredential{}, &model.TwoFA{}))
+	require.NoError(t, model.DB.Model(user).Update("role", common.RoleAdminUser).Error)
+	kind := model.SitePlatform
+	site := model.Site{Kind: kind, SystemKey: &kind, PathKey: []byte(kind), Status: "active"}
+	require.NoError(t, model.DB.Create(&site).Error)
+	session := model.UserSession{
+		UserID: user.Id, UserAuthVersion: user.AuthVersion, SID: "organization-proof-session",
+		Status: model.UserSessionStatusActive, Version: 1, ExpiresAt: time.Now().Unix() + 60, RefreshHash: "test",
+	}
+	session.SiteID = site.ID
+	require.NoError(t, model.DB.Create(&session).Error)
+	identity := AuthIdentity{UserID: user.Id, SessionID: session.SID, UserAuthVersion: user.AuthVersion, SessionVersion: session.Version}
+	_, err := GetVerificationRequirements(identity, VerificationScopeOrganization)
+	require.ErrorIs(t, err, ErrVerificationUnavailable)
+	require.NoError(t, model.DB.Create(&model.TwoFA{UserId: user.Id, IsEnabled: true, Secret: "JBSWY3DPEHPK3PXP"}).Error)
+	pat := identity
+	pat.SessionID = model.AccessTokenSessionID(7)
+	_, err = GetVerificationRequirements(pat, VerificationScopeOrganization)
+	assert.ErrorIs(t, err, ErrVerificationForbidden)
+
+	operation := func(siteID, orgID, targetID int, action, body string) VerificationOperation {
+		op, err := OrganizationOperation(siteID, orgID, targetID, action, []byte(body))
+		require.NoError(t, err)
+		return op
+	}
+	const payload = `{"amount":100,"reason":"test note"}`
+	op := operation(site.ID, 5, 9, "reverse", payload)
+	assert.NotContains(t, string(op.Context), "test note")
+	binding, err := BindVerificationOperation(op)
+	require.NoError(t, err)
+	_, err = CompleteSecurityVerification(identity, binding, VerificationMethodPassword)
+	assert.ErrorIs(t, err, ErrProofMethod)
+	proof, err := CompleteSecurityVerification(identity, binding, VerificationMethodTwoFA)
+	require.NoError(t, err)
+	for _, other := range []VerificationOperation{
+		operation(site.ID+1, 5, 9, "reverse", payload),
+		operation(site.ID, 6, 9, "reverse", payload),
+		operation(site.ID, 5, 10, "reverse", payload),
+		operation(site.ID, 5, 9, "credit", payload),
+		operation(site.ID, 5, 9, "reverse", `{"amount":101,"reason":"test note"}`),
+	} {
+		_, err = ConsumeOperationProof(proof.ProofToken, identity, other)
+		assert.ErrorIs(t, err, ErrProofContext)
+	}
+	_, err = ConsumeOperationProof(proof.ProofToken, identity, op)
+	require.NoError(t, err)
+	_, err = ConsumeOperationProof(proof.ProofToken, identity, op)
+	assert.ErrorIs(t, err, ErrProofConsumed)
+}
+
+func TestOrganizationProofRejectsInvalidContext(t *testing.T) {
+	for _, ctx := range []string{`{}`, `{"action":"create"}`,
+		`{"site_id":1,"organization_id":null,"target_id":0,"action":"create","payload_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`,
+		`{"site_id":1,"organization_id":5,"target_id":0,"action":"credit","payload_sha256":"invalid"}`,
+	} {
+		_, err := BindVerificationOperation(VerificationOperation{Scope: VerificationScopeOrganization, Context: []byte(ctx)})
+		assert.ErrorIs(t, err, ErrVerificationContextInvalid)
+	}
+	_, err := OrganizationOperation(1, 2, 0, "disable_member", nil)
+	assert.ErrorIs(t, err, ErrVerificationContextInvalid)
+	_, err = OrganizationOperation(1, 2, 3, "unknown", nil)
+	assert.ErrorIs(t, err, ErrVerificationContextInvalid)
 }
