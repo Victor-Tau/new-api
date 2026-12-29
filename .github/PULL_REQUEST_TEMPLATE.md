@@ -40,3 +40,4 @@ English template: `.github/PULL_REQUEST_TEMPLATE/en.md`
 - [ ] **范围聚焦:** 本 PR 为一项聚焦改动，未包含无关代码。
 - [ ] **验证记录** 已按变更路径实际验证并写明观察结果。涉及编译时已附对应提交的 GitHub Actions 运行链接。
 - [ ] **安全合规:** 代码中无敏感凭据，且符合项目代码规范。
+- [ ] 已核对现役文档，为非平凡改动新增或更新决策笔记，并通过 `make verify-notes`。

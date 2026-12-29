@@ -60,3 +60,9 @@ Thumbs.db
 /internal/cprgateway/dist/
 /cpr-transfer/target/
 /cpr-ssh/
+
+# Local documentation review state and generated boards.
+/board.html
+/demo.html
+/.codex-goal/
+/goal.md

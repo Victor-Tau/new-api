@@ -31,3 +31,5 @@
 - 脚本放在 scripts/ 并登记到其 README，部署示例放在 deploy/。变更环境变量同步[环境变量文档](docs/deployment/environment-variables.md)和示例。未经请求不新增 docs/ 文件，禁止在 plugins/ 下添加文档。
 - 移动或删除文件先核对引用、嵌入资源、构建与部署配置。保留 VERSION。不要提交日志、备份、草稿或生成物。
 - 创建 Issue 或 PR 前核对历史贡献者身份，不改 Git 配置。非核心贡献者创建 PR 须披露 AI 辅助。项目所有者的 PR 使用对应语言的常规模板，核心贡献者的 Issue 自行撰写。其余情况遵循 [GitHub 检查清单](.agents/github/CHECKS.md) 和相应代理模板。
+
+文档与非平凡决策遵循[文档规范](.agents/rules/documentation.md)和[笔记技能](.agents/skills/write-notes-like-deepseek/SKILL.md)，提交前运行 `make verify-notes`。

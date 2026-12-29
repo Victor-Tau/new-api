@@ -40,3 +40,4 @@ Chinese template: `.github/PULL_REQUEST_TEMPLATE.md`
 - [ ] **Focused change:** This PR is a single focused change and does not include unrelated code.
 - [ ] **Verification** I verified the changed path and recorded the commands and observed results. For checks requiring compilation, I linked the GitHub Actions run for this commit.
 - [ ] **Security:** This change does not include secrets and follows the project's coding guidelines.
+- [ ] I checked the current documentation, added or updated decision notes for non-trivial changes, and ran `make verify-notes` successfully.

@@ -108,3 +108,21 @@ reset-setup:
 		echo "Start the isolated Docker development stack with 'make dev-api' before resetting setup."; \
 		exit 1; \
 	fi
+
+NOTE_SCRIPTS := .agents/skills/write-notes-like-deepseek/scripts
+NOTES_BOARD_TITLE := new-api 工程决策看板
+
+.PHONY: verify-notes check-anchors notes-board notes-board-bundle
+verify-notes:
+	npx tsx $(NOTE_SCRIPTS)/verify-agent-note-tree.ts
+	npx tsx $(NOTE_SCRIPTS)/verify-agent-note-format.ts
+	npx tsx $(NOTE_SCRIPTS)/verify-archived-agent-notes.ts
+
+check-anchors:
+	npx tsx $(NOTE_SCRIPTS)/check-note-anchors.ts
+
+notes-board:
+	npx tsx $(NOTE_SCRIPTS)/build-board.ts --init board.html "$(NOTES_BOARD_TITLE)"
+
+notes-board-bundle:
+	npx tsx $(NOTE_SCRIPTS)/build-board.ts --bundle .agents/notes demo.html "$(NOTES_BOARD_TITLE)"
