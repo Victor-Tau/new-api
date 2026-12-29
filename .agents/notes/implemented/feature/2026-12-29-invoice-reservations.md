@@ -4,11 +4,11 @@ Status: implemented
 
 ## Problem
 
-同一笔充值有标价、钱包到账额度和实际支付金额。三者可能不同。两张申请表还可能同时看到相同的可用金额，审核时付款凭证也可能发生变化。哪一个数能证明用户已经付款，什么时候还能使用它？
+同一笔充值有标价、钱包到账额度和实际支付金额。三者可能不同。两张申请表还可能同时看到相同的可用金额，审核时付款凭证也可能发生变化。如果只按下单时的报价或提交表单时的余额开票，票面总额可能超过实付。
 
 ## Decision
 
-[付款凭证](../../../../model/invoice_payment.go)只计入本账户成功的 Stripe 充值，要求有支付意图标识和已核实的人民币实付分数。缺少凭证的历史订单须经[对账](../../../../controller/invoice_payment.go)核实。开票不改变钱包。
+[付款凭证](../../../../model/invoice_payment.go)只计入本账户成功的 Stripe 充值，要求有支付意图标识和已核实的人民币实付金额，单位为分。历史订单可通过唯一匹配的到账日志或关联返利结算记录筛选。实付金额取自[对账](../../../../controller/invoice_payment.go)时与客户和订单匹配的 Stripe Checkout 会话。开票不改变钱包。
 
 [invoiceBalance](../../../../model/invoice.go) 从实付中减去已开和待审总额，展示值最低为零。读取使用同一只读快照。版本包括最新申请 ID，即使一笔申请撤回后余额回到原值，之前的表单仍然过期。
 
@@ -25,4 +25,4 @@ Status: implemented
 
 ## Verification
 
-[TestInvoiceMigrationAndReservations](../../../../model/invoice_test.go) 覆盖两个申请共用一个版本、撤回后旧表单失效、凭证缩水阻止开票和钱包额度保持不变。[TestLegacyStripeInvoiceCheckoutRequiresExactCreditLogAndPayment](../../../../controller/topup_quota_limit_test.go) 检查历史订单的到账记录和支付凭证必须匹配。
+[TestInvoiceMigrationAndReservations](../../../../model/invoice_test.go) 覆盖两个申请共用一个版本、撤回后旧表单失效、凭证缩水阻止开票和钱包额度保持不变。[TestLegacyStripeInvoiceCheckoutRequiresExactCreditLogAndPayment](../../../../controller/topup_quota_limit_test.go) 中，历史到账日志的金额是 999，匹配的会话实付 81,230 分。断言写入的实付值是 81,230 分。

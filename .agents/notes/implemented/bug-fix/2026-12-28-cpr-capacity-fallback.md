@@ -1,4 +1,4 @@
-# Agent Note: CPR 满载时只对明确拒绝的新 WebSocket 握手尝试直连
+# Agent Note: CPR 私有握手发出后，只对明确的会话满载拒绝尝试直连
 
 Status: implemented
 
@@ -10,7 +10,9 @@ Status: implemented
 
 [Rust 网关](../../../../cpr-transfer/src/ws.rs)验证握手后申请会话名额。满载时在连接上游前返回空的 HTTP/1.1 503，标明 `rejected` 和 `ws_session_busy`。[WSBusyResponse](../../../../internal/cprtransfer/ws_capacity.go) 要求本次使用私有传输，并严格核对响应协议、长度和控制头。
 
-[dialCPRWebSocket](../../../../relay/channel/cpr_websocket.go) 仅在握手被明确拒绝、策略允许 `direct_mesh`、尚未写入业务帧且没有续接 ID 时考虑直连。`allowDirectWS` 还排除连接复用和渠道测试，重新检查同一渠道、密钥、过滤条件和配置代次。通过后只向获准的直连端点再握手一次。
+发起握手前，[WebSocket](../../../../internal/cprtransfer/profile.go) 在能力检查确认私有端离线且允许回退时可直接选择源端点。
+
+私有握手发出后，[dialCPRWebSocket](../../../../relay/channel/cpr_websocket.go) 仅在握手被明确拒绝、策略允许 `direct_mesh`、尚未写入业务帧且没有续接 ID 时考虑直连。`allowDirectWS` 还排除连接复用和渠道测试，重新检查同一渠道、密钥、过滤条件和配置代次。通过后只向获准的直连端点再握手一次。
 
 [HTTP 上传名额](../../../../cpr-transfer/src/gateway.rs)耗尽时，网关等待最多 50 毫秒并以 `remote_upload_busy` 标识拒绝。[HTTP 请求处理](../../../../relay/channel/api_request.go)返回容量错误，不对这次上传改走直连。
 
