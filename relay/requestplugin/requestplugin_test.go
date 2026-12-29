@@ -559,6 +559,16 @@ func TestInlineMediaOrderAndMetadata(t *testing.T) {
 	assert.Equal(t, "/inlineData/media_type", media[1].mimePath)
 }
 
+func TestInlineMediaInputAudioMimeType(t *testing.T) {
+	_, media := scanMedia([]byte(`[
+		{"input_audio":{"format":"audio/wav","data":"AQID"}},
+		{"input_audio":{"format":" MP3 ","data":"BAUG"}}
+	]`))
+	require.Len(t, media, 2)
+	assert.Equal(t, "audio/wav", media[0].mime)
+	assert.Equal(t, "audio/mp3", media[1].mime)
+}
+
 func TestInlineMediaInvalidOrUnrelated(t *testing.T) {
 	const mediaURL = `"data:image/png;base64,QUJD"`
 	for _, body := range []string{

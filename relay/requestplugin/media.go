@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/requestpatch"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"golang.org/x/image/draw"
 	"golang.org/x/image/riff"
 	"golang.org/x/image/vp8"
@@ -140,7 +141,7 @@ func walkMedia(value ojson.Result, pointer, key string, view *bytes.Buffer, medi
 			if mimeMember != "" && name.String() == "data" && member.Type == ojson.String {
 				item := inlineMedia{path: memberPointer, mimePath: pointer + "/" + mimeMember, mime: mime, data: member.Str}
 				if mimeMember == "format" {
-					item.mimePath, item.mime, item.audio = "", "audio/"+strings.ToLower(item.mime), true
+					item.mimePath, item.mime, item.audio = "", dto.InputAudioMimeType(item.mime), true
 				}
 				writePlaceholder(view, media, item)
 				return true
