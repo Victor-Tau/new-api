@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.5.3...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.5.4...main)
+
+## [v0.5.4](https://github.com/Victor-Tau/new-api/compare/v0.5.3...v0.5.4) - 2026-12-29
 
 - **升级提示** 官方单实例 Docker 部署支持从 v0.4.0 及以上同一主版本在线升级。升级前请备份数据库与数据卷。保留启动失败自动恢复，升级成功后不开放应用内手动回退。
 - **日志接口变更** 个人日志、令牌查询和个人导出的 `other.timing` 只保留首 SSE、首字和总耗时，分别为 `first_event_ms`、`first_text_ms`、`elapsed_ms`，单位为毫秒。已有日志也按此规则返回。保留顶层 `use_time` 秒数，移除个人接口的旧版 `frt` 和其他耗时明细。
