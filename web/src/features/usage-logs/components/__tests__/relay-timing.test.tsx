@@ -182,41 +182,73 @@ test('the first SSE event replaces first output without changing the admin timel
   expect(popup.getByText('First tool call')).toBeVisible()
 })
 
-test('the self view keeps a measured zero and omits admin diagnostics even with an unfiltered log', () => {
+test('the self view shows only first SSE, first text and total duration even with an unfiltered log', () => {
   render(
     <TimingMetricsCell
       isAdmin={false}
       isStream
       useTimeSec={22.234}
       completionTokens={130}
-      timing={{ ...timing, first_event_ms: 0 }}
+      timing={{ ...timing, first_event_ms: 0, first_text_ms: 21980 }}
       stages={stages}
       frtMs={50}
     />
   )
-  expect(screen.getByText('First SSE')).toBeVisible()
+  expect(
+    screen.getAllByText(/^(First|Total)/).map((node) => node.textContent)
+  ).toEqual(['First SSE', 'First token', 'Total duration'])
   expect(screen.getByText('0s')).toBeVisible()
+  expect(screen.getByText('21.98s')).toBeVisible()
   expect(screen.getByText('22.23s')).toBeVisible()
   expect(screen.queryByRole('button')).toBeNull()
 })
 
 test.each([
+  {
+    kind: 'WS',
+    timing: { ...timing, transport: 'ws' as const, first_text_ms: 0 },
+  },
+  { kind: 'missing SSE', timing: { elapsed_ms: 22234, first_text_ms: 0 } },
+])(
+  'the self view keeps measured first text without a first SSE for $kind',
+  (record) => {
+    render(
+      <TimingMetricsCell
+        isAdmin={false}
+        isStream
+        useTimeSec={22.234}
+        completionTokens={12}
+        timing={record.timing}
+      />
+    )
+    expect(screen.getByText('First token')).toBeVisible()
+    expect(screen.getByText('0s')).toBeVisible()
+    expect(screen.queryByText('First SSE')).toBeNull()
+    expect(screen.queryByText('First WS')).toBeNull()
+  }
+)
+
+test.each([
   { kind: 'legacy', isStream: true, timing: undefined },
-  { kind: 'non-streaming', isStream: false, timing },
+  {
+    kind: 'non-streaming',
+    isStream: false,
+    timing: { ...timing, first_text_ms: 110 },
+  },
   {
     kind: 'WS',
     isStream: true,
     timing: { ...timing, transport: 'ws' as const },
   },
   {
-    kind: 'missing SSE',
+    kind: 'tool-only without SSE',
     isStream: true,
-    timing: { elapsed_ms: 1000, first_text_ms: 150 },
+    timing: { elapsed_ms: 1000, first_tool_call_ms: 150 },
   },
   {
-    kind: 'invalid SSE',
+    kind: 'invalid timings',
     isStream: true,
-    timing: { ...timing, first_event_ms: -1 },
+    timing: { ...timing, first_event_ms: -1, first_text_ms: Number.NaN },
   },
 ])('the self view shows only total duration for a $kind log', (record) => {
   render(

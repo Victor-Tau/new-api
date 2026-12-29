@@ -226,25 +226,30 @@ func normalizeLegacyRejectReason(values map[string]json.RawMessage) bool {
 	return true
 }
 
-// Only expose measured SSE and total durations. Project on read so historical
+// Only expose first SSE, first text and total durations. Project on read so historical
 // records and future timing fields follow the same rules as new logs.
 func userLogTiming(raw json.RawMessage, isStream bool) json.RawMessage {
 	var stored struct {
 		Transport    string `json:"transport"`
 		FirstEventMS any    `json:"first_event_ms"`
+		FirstTextMS  any    `json:"first_text_ms"`
 		ElapsedMS    any    `json:"elapsed_ms"`
 	}
 	if err := common.Unmarshal(raw, &stored); err != nil {
 		return nil
 	}
-	timing := make(map[string]float64, 2)
+	timing := make(map[string]float64, 3)
 	if ms, ok := stored.ElapsedMS.(float64); ok && ms >= 0 {
 		timing["elapsed_ms"] = ms
 	}
-	// SSE logs historically omit transport. WS uses the same first_event_ms
-	// field, and a non-streaming request can also consume upstream events.
-	if isStream && (stored.Transport == "" || stored.Transport == "sse") {
-		if ms, ok := stored.FirstEventMS.(float64); ok && ms >= 0 {
+	if isStream {
+		// First text is measured on both transports. A tool call can precede
+		// it or be the only output, so never substitute first_tool_call_ms.
+		if ms, ok := stored.FirstTextMS.(float64); ok && ms >= 0 {
+			timing["first_text_ms"] = ms
+		}
+		// HTTP historically omits transport. WS reuses this field for a WS event.
+		if ms, ok := stored.FirstEventMS.(float64); ok && ms >= 0 && (stored.Transport == "" || stored.Transport == "sse") {
 			timing["first_event_ms"] = ms
 		}
 	}

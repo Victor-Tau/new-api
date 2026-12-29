@@ -66,7 +66,7 @@ const logOtherWithModelRouting = `{
 	"admin_info": {"use_channel": ["9"], "timing": {"queue_ms": 5}}
 }`
 
-const userLogOther = `{"model_price":0.01,"timing":{"first_event_ms":12.25,"elapsed_ms":123}}`
+const userLogOther = `{"model_price":0.01,"timing":{"first_event_ms":12.25,"first_text_ms":90,"elapsed_ms":123}}`
 
 // seedExportLogs stores logs of two users: three in the last hour and one
 // from 400 days ago.
@@ -303,10 +303,10 @@ func TestLogErrorDetailsAfterRoleFiltering(t *testing.T) {
 	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Log{}))
 	now := time.Now().Unix()
 	log := model.Log{
-		UserId: 7, TokenId: 11, CreatedAt: now, Type: model.LogTypeError,
+		UserId: 7, TokenId: 11, CreatedAt: now, Type: model.LogTypeError, IsStream: true,
 		Content: "status_code=502, Upstream stream did not complete",
 		Other: `{"status_code":502,"error_code":"cyber_policy","error_type":"new_api_error",
-			"frt":4,"timing":{"elapsed_ms":87,"first_reasoning_ms":60},
+			"frt":4,"timing":{"elapsed_ms":87,"first_text_ms":75,"first_reasoning_ms":60},
 			"stream_status":{"status":"error","response_status":"failed","end_reason":"done","upstream_error_type":"invalid_request"},
 			"admin_info":{"reject_reason":"admin only"},"root_info":{"secret":"root only"}}`,
 	}
@@ -340,6 +340,7 @@ func TestLogErrorDetailsAfterRoleFiltering(t *testing.T) {
 				assert.Contains(t, item["other"], "first_reasoning_ms")
 			}
 			assert.Contains(t, item["other"], "elapsed_ms")
+			assert.Contains(t, item["other"], "first_text_ms")
 			assert.Equal(t, map[string]any{
 				"status_code": float64(502), "error_code": "cyber_policy", "error_type": "new_api_error",
 				"message":       "Upstream stream did not complete",

@@ -45,6 +45,7 @@ import { cn } from '@/lib/utils'
 import type { LogErrorDetail } from '../data/schema'
 import {
   firstSseMs,
+  firstTextMs,
   formatUsageCount,
   getFirstResponseTimeColor,
   getResponseTimeColor,
@@ -105,13 +106,31 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
       firstMs = props.frtMs
     }
   }
-  const firstSeconds = measured(firstMs) ? firstMs / 1000 : undefined
-  const firstVariant: StatusVariant =
-    firstSeconds == null ? 'neutral' : getFirstResponseTimeColor(firstSeconds)
-  const totalTimeVariant = getResponseTimeColor(
-    props.useTimeSec,
-    props.completionTokens
-  )
+  const metrics: {
+    label: string
+    seconds: number
+    variant: StatusVariant
+    underline?: boolean
+  }[] = []
+  const addLatency = (label: string, ms?: number) => {
+    if (!measured(ms)) return
+    const seconds = ms / 1000
+    metrics.push({
+      label,
+      seconds,
+      variant: getFirstResponseTimeColor(seconds),
+    })
+  }
+  addLatency(firstLabel, firstMs)
+  if (!props.isAdmin) {
+    addLatency(t('First token'), firstTextMs(props.isStream, props.timing))
+  }
+  metrics.push({
+    label: t('Total duration'),
+    seconds: props.useTimeSec,
+    variant: getResponseTimeColor(props.useTimeSec, props.completionTokens),
+    underline: props.isAdmin,
+  })
   const duration = (seconds: number) => {
     if (!Number.isFinite(seconds) || seconds < 0) return '—'
     if (seconds >= 60) return formatUseTime(seconds)
@@ -121,7 +140,6 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
     }
     return t('{{value}}s', { value: formatNumber(seconds, locale) })
   }
-  const totalTimeLabel = duration(props.useTimeSec)
 
   const labels = (
     <span
@@ -131,45 +149,31 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
           'min-h-0 flex-row flex-wrap items-center justify-end gap-x-2.5 gap-y-1'
       )}
     >
-      {firstSeconds != null && (
-        <span className='flex items-baseline gap-1.5'>
+      {metrics.map((metric) => (
+        <span key={metric.label} className='flex items-baseline gap-1.5'>
           {indicator === 'dot' && (
             <span
               aria-hidden
               className={cn(
                 'size-1.5 shrink-0 rounded-full',
-                dotColorMap[firstVariant]
+                dotColorMap[metric.variant]
               )}
             />
           )}
-          <span className='text-muted-foreground shrink-0'>{firstLabel}</span>
-          <span className={cn('tabular-nums', textColorMap[firstVariant])}>
-            {duration(firstSeconds)}
+          <span
+            className={cn(
+              'text-muted-foreground shrink-0',
+              metric.underline &&
+                'underline decoration-dotted underline-offset-2'
+            )}
+          >
+            {metric.label}
+          </span>
+          <span className={cn('tabular-nums', textColorMap[metric.variant])}>
+            {duration(metric.seconds)}
           </span>
         </span>
-      )}
-      <span className='flex items-baseline gap-1.5'>
-        {indicator === 'dot' && (
-          <span
-            aria-hidden
-            className={cn(
-              'size-1.5 shrink-0 rounded-full',
-              dotColorMap[totalTimeVariant]
-            )}
-          />
-        )}
-        <span
-          className={cn(
-            'text-muted-foreground shrink-0',
-            props.isAdmin && 'underline decoration-dotted underline-offset-2'
-          )}
-        >
-          {t('Total duration')}
-        </span>
-        <span className={cn('tabular-nums', textColorMap[totalTimeVariant])}>
-          {totalTimeLabel}
-        </span>
-      </span>
+      ))}
     </span>
   )
 
@@ -180,10 +184,12 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
           aria-hidden
           className='flex w-1 shrink-0 flex-col overflow-hidden rounded-full'
         >
-          {firstSeconds != null && (
-            <span className={cn('flex-1', barColorMap[firstVariant])} />
-          )}
-          <span className={cn('flex-1', barColorMap[totalTimeVariant])} />
+          {metrics.map((metric) => (
+            <span
+              key={metric.label}
+              className={cn('flex-1', barColorMap[metric.variant])}
+            />
+          ))}
         </span>
       )}
       {labels}

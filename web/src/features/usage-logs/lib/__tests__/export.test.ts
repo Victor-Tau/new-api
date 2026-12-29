@@ -111,7 +111,7 @@ describe('usage log CSV export', () => {
       '3s',
       '203.0.113.9',
       'req-1',
-      ...Array(7).fill(''),
+      ...Array(8).fill(''),
       '',
     ])
   })
@@ -189,7 +189,7 @@ test('error export includes the recorded cause and the full message', async () =
   )
 })
 
-test('user CSV includes only first SSE and total durations even for a full log', async () => {
+test('user CSV includes only first SSE, first text and total durations even for a full log', async () => {
   const t = await chineseTranslator()
   const record = {
     ...consumeLog,
@@ -225,14 +225,16 @@ test('user CSV includes only first SSE and total durations even for a full log',
   expect(row[header.indexOf('Duration')]).toBe('1.25s')
   expect(row[header.indexOf('Elapsed at log time (ms)')]).toBe('1250')
   expect(row[header.indexOf('First SSE event (ms)')]).toBe('0')
+  expect(row[header.indexOf('First text (ms)')]).toBe('992')
   expect(row[header.indexOf('Protocol')]).toBe('SSE')
   expect(header.filter((key) => key.endsWith('(ms)'))).toEqual([
     'Elapsed at log time (ms)',
     'First SSE event (ms)',
+    'First text (ms)',
   ])
   expect(header).not.toContain('Output events')
   expect(header).not.toContain('Upstream attempts')
-  for (const value of ['93', '992', '910', '48', '21', '7.5']) {
+  for (const value of ['93', '910', '48', '21', '7.5']) {
     expect(row).not.toContain(value)
   }
   expect(row.join(',')).not.toMatch(
@@ -247,7 +249,24 @@ test('user CSV includes only first SSE and total durations even for a full log',
   expect(values[admin.indexOf('Upstream attempts')]).toBe('2')
 })
 
-test('WS first event and detailed timings are only in the administrator CSV', async () => {
+test('user CSV leaves first text blank on a tool-only stream', async () => {
+  const t = await chineseTranslator()
+  const header = getLogCsvHeader(false, t)
+  const row = getLogCsvRow(
+    {
+      ...consumeLog,
+      other: JSON.stringify({
+        timing: { elapsed_ms: 500, first_event_ms: 30, first_tool_call_ms: 50 },
+      }),
+    },
+    false,
+    t
+  )
+  expect(row[header.indexOf('First SSE event (ms)')]).toBe('30')
+  expect(row[header.indexOf('First text (ms)')]).toBe('')
+})
+
+test('user CSV keeps WS first text while first event and detailed timings are admin-only', async () => {
   const t = await chineseTranslator()
   const ws = {
     ...consumeLog,
@@ -258,6 +277,7 @@ test('WS first event and detailed timings are only in the administrator CSV', as
         transport: 'ws',
         elapsed_ms: 2500,
         first_event_ms: 212,
+        first_text_ms: 0,
         first_reasoning_ms: 400,
         first_output_wait_ms: 1234.56,
       },
@@ -267,6 +287,7 @@ test('WS first event and detailed timings are only in the administrator CSV', as
   const header = getLogCsvHeader(false, t)
   const wsRow = getLogCsvRow(ws, false, t)
   expect(wsRow[header.indexOf('First SSE event (ms)')]).toBe('')
+  expect(wsRow[header.indexOf('First text (ms)')]).toBe('0')
   expect(wsRow[header.indexOf('Elapsed at log time (ms)')]).toBe('2500')
   for (const value of ['212', '400', '1234.56', '200']) {
     expect(wsRow).not.toContain(value)

@@ -256,6 +256,15 @@ export function firstSseMs(
   return measured(timing.first_event_ms) ? timing.first_event_ms : undefined
 }
 
+// Both SSE and WS can deliver text. A tool call alone does not count.
+export function firstTextMs(
+  isStream: boolean,
+  timing?: RelayOutputTiming
+): number | undefined {
+  const ms = timing?.first_text_ms
+  return isStream && measured(ms) ? ms : undefined
+}
+
 // Older servers only send the structured fields inside the other string.
 export function getLogErrorDetail(
   log: UsageLog,

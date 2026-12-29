@@ -35,7 +35,7 @@ func TestFormatUserLogsStripsQuotaSaturation(t *testing.T) {
 	require.Contains(t, parsed, "model_price")
 }
 
-func TestUserLogTimingOnlyExposesFirstSSEAndTotal(t *testing.T) {
+func TestUserLogTimingOnlyExposesFirstSSEFirstTextAndTotal(t *testing.T) {
 	const stored = `{"frt":9,"timing":{
 		"first_event_ms":0,"elapsed_ms":123.456,"first_event_is_created":true,
 		"upstream_created_ms":0,"upstream_in_progress_ms":11,"first_reasoning_ms":15,
@@ -48,13 +48,15 @@ func TestUserLogTimingOnlyExposesFirstSSEAndTotal(t *testing.T) {
 		other  string
 		want   string
 	}{
-		{"SSE with measured zero", true, stored, `{"timing":{"first_event_ms":0,"elapsed_ms":123.456}}`},
+		{"SSE with earlier tool call", true, stored, `{"timing":{"first_event_ms":0,"first_text_ms":27,"elapsed_ms":123.456}}`},
 		{"non-streaming with upstream events", false, stored, `{"timing":{"elapsed_ms":123.456}}`},
-		{"WS", true, `{"timing":{"transport":"ws","first_event_ms":11,"elapsed_ms":32}}`, `{"timing":{"elapsed_ms":32}}`},
+		{"WS with text", true, `{"timing":{"transport":"ws","first_event_ms":11,"first_text_ms":23.45,"elapsed_ms":32}}`, `{"timing":{"first_text_ms":23.45,"elapsed_ms":32}}`},
+		{"tool only", true, `{"timing":{"transport":"sse","first_event_ms":3,"first_tool_call_ms":7,"elapsed_ms":8}}`, `{"timing":{"first_event_ms":3,"elapsed_ms":8}}`},
 		{"unknown transport", true, `{"timing":{"transport":"other","first_event_ms":10,"elapsed_ms":30}}`, `{"timing":{"elapsed_ms":30}}`},
-		{"missing SSE", true, `{"frt":9,"timing":{"elapsed_ms":0,"first_text_ms":0}}`, `{"timing":{"elapsed_ms":0}}`},
+		{"zero text without SSE", true, `{"frt":9,"timing":{"elapsed_ms":0,"first_text_ms":0}}`, `{"timing":{"elapsed_ms":0,"first_text_ms":0}}`},
+		{"invalid first text", true, `{"timing":{"first_event_ms":13,"first_text_ms":"42","elapsed_ms":90}}`, `{"timing":{"first_event_ms":13,"elapsed_ms":90}}`},
 		{"legacy response time", true, `{"frt":7,"cache_tokens":10}`, `{"cache_tokens":10}`},
-		{"invalid measurements", true, `{"timing":{"first_event_ms":-1,"elapsed_ms":null,"first_output_wait_ms":8}}`, `{}`},
+		{"invalid measurements", true, `{"timing":{"first_event_ms":-1,"first_text_ms":-5,"elapsed_ms":null,"first_output_wait_ms":8}}`, `{}`},
 		{"malformed event", true, `{"timing":{"first_event_ms":{"private":5},"elapsed_ms":12}}`, `{"timing":{"elapsed_ms":12}}`},
 		{"malformed timing", true, `{"timing":[{"private":5}],"model_price":1}`, `{"model_price":1}`},
 	} {

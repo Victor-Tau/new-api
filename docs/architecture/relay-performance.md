@@ -80,9 +80,9 @@
 
 ### v0.5.3 请求时间线
 
-用量日志列表和移动端卡片显示**首 SSE**与**总耗时**。首 SSE 从 New API 收到请求算到收到首个有效 SSE 业务事件。例如首个 SSE 在 1.41 秒到达、首次工具调用在 21.34 秒写出时，列表显示「首 SSE 1.41 秒」。
+自 v0.5.4 起，个人用量日志列表、移动端卡片和 CSV 显示**首 SSE、首字和总耗时**。首 SSE 从 New API 收到请求算到收到首个有效 SSE 业务事件。首字从同一入口算到首次成功写出非空正文。若首个 SSE 在 1.41 秒到达、首次工具调用在 21.34 秒写出且全程没有正文，列表显示「首 SSE 1.41 秒」和总耗时，省略首字。
 
-个人日志、按令牌查询和个人导出在[读取日志时](../../model/log_other.go)统一筛选耗时。`other.timing` 只保留实测的 `first_event_ms`（流式 SSE）和 `elapsed_ms`。WebSocket、非流式请求和缺少首 SSE 的记录只显示总耗时。旧日志没有 `elapsed_ms` 时，使用顶层 `use_time` 秒数。个人视图不提供详细时间线，管理员切换到「仅自己」时同样适用。
+个人日志、按令牌查询和个人导出在[读取日志时](../../model/log_other.go)统一筛选耗时。`other.timing` 只保留实测的 `first_event_ms`（流式 SSE）、`first_text_ms`（流式正文）和 `elapsed_ms`。WebSocket 有正文时显示首字和总耗时。非流式请求仅显示总耗时。缺少实测数据时省略相应字段，实测零值保留。旧日志没有 `elapsed_ms` 时，使用顶层 `use_time` 秒数。个人视图不提供详细时间线，管理员切换到「仅自己」时同样适用。
 
 管理员在「全部」视图点击**耗时**，可查看[请求时间线](../../web/src/features/usage-logs/components/dialogs/request-timeline.tsx)，再按需展开[查看详细耗时](../../web/src/features/usage-logs/components/dialogs/relay-timing-details.tsx)。WebSocket 的首个业务事件单独标为「首 WS」。时间线按事件发生顺序列出距入口的累计毫秒数。失败或中断时，结合错误码、`stream_status` 和尝试状态判断原因。总耗时只说明采集快照的时刻，HTTP 200 也可能伴随流中断。
 
@@ -152,7 +152,7 @@
 
 [HTTP 访问日志](../../middleware/logger.go)保留原有 `[GIN]` 行，另输出可按 `request_id` 关联的 `[RELAY]` JSON 行。用 `gateway_total_ms` 查看从入口到 Gin 处理完成的总耗时，结合 `http_status`、`response_bytes`、`attempt_count`、末次 `upstream_status`、`end_reason` 和 `response_status` 判断是否完整。未进入数据库错误日志的快速拒绝也能记录 `rejection`，包括排队满或超时、并发限制、CPU / 内存 / 磁盘保护和渠道选择失败。新增计时数据不含请求正文、生成文本、工具参数、地址或凭据。
 
-用量日志列表和 CSV 优先显示 `elapsed_ms`。分析整个时段可导出筛选后的 CSV，按请求 ID 关联完成记录。个人 CSV 的耗时仅含首 SSE 与总耗时。管理员在「全部」视图开启敏感信息显示后导出的 CSV 保留首字、首次工具调用等明细。统计时应区分缺失值和零毫秒，并单独统计失败和中断。
+用量日志列表和 CSV 优先显示 `elapsed_ms`。分析整个时段可导出筛选后的 CSV，按请求 ID 关联完成记录。管理员在「全部」视图开启敏感信息显示后导出的 CSV 还保留首次工具调用、首输出等待等明细。统计时应区分缺失值和零毫秒，并单独统计失败和中断。
 
 如需和 Nginx 对齐，建议在现有访问日志中加入 `$msec`、`$request_length`、`$http_content_encoding` 及 `$upstream_http_x_oneapi_request_id`，后者对应网关返回的 `X-Oneapi-Request-Id`。请求长度包含请求行、请求头和请求体。仅在可信日志配置中以 JSON 转义写入需要的字段。此版本不更改 Nginx 配置。
 

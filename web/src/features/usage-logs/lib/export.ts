@@ -21,6 +21,7 @@ import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
 import type { UsageLog } from '../data/schema'
 import {
   firstSseMs,
+  firstTextMs,
   getLogErrorDetail,
   logErrorSummary,
   logDurationSeconds,
@@ -70,7 +71,7 @@ export function getLogCsvHeader(isAdmin: boolean, t: Translate): string[] {
           t('Longest output gap (ms)'),
           t('Output events'),
         ]
-      : [t('First SSE event (ms)')]),
+      : [t('First SSE event (ms)'), t('First text (ms)')]),
     t('Stream end reason'),
     t('Response status'),
     t('Protocol'),
@@ -142,7 +143,10 @@ export function getLogCsvRow(
           String(timing?.stream_max_gap_ms ?? ''),
           String(timing?.output_events ?? ''),
         ]
-      : [String(firstSse ?? '')]),
+      : [
+          String(firstSse ?? ''),
+          String(firstTextMs(log.is_stream, timing) ?? ''),
+        ]),
     stream?.end_reason ?? '',
     stream?.response_status ?? '',
     protocol,
