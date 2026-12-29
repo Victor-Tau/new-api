@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"time"
@@ -40,13 +41,35 @@ type QuotaDataLogParams struct {
 	ChannelID           int
 }
 
-func UpdateQuotaData() {
-	for {
-		if common.DataExportEnabled {
-			common.SysLog(common.LogText("updating dashboard data..."))
-			SaveQuotaDataCache()
+// StartQuotaDataUpdater serializes the periodic and final saves. The shutdown
+// budget also covers a periodic write already in flight when shutdown starts.
+func StartQuotaDataUpdater() func(context.Context) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	stop, done := make(chan struct{}), make(chan struct{})
+	var finalErr error
+	go func() {
+		defer close(done)
+		for {
+			if common.DataExportEnabled {
+				_ = saveQuotaDataCache(ctx)
+			}
+			select {
+			case <-stop:
+				if common.DataExportEnabled {
+					finalErr = saveQuotaDataCache(ctx)
+				}
+				return
+			case <-time.After(time.Duration(max(1, common.DataExportInterval)) * time.Minute):
+			}
 		}
-		time.Sleep(time.Duration(common.DataExportInterval) * time.Minute)
+	}()
+	return func(deadline context.Context) error {
+		defer cancel()
+		close(stop)
+		if err := common.WaitForShutdown(deadline, done); err != nil {
+			return err
+		}
+		return finalErr
 	}
 }
 
@@ -100,20 +123,30 @@ func LogQuotaData(params QuotaDataLogParams) {
 }
 
 func SaveQuotaDataCache() {
+	_ = saveQuotaDataCache(context.Background())
+}
+
+func saveQuotaDataCache(ctx context.Context) error {
 	// A shutdown flush must follow any periodic flush, including its retries.
 	// Request writers only take the cache lock, never the flush lock.
 	quotaDataFlushLock.Lock()
 	defer quotaDataFlushLock.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	CacheQuotaDataLock.Lock()
 	pending := CacheQuotaData
 	CacheQuotaData = make(map[string]*QuotaData)
 	CacheQuotaDataLock.Unlock()
+	if len(pending) == 0 {
+		return nil
+	}
 
 	saved, retained := 0, 0
 	var firstErr error
 	for _, delta := range pending {
-		retry, err := persistQuotaData(delta)
+		retry, err := persistQuotaData(ctx, delta)
 		if err == nil {
 			saved++
 			continue
@@ -136,13 +169,18 @@ func SaveQuotaDataCache() {
 		common.SysError(common.LogText("dashboard save failed: retrying %d records, commit uncertain for %d records: %v", retained, len(pending)-saved-retained, firstErr))
 	}
 	common.SysLog(common.LogText("saved dashboard data, %d records", saved))
+	return firstErr
 }
 
-func persistQuotaData(quotaData *QuotaData) (retry bool, err error) {
+func persistQuotaData(ctx context.Context, quotaData *QuotaData) (retry bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return true, err
+	}
+	db := DB.WithContext(ctx)
 	// Historical rows can share the same dimensions. Increment exactly
 	// one row so that SUM over the bucket only counts the new usage once.
 	var existing QuotaData
-	err = DB.Select("id").
+	err = db.Select("id").
 		Where("user_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ?",
 			quotaData.UserID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID).
 		Order("id").Limit(1).Find(&existing).Error
@@ -153,7 +191,7 @@ func persistQuotaData(quotaData *QuotaData) (retry bool, err error) {
 	// A failed COMMIT may already have applied the increment. Only replay
 	// failures that occurred before attempting to commit.
 	retry = true
-	err = DB.Transaction(func(tx *gorm.DB) error {
+	err = db.Transaction(func(tx *gorm.DB) error {
 		var result *gorm.DB
 		if existing.Id == 0 {
 			row := *quotaData

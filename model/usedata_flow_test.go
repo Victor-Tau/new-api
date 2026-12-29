@@ -1,9 +1,13 @@
 package model
 
 import (
+	"context"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -180,4 +184,47 @@ func TestLogQuotaDataSplitsRowsByUseGroupTokenChannelAndNode(t *testing.T) {
 	require.Equal(t, 60, rows[0].TokenUsed)
 	require.Equal(t, "default", rows[1].UseGroup)
 	require.Equal(t, 25, rows[1].Quota)
+}
+
+func TestDashboardShutdownDuringPeriodicSave(t *testing.T) {
+	for _, recoverDB := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			setupUsageWrites(t)
+			interval := common.DataExportInterval
+			common.DataExportInterval = 1
+			t.Cleanup(func() { common.DataExportInterval = interval })
+			db, err := DB.DB()
+			require.NoError(t, err)
+			db.SetMaxOpenConns(1)
+			// Block the periodic writer while it waits for the only connection.
+			conn, err := db.Conn(t.Context())
+			require.NoError(t, err)
+			params := QuotaDataLogParams{UserID: 1, ModelName: "test", CreatedAt: 3661, Quota: 100}
+			LogQuotaData(params)
+			stop := StartQuotaDataUpdater()
+			synctest.Wait()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			var rows []QuotaData
+			if !recoverDB {
+				require.ErrorIs(t, stop(ctx), context.DeadlineExceeded)
+				synctest.Wait()
+				require.NoError(t, conn.Close())
+				require.NoError(t, DB.Find(&rows).Error)
+				assert.Empty(t, rows)
+				assert.Equal(t, 1, GetUsageWriteStats().DashboardPending)
+				return
+			}
+			// A request finishing during the write belongs to the final save.
+			params.Quota = 50
+			LogQuotaData(params)
+			require.NoError(t, conn.Close())
+			require.NoError(t, stop(ctx))
+			require.NoError(t, DB.Find(&rows).Error)
+			require.Len(t, rows, 1)
+			assert.Equal(t, 2, rows[0].Count)
+			assert.Equal(t, 150, rows[0].Quota)
+			assert.Zero(t, GetUsageWriteStats().DashboardPending)
+		})
+	}
 }

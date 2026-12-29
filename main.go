@@ -242,7 +242,7 @@ func main() {
 	service.StartPluginCredentialRefreshTask()
 	service.StartSubscriptionQuotaResetTask()
 	service.StartSystemTaskRunner()
-	go model.UpdateQuotaData()
+	stopDashboard := model.StartQuotaDataUpdater()
 
 	go func() {
 		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -270,13 +270,14 @@ func main() {
 		common.SysError(common.LogText("server forced to shutdown: %v", err))
 		_ = srv.Close()
 	}
-	// Allow container stop grace for HTTP/SSE plus 15s for producers, 5s for
-	// submitted work and the periodic writer, and 30s for final persistence.
+	// Reserve 15s for producers, 5s for submitted work and the periodic
+	// writer, 30s for accounting persistence and 5s for dashboard statistics.
 	err = shutdownAccounting(shutdown, 15*time.Second, 5*time.Second, 30*time.Second)
-	// 内存中的看板数据保存入库，避免重启丢失未落库数据 (issue #5679)
-	if common.DataExportEnabled {
-		model.SaveQuotaDataCache()
+	dashboard, cancelDashboard := context.WithTimeout(context.Background(), 5*time.Second)
+	if saveErr := stopDashboard(dashboard); saveErr != nil {
+		common.SysError(common.LogText("dashboard shutdown incomplete, recent statistics may be missing: %v", saveErr))
 	}
+	cancelDashboard()
 	if err != nil {
 		common.SysError(common.LogText("server exited with incomplete accounting drain: %v", err))
 	} else {
