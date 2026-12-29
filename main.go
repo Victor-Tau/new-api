@@ -210,7 +210,7 @@ func main() {
 		port = strconv.Itoa(*common.Port)
 	}
 
-	handlers := &httpAccountingDrain{handler: server}
+	handlers := &httpAccountingDrain{handler: router.DispatchSite(server)}
 	shutdown.drainHandlers = handlers.Drain
 	srv := &http.Server{
 		Addr:    net.JoinHostPort(host, port),
