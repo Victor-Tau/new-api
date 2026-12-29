@@ -6,6 +6,9 @@
 
 ## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.5.3...main)
 
+- **日志接口变更** 个人日志、令牌查询和个人导出只返回首 SSE 与总耗时。读取 `other.timing.first_event_ms` 和 `other.timing.elapsed_ms`，单位为毫秒。旧版 `frt` 和其余耗时明细仅供管理员在「全部」视图查看。已有日志同样适用。
+- **通用日志** 桌面和移动端的「首输出」改为「首 SSE」，按 New API 收到首个有效 SSE 业务事件的时间计算。普通用户查看 WebSocket、非流式请求或缺少首 SSE 的记录时只显示总耗时。管理员仍可查看[请求时间线](./docs/architecture/relay-performance.md#v053-请求时间线)。
+
 ## [v0.5.3](https://github.com/Victor-Tau/new-api/compare/v0.5.2...v0.5.3) - 2026-12-28
 
 - **升级顺序** 使用官方单实例 Docker 部署的 v0.4.0 及以上同一主版本可在线安装。先备份数据库与数据卷。使用类型 65 时，建议先升级独立传输服务，再启用新网关的满载回退。旧网关静默断开时不会尝试直连。升级成功后不开放应用内手动回退。详见[混合版本与回退步骤](./docs/guides/channel-settings.md#传输资源与版本兼容)。

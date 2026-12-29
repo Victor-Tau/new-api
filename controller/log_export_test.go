@@ -53,6 +53,8 @@ func exportedRequestIds(lines []map[string]any) []any {
 
 const logOtherWithModelRouting = `{
 	"model_price": 0.01,
+	"frt": 9,
+	"timing": {"first_event_ms": 12.25, "first_text_ms": 90, "elapsed_ms": 123, "stream_max_gap_ms": 4},
 	"is_model_mapped": true,
 	"upstream_model_name": "private-upstream",
 	"response_model": {
@@ -61,8 +63,10 @@ const logOtherWithModelRouting = `{
 		"returned_model": "private-revision"
 	},
 	"po": ["set model = private-upstream"],
-	"admin_info": {"use_channel": ["9"]}
+	"admin_info": {"use_channel": ["9"], "timing": {"queue_ms": 5}}
 }`
+
+const userLogOther = `{"model_price":0.01,"timing":{"first_event_ms":12.25,"elapsed_ms":123}}`
 
 // seedExportLogs stores logs of two users: three in the last hour and one
 // from 400 days ago.
@@ -70,7 +74,7 @@ func seedExportLogs(t *testing.T, mainDB *gorm.DB, logDB *gorm.DB, now int64) {
 	t.Helper()
 	require.NoError(t, mainDB.Create(&model.Channel{Id: 9, Name: "primary"}).Error)
 	logs := []model.Log{
-		{UserId: 1, Username: "alice", CreatedAt: now - 3600, Type: model.LogTypeConsume, ModelName: "gpt-a", TokenId: 11, ChannelId: 9, Quota: 10, RequestId: "a-1", Other: logOtherWithModelRouting},
+		{UserId: 1, Username: "alice", CreatedAt: now - 3600, Type: model.LogTypeConsume, ModelName: "gpt-a", TokenId: 11, ChannelId: 9, Quota: 10, RequestId: "a-1", IsStream: true, Other: logOtherWithModelRouting},
 		{UserId: 2, Username: "bob", CreatedAt: now - 1800, Type: model.LogTypeConsume, ModelName: "gpt-b", ChannelId: 9, Quota: 20, RequestId: "b-1"},
 		{UserId: 1, Username: "alice", CreatedAt: now - 60, Type: model.LogTypeError, ModelName: "gpt-a", RequestId: "a-2"},
 		{UserId: 1, Username: "alice", CreatedAt: now - 400*24*3600, Type: model.LogTypeConsume, ModelName: "gpt-a", RequestId: "a-old"},
@@ -119,7 +123,7 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 			require.Len(t, userItems, 2)
 			userItem := userItems[1].(map[string]any)
 			assert.Equal(t, "gpt-a", userItem["model_name"])
-			assert.JSONEq(t, `{"model_price":0.01}`, userItem["other"].(string))
+			assert.JSONEq(t, userLogOther, userItem["other"].(string))
 
 			tokenResult := callLogHandler(t, func(c *gin.Context) {
 				c.Set("token_id", 11)
@@ -130,7 +134,7 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 			require.Len(t, tokenItems, 1)
 			tokenItem := tokenItems[0].(map[string]any)
 			assert.Equal(t, "gpt-a", tokenItem["model_name"])
-			assert.JSONEq(t, `{"model_price":0.01}`, tokenItem["other"].(string))
+			assert.JSONEq(t, userLogOther, tokenItem["other"].(string))
 
 			listed = callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, query+"&username=alice")[0]
 			require.Equal(t, true, listed["success"])
@@ -147,7 +151,7 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, float64(1), own[0]["id"], "user exports carry list positions, not row ids")
 			assert.Empty(t, own[1]["channel_name"])
 			assert.Equal(t, "gpt-a", own[1]["model_name"])
-			assert.JSONEq(t, `{"model_price":0.01}`, own[1]["other"].(string))
+			assert.JSONEq(t, userLogOther, own[1]["other"].(string))
 
 			all := callLogHandler(t, ExportAllLogs, 3, common.RoleAdminUser, query+"&model_name=gpt-%25")
 			require.Len(t, all, 4)
@@ -302,6 +306,7 @@ func TestLogErrorDetailsAfterRoleFiltering(t *testing.T) {
 		UserId: 7, TokenId: 11, CreatedAt: now, Type: model.LogTypeError,
 		Content: "status_code=502, Upstream stream did not complete",
 		Other: `{"status_code":502,"error_code":"cyber_policy","error_type":"new_api_error",
+			"frt":4,"timing":{"elapsed_ms":87,"first_reasoning_ms":60},
 			"stream_status":{"status":"error","response_status":"failed","end_reason":"done","upstream_error_type":"invalid_request"},
 			"admin_info":{"reject_reason":"admin only"},"root_info":{"secret":"root only"}}`,
 	}
@@ -329,7 +334,12 @@ func TestLogErrorDetailsAfterRoleFiltering(t *testing.T) {
 			assert.NotContains(t, item["other"], "root only")
 			if tc.role == common.RoleCommonUser {
 				assert.NotContains(t, item["other"], "admin only")
+				assert.NotContains(t, item["other"], "first_reasoning_ms")
+				assert.NotContains(t, item["other"], "frt")
+			} else {
+				assert.Contains(t, item["other"], "first_reasoning_ms")
 			}
+			assert.Contains(t, item["other"], "elapsed_ms")
 			assert.Equal(t, map[string]any{
 				"status_code": float64(502), "error_code": "cyber_policy", "error_type": "new_api_error",
 				"message":       "Upstream stream did not complete",

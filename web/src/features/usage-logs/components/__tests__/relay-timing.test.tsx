@@ -160,12 +160,88 @@ test('distinguishes measured zeros from missing data and follows locale changes'
   }
 })
 
+test('the first SSE event replaces first output without changing the admin timeline', async () => {
+  const user = userEvent.setup()
+  render(
+    <TimingMetricsCell
+      isAdmin
+      isStream
+      useTimeSec={22.234}
+      completionTokens={130}
+      timing={{ ...timing, first_text_ms: 21000 }}
+      frtMs={50}
+    />
+  )
+  const trigger = screen.getByRole('button', { name: /Timing details/ })
+  expect(trigger).toHaveTextContent('First SSE')
+  expect(trigger).toHaveTextContent('1.41s')
+  expect(trigger).not.toHaveTextContent('First output')
+  await user.click(trigger)
+  const popup = within(await screen.findByRole('dialog'))
+  expect(popup.getByText('First text')).toBeVisible()
+  expect(popup.getByText('First tool call')).toBeVisible()
+})
+
+test('the self view keeps a measured zero and omits admin diagnostics even with an unfiltered log', () => {
+  render(
+    <TimingMetricsCell
+      isAdmin={false}
+      isStream
+      useTimeSec={22.234}
+      completionTokens={130}
+      timing={{ ...timing, first_event_ms: 0 }}
+      stages={stages}
+      frtMs={50}
+    />
+  )
+  expect(screen.getByText('First SSE')).toBeVisible()
+  expect(screen.getByText('0s')).toBeVisible()
+  expect(screen.getByText('22.23s')).toBeVisible()
+  expect(screen.queryByRole('button')).toBeNull()
+})
+
+test.each([
+  { kind: 'legacy', isStream: true, timing: undefined },
+  { kind: 'non-streaming', isStream: false, timing },
+  {
+    kind: 'WS',
+    isStream: true,
+    timing: { ...timing, transport: 'ws' as const },
+  },
+  {
+    kind: 'missing SSE',
+    isStream: true,
+    timing: { elapsed_ms: 1000, first_text_ms: 150 },
+  },
+  {
+    kind: 'invalid SSE',
+    isStream: true,
+    timing: { ...timing, first_event_ms: -1 },
+  },
+])('the self view shows only total duration for a $kind log', (record) => {
+  render(
+    <TimingMetricsCell
+      isAdmin={false}
+      isStream={record.isStream}
+      useTimeSec={1}
+      completionTokens={12}
+      timing={record.timing}
+      frtMs={50}
+    />
+  )
+  expect(screen.getByText('Total duration')).toBeVisible()
+  expect(screen.getByText('1s')).toBeVisible()
+  expect(screen.queryByText(/First/)).toBeNull()
+  expect(screen.queryByRole('button')).toBeNull()
+})
+
 test('opens by keyboard, shows WS frame and event separately, and resets diagnostics after closing', async () => {
   const user = userEvent.setup()
   const clicked = vi.fn()
   render(
     <div onClick={clicked}>
       <TimingMetricsCell
+        isAdmin
         isStream
         useTimeSec={4.35}
         completionTokens={130}
@@ -197,8 +273,9 @@ test('opens by keyboard, shows WS frame and event separately, and resets diagnos
     </div>
   )
   const trigger = screen.getByRole('button', { name: /Timing details/ })
-  expect(trigger).toHaveTextContent('First output')
-  expect(trigger).toHaveTextContent('0.82s')
+  expect(trigger).toHaveTextContent('First WS')
+  expect(trigger).toHaveTextContent('0.15s')
+  expect(trigger).not.toHaveTextContent('First SSE')
   await user.tab()
   await user.keyboard('{Enter}')
   const panel = await screen.findByRole('dialog', { name: 'Request timeline' })
@@ -256,6 +333,7 @@ test('uses legacy units without inferring ingress, output or lifecycle events', 
   const user = userEvent.setup()
   render(
     <TimingMetricsCell
+      isAdmin
       isStream
       useTimeSec={1.5}
       completionTokens={13}

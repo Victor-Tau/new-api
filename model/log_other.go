@@ -226,10 +226,42 @@ func normalizeLegacyRejectReason(values map[string]json.RawMessage) bool {
 	return true
 }
 
+// Only expose measured SSE and total durations. Project on read so historical
+// records and future timing fields follow the same rules as new logs.
+func userLogTiming(raw json.RawMessage, isStream bool) json.RawMessage {
+	var stored struct {
+		Transport    string `json:"transport"`
+		FirstEventMS any    `json:"first_event_ms"`
+		ElapsedMS    any    `json:"elapsed_ms"`
+	}
+	if err := common.Unmarshal(raw, &stored); err != nil {
+		return nil
+	}
+	timing := make(map[string]float64, 2)
+	if ms, ok := stored.ElapsedMS.(float64); ok && ms >= 0 {
+		timing["elapsed_ms"] = ms
+	}
+	// SSE logs historically omit transport. WS uses the same first_event_ms
+	// field, and a non-streaming request can also consume upstream events.
+	if isStream && (stored.Transport == "" || stored.Transport == "sse") {
+		if ms, ok := stored.FirstEventMS.(float64); ok && ms >= 0 {
+			timing["first_event_ms"] = ms
+		}
+	}
+	if len(timing) == 0 {
+		return nil
+	}
+	encoded, err := common.Marshal(timing)
+	if err != nil {
+		return nil
+	}
+	return encoded
+}
+
 // formatLogOtherJSON applies the role projection while keeping untouched JSON
 // values as RawMessage. This preserves integers larger than JavaScript's safe
 // range instead of round-tripping them through float64.
-func formatLogOtherJSON(value string, visibility logOtherVisibility) string {
+func formatLogOtherJSON(value string, visibility logOtherVisibility, isStream bool) string {
 	if value == "" {
 		return ""
 	}
@@ -244,8 +276,17 @@ func formatLogOtherJSON(value string, visibility logOtherVisibility) string {
 
 	changed := false
 	if visibility == logOtherVisibilityUser {
+		if raw, exists := values["timing"]; exists {
+			if timing := userLogTiming(raw, isStream); timing != nil {
+				values["timing"] = timing
+			} else {
+				delete(values, "timing")
+			}
+			changed = true
+		}
 		for _, key := range []string{
 			logOtherAdminInfoKey, logOtherRootInfoKey, logOtherAuditInfoKey,
+			"frt", // The legacy first response can include metadata.
 			"response_model", "upstream_model_name", "is_model_mapped",
 			"po", // Parameter override audit lines can include model names.
 		} {

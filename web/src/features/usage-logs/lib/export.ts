@@ -20,6 +20,7 @@ import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
 
 import type { UsageLog } from '../data/schema'
 import {
+  firstSseMs,
   getLogErrorDetail,
   logErrorSummary,
   logDurationSeconds,
@@ -59,13 +60,17 @@ export function getLogCsvHeader(isAdmin: boolean, t: Translate): string[] {
     t('IP'),
     t('Request ID'),
     t('Elapsed at log time (ms)'),
-    t('First event (ms)'),
-    t('First visible reasoning (ms)'),
-    t('First output wait (ms)'),
-    t('First text (ms)'),
-    t('First tool call (ms)'),
-    t('Longest output gap (ms)'),
-    t('Output events'),
+    ...(isAdmin
+      ? [
+          t('First event (ms)'),
+          t('First visible reasoning (ms)'),
+          t('First output wait (ms)'),
+          t('First text (ms)'),
+          t('First tool call (ms)'),
+          t('Longest output gap (ms)'),
+          t('Output events'),
+        ]
+      : [t('First SSE event (ms)')]),
     t('Stream end reason'),
     t('Response status'),
     t('Protocol'),
@@ -95,13 +100,14 @@ export function getLogCsvRow(
   const other = parseLogOther(log.other ?? '')
   const error = getLogErrorDetail(log, other)
   const timing = other?.timing
+  const firstSse = firstSseMs(log.is_stream, timing)
   const stages = isAdmin ? other?.admin_info?.timing : undefined
   const stream = error?.stream_status ?? other?.stream_status
   const usage = isDisplayableLogType(log.type)
   const { cacheWrite } = usageTokenCounts(log, other)
   let protocol = ''
   if (timing?.transport === 'ws') protocol = 'WS'
-  else if (timing?.first_event_ms != null) protocol = 'SSE'
+  else if (firstSse != null) protocol = 'SSE'
   let channel = ''
   if (log.channel) {
     channel = log.channel_name
@@ -126,13 +132,17 @@ export function getLogCsvRow(
     log.ip ?? '',
     log.request_id ?? '',
     String(timing?.elapsed_ms ?? ''),
-    String(timing?.first_event_ms ?? ''),
-    String(timing?.first_reasoning_ms ?? ''),
-    String(timing?.first_output_wait_ms ?? ''),
-    String(timing?.first_text_ms ?? ''),
-    String(timing?.first_tool_call_ms ?? ''),
-    String(timing?.stream_max_gap_ms ?? ''),
-    String(timing?.output_events ?? ''),
+    ...(isAdmin
+      ? [
+          String(timing?.first_event_ms ?? ''),
+          String(timing?.first_reasoning_ms ?? ''),
+          String(timing?.first_output_wait_ms ?? ''),
+          String(timing?.first_text_ms ?? ''),
+          String(timing?.first_tool_call_ms ?? ''),
+          String(timing?.stream_max_gap_ms ?? ''),
+          String(timing?.output_events ?? ''),
+        ]
+      : [String(firstSse ?? '')]),
     stream?.end_reason ?? '',
     stream?.response_status ?? '',
     protocol,

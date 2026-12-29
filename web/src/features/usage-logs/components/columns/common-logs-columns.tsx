@@ -822,6 +822,7 @@ export function useCommonLogsColumns(
           return (
             <TimingMetricsCell
               key={log.id}
+              isAdmin={isAdmin}
               error={getLogErrorDetail(log, other)}
               streamStatus={other?.stream_status}
               useTimeSec={useTime}

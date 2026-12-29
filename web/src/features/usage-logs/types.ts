@@ -200,7 +200,7 @@ export type RequestPluginAdminStep = {
 }
 
 export interface RelayOutputTiming {
-  transport?: 'ws'
+  transport?: 'ws' | 'sse'
   upstream_created_ms?: number
   upstream_in_progress_ms?: number
   first_event_is_created?: boolean

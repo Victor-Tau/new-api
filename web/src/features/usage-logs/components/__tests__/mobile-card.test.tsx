@@ -18,16 +18,28 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { VisibilityState } from '@tanstack/react-table'
-import { render, screen, within, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  screen,
+  within,
+  waitFor,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 
 import { DataTableViewOptions, useDataTable } from '@/components/data-table'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { usageLogSchema, type UsageLog } from '../../data/schema'
 import { useCommonLogsColumns } from '../columns/common-logs-columns'
 import { UsageLogsMobileList } from '../usage-logs-mobile-card'
-import { UsageLogsProvider, useUsageLogsContext } from '../usage-logs-provider'
+import {
+  UsageLogsProvider,
+  useLogsViewScope,
+  useUsageLogsContext,
+} from '../usage-logs-provider'
 
 const longName = 'enterprise-production-failover-2026-without-any-short-alias'
 const log = usageLogSchema.parse({
@@ -60,7 +72,8 @@ function Fixture(props: {
   loading?: boolean
   showViewOptions?: boolean
 }) {
-  const columns = useCommonLogsColumns(props.admin ?? true, false)
+  const { isAdminView } = useLogsViewScope()
+  const columns = useCommonLogsColumns(isAdminView, false)
   const context = useUsageLogsContext()
   const { table } = useDataTable({
     data: props.logs ?? [log],
@@ -75,6 +88,9 @@ function Fixture(props: {
       <button type='button' onClick={() => context.setSensitiveVisible(false)}>
         Hide sensitive data
       </button>
+      <button type='button' onClick={() => context.setViewScope('self')}>
+        Only mine
+      </button>
       {props.showViewOptions && <DataTableViewOptions table={table} />}
       <UsageLogsMobileList
         table={table}
@@ -86,6 +102,11 @@ function Fixture(props: {
 }
 
 function renderLogs(props: Parameters<typeof Fixture>[0] = {}) {
+  useAuthStore.getState().auth.setUser({
+    id: 1,
+    username: 'viewer',
+    role: props.admin === false ? ROLE.USER : ROLE.ADMIN,
+  })
   return render(
     <QueryClientProvider
       client={
@@ -98,6 +119,11 @@ function renderLogs(props: Parameters<typeof Fixture>[0] = {}) {
     </QueryClientProvider>
   )
 }
+
+afterEach(() => {
+  cleanup()
+  useAuthStore.setState(useAuthStore.getInitialState(), true)
+})
 
 it('shows model mismatch evidence when tapping the mobile model badge', async () => {
   const user = userEvent.setup()
@@ -446,8 +472,9 @@ it('labels a no-output upstream failure apart from other errors', () => {
   expect(screen.getAllByText('No-output failure')).toHaveLength(1)
 })
 
-it('uses the first tool call as first output on a tool-only stream and ignores the legacy frame', () => {
+it('shows only first SSE and total duration on a self-view tool-only stream', () => {
   renderLogs({
+    admin: false,
     logs: [
       {
         ...log,
@@ -455,15 +482,43 @@ it('uses the first tool call as first output on a tool-only stream and ignores t
         use_time: 0,
         other: JSON.stringify({
           frt: 50,
-          timing: { elapsed_ms: 850, first_tool_call_ms: 410 },
+          timing: {
+            elapsed_ms: 850,
+            first_event_ms: 120,
+            first_tool_call_ms: 410,
+          },
         }),
       },
     ],
   })
-  expect(screen.getByText('First output')).toBeVisible()
-  expect(screen.getByText('0.41s')).toBeVisible()
-  expect(screen.queryByText('First text')).not.toBeInTheDocument()
-  expect(screen.queryByText('First response')).not.toBeInTheDocument()
+  expect(screen.getByText('First SSE')).toBeVisible()
+  expect(screen.getByText('0.12s')).toBeVisible()
+  expect(screen.getByText('0.85s')).toBeVisible()
+  expect(screen.queryByText('0.41s')).toBeNull()
+  expect(screen.queryByText('0.05s')).toBeNull()
+  expect(screen.queryByRole('button', { name: /Timing details/ })).toBeNull()
+})
+
+it('hides the detailed timeline when an administrator switches to their own logs', async () => {
+  const user = userEvent.setup()
+  renderLogs({
+    logs: [
+      {
+        ...log,
+        is_stream: true,
+        other: JSON.stringify({
+          timing: { elapsed_ms: 850, first_event_ms: 120, first_text_ms: 300 },
+        }),
+      },
+    ],
+  })
+  await user.click(screen.getByRole('button', { name: /Timing details/ }))
+  expect(await screen.findByText('First text')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Only mine' }))
+  expect(screen.queryByText('First text')).toBeNull()
+  expect(screen.queryByRole('button', { name: /Timing details/ })).toBeNull()
+  expect(screen.getByText('First SSE')).toBeVisible()
+  expect(screen.getByText('0.85s')).toBeVisible()
 })
 
 const transferLog = {

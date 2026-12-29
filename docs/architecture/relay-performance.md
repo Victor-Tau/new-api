@@ -80,7 +80,11 @@
 
 ### v0.5.3 请求时间线
 
-在用量日志列表或移动端卡片点击**耗时**，先看[请求时间线](../../web/src/features/usage-logs/components/dialogs/request-timeline.tsx)，再按需展开[查看详细耗时](../../web/src/features/usage-logs/components/dialogs/relay-timing-details.tsx)。时间线按事件发生顺序列出距入口的累计毫秒数。失败或中断时，结合错误码、`stream_status` 和尝试状态判断原因。总耗时只说明采集快照的时刻，HTTP 200 也可能伴随流中断。
+用量日志列表和移动端卡片显示**首 SSE**与**总耗时**。首 SSE 从 New API 收到请求算到收到首个有效 SSE 业务事件。例如首个 SSE 在 1.41 秒到达、首次工具调用在 21.34 秒写出时，列表显示「首 SSE 1.41 秒」。
+
+个人日志、按令牌查询和个人导出在[读取日志时](../../model/log_other.go)统一筛选耗时。`other.timing` 只保留实测的 `first_event_ms`（流式 SSE）和 `elapsed_ms`。WebSocket、非流式请求和缺少首 SSE 的记录只显示总耗时。旧日志没有 `elapsed_ms` 时，使用顶层 `use_time` 秒数。个人视图不提供详细时间线，管理员切换到「仅自己」时同样适用。
+
+管理员在「全部」视图点击**耗时**，可查看[请求时间线](../../web/src/features/usage-logs/components/dialogs/request-timeline.tsx)，再按需展开[查看详细耗时](../../web/src/features/usage-logs/components/dialogs/relay-timing-details.tsx)。WebSocket 的首个业务事件单独标为「首 WS」。时间线按事件发生顺序列出距入口的累计毫秒数。失败或中断时，结合错误码、`stream_status` 和尝试状态判断原因。总耗时只说明采集快照的时刻，HTTP 200 也可能伴随流中断。
 
 [Responses WS](../../relay/responses_websocket.go) 自 v0.3.2 起逐轮计时。v0.5.3 将起点提前到 New API 读完本轮 `response.create` 的时刻，包含消息解析、调度、逐轮鉴权和限流，排除客户端握手、接收本轮消息所用时间和轮间空闲。复用连接时各轮有独立的请求 ID。上游新建连接的耗时计入触发建连的那一轮。
 
@@ -98,11 +102,11 @@
 | `first_output_wait_ms` | 首个业务事件至首字和首次工具调用中较早出现的一项。缺少首事件或两种输出均未出现时留空。 |
 | `stream_max_gap_ms`、`output_events` | 相邻正文或工具输出之间的最长间隔及有效输出事件数。少于两次输出时不记间隔。心跳、角色、独立推理字段和用量帧不重置间隔。 |
 
-原生 Responses 的 SSE 数据和 WS 消息在读完时取时间，解析并核对响应 ID 后才保存首次有效的创建及处理中事件。排队、首字节、WS 预热、网关合成事件和创建时的 `status=in_progress` 均不会填入处理中时间。流式请求的列表「首输出」取首次正文和首次工具调用中较早的一项，两者都缺失时留空。
+原生 Responses 的 SSE 数据和 WS 消息在读完时取时间，解析并核对响应 ID 后才保存首次有效的创建及处理中事件。排队、首字节、WS 预热、网关合成事件和创建时的 `status=in_progress` 均不会填入处理中时间。
 
 例如，首个业务事件在 0.5 s 到达，首次工具调用在 2.1 s 写出，首字在 4.0 s 写出，**首输出等待为 1.6 s**。这段时间可能包含排队、输入处理、模型推理、网络传输和网关写入，无法直接推算模型内部思考时间。
 
-旧日志缺少 `timing` 时，流式请求的正值 `frt` 按毫秒显示为「首响应（旧口径）」，`use_time` 按秒换算为总毫秒数。首响应可能只计到元数据。缺少生命周期事件的历史日志默认省略相应节点。若已有 New API 实测创建时间，管理员界面还可读取可选的 `other.admin_info.timing.verified_cpr_interval`。仅在末次尝试序号和响应 ID 都与可信记录匹配且缺少实测处理中时间时，界面才可加上 `created_to_in_progress_ms` 并标记为估算。两端转发延迟可能不同。当前网关不生成该间隔，也不回查 CPR 日志。估算值不进入统计。
+旧日志缺少 `timing` 时，管理员在「全部」视图中可看到流式请求的正值 `frt`，按毫秒显示为「首响应（旧口径）」。首响应可能只计到元数据。缺少生命周期事件的历史日志默认省略相应节点。若已有 New API 实测创建时间，管理员界面还可读取可选的 `other.admin_info.timing.verified_cpr_interval`。仅在末次尝试序号和响应 ID 都与可信记录匹配且缺少实测处理中时间时，界面才可加上 `created_to_in_progress_ms` 并标记为估算。两端转发延迟可能不同。当前网关不生成该间隔，也不回查 CPR 日志。估算值不进入统计。
 
 [性能页](../../pkg/perf_metrics/metrics.go)沿用原有采样口径。流式 TTFT 取 `RelayInfo.FirstResponseTime - RelayInfo.StartTime`，按样本求 `avg_ttft_ms`。TPS 的生成时长从同一首响应时间算至采样时刻，缺少首响应或生成时长非正时沿用请求延迟。时间线新增的事件不改变这两个指标。
 
@@ -148,7 +152,7 @@
 
 [HTTP 访问日志](../../middleware/logger.go)保留原有 `[GIN]` 行，另输出可按 `request_id` 关联的 `[RELAY]` JSON 行。用 `gateway_total_ms` 查看从入口到 Gin 处理完成的总耗时，结合 `http_status`、`response_bytes`、`attempt_count`、末次 `upstream_status`、`end_reason` 和 `response_status` 判断是否完整。未进入数据库错误日志的快速拒绝也能记录 `rejection`，包括排队满或超时、并发限制、CPU / 内存 / 磁盘保护和渠道选择失败。新增计时数据不含请求正文、生成文本、工具参数、地址或凭据。
 
-用量日志列表和 CSV 优先显示 `elapsed_ms`。列表不再汇总当前页耗时。分析整个时段可导出筛选后的 CSV，按请求 ID 关联完成记录。CSV 保留首字和首次工具调用两个字段，统计时应区分缺失值和零毫秒，并单独统计失败和中断。
+用量日志列表和 CSV 优先显示 `elapsed_ms`。分析整个时段可导出筛选后的 CSV，按请求 ID 关联完成记录。个人 CSV 的耗时仅含首 SSE 与总耗时。管理员在「全部」视图开启敏感信息显示后导出的 CSV 保留首字、首次工具调用等明细。统计时应区分缺失值和零毫秒，并单独统计失败和中断。
 
 如需和 Nginx 对齐，建议在现有访问日志中加入 `$msec`、`$request_length`、`$http_content_encoding` 及 `$upstream_http_x_oneapi_request_id`，后者对应网关返回的 `X-Oneapi-Request-Id`。请求长度包含请求行、请求头和请求体。仅在可信日志配置中以 JSON 转义写入需要的字段。此版本不更改 Nginx 配置。
 

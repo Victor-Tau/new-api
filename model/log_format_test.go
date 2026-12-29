@@ -35,11 +35,41 @@ func TestFormatUserLogsStripsQuotaSaturation(t *testing.T) {
 	require.Contains(t, parsed, "model_price")
 }
 
-func TestUserConsumeLogOnlyExposesPublicTimeline(t *testing.T) {
-	const public = `{"timing":{"upstream_created_ms":0,"upstream_in_progress_ms":11}}`
-	logs := []*Log{{Type: LogTypeConsume, Other: `{"timing":{"upstream_created_ms":0,"upstream_in_progress_ms":11},"admin_info":{"timing":{"attempts":[{"response_id":"model","gateway_request_id":"gateway","upstream_request_id":"provider","upload":{"encoded_bytes":42}}]}}}`}}
-	formatUserLogs(logs, 0)
-	assert.JSONEq(t, public, logs[0].Other)
+func TestUserLogTimingOnlyExposesFirstSSEAndTotal(t *testing.T) {
+	const stored = `{"frt":9,"timing":{
+		"first_event_ms":0,"elapsed_ms":123.456,"first_event_is_created":true,
+		"upstream_created_ms":0,"upstream_in_progress_ms":11,"first_reasoning_ms":15,
+		"first_text_ms":27,"first_tool_call_ms":19,"first_output_wait_ms":19,
+		"stream_max_gap_ms":8,"output_events":2,"future_metric_ms":42
+	},"admin_info":{"timing":{"attempts":[{"response_id":"model","gateway_request_id":"gateway","upstream_request_id":"provider","upload":{"encoded_bytes":42}}]}}}`
+	for _, tc := range []struct {
+		name   string
+		stream bool
+		other  string
+		want   string
+	}{
+		{"SSE with measured zero", true, stored, `{"timing":{"first_event_ms":0,"elapsed_ms":123.456}}`},
+		{"non-streaming with upstream events", false, stored, `{"timing":{"elapsed_ms":123.456}}`},
+		{"WS", true, `{"timing":{"transport":"ws","first_event_ms":11,"elapsed_ms":32}}`, `{"timing":{"elapsed_ms":32}}`},
+		{"unknown transport", true, `{"timing":{"transport":"other","first_event_ms":10,"elapsed_ms":30}}`, `{"timing":{"elapsed_ms":30}}`},
+		{"missing SSE", true, `{"frt":9,"timing":{"elapsed_ms":0,"first_text_ms":0}}`, `{"timing":{"elapsed_ms":0}}`},
+		{"legacy response time", true, `{"frt":7,"cache_tokens":10}`, `{"cache_tokens":10}`},
+		{"invalid measurements", true, `{"timing":{"first_event_ms":-1,"elapsed_ms":null,"first_output_wait_ms":8}}`, `{}`},
+		{"malformed event", true, `{"timing":{"first_event_ms":{"private":5},"elapsed_ms":12}}`, `{"timing":{"elapsed_ms":12}}`},
+		{"malformed timing", true, `{"timing":[{"private":5}],"model_price":1}`, `{"model_price":1}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := []*Log{{Type: LogTypeConsume, IsStream: tc.stream, UseTime: 3, Other: tc.other}}
+			formatUserLogs(logs, 0)
+			assert.JSONEq(t, tc.want, logs[0].Other)
+			assert.Equal(t, 3, logs[0].UseTime)
+		})
+	}
+	for _, format := range []func([]*Log){FormatAdminLogs, FormatRootLogs} {
+		logs := []*Log{{Type: LogTypeConsume, IsStream: true, Other: stored}}
+		format(logs)
+		assert.JSONEq(t, stored, logs[0].Other)
+	}
 }
 
 func TestUserConsumeLogHidesStoredStreamConnectionErrors(t *testing.T) {

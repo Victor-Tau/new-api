@@ -224,6 +224,7 @@ export function CommonLogMobileCard<TData>(props: {
               {props.cells.has('use_time') && (
                 <TimingMetricsCell
                   key={log.id}
+                  isAdmin={isAdminView}
                   streamStatus={other?.stream_status}
                   error={getLogErrorDetail(log, other)}
                   useTimeSec={useTime}

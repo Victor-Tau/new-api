@@ -44,11 +44,12 @@ import { cn } from '@/lib/utils'
 
 import type { LogErrorDetail } from '../data/schema'
 import {
-  firstOutputMs,
+  firstSseMs,
   formatUsageCount,
   getFirstResponseTimeColor,
   getResponseTimeColor,
 } from '../lib/format'
+import { measured } from '../lib/relay-attempts'
 import type { LogOtherData, RelayStages } from '../types'
 import { RelayTimingDetails } from './dialogs/relay-timing-details'
 
@@ -67,6 +68,7 @@ const barColorMap: Record<StatusVariant, string> = {
 }
 
 interface TimingMetricsCellProps {
+  isAdmin: boolean
   useTimeSec: number
   error?: LogErrorDetail
   streamStatus?: LogOtherData['stream_status']
@@ -92,20 +94,20 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
   const [open, setOpen] = useState(false)
   const panelRef = useRef<HTMLDivElement>(null)
   const indicator = props.indicator ?? 'bar'
-  const showFirstOutput = props.isStream
-  const firstLabel = props.timing
-    ? t('First output')
-    : t('First response (legacy)')
-  const legacyFirstMs =
-    props.isStream && props.frtMs != null && props.frtMs > 0
-      ? props.frtMs
-      : undefined
-  const firstMs = props.timing ? firstOutputMs(props.timing) : legacyFirstMs
-  const firstOutputSeconds = firstMs == null ? null : firstMs / 1000
-  const firstOutputVariant: StatusVariant =
-    firstOutputSeconds == null
-      ? 'neutral'
-      : getFirstResponseTimeColor(firstOutputSeconds)
+  let firstLabel = t('First SSE')
+  let firstMs = firstSseMs(props.isStream, props.timing)
+  if (props.isAdmin && props.isStream) {
+    if (props.timing?.transport === 'ws') {
+      firstLabel = t('First WS')
+      firstMs = props.timing.first_event_ms
+    } else if (!props.timing && props.frtMs != null && props.frtMs > 0) {
+      firstLabel = t('First response (legacy)')
+      firstMs = props.frtMs
+    }
+  }
+  const firstSeconds = measured(firstMs) ? firstMs / 1000 : undefined
+  const firstVariant: StatusVariant =
+    firstSeconds == null ? 'neutral' : getFirstResponseTimeColor(firstSeconds)
   const totalTimeVariant = getResponseTimeColor(
     props.useTimeSec,
     props.completionTokens
@@ -119,8 +121,6 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
     }
     return t('{{value}}s', { value: formatNumber(seconds, locale) })
   }
-  const firstOutputLabel =
-    firstOutputSeconds == null ? t('N/A') : duration(firstOutputSeconds)
   const totalTimeLabel = duration(props.useTimeSec)
 
   const labels = (
@@ -131,22 +131,20 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
           'min-h-0 flex-row flex-wrap items-center justify-end gap-x-2.5 gap-y-1'
       )}
     >
-      {showFirstOutput && (
+      {firstSeconds != null && (
         <span className='flex items-baseline gap-1.5'>
           {indicator === 'dot' && (
             <span
               aria-hidden
               className={cn(
                 'size-1.5 shrink-0 rounded-full',
-                dotColorMap[firstOutputVariant]
+                dotColorMap[firstVariant]
               )}
             />
           )}
           <span className='text-muted-foreground shrink-0'>{firstLabel}</span>
-          <span
-            className={cn('tabular-nums', textColorMap[firstOutputVariant])}
-          >
-            {firstOutputLabel}
+          <span className={cn('tabular-nums', textColorMap[firstVariant])}>
+            {duration(firstSeconds)}
           </span>
         </span>
       )}
@@ -160,7 +158,12 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
             )}
           />
         )}
-        <span className='text-muted-foreground shrink-0 underline decoration-dotted underline-offset-2'>
+        <span
+          className={cn(
+            'text-muted-foreground shrink-0',
+            props.isAdmin && 'underline decoration-dotted underline-offset-2'
+          )}
+        >
           {t('Total duration')}
         </span>
         <span className={cn('tabular-nums', textColorMap[totalTimeVariant])}>
@@ -169,6 +172,35 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
       </span>
     </span>
   )
+
+  const summary = (
+    <>
+      {indicator === 'bar' && (
+        <span
+          aria-hidden
+          className='flex w-1 shrink-0 flex-col overflow-hidden rounded-full'
+        >
+          {firstSeconds != null && (
+            <span className={cn('flex-1', barColorMap[firstVariant])} />
+          )}
+          <span className={cn('flex-1', barColorMap[totalTimeVariant])} />
+        </span>
+      )}
+      {labels}
+    </>
+  )
+  if (!props.isAdmin) {
+    return (
+      <span
+        className={cn(
+          'inline-flex min-w-0 items-stretch gap-2 px-0.5 py-0.5',
+          props.className
+        )}
+      >
+        {summary}
+      </span>
+    )
+  }
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -185,25 +217,7 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
         }
       >
         <span className='sr-only'>{t('Timing details')}</span>
-        {indicator === 'bar' && (
-          <span
-            aria-hidden
-            className={cn(
-              'flex w-1 shrink-0 flex-col overflow-hidden rounded-full',
-              !showFirstOutput && barColorMap[totalTimeVariant]
-            )}
-          >
-            {showFirstOutput && (
-              <>
-                <span
-                  className={cn('flex-1', barColorMap[firstOutputVariant])}
-                />
-                <span className={cn('flex-1', barColorMap[totalTimeVariant])} />
-              </>
-            )}
-          </span>
-        )}
-        {labels}
+        {summary}
       </PopoverTrigger>
       <PopoverContent
         onClick={(event) => event.stopPropagation()}
@@ -220,7 +234,7 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
             timing={props.timing}
             stages={props.stages}
             legacyDurationSec={props.useTimeSec}
-            legacyFirstMs={legacyFirstMs}
+            legacyFirstMs={props.timing ? undefined : firstMs}
           />
         )}
       </PopoverContent>

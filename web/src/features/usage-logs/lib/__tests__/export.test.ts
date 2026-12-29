@@ -111,7 +111,7 @@ describe('usage log CSV export', () => {
       '3s',
       '203.0.113.9',
       'req-1',
-      ...Array(13).fill(''),
+      ...Array(7).fill(''),
       '',
     ])
   })
@@ -189,12 +189,20 @@ test('error export includes the recorded cause and the full message', async () =
   )
 })
 
-test('exports numeric timing values and restricts upstream measurements to admins', async () => {
+test('user CSV includes only first SSE and total durations even for a full log', async () => {
   const t = await chineseTranslator()
   const record = {
     ...consumeLog,
     other: JSON.stringify({
-      timing: { elapsed_ms: 1250, first_tool_call_ms: 0 },
+      frt: 93,
+      timing: {
+        elapsed_ms: 1250,
+        first_event_ms: 0,
+        first_text_ms: 992,
+        first_tool_call_ms: 910,
+        stream_max_gap_ms: 48,
+        output_events: 21,
+      },
       admin_info: {
         timing: {
           attempt_count: 2,
@@ -215,24 +223,40 @@ test('exports numeric timing values and restricts upstream measurements to admin
   const row = getLogCsvRow(record, false, t)
   expect(row).toHaveLength(header.length)
   expect(row[header.indexOf('Duration')]).toBe('1.25s')
-  expect(row[header.indexOf('First tool call (ms)')]).toBe('0')
-  expect(row[header.indexOf('First text (ms)')]).toBe('')
+  expect(row[header.indexOf('Elapsed at log time (ms)')]).toBe('1250')
+  expect(row[header.indexOf('First SSE event (ms)')]).toBe('0')
+  expect(row[header.indexOf('Protocol')]).toBe('SSE')
+  expect(header.filter((key) => key.endsWith('(ms)'))).toEqual([
+    'Elapsed at log time (ms)',
+    'First SSE event (ms)',
+  ])
+  expect(header).not.toContain('Output events')
   expect(header).not.toContain('Upstream attempts')
-  expect(row).not.toContain('7.5')
+  for (const value of ['93', '992', '910', '48', '21', '7.5']) {
+    expect(row).not.toContain(value)
+  }
   expect(row.join(',')).not.toMatch(
     /gateway-private|remote-private|cpr-ws|private-encoding/
   )
   const admin = getLogCsvHeader(true, t)
   const values = getLogCsvRow(record, true, t)
+  expect(values).toHaveLength(admin.length)
+  expect(values[admin.indexOf('First tool call (ms)')]).toBe('910')
+  expect(values[admin.indexOf('First text (ms)')]).toBe('992')
   expect(values[admin.indexOf('Last upstream TTFB (ms)')]).toBe('7.5')
   expect(values[admin.indexOf('Upstream attempts')]).toBe('2')
+})
+
+test('WS first event and detailed timings are only in the administrator CSV', async () => {
+  const t = await chineseTranslator()
   const ws = {
-    ...record,
+    ...consumeLog,
     other: JSON.stringify({
       request_path: '/v1/responses',
       reasoning_effort: 'high',
       timing: {
         transport: 'ws',
+        elapsed_ms: 2500,
         first_event_ms: 212,
         first_reasoning_ms: 400,
         first_output_wait_ms: 1234.56,
@@ -240,15 +264,21 @@ test('exports numeric timing values and restricts upstream measurements to admin
       admin_info: { timing: { attempts: [{ ws_first_frame_ms: 200 }] } },
     }),
   }
+  const header = getLogCsvHeader(false, t)
   const wsRow = getLogCsvRow(ws, false, t)
-  expect(wsRow[header.indexOf('First event (ms)')]).toBe('212')
-  expect(wsRow[header.indexOf('First visible reasoning (ms)')]).toBe('400')
-  expect(wsRow[header.indexOf('First output wait (ms)')]).toBe('1234.56')
+  expect(wsRow[header.indexOf('First SSE event (ms)')]).toBe('')
+  expect(wsRow[header.indexOf('Elapsed at log time (ms)')]).toBe('2500')
+  for (const value of ['212', '400', '1234.56', '200']) {
+    expect(wsRow).not.toContain(value)
+  }
   expect(wsRow[header.indexOf('Endpoint')]).toBe('/v1/responses')
   expect(wsRow[header.indexOf('Reasoning Effort')]).toBe('high')
   expect(wsRow[header.indexOf('Protocol')]).toBe('WS')
   expect(header).not.toContain('Last WS first frame (ms)')
-  expect(
-    getLogCsvRow(ws, true, t)[admin.indexOf('Last WS first frame (ms)')]
-  ).toBe('200')
+  const admin = getLogCsvHeader(true, t)
+  const values = getLogCsvRow(ws, true, t)
+  expect(values[admin.indexOf('First event (ms)')]).toBe('212')
+  expect(values[admin.indexOf('First visible reasoning (ms)')]).toBe('400')
+  expect(values[admin.indexOf('First output wait (ms)')]).toBe('1234.56')
+  expect(values[admin.indexOf('Last WS first frame (ms)')]).toBe('200')
 })

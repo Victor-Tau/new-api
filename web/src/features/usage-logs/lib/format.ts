@@ -38,6 +38,7 @@ import {
 } from '../data/schema'
 import type { LogOtherData, RelayOutputTiming } from '../types'
 import { buildQuotaAuditOperation } from './quota-audit-operation'
+import { measured } from './relay-attempts'
 
 export { normalizeTierLabel }
 
@@ -243,13 +244,16 @@ export function logDurationSeconds(
     : log.use_time
 }
 
-// A tool call may precede visible text. The first frame and reasoning events
-// are distinct measurements, and zero is a valid output offset.
-export function firstOutputMs(timing: RelayOutputTiming): number | undefined {
-  const outputs = [timing.first_text_ms, timing.first_tool_call_ms].filter(
-    (ms): ms is number => ms != null && Number.isFinite(ms) && ms >= 0
-  )
-  return outputs.length ? Math.min(...outputs) : undefined
+// HTTP logs normally omit transport. WS uses the same field for its first event.
+export function firstSseMs(
+  isStream: boolean,
+  timing?: RelayOutputTiming
+): number | undefined {
+  if (!isStream || !timing) return undefined
+  if (timing.transport !== undefined && timing.transport !== 'sse') {
+    return undefined
+  }
+  return measured(timing.first_event_ms) ? timing.first_event_ms : undefined
 }
 
 // Older servers only send the structured fields inside the other string.
