@@ -25,6 +25,23 @@ func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(asyncTaskPollHandler{})
 	service.RegisterSystemTaskHandler(systemTaskCleanupHandler{})
 	service.RegisterSystemTaskHandler(referralRebatesHandler{})
+	service.RegisterSystemTaskHandler(organizationLogsHandler{})
+}
+
+type organizationLogsHandler struct{}
+
+func (organizationLogsHandler) Type() string            { return model.SystemTaskTypeOrganizationLogs }
+func (organizationLogsHandler) Enabled() bool           { return common.LogConsumeEnabled }
+func (organizationLogsHandler) Interval() time.Duration { return 30 * time.Second }
+func (organizationLogsHandler) NewPayload() any         { return nil }
+
+func (organizationLogsHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	count, err := model.ReplayOrganizationLogs(ctx)
+	status := model.SystemTaskStatusSucceeded
+	if err != nil {
+		status = model.SystemTaskStatusFailed
+	}
+	finishSystemTaskHandler(task, runnerID, status, map[string]int{"delivered": count}, err)
 }
 
 type referralRebatesHandler struct{}

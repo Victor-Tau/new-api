@@ -32,8 +32,10 @@ func PrepareOrganizationBilling(c *gin.Context, info *relaycommon.RelayInfo, inp
 			return organizationBillingError(lang, err, 0)
 		}
 	}
-	if price.TaskUsageBilling || info.RelayFormat == types.RelayFormatOpenAIRealtime &&
-		(price.BillingMode == "per_call" || price.ExprString != "" && billingexpr.UsesFixedPricing(price.ExprString)) {
+	task := info.RelayFormat == types.RelayFormatTask
+	if task != price.TaskUsageBilling || task && !price.SupportsTask(c.GetString("expected_task_plugin_key")) ||
+		info.RelayFormat == types.RelayFormatOpenAIRealtime &&
+			(price.BillingMode == "per_call" || price.ExprString != "" && billingexpr.UsesFixedPricing(price.ExprString)) {
 		return organizationBillingError(lang, model.ErrContractPrice, 0)
 	}
 	input.ServiceTierOverride = price.ServiceTierOverride
@@ -41,19 +43,19 @@ func PrepareOrganizationBilling(c *gin.Context, info *relaycommon.RelayInfo, inp
 	if err != nil {
 		return types.NewErrorWithStatusCode(model.ErrContractPrice, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
-	old := info.OrganizationPrice
+	old, oldSnapshot := info.OrganizationPrice, info.TieredBillingSnapshot
+	info.TieredBillingSnapshot = snapshot
 	candidate.Price = price
 	c.Set("organization_candidate", candidate)
 	info.OrganizationPrice = price
 	if problem := PreConsumeBilling(c, data.QuotaToPreConsume, info); problem != nil {
-		info.OrganizationPrice = old
+		info.OrganizationPrice, info.TieredBillingSnapshot = old, oldSnapshot
 		return problem
 	}
 	info.PriceData = data
 	info.UsingGroup = candidate.Group.Code
 	info.BillingModelName = price.BillingModel
 	info.BillingRequestInput = &input
-	info.TieredBillingSnapshot = snapshot
 	return nil
 }
 

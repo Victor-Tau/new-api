@@ -52,24 +52,25 @@ const TaskRefundLegacyCutoff int64 = 1771718400 // 2026-02-22 00:00:00 UTC
 
 type Task struct {
 	SiteBinding
-	ID         int64                 `json:"id" gorm:"primary_key;AUTO_INCREMENT"`
-	CreatedAt  int64                 `json:"created_at" gorm:"index"`
-	UpdatedAt  int64                 `json:"updated_at"`
-	TaskID     string                `json:"task_id" gorm:"type:varchar(191);index"` // 第三方id，不一定有/ song id\ Task id
-	Platform   constant.TaskPlatform `json:"platform" gorm:"type:varchar(30);index"` // 平台
-	UserId     int                   `json:"user_id" gorm:"index"`
-	Group      string                `json:"group" gorm:"type:varchar(50)"` // 修正计费用
-	ChannelId  int                   `json:"channel_id" gorm:"index"`
-	Quota      int                   `json:"quota"`
-	Action     string                `json:"action" gorm:"type:varchar(40);index"` // 任务类型, song, lyrics, description-mode
-	Status     TaskStatus            `json:"status" gorm:"type:varchar(20);index"` // 任务状态
-	FailReason string                `json:"fail_reason"`
-	SubmitTime int64                 `json:"submit_time" gorm:"index"`
-	StartTime  int64                 `json:"start_time" gorm:"index"`
-	FinishTime int64                 `json:"finish_time" gorm:"index"`
-	Progress   string                `json:"progress" gorm:"type:varchar(20);index"`
-	Properties Properties            `json:"properties" gorm:"type:json"`
-	Username   string                `json:"username,omitempty" gorm:"-"`
+	OrganizationChargeID string                `json:"-" gorm:"size:128;not null;default:''"`
+	ID                   int64                 `json:"id" gorm:"primary_key;AUTO_INCREMENT"`
+	CreatedAt            int64                 `json:"created_at" gorm:"index"`
+	UpdatedAt            int64                 `json:"updated_at"`
+	TaskID               string                `json:"task_id" gorm:"type:varchar(191);index"` // 第三方id，不一定有/ song id\ Task id
+	Platform             constant.TaskPlatform `json:"platform" gorm:"type:varchar(30);index"` // 平台
+	UserId               int                   `json:"user_id" gorm:"index"`
+	Group                string                `json:"group" gorm:"type:varchar(50)"` // 修正计费用
+	ChannelId            int                   `json:"channel_id" gorm:"index"`
+	Quota                int                   `json:"quota"`
+	Action               string                `json:"action" gorm:"type:varchar(40);index"` // 任务类型, song, lyrics, description-mode
+	Status               TaskStatus            `json:"status" gorm:"type:varchar(20);index"` // 任务状态
+	FailReason           string                `json:"fail_reason"`
+	SubmitTime           int64                 `json:"submit_time" gorm:"index"`
+	StartTime            int64                 `json:"start_time" gorm:"index"`
+	FinishTime           int64                 `json:"finish_time" gorm:"index"`
+	Progress             string                `json:"progress" gorm:"type:varchar(20);index"`
+	Properties           Properties            `json:"properties" gorm:"type:json"`
+	Username             string                `json:"username,omitempty" gorm:"-"`
 	// 禁止返回给用户，内部可能包含key等隐私信息
 	PrivateData TaskPrivateData `json:"-" gorm:"column:private_data;type:json"`
 	Data        json.RawMessage `json:"data" gorm:"type:json"`
@@ -353,7 +354,7 @@ func TaskGetAllUserTask(userId int, startIdx int, num int, queryParams SyncTaskQ
 	var err error
 
 	// 初始化查询构建器
-	query := DB.Where("user_id = ?", userId)
+	query := DB.Where("organization_id = 0 AND member_id = 0 AND user_id = ?", userId)
 
 	if queryParams.TaskID != "" {
 		query = query.Where("task_id = ?", queryParams.TaskID)
@@ -391,7 +392,7 @@ func TaskGetAllTasks(startIdx int, num int, queryParams SyncTaskQueryParams) []*
 	var err error
 
 	// 初始化查询构建器
-	query := DB
+	query := DB.Where("organization_id = 0 AND member_id = 0")
 
 	// 添加过滤条件
 	if queryParams.ChannelID != "" {
@@ -483,7 +484,7 @@ func GetByOnlyTaskId(taskId string) (*Task, bool, error) {
 	}
 	var task *Task
 	var err error
-	err = DB.Where("task_id = ?", taskId).First(&task).Error
+	err = DB.Where("organization_id = 0 AND member_id = 0 AND task_id = ?", taskId).First(&task).Error
 	exist, err := RecordExist(err)
 	if err != nil {
 		return nil, false, err
@@ -500,7 +501,7 @@ func GetUniqueByOnlyTaskId(taskId string) (*Task, bool, error) {
 		return nil, false, nil
 	}
 	var tasks []*Task
-	if err := DB.Where("task_id = ?", taskId).Order("id").Limit(2).Find(&tasks).Error; err != nil {
+	if err := DB.Where("organization_id = 0 AND member_id = 0 AND task_id = ?", taskId).Order("id").Limit(2).Find(&tasks).Error; err != nil {
 		return nil, false, err
 	}
 	if len(tasks) != 1 {
@@ -515,7 +516,7 @@ func GetByTaskId(userId int, taskId string) (*Task, bool, error) {
 	}
 	var task *Task
 	var err error
-	err = DB.Where("user_id = ? and task_id = ?", userId, taskId).
+	err = DB.Where("organization_id = 0 AND member_id = 0 AND user_id = ? AND task_id = ?", userId, taskId).
 		First(&task).Error
 	exist, err := RecordExist(err)
 	if err != nil {
@@ -530,7 +531,7 @@ func GetByTaskIdsForPlatforms(userID int, platforms []constant.TaskPlatform, tas
 	}
 	var tasks []*Task
 	err := DB.
-		Where("user_id = ? AND platform IN ? AND task_id IN ?", userID, platforms, taskIDs).
+		Where("organization_id = 0 AND member_id = 0 AND user_id = ? AND platform IN ? AND task_id IN ?", userID, platforms, taskIDs).
 		Find(&tasks).Error
 	if err != nil {
 		return nil, err
@@ -547,7 +548,7 @@ func GetTaskForProtocolObservation(ctx context.Context, userID int, platform con
 	}
 	var task Task
 	err := DB.WithContext(ctx).
-		Where("user_id = ? AND platform = ? AND task_id = ?", userID, platform, taskID).
+		Where("organization_id = 0 AND member_id = 0 AND user_id = ? AND platform = ? AND task_id = ?", userID, platform, taskID).
 		First(&task).Error
 	exists, err := RecordExist(err)
 	if err != nil || !exists {
@@ -627,7 +628,10 @@ func (t *Task) UpdateQuota() error {
 // falls back to INSERT ON CONFLICT when the WHERE-guarded UPDATE matches
 // zero rows, which silently bypasses the CAS guard.
 func (t *Task) UpdateWithStatus(fromStatus TaskStatus) (bool, error) {
-	result := DB.Model(t).Where("status = ?", fromStatus).Select("*").Updates(t)
+	if t.OrganizationID != 0 && (t.Status == TaskStatusSuccess || t.Status == TaskStatusFailure) {
+		return false, ErrOrganizationOperation
+	}
+	result := DB.Model(t).Where("site_id = ? AND organization_id = ? AND member_id = ? AND status = ?", t.SiteID, t.OrganizationID, t.MemberID, fromStatus).Select("*").Updates(t)
 	if result.Error != nil {
 		return false, result.Error
 	}
@@ -644,7 +648,7 @@ func TaskBulkUpdateByID(ids []int64, params map[string]any) error {
 		return nil
 	}
 	return DB.Model(&Task{}).
-		Where("id in (?)", ids).
+		Where("organization_id = 0 AND member_id = 0 AND id in (?)", ids).
 		Updates(params).Error
 }
 
@@ -656,7 +660,7 @@ type TaskQuotaUsage struct {
 // TaskCountAllTasks returns total tasks that match the given query params (admin usage)
 func TaskCountAllTasks(queryParams SyncTaskQueryParams) int64 {
 	var total int64
-	query := DB.Model(&Task{})
+	query := DB.Model(&Task{}).Where("organization_id = 0 AND member_id = 0")
 	if queryParams.ChannelID != "" {
 		query = query.Where("channel_id = ?", queryParams.ChannelID)
 	}
@@ -691,7 +695,7 @@ func TaskCountAllTasks(queryParams SyncTaskQueryParams) int64 {
 // TaskCountAllUserTask returns total tasks for given user
 func TaskCountAllUserTask(userId int, queryParams SyncTaskQueryParams) int64 {
 	var total int64
-	query := DB.Model(&Task{}).Where("user_id = ?", userId)
+	query := DB.Model(&Task{}).Where("organization_id = 0 AND member_id = 0 AND user_id = ?", userId)
 	if queryParams.TaskID != "" {
 		query = query.Where("task_id = ?", queryParams.TaskID)
 	}
@@ -728,4 +732,56 @@ func (t *Task) ToOpenAIVideo() *dto.OpenAIVideo {
 		}
 	}
 	return openAIVideo
+}
+
+// GetSiteTask checks the same persisted owner for an API request and for
+// a previously issued artifact capability. A capability replaces the bearer
+// header only. It never replaces the active membership or credential.
+func GetSiteTask(ctx context.Context, userID, tokenID int, taskID string, capability bool) (*Task, bool, error) {
+	site := RequestSite(ctx)
+	if site == nil || site.ID <= 0 || site.Status != "active" || taskID == "" || !capability && userID <= 0 {
+		return nil, false, nil
+	}
+	db := DB.WithContext(ctx)
+	q := db.Where("site_id = ? AND task_id = ?", site.ID, taskID)
+	if !capability {
+		q = q.Where("user_id = ?", userID)
+	}
+	switch site.Kind {
+	case SiteOrganization:
+		if site.OrganizationID == nil || *site.OrganizationID <= 0 {
+			return nil, false, nil
+		}
+		q = q.Where("organization_id = ? AND member_id > 0", *site.OrganizationID)
+	case SiteRetail:
+		q = q.Where("organization_id = 0 AND member_id = 0")
+	default:
+		return nil, false, nil
+	}
+	var tasks []*Task
+	if err := q.Limit(2).Find(&tasks).Error; err != nil {
+		return nil, false, err
+	}
+	if len(tasks) != 1 || tasks[0].TaskID != taskID || tasks[0].SiteBinding.Check(ctx, tasks[0].UserId) != nil {
+		return nil, false, nil
+	}
+	task := tasks[0]
+	if site.Kind == SiteOrganization {
+		keyID := task.PrivateData.TokenId
+		if keyID <= 0 || !capability && tokenID != keyID {
+			return nil, false, nil
+		}
+		var count int64
+		err := db.Table("tokens AS k").
+			Joins("JOIN organizations o ON o.id = k.organization_id").
+			Joins("JOIN sites s ON s.id = k.site_id AND s.organization_id = o.id").
+			Where("k.id = ? AND k.site_id = ? AND k.organization_id = ? AND k.member_id = ? AND k.user_id = ?",
+				keyID, site.ID, task.OrganizationID, task.MemberID, task.UserId).
+			Where("o.status = ? AND s.status = ? AND k.status = ? AND k.deleted_at IS NULL", "active", "active", common.TokenStatusEnabled).
+			Where("k.expired_time = -1 OR k.expired_time > ?", common.GetTimestamp()).Count(&count).Error
+		if err != nil || count != 1 {
+			return nil, false, err
+		}
+	}
+	return task, true, nil
 }

@@ -14,9 +14,9 @@ func GetSubscription(c *gin.Context) {
 	var err error
 	var token *model.Token
 	var expiredTime int64
-	if common.DisplayTokenStatEnabled {
+	if organizationCatalogRequest(c) || common.DisplayTokenStatEnabled {
 		tokenId := c.GetInt("token_id")
-		token, err = model.GetTokenById(tokenId)
+		token, err = model.GetSiteToken(c.Request.Context(), c.GetInt("id"), tokenId)
 		if err == nil {
 			expiredTime = token.ExpiredTime
 			remainQuota = token.RemainQuota
@@ -57,6 +57,11 @@ func GetSubscription(c *gin.Context) {
 	default:
 		amount = amount / common.QuotaPerUnit
 	}
+	if token != nil && token.OrganizationID != 0 && token.UnlimitedQuota {
+		// This protocol has no unlimited flag. Do not invent a personal or enterprise balance.
+		c.JSON(200, gin.H{"object": "billing_subscription", "unlimited_quota": true, "access_until": expiredTime})
+		return
+	}
 	if token != nil && token.UnlimitedQuota {
 		amount = 100000000
 	}
@@ -76,9 +81,9 @@ func GetUsage(c *gin.Context) {
 	var quota int
 	var err error
 	var token *model.Token
-	if common.DisplayTokenStatEnabled {
+	if organizationCatalogRequest(c) || common.DisplayTokenStatEnabled {
 		tokenId := c.GetInt("token_id")
-		token, err = model.GetTokenById(tokenId)
+		token, err = model.GetSiteToken(c.Request.Context(), c.GetInt("id"), tokenId)
 		if err == nil {
 			quota = token.UsedQuota
 		}

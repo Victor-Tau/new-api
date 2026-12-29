@@ -49,6 +49,8 @@ type MemberUsagePeriod struct {
 }
 
 type OrganizationCharge struct {
+	TaskID             string        `json:"-" gorm:"size:128;index;not null;default:''"`
+	TaskSnapshot       string        `json:"-" gorm:"size:64;not null;default:''"`
 	ID                 int           `json:"id"`
 	OrganizationID     int           `json:"organization_id" gorm:"not null;uniqueIndex:idx_org_charge;index:idx_org_charge_time;index:idx_org_member_charge_time"`
 	ChargeID           string        `json:"charge_id" gorm:"size:128;not null;uniqueIndex:idx_org_charge"`
@@ -79,11 +81,11 @@ type OrganizationCharge struct {
 // Rows are append-only. Balance and Reserved are the post-operation wallet
 // values, so a delayed replay returns the original receipt.
 type OrganizationLedger struct {
-	ID             int    `json:"id"`
+	ID             int    `json:"id" gorm:"index:idx_org_ledger_kind_id,priority:2"`
 	OrganizationID int    `json:"organization_id" gorm:"not null;uniqueIndex:idx_org_operation;index:idx_org_ledger_time;index:idx_org_ledger_charge"`
 	OperationID    string `json:"operation_id" gorm:"size:128;not null;uniqueIndex:idx_org_operation"`
 	Fingerprint    string `json:"-" gorm:"size:64;not null"`
-	Kind           string `json:"kind" gorm:"size:16;not null"`
+	Kind           string `json:"kind" gorm:"size:16;not null;index:idx_org_ledger_kind_id,priority:1"`
 	Reference      string `json:"reference,omitempty" gorm:"size:128;index"`
 	ChargeID       string `json:"charge_id,omitempty" gorm:"size:128;index:idx_org_ledger_charge"`
 	MemberID       int    `json:"member_id,omitempty"`
@@ -107,6 +109,7 @@ func (OrganizationLedger) TableName() string { return "organization_ledger" }
 // charge for one segment, or the final total (including segments) for settle.
 // Refund and reversal name the original settlement or credit in Reference.
 type OrganizationOperation struct {
+	task           *taskTransition
 	OrganizationID int
 	OperationID    string
 	Kind           string
@@ -171,6 +174,15 @@ func (op OrganizationOperation) fingerprint() (string, error) {
 			return "", ErrOrganizationOperation
 		}
 		fields = append(fields, a.SiteID, a.MemberID, a.UserID, a.TokenID, a.ContractID, a.ContractVersion, a.ModelGroupID, a.Model, a.ChannelID, a.Price.Revision)
+		if a.TaskID != "" || a.TaskSnapshot != "" {
+			if !validOperationID(a.TaskID) || len(a.TaskSnapshot) != 64 || !a.Price.TaskUsageBilling {
+				return "", ErrOrganizationOperation
+			}
+			fields = append(fields, a.TaskID, a.TaskSnapshot)
+		}
+	}
+	if op.task != nil {
+		fields = append(fields, op.task.task.TaskID, op.task.task.Status)
 	}
 	b, err := common.Marshal(fields)
 	if err != nil {
@@ -382,7 +394,7 @@ func (m *chargeMutation) load(tx *gorm.DB, op OrganizationOperation, now time.Ti
 			OrganizationID: op.OrganizationID, ChargeID: op.ChargeID, SiteID: a.SiteID,
 			MemberID: a.MemberID, UserID: a.UserID, TokenID: a.TokenID,
 			ContractID: a.ContractID, ContractVersion: a.ContractVersion, Model: a.Model,
-			Status: ChargeReserved, Version: 1, CreatedAt: now.Unix(),
+			Status: ChargeReserved, Version: 1, CreatedAt: now.Unix(), TaskID: a.TaskID,
 		}
 	} else {
 		err := tx.Select("id", "organization_id", "charge_id", "site_id", "member_id", "user_id", "token_id", "period", "version").
@@ -461,7 +473,7 @@ func (m *chargeMutation) load(tx *gorm.DB, op OrganizationOperation, now time.Ti
 
 func (m *chargeMutation) reserve(tx *gorm.DB, op OrganizationOperation, wallet OrganizationWallet) error {
 	c, a := &m.charge, op.Attempt
-	if c.Status != ChargeReserved || c.UserID != a.UserID || c.MemberID != a.MemberID || c.SiteID != a.SiteID ||
+	if c.Status != ChargeReserved || c.TaskID != a.TaskID || c.UserID != a.UserID || c.MemberID != a.MemberID || c.SiteID != a.SiteID ||
 		c.TokenID != a.TokenID || c.ContractID != a.ContractID || c.ContractVersion != a.ContractVersion || c.Model != a.Model ||
 		c.KeyUnlimited != m.token.UnlimitedQuota {
 		return ErrOrganizationConflict
@@ -490,6 +502,7 @@ func (m *chargeMutation) reserve(tx *gorm.DB, op OrganizationOperation, wallet O
 		}
 	}
 	c.Reserved = required
+	c.TaskSnapshot = a.TaskSnapshot
 	c.ModelGroupID, c.ChannelID, c.Price = a.ModelGroupID, a.ChannelID, a.Price
 	// CandidatesSnapshot remains the trusted first-admission set on retry.
 	if err := validateChargeAttempt(tx, c, op.Kind == OrgReserve); err != nil {
@@ -592,6 +605,11 @@ func changeOrganizationCharge(tx *gorm.DB, op OrganizationOperation, wallet Orga
 		return err
 	}
 	c := &m.charge
+	if op.task != nil {
+		if err := op.task.persist(tx, c, op); err != nil {
+			return err
+		}
+	}
 	beforeHeld, beforeNet := c.Reserved, c.Charged-c.Refunded
 	if err := m.advance(tx, op, wallet); err != nil {
 		return err
@@ -616,7 +634,7 @@ func changeOrganizationCharge(tx *gorm.DB, op OrganizationOperation, wallet Orga
 	return requireChargeUpdate(tx.Model(&OrganizationCharge{}).
 		Where("id = ? AND organization_id = ? AND version = ?", c.ID, c.OrganizationID, c.Version).
 		UpdateColumns(map[string]any{
-			"model_group_id": c.ModelGroupID, "channel_id": c.ChannelID, "price_snapshot": c.PriceSnapshot, "usage": c.Usage,
+			"model_group_id": c.ModelGroupID, "channel_id": c.ChannelID, "price_snapshot": c.PriceSnapshot, "task_snapshot": c.TaskSnapshot, "usage": c.Usage,
 			"status": c.Status, "reserved": c.Reserved, "charged": c.Charged, "refunded": c.Refunded,
 			"version": c.Version + 1, "updated_at": c.UpdatedAt,
 		}))

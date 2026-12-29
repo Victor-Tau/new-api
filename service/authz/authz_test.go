@@ -116,7 +116,7 @@ func TestSetUserPermissionsStoresOnlyOverrides(t *testing.T) {
 			ActionBind: false,
 		},
 		ResourceAudit:        {ActionRead: false},
-		ResourceOrganization: {ActionRead: false, ActionWrite: false, ActionContractRead: false, ActionContractPublish: false},
+		ResourceOrganization: {ActionRead: false, ActionWrite: false, ActionContractRead: false, ActionContractPublish: false, ActionCredit: false, ActionReverse: false, ActionRefund: false, ActionBillingRead: false, ActionReconcile: false},
 	}, ExplicitUserPermissions(42))
 	assert.Equal(t, PermissionsMap{
 		ResourceChannel: {
@@ -149,7 +149,7 @@ func TestSetUserPermissionsStoresOnlyOverrides(t *testing.T) {
 			ActionBind: false,
 		},
 		ResourceAudit:        {ActionRead: false},
-		ResourceOrganization: {ActionRead: false, ActionWrite: false, ActionContractRead: false, ActionContractPublish: false},
+		ResourceOrganization: {ActionRead: false, ActionWrite: false, ActionContractRead: false, ActionContractPublish: false, ActionCredit: false, ActionReverse: false, ActionRefund: false, ActionBillingRead: false, ActionReconcile: false},
 	}, ExplicitUserPermissions(42))
 	assert.Empty(t, ExplicitUserOverrides(42))
 }
@@ -279,4 +279,16 @@ func TestTaskPluginBindIsRootOnlyUntilGranted(t *testing.T) {
 	_, err = enforcer.RemovePolicy(RoleSubject(BuiltInRoleAdmin), ResourceTaskPlugin, ActionBind, EffectAllow)
 	require.NoError(t, err)
 	assert.False(t, Can(2, common.RoleAdminUser, TaskPluginBind))
+}
+
+func TestOrganizationFinancialPermissions(t *testing.T) {
+	db := newAuthzTestDB(t)
+	require.NoError(t, Init(db))
+	for _, granted := range []Permission{OrganizationCredit, OrganizationReverse, OrganizationRefund, OrganizationBillingRead, OrganizationReconcile} {
+		require.NoError(t, SetUserPermissions(42, PermissionsMap{ResourceOrganization: {granted.Action: true}}))
+		for _, p := range []Permission{OrganizationRead, OrganizationWrite, OrganizationContractPublish, OrganizationCredit, OrganizationReverse, OrganizationRefund, OrganizationBillingRead, OrganizationReconcile} {
+			assert.Equal(t, granted == p, Can(42, common.RoleAdminUser, p), p.Action)
+			assert.False(t, Can(43, common.RoleAdminUser, p), p.Action)
+		}
+	}
 }

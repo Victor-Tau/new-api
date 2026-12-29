@@ -39,28 +39,38 @@ func buildLogLikeCondition(column string, value string) (string, string, error) 
 }
 
 type Log struct {
-	Id                int    `json:"id" gorm:"index:idx_created_at_id,priority:2;index:idx_user_id_id,priority:2"`
-	UserId            int    `json:"user_id" gorm:"index;index:idx_user_id_id,priority:1"`
-	CreatedAt         int64  `json:"created_at" gorm:"bigint;index:idx_created_at_id,priority:1;index:idx_created_at_type"`
-	Type              int    `json:"type" gorm:"index:idx_created_at_type"`
-	Content           string `json:"content"`
-	Username          string `json:"username" gorm:"index;index:index_username_model_name,priority:2;default:''"`
-	TokenName         string `json:"token_name" gorm:"index;default:''"`
-	ModelName         string `json:"model_name" gorm:"index;index:index_username_model_name,priority:1;default:''"`
-	Quota             int    `json:"quota" gorm:"default:0"`
-	PromptTokens      int    `json:"prompt_tokens" gorm:"default:0"`
-	CompletionTokens  int    `json:"completion_tokens" gorm:"default:0"`
-	UseTime           int    `json:"use_time" gorm:"default:0"`
-	IsStream          bool   `json:"is_stream"`
-	ChannelId         int    `json:"channel" gorm:"index"`
-	ChannelName       string `json:"channel_name" gorm:"->"`
-	TokenId           int    `json:"token_id" gorm:"default:0;index"`
-	Group             string `json:"group" gorm:"index"`
-	Ip                string `json:"ip" gorm:"index;default:''"`
-	RequestId         string `json:"request_id,omitempty" gorm:"type:varchar(64);index:idx_logs_request_id;default:''"`
-	InboundSessionID  string `json:"inbound_session_id,omitempty" gorm:"type:varchar(256)"`
-	UpstreamRequestId string `json:"upstream_request_id,omitempty" gorm:"type:varchar(128);index:idx_logs_upstream_request_id;default:''"`
-	Other             string `json:"other"`
+	// NULL event IDs keep legacy and personal rows outside the unique
+	// organization delivery constraint on both new and upgraded databases.
+	OrganizationEventID *string `json:"organization_event_id,omitempty" gorm:"size:64;uniqueIndex:idx_log_organization_event"`
+	SiteID              int     `json:"site_id,omitempty"`
+	OrganizationID      int     `json:"organization_id,omitempty" gorm:"index:idx_logs_org_time,priority:1;index:idx_logs_org_member_time,priority:1"`
+	MemberID            int     `json:"member_id,omitempty" gorm:"index:idx_logs_org_member_time,priority:2"`
+	ModelGroupID        int     `json:"model_group_id,omitempty"`
+	ContractID          int     `json:"contract_id,omitempty"`
+	ContractVersion     int64   `json:"contract_version,omitempty"`
+	ChargeID            string  `json:"charge_id,omitempty" gorm:"size:128"`
+	Id                  int     `json:"id" gorm:"index:idx_created_at_id,priority:2;index:idx_user_id_id,priority:2"`
+	UserId              int     `json:"user_id" gorm:"index;index:idx_user_id_id,priority:1"`
+	CreatedAt           int64   `json:"created_at" gorm:"bigint;index:idx_created_at_id,priority:1;index:idx_created_at_type;index:idx_logs_org_time,priority:2;index:idx_logs_org_member_time,priority:3"`
+	Type                int     `json:"type" gorm:"index:idx_created_at_type"`
+	Content             string  `json:"content"`
+	Username            string  `json:"username" gorm:"index;index:index_username_model_name,priority:2;default:''"`
+	TokenName           string  `json:"token_name" gorm:"index;default:''"`
+	ModelName           string  `json:"model_name" gorm:"index;index:index_username_model_name,priority:1;default:''"`
+	Quota               int     `json:"quota" gorm:"default:0"`
+	PromptTokens        int     `json:"prompt_tokens" gorm:"default:0"`
+	CompletionTokens    int     `json:"completion_tokens" gorm:"default:0"`
+	UseTime             int     `json:"use_time" gorm:"default:0"`
+	IsStream            bool    `json:"is_stream"`
+	ChannelId           int     `json:"channel" gorm:"index"`
+	ChannelName         string  `json:"channel_name" gorm:"->"`
+	TokenId             int     `json:"token_id" gorm:"default:0;index"`
+	Group               string  `json:"group" gorm:"index"`
+	Ip                  string  `json:"ip" gorm:"index;default:''"`
+	RequestId           string  `json:"request_id,omitempty" gorm:"type:varchar(64);index:idx_logs_request_id;default:''"`
+	InboundSessionID    string  `json:"inbound_session_id,omitempty" gorm:"type:varchar(256)"`
+	UpstreamRequestId   string  `json:"upstream_request_id,omitempty" gorm:"type:varchar(128);index:idx_logs_upstream_request_id;default:''"`
+	Other               string  `json:"other"`
 }
 
 // don't use iota, avoid change log type value
@@ -303,6 +313,38 @@ func RecordTopupLog(userId int, content *common.Message, callerIp string, paymen
 	}
 }
 
+// Backfilled personal history may have no site. For current HTTP requests
+// the trusted ingress site is authoritative. Organization charges are written
+// only by the ledger replay worker, never a second time through personal stats.
+func scopeRequestLog(c *gin.Context, row *Log) bool {
+	if c.Request == nil {
+		return true
+	}
+	site := RequestSite(c.Request.Context())
+	if site == nil {
+		return true
+	}
+	row.SiteID = site.ID
+	if site.Kind != SiteOrganization {
+		return true
+	}
+	if row.Type == LogTypeConsume || DB == nil || LOG_DB == nil || site.OrganizationID == nil || row.UserId <= 0 || c.GetInt("id") != row.UserId {
+		return false
+	}
+	var membership OrganizationMember
+	if err := DB.Select("id").Where("user_id=? AND organization_id=?", row.UserId, *site.OrganizationID).Take(&membership).Error; err != nil {
+		return false
+	}
+	row.OrganizationID, row.MemberID = *site.OrganizationID, membership.ID
+	if raw, ok := c.Get("organization_candidate"); ok {
+		if selected, ok := raw.(OrganizationCandidate); ok && selected.Contract.OrganizationID == row.OrganizationID &&
+			selected.Route.ChannelID == row.ChannelId && selected.Route.Model == row.ModelName {
+			row.ContractID, row.ContractVersion, row.ModelGroupID = selected.Contract.ID, selected.Contract.Version, selected.Group.ID
+		}
+	}
+	return true
+}
+
 func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string, tokenName string, content string, tokenId int, useTimeSeconds int,
 	isStream bool, group string, other *LogOther) {
 	logger.LogInfo(c, common.LogText("record error log: userId=%d, channelId=%d, modelName=%s, tokenName=%s, content=%s", userId, channelId, modelName, tokenName, common.LocalLogPreview(content)))
@@ -331,6 +373,9 @@ func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string,
 		InboundSessionID:  common.InboundSessionID(c),
 		UpstreamRequestId: upstreamRequestId,
 		Other:             otherStr,
+	}
+	if !scopeRequestLog(c, log) {
+		return
 	}
 	err := createLog(log)
 	if err != nil {
@@ -391,6 +436,9 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		InboundSessionID:  common.InboundSessionID(c),
 		UpstreamRequestId: upstreamRequestId,
 		Other:             otherStr,
+	}
+	if !scopeRequestLog(c, log) {
+		return
 	}
 	err := createLog(log)
 	if err != nil {

@@ -617,7 +617,9 @@ type taskSubmissionOutcome struct {
 }
 
 func RelayTask(c *gin.Context) {
-	if site := model.RequestSite(c.Request.Context()); site != nil && site.Kind == model.SiteOrganization {
+	site := model.RequestSite(c.Request.Context())
+	enterprise := site != nil && site.Kind == model.SiteOrganization
+	if enterprise && (c.FullPath() != "/v1/tasks/:key" || c.Request.Method != http.MethodPost || c.GetString("expected_task_plugin_key") == "") {
 		respondTaskError(c, &taskdto.TaskError{
 			StatusCode: http.StatusForbidden, Code: string(types.ErrorCodeAccessDenied), Message: i18n.T(c, i18n.MsgRelayRequestRejected),
 		})
@@ -644,6 +646,18 @@ func RelayTask(c *gin.Context) {
 		relayInfo.Action = action
 	}
 
+	if enterprise {
+		relayInfo.RelayFormat = types.RelayFormatTask
+		if relayInfo.OriginTaskID != "" || relayInfo.Action == constant.TaskActionRemix {
+			respondTaskError(c, &taskdto.TaskError{StatusCode: http.StatusForbidden, Code: string(types.ErrorCodeAccessDenied), Message: i18n.T(c, i18n.MsgRelayRequestRejected)})
+			return
+		}
+		if problem := service.AdmitOrganizationRequest(c, relayInfo, 0); problem != nil {
+			respondTaskError(c, service.TaskErrorFromAPIError(problem))
+			return
+		}
+		defer service.FinishOrganizationRequest(c, relayInfo)
+	}
 	if taskErr = relay.ResolveOriginTask(c, relayInfo); taskErr != nil {
 		service.RecordRelayFailure(c, 0, taskReportError(taskErr), relayInfo)
 		respondTaskSubmissionError(c, taskErr)
@@ -704,6 +718,8 @@ func executeTaskSubmissionWith(
 	var loggedAttemptError *taskdto.TaskError
 	var channelID int
 	durable := false
+	site := model.RequestSite(c.Request.Context())
+	enterprise := site != nil && site.Kind == model.SiteOrganization
 	stage := "start"
 	defer func() {
 		if finalErr != nil && finalErr != loggedAttemptError {
@@ -713,6 +729,12 @@ func executeTaskSubmissionWith(
 	defer func() {
 		// The client of a relayed event stream already holds the vendor's
 		// work, so the submission is billed instead of refunded.
+		if !durable && enterprise && relayInfo.Billing != nil && c.GetBool("organization_task_pending") {
+			if err := service.ReviewOrganizationBilling(relayInfo); err != nil {
+				common.SysError(common.LogText("settle task billing error: %s", err.Error()))
+			}
+			return
+		}
 		if !durable && relayInfo.Billing != nil && !c.Writer.Written() {
 			diagnostics.refund(stage)
 			relayInfo.Billing.Refund(c)
@@ -826,6 +848,9 @@ func executeTaskSubmissionWith(
 		taskAPIError := taskSubmissionAPIError(taskErr)
 		relayInfo.LastError = taskAPIError
 		decision := decideTaskRetry(c, taskErr, common.RetryTimes-retryParam.GetRetry())
+		if enterprise && c.GetBool("organization_task_pending") {
+			decision = service.PolicyDecision{Action: "stop", Reason: "task_outcome_unknown", Source: "system"}
+		}
 		service.RecordPolicyFailure(c, channel.Id, taskAPIError, decision)
 		if !taskErr.LocalError {
 			processChannelError(c,
@@ -868,7 +893,7 @@ func executeTaskSubmissionWith(
 	// after the barrier normally has a zero positive delta. A relayed event
 	// stream is billed even when this reserve fails: settlement then charges
 	// past the available quota, as it does for any usage above its reservation.
-	if relayInfo.Billing != nil {
+	if !enterprise && relayInfo.Billing != nil {
 		stage = "reserve"
 		diagnostics.reserve("reserve_start", result.Quota)
 		if reserveErr := relayInfo.Billing.Reserve(result.Quota); reserveErr != nil {
@@ -923,7 +948,9 @@ func executeTaskSubmissionWith(
 		if immediate.Status == model.TaskStatusFailure {
 			task.FailReason = immediate.Reason
 		}
-		if immediate.Url != "" {
+		if enterprise {
+			task.PrivateData.ResultURL = ""
+		} else if immediate.Url != "" {
 			task.PrivateData.ResultURL = immediate.Url
 		} else if immediate.Status == model.TaskStatusSuccess {
 			task.PrivateData.ResultURL = taskcommon.BuildProxyURL(task.TaskID)
@@ -942,13 +969,19 @@ func executeTaskSubmissionWith(
 		}
 	}
 	diagnostics.insertStart(task)
-	if insertErr := task.InsertWithContext(c.Request.Context(), insertOmits...); insertErr != nil {
+	var insertErr error
+	if enterprise {
+		insertErr = service.PersistOrganizationTask(c.Request.Context(), task, relayInfo, result.Immediate)
+	} else {
+		insertErr = task.InsertWithContext(c.Request.Context(), insertOmits...)
+	}
+	if insertErr != nil {
 		common.SysError(common.LogText("insert task error: %s", insertErr.Error()))
 		taskErr = service.TaskErrorWrapperLocal(errors.New("failed to persist task"), "task_insert_failed", http.StatusInternalServerError)
 		diagnostics.failed("insert", "database_error", taskErr, false)
 		// The client of a relayed event stream already holds the vendor's
 		// work, so it is settled and logged without a task row.
-		if c.Writer.Written() {
+		if !enterprise && c.Writer.Written() {
 			if settleErr := service.SettleBilling(c, relayInfo, result.Quota); settleErr != nil {
 				common.SysError(common.LogText("settle task billing error: %s", settleErr.Error()))
 				return nil, taskErr
@@ -965,6 +998,14 @@ func executeTaskSubmissionWith(
 	}
 	stage = "settle"
 	diagnostics.durable(task)
+	if enterprise {
+		perfmetrics.RecordImmediateTaskResult(relayInfo, result.Immediate)
+		if task.Status != model.TaskStatusFailure {
+			service.MarkRequestPolicySuccess(c, nil)
+		}
+		diagnostics.complete(task, task.Quota)
+		return &taskSubmissionOutcome{Result: result, Task: task, RelayInfo: relayInfo}, nil
+	}
 	diagnostics.settleStart(task, result.Quota)
 
 	if settleErr := service.SettleBilling(c, relayInfo, result.Quota); settleErr != nil {

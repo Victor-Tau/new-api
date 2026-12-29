@@ -626,6 +626,7 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 	// A relayed stream that stopped early keeps the reservation: the plugin
 	// did not see the end of the vendor's work.
 	if a.keepReservation {
+		immediate.UsageInvalid = true
 		return response, nil
 	}
 	// Match the polling hook context without persisting a temporary task.
@@ -635,11 +636,13 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 	task.PrivateData.PluginState = pluginState
 	ctx, err := a.queryContext(task, info.ApiKey, info.ChannelBaseUrl, info.ChannelSetting.Proxy)
 	if err != nil {
+		immediate.UsageInvalid = true
 		logger.LogWarn(c, common.LogText("task plugin %s completion context failed; retaining reserved quota: %v", a.plugin.Meta.Key, err))
 		return response, nil
 	}
 	facts, rejected, err := a.callCompletionUsage(c.Request.Context(), ctx, jsonValue(immediate), parsed.TaskData)
 	if err != nil {
+		immediate.UsageInvalid = true
 		logger.LogWarn(c, common.LogText("task plugin %s completion usage failed; retaining reserved quota: %v", a.plugin.Meta.Key, err))
 		return response, nil
 	}
@@ -647,6 +650,7 @@ func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *r
 		rejected = a.applyCompletionUsageFacts(immediate, facts, info.UpstreamModelName, info.OriginModelName)
 	}
 	if rejected != nil {
+		immediate.UsageInvalid = true
 		logger.LogWarn(c, common.LogText("task plugin %s completion usage rejected; retaining reserved quota: %v", a.plugin.Meta.Key, rejected))
 	}
 	return response, nil
@@ -909,7 +913,9 @@ func (a *TaskAdaptor) ParseBatchResult(tasks []*model.Task, resp *http.Response,
 			if hookErr == nil && rejected == nil {
 				upstreamModel, _ := itemCtx["upstreamModel"].(string)
 				originModel, _ := itemCtx["model"].(string)
-				a.applyCompletionUsageFacts(&info, facts, upstreamModel, originModel)
+				info.UsageInvalid = a.applyCompletionUsageFacts(&info, facts, upstreamModel, originModel) != nil
+			} else {
+				info.UsageInvalid = true
 			}
 		}
 		results[item.TaskID] = &service.BatchTaskResult{TaskInfo: info, Action: item.Action, SubmitTime: item.SubmitTime, StartTime: item.StartTime, FinishTime: item.FinishTime, Data: item.Data}
@@ -976,7 +982,9 @@ func (a *TaskAdaptor) ParseTaskResult(task *model.Task, resp *http.Response, bod
 		if hookErr == nil && rejected == nil {
 			upstreamModel, _ := ctx["upstreamModel"].(string)
 			originModel, _ := ctx["model"].(string)
-			a.applyCompletionUsageFacts(result, facts, upstreamModel, originModel)
+			result.UsageInvalid = a.applyCompletionUsageFacts(result, facts, upstreamModel, originModel) != nil
+		} else {
+			result.UsageInvalid = true
 		}
 	}
 	taskStatus := model.TaskStatus(result.Status)

@@ -102,7 +102,7 @@ func (ctx OrganizationVerificationContext) valid() bool {
 		return ctx.OrganizationID == 0
 	case "create":
 		return ctx.OrganizationID == 0 && ctx.TargetID == 0
-	case "replace_admin", "suspend", "resume", "credit", "reverse", "publish_contract",
+	case "replace_admin", "suspend", "resume", "credit", "reverse", "refund", "publish_contract",
 		"create_member", "batch_grant", "batch_disable":
 		return ctx.OrganizationID > 0
 	case "update_member", "disable_member", "restore_member", "resend_activation", "disable_key":

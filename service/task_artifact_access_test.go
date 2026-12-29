@@ -46,7 +46,7 @@ func TestBuildTaskArtifactContentURLUsesConfiguredAddressAndPreservesPrefix(t *t
 	parsed, err := url.Parse(contentURL)
 	require.NoError(t, err)
 	assert.Equal(t, "media.example", parsed.Host)
-	assert.Equal(t, "/gateway/prefix/v1/tasks/task-public/artifacts/video-main/content", parsed.Path)
+	assert.Equal(t, "/gateway/prefix/retail/v1/tasks/task-public/artifacts/video-main/content", parsed.Path)
 	assert.True(t, VerifyTaskArtifactAccess(
 		parsed.Query().Get(TaskArtifactAccessQueryParameter),
 		"task-public",
@@ -69,7 +69,7 @@ func TestBuildTaskArtifactContentURLFallsBackOnlyToServerAddress(t *testing.T) {
 
 	contentURL, err := BuildTaskArtifactContentURL("task-fallback", "audio")
 	require.NoError(t, err)
-	assert.Contains(t, contentURL, "https://gateway.example/root/v1/tasks/task-fallback/artifacts/audio/content")
+	assert.Contains(t, contentURL, "https://gateway.example/root/retail/v1/tasks/task-fallback/artifacts/audio/content")
 
 	system_setting.TaskPublicAddress = "not-a-url"
 	_, err = BuildTaskArtifactContentURL("task-fallback", "audio")

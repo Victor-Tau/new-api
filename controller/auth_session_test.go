@@ -277,3 +277,96 @@ func TestOrganizationProvisioningHTTP(t *testing.T) {
 	assert.NotEqual(t, 200, publish(identity, proof))
 	require.Equal(t, 409, request(raw, &site, identity, withID(PreviewOrganizationContract), "").Code)
 }
+
+func TestOrganizationFinancialHTTPAndExport(t *testing.T) {
+	user, identity := setupSecurityEnrollmentTest(t)
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.Site{}, &model.Organization{}, &model.OrganizationWallet{}, &model.OrganizationAudit{},
+		&model.OrganizationMember{}, &model.OrganizationCharge{}, &model.OrganizationLedger{}, &model.MemberUsagePeriod{}))
+	kind := model.SitePlatform
+	platform := model.Site{Kind: kind, SystemKey: &kind, PathKey: []byte(kind), Status: "active"}
+	require.NoError(t, db.Create(&platform).Error)
+	require.NoError(t, db.Model(user).Update("role", common.RoleRootUser).Error)
+	require.NoError(t, db.Model(&model.UserSession{}).Where("sid = ?", identity.SessionID).Update("site_id", platform.ID).Error)
+	require.NoError(t, db.Create(&model.TwoFA{UserId: user.Id, IsEnabled: true, Secret: "JBSWY3DPEHPK3PXP"}).Error)
+	org := model.Organization{Name: "Example", Status: "active"}
+	require.NoError(t, db.Create(&org).Error)
+	site := model.Site{Kind: model.SiteOrganization, PathKey: []byte("tenant"), OrganizationID: &org.ID, Status: "active"}
+	require.NoError(t, db.Create(&site).Error)
+	require.NoError(t, db.Create(&model.OrganizationWallet{OrganizationID: org.ID}).Error)
+	command := func(action, raw, proof string) *httptest.ResponseRecorder {
+		return securityEnrollmentRequest(http.MethodPost, "/api/admin/organizations", raw, proof, identity, func(c *gin.Context) {
+			c.Set(common.RequestIdKey, "business-test")
+			c.Request = c.Request.WithContext(model.WithSite(c.Request.Context(), &platform))
+			c.Params = gin.Params{{Key: "id", Value: strconv.Itoa(org.ID)}}
+			PlatformOrganizationAdjustment(action)(c)
+		})
+	}
+	approve := func(action, raw string) string {
+		op, err := service.OrganizationOperation(platform.ID, org.ID, 0, action, []byte(raw))
+		require.NoError(t, err)
+		return issueSecurityEnrollmentProof(t, identity, op, service.VerificationMethodTwoFA)
+	}
+	const credit = `{"operation_id":"=invoice","amount":25,"reason":"payment"}`
+	require.Equal(t, http.StatusForbidden, command(model.OrgCredit, credit, "").Code)
+	proof := approve(model.OrgCredit, credit)
+	resp := command(model.OrgCredit, credit, proof)
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	assert.NotContains(t, resp.Body.String(), "balance")
+	assert.Equal(t, http.StatusForbidden, command(model.OrgCredit, credit, proof).Code)
+	assert.Equal(t, http.StatusOK, command(model.OrgCredit, credit, approve(model.OrgCredit, credit)).Code)
+	const changed = `{"operation_id":"=invoice","amount":27,"reason":"payment"}`
+	assert.Equal(t, http.StatusConflict, command(model.OrgCredit, changed, approve(model.OrgCredit, changed)).Code)
+	const reversal = `{"operation_id":"reverse-1","amount":4,"reference":"=invoice","reason":"correction"}`
+	assert.Equal(t, http.StatusForbidden, command(model.OrgReverse, reversal, approve(model.OrgCredit, reversal)).Code)
+	assert.Equal(t, http.StatusOK, command(model.OrgReverse, reversal, approve(model.OrgReverse, reversal)).Code)
+	const fakeRefund = `{"operation_id":"refund-1","amount":4,"charge_id":"missing","reference":"=invoice","reason":"return"}`
+	assert.NotEqual(t, http.StatusOK, command(model.OrgRefund, fakeRefund, approve(model.OrgRefund, fakeRefund)).Code)
+	for _, bad := range []string{
+		`{"operation_id":"x","amount":-3,"reason":"test"}`,
+		`{"operation_id":"x","amount":9007199254740992,"reason":"test"}`,
+		`{"operation_id":"x","amount":2.2,"reason":"test"}`,
+		`{"operation_id":"x","amount":1,"reason":"test","organization_id":1}`,
+	} {
+		assert.Equal(t, http.StatusBadRequest, command(model.OrgCredit, bad, "").Code)
+	}
+	var wallet model.OrganizationWallet
+	require.NoError(t, db.Where("organization_id = ?", org.ID).Take(&wallet).Error)
+	assert.EqualValues(t, 21, wallet.Balance)
+	admin := model.User{Username: "finance-admin", Password: "unused", AccountType: model.AccountOrganization,
+		Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AuthVersion: 1}
+	require.NoError(t, db.Omit("AffCode", "VIPLevel").Create(&admin).Error)
+	member := model.OrganizationMember{UserID: admin.Id, OrganizationID: org.ID, Status: model.MemberActive}
+	require.NoError(t, db.Create(&member).Error)
+	require.NoError(t, db.Model(&org).Update("admin_member_id", member.ID).Error)
+	binding, err := model.ResolveSiteUser(db, &site, admin.Id)
+	require.NoError(t, err)
+	require.NoError(t, model.PublishUserAuthCache(admin.Id))
+	bundle, err := service.CreateSiteLoginSession(binding, admin.Id, admin.AuthVersion, "password", "127.0.0.1", "export-test")
+	require.NoError(t, err)
+	manager, err := service.ParseAccessToken(bundle.AccessToken)
+	require.NoError(t, err)
+	report := func(query string, who service.AuthIdentity) *httptest.ResponseRecorder {
+		return securityEnrollmentRequest(http.MethodGet, "/api/organization/ledger/export"+query, "", "", who, func(c *gin.Context) {
+			c.Request = c.Request.WithContext(model.WithSite(c.Request.Context(), &site))
+			OrganizationReports("ledger", true)(c)
+		})
+	}
+	export := report("", manager)
+	require.Equal(t, http.StatusOK, export.Code)
+	assert.Contains(t, export.Header().Get("Content-Type"), "text/csv")
+	assert.Contains(t, export.Body.String(), "'=invoice")
+	assert.NotContains(t, export.Body.String(), ",=invoice")
+	assert.NotContains(t, export.Body.String(), "payment")
+	assert.NotContains(t, export.Body.String(), "correction")
+	for _, unsafe := range []string{"=1+1", "  =2", "\t+1", "\n-1", "\uFEFF@x", "＝3", "＠a"} {
+		assert.Equal(t, byte('\''), organizationCSVText(unsafe)[0])
+	}
+	assert.Equal(t, http.StatusBadRequest, report("?organization_id=1", manager).Code)
+	assert.Equal(t, http.StatusNotFound, report("?member_id=10001", manager).Code)
+	assert.Equal(t, http.StatusForbidden, report("", identity).Code)
+	require.NoError(t, db.Model(&model.UserSession{}).Where("sid = ?", manager.SessionID).Update("status", model.UserSessionStatusRevoked).Error)
+	revoked := report("", manager)
+	assert.Equal(t, http.StatusForbidden, revoked.Code)
+	assert.NotContains(t, revoked.Body.String(), "invoice")
+}

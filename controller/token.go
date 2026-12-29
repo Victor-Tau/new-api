@@ -271,6 +271,10 @@ func GetTokenStatus(c *gin.Context) {
 	if expiredAt == -1 {
 		expiredAt = 0
 	}
+	if token.OrganizationID != 0 {
+		c.JSON(http.StatusOK, gin.H{"object": "credit_summary", "total_available": token.AvailableQuota(), "total_used": token.UsedQuota, "reserved_quota": token.ReservedQuota, "unlimited_quota": token.UnlimitedQuota, "expires_at": expiredAt * 1000})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"object":          "credit_summary",
 		"total_granted":   token.RemainQuota,
@@ -324,7 +328,19 @@ func GetTokenUsage(c *gin.Context) {
 		"expires_at":           expiredAt,
 	}
 	// 用户额度只在令牌允许时返回；IP 白名单已由 TokenAuthReadOnly 检查。
-	if token.AllowUserQuotaQuery {
+	if token.OrganizationID != 0 {
+		if token.Id != c.GetInt("token_id") || token.UserId != c.GetInt("id") || token.Status != common.TokenStatusEnabled ||
+			token.ExpiredTime != -1 && token.ExpiredTime <= common.GetTimestamp() {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
+		data["total_available"] = token.AvailableQuota()
+		data["reserved_quota"] = token.ReservedQuota
+		if token.UnlimitedQuota {
+			delete(data, "total_granted")
+			delete(data, "total_available")
+		}
+	} else if token.AllowUserQuotaQuery {
 		userQuota, err := model.GetUserQuota(token.UserId, false)
 		var userUsedQuota int
 		if err == nil {

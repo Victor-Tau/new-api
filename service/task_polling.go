@@ -127,7 +127,7 @@ func sweepTimedOutTasks(ctx context.Context) {
 			task.FailReason = reason
 		}
 
-		won, err := task.UpdateWithStatus(oldStatus)
+		won, err := savePolledTask(task, oldStatus, nil)
 		if err != nil {
 			logger.LogError(ctx, common.LogText("sweepTimedOutTasks CAS update error for task %s: %v", task.TaskID, err))
 			continue
@@ -137,7 +137,7 @@ func sweepTimedOutTasks(ctx context.Context) {
 			continue
 		}
 		timedOutCount++
-		if !isLegacy && task.Quota != 0 {
+		if !organizationTask(task) && !isLegacy && task.Quota != 0 {
 			RefundTaskQuota(ctx, task, reason)
 		}
 		reportFinalTask(task)
@@ -198,6 +198,15 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 		nullTaskIds := make([]int64, 0)
 		var nullTasks []*model.Task
 		for _, task := range tasks {
+			if organizationTask(task) {
+				if ctx.Err() != nil {
+					break
+				}
+				if err := pollOrganizationTask(ctx, task); err != nil {
+					logger.LogError(ctx, common.LogText("Failed to update task %s: %s", task.TaskID, err.Error()))
+				}
+				continue
+			}
 			upstreamID := task.GetUpstreamTaskID()
 			if upstreamID == "" {
 				// 统计失败的未完成任务
@@ -441,7 +450,7 @@ func pollTaskBatch(ctx context.Context, adaptor BatchTaskPollingAdaptor, channel
 
 		isDone := task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure
 		terminalTransition := isDone && snap.Status != task.Status
-		won, updateErr := task.UpdateWithStatus(snap.Status)
+		won, updateErr := savePolledTask(task, snap.Status, &responseItem.TaskInfo)
 		if updateErr != nil {
 			common.SysLog(common.LogText("UpdateSunoTask task error: %s", updateErr.Error()))
 			continue
@@ -601,7 +610,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	taskResult := &relaycommon.TaskInfo{}
 	// try parse as New API response format
 	var responseItems taskdto.TaskResponse[model.Task]
-	if err = common.Unmarshal(responseBody, &responseItems); err == nil && responseItems.IsSuccess() {
+	if !organizationTask(task) && common.Unmarshal(responseBody, &responseItems) == nil && responseItems.IsSuccess() {
 		logger.LogDebug(ctx, "updateVideoSingleTask parsed as new api response format: %+v", responseItems)
 		t := responseItems.Data
 		taskResult.TaskID = t.TaskID
@@ -616,6 +625,9 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 
 	logger.LogDebug(ctx, "updateVideoSingleTask taskResult: %+v", taskResult)
 
+	if organizationTask(task) && taskResult.TaskID != "" && taskResult.TaskID != task.GetUpstreamTaskID() {
+		return failTaskFromPoll(ctx, adaptor, task, snap.Status, "Failed to query the upstream task status")
+	}
 	parsedStatus := model.TaskStatus(taskResult.Status)
 	if parsedStatus == model.TaskStatusUnknown || parsedStatus == "" || !knownPollStatus(parsedStatus) {
 		return recordPollFailure(ctx, adaptor, task, snap.Status, pollClassUnrecognized, resp.StatusCode, unrecognizedPollDetail(taskResult.Reason, responseBody))
@@ -651,7 +663,10 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		if task.FinishTime == 0 {
 			task.FinishTime = now
 		}
-		if strings.HasPrefix(taskResult.Url, "data:") {
+		if organizationTask(task) {
+			// The public content URL is issued on demand for the calling site.
+			task.PrivateData.ResultURL = ""
+		} else if strings.HasPrefix(taskResult.Url, "data:") {
 			// data: URI (e.g. Vertex base64 encoded video) — keep in Data, not in ResultURL
 			task.PrivateData.ResultURL = taskcommon.BuildProxyURL(task.TaskID)
 		} else if taskResult.Url != "" {
@@ -680,7 +695,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 
 	isDone := task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure
 	if isDone && snap.Status != task.Status {
-		won, err := task.UpdateWithStatus(snap.Status)
+		won, err := savePolledTask(task, snap.Status, taskResult)
 		if err != nil {
 			logger.LogError(ctx, common.LogText("UpdateWithStatus failed for task %s: %s", task.TaskID, err.Error()))
 			shouldFinalizeBilling = false
@@ -772,6 +787,10 @@ func truncateBase64(s string) string {
 //
 // 表达式求值失败会保留预扣额度，因此也视为已接管，避免错误全退。
 func settleTaskBillingOnComplete(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo) bool {
+	if organizationTask(task) {
+		// savePolledTask already committed the terminal state and its receipt.
+		return true
+	}
 	if bc := task.PrivateData.BillingContext; bc != nil && bc.TieredSnapshot != nil {
 		// 用量表达式结算只适用于成功任务；失败任务由调用方全额退款。
 		if task.Status == model.TaskStatusFailure {
@@ -903,7 +922,7 @@ func failTaskFromPoll(ctx context.Context, adaptor TaskPollingAdaptor, task *mod
 		task.FinishTime = now
 	}
 	task.FailReason = reason
-	won, err := task.UpdateWithStatus(fromStatus)
+	won, err := savePolledTask(task, fromStatus, nil)
 	if err != nil {
 		return err
 	}
@@ -925,4 +944,46 @@ func failTasksFromPoll(ctx context.Context, adaptor TaskPollingAdaptor, tasks []
 		}
 	}
 	return firstErr
+}
+
+// Never key an enterprise polling batch by provider ID alone. Providers
+// routinely reuse these IDs across accounts, sites and channels.
+func pollOrganizationTask(ctx context.Context, task *model.Task) error {
+	charge, err := task.OrganizationCharge()
+	if err != nil {
+		return err
+	}
+	ctx = model.WithSite(ctx, &model.Site{ID: task.SiteID, OrganizationID: &task.OrganizationID, Kind: model.SiteOrganization})
+	if !validOrganizationTaskSnapshot(task, charge) || task.PrivateData.UpstreamTaskID == "" {
+		return failTaskFromPoll(ctx, nil, task, task.Status, "Failed to query the upstream task status")
+	}
+	ch, err := model.GetChannelById(task.ChannelId, true)
+	if err != nil {
+		return recordPollFailure(ctx, nil, task, task.Status, pollClassTransport, 0, err.Error())
+	}
+	adaptor := GetTaskAdaptorFunc(task.Platform)
+	if adaptor == nil || !charge.Price.MatchesChannel(*ch) {
+		return failTaskFromPoll(ctx, nil, task, task.Status, "Failed to query the upstream task status")
+	}
+	base := ch.GetBaseURL()
+	if base == "" {
+		base = constant.GetChannelBaseURL(ch.Type)
+	}
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
+		ChannelType: ch.Type, ChannelId: ch.Id, ChannelBaseUrl: base,
+		ChannelSetting: ch.GetSetting(), HeadersOverride: ch.GetHeaderOverride(), ApiKey: ch.Key,
+	}}
+	adaptor.Init(info)
+	if batch, ok := adaptor.(BatchTaskPollingAdaptor); ok && batch.FetchMode() == "batch" {
+		return pollTaskBatch(ctx, batch, ch.Id, base, ch.Key, ch.GetSetting().Proxy, []*model.Task{task})
+	}
+	id := task.PrivateData.UpstreamTaskID
+	return updateVideoSingleTask(ctx, adaptor, ch, id, map[string]*model.Task{id: task})
+}
+
+func savePolledTask(task *model.Task, from model.TaskStatus, result *relaycommon.TaskInfo) (bool, error) {
+	if organizationTask(task) && (task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure) {
+		return FinishOrganizationTask(task, from, result)
+	}
+	return task.UpdateWithStatus(from)
 }

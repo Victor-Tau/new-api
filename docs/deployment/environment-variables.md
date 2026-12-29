@@ -58,6 +58,7 @@ cp deploy/.env.example .env
 | --- | --- | --- |
 | `SQL_DSN` | 必填 | PostgreSQL 主库连接地址 |
 | `LOG_SQL_DSN` | 空 | 独立 PostgreSQL 日志库连接地址。为空时与主库共用连接池 |
+| `ORGANIZATION_CLICKHOUSE_URL` | 空 | 可选的企业消费日志镜像。使用 ClickHouse HTTP 接口根地址，建议 HTTPS，可带 Basic Auth。只向独立日志系统配置凭据，主库流水保留对账依据。 |
 | `SQL_MAX_IDLE_CONNS` | `100` | 最大空闲连接数 |
 | `SQL_MAX_OPEN_CONNS` | `1000` | 最大打开连接数 |
 | `SQL_MAX_LIFETIME` | `60` | 连接最大生命周期，单位秒 |

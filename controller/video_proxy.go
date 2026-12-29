@@ -613,6 +613,9 @@ func isSelfTaskMediaURL(c *gin.Context, target *url.URL) bool {
 }
 
 func isTaskMediaProxyPath(path string) bool {
+	if i := strings.LastIndex(path, "/v1/"); i > 0 {
+		path = path[i:]
+	}
 	if strings.HasPrefix(path, "/v1/videos/") && strings.HasSuffix(path, "/content") {
 		return true
 	}
@@ -629,6 +632,9 @@ func isTaskMediaFallbackLoop(rawURL, taskID string) bool {
 	path, err := url.PathUnescape(parsedURL.EscapedPath())
 	if err != nil {
 		path = parsedURL.Path
+	}
+	if i := strings.LastIndex(path, "/v1/"); i > 0 {
+		path = path[i:]
 	}
 	if path == "/v1/videos/"+taskID+"/content" {
 		return true

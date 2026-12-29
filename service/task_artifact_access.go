@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 )
 
@@ -23,13 +24,23 @@ const (
 
 var ErrTaskArtifactAccessInvalid = errors.New("task artifact access is invalid")
 
-func taskArtifactAccessMessage(taskID, artifactKey string) []byte {
+func taskArtifactAccessMessage(site *model.Site, taskID, artifactKey string) []byte {
+	if site != nil && site.Kind != model.SiteRetail {
+		if site.ID <= 0 || site.Kind != model.SiteOrganization || site.OrganizationID == nil || *site.OrganizationID <= 0 || site.Status != "active" {
+			return nil
+		}
+		return []byte(fmt.Sprintf("v2\x00%d\x00%d\x00%s\x00%s", site.ID, *site.OrganizationID, taskID, artifactKey))
+	}
 	return []byte(taskArtifactAccessVersion + "\x00" + taskID + "\x00" + artifactKey)
 }
 
 // IssueTaskArtifactAccess creates a stable capability bound to exactly one
 // public task ID and artifact key. It contains no user or upstream data.
 func IssueTaskArtifactAccess(taskID, artifactKey string) (string, error) {
+	return issueArtifactAccess(nil, taskID, artifactKey)
+}
+
+func issueArtifactAccess(site *model.Site, taskID, artifactKey string) (string, error) {
 	taskID = strings.TrimSpace(taskID)
 	artifactKey = strings.TrimSpace(artifactKey)
 	if taskID == "" || len(taskID) > maxTaskArtifactTaskIDLength ||
@@ -38,14 +49,22 @@ func IssueTaskArtifactAccess(taskID, artifactKey string) (string, error) {
 		return "", ErrTaskArtifactAccessInvalid
 	}
 
+	message := taskArtifactAccessMessage(site, taskID, artifactKey)
+	if message == nil {
+		return "", ErrTaskArtifactAccessInvalid
+	}
 	mac := hmac.New(sha256.New, []byte(common.CryptoSecret))
-	_, _ = mac.Write(taskArtifactAccessMessage(taskID, artifactKey))
+	_, _ = mac.Write(message)
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
 }
 
 // VerifyTaskArtifactAccess verifies the route binding without reading task,
 // user, or token state. Signature comparison is constant-time.
 func VerifyTaskArtifactAccess(access, taskID, artifactKey string) bool {
+	return VerifySiteArtifactAccess(nil, access, taskID, artifactKey)
+}
+
+func VerifySiteArtifactAccess(site *model.Site, access, taskID, artifactKey string) bool {
 	taskID = strings.TrimSpace(taskID)
 	artifactKey = strings.TrimSpace(artifactKey)
 	if len(access) != taskArtifactAccessLength ||
@@ -60,8 +79,12 @@ func VerifyTaskArtifactAccess(access, taskID, artifactKey string) bool {
 		return false
 	}
 
+	message := taskArtifactAccessMessage(site, taskID, artifactKey)
+	if message == nil {
+		return false
+	}
 	mac := hmac.New(sha256.New, []byte(common.CryptoSecret))
-	_, _ = mac.Write(taskArtifactAccessMessage(taskID, artifactKey))
+	_, _ = mac.Write(message)
 	return hmac.Equal(actualSignature, mac.Sum(nil))
 }
 
@@ -96,6 +119,17 @@ func ValidateTaskArtifactBaseURL(raw string) error {
 // TaskPublicAddress wins when configured; ServerAddress is the only fallback.
 // Request Host headers are intentionally not involved.
 func BuildTaskArtifactContentURL(taskID, artifactKey string) (string, error) {
+	return BuildSiteArtifactContentURL(nil, taskID, artifactKey)
+}
+
+func BuildSiteArtifactContentURL(site *model.Site, taskID, artifactKey string) (string, error) {
+	prefix := model.SiteRetail
+	if site != nil {
+		prefix = string(site.PathKey)
+		if normalized, err := model.NormalizeSitePath(prefix); err != nil || normalized != prefix {
+			return "", ErrTaskArtifactAccessInvalid
+		}
+	}
 	taskID = strings.TrimSpace(taskID)
 	artifactKey = strings.TrimSpace(artifactKey)
 	if taskID == "" || len(taskID) > maxTaskArtifactTaskIDLength ||
@@ -115,7 +149,7 @@ func BuildTaskArtifactContentURL(taskID, artifactKey string) (string, error) {
 		return "", err
 	}
 
-	access, err := IssueTaskArtifactAccess(taskID, artifactKey)
+	access, err := issueArtifactAccess(site, taskID, artifactKey)
 	if err != nil {
 		return "", err
 	}
@@ -128,8 +162,8 @@ func BuildTaskArtifactContentURL(taskID, artifactKey string) (string, error) {
 		url.PathEscape(taskID),
 		url.PathEscape(artifactKey),
 	)
-	baseURL.Path = basePath + suffixPath
-	baseURL.RawPath = escapedBasePath + escapedSuffixPath
+	baseURL.Path = basePath + "/" + prefix + suffixPath
+	baseURL.RawPath = escapedBasePath + "/" + url.PathEscape(prefix) + escapedSuffixPath
 	query := baseURL.Query()
 	query.Set(TaskArtifactAccessQueryParameter, access)
 	baseURL.RawQuery = query.Encode()

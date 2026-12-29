@@ -170,7 +170,7 @@ func TestPluginResponsesMachineOwnsIDsSequenceAndLifecycle(t *testing.T) {
 	assert.Equal(t, "resp_public", created.Response.ID)
 	assert.Equal(t, "in_progress", created.Response.Status)
 	assert.Equal(t, "task_public", created.Response.Metadata["task_id"])
-	assert.Equal(t, "/v1/responses/resp_public", created.Response.Metadata["retrieval_path"])
+	assert.Equal(t, "/retail/v1/responses/resp_public", created.Response.Metadata["retrieval_path"])
 
 	result, err := DecodePluginProtocolEventResult(map[string]any{
 		"events": []any{
@@ -409,7 +409,7 @@ func TestPluginResponsesMachineNonStreamShapes(t *testing.T) {
 		assert.Nil(t, response.Error)
 		assert.Nil(t, response.IncompleteDetails)
 		assert.Equal(t, "queued", response.Metadata["task_status"])
-		assert.Equal(t, "/v1/responses/resp_wait", response.Metadata["retrieval_path"])
+		assert.Equal(t, "/retail/v1/responses/resp_wait", response.Metadata["retrieval_path"])
 	})
 
 	t.Run("host failure preserves last persisted status", func(t *testing.T) {
@@ -463,7 +463,7 @@ func TestPluginResponsesMachinePendingResponse(t *testing.T) {
 			assert.Equal(t, map[string]string{
 				"task_id":        "task_pending",
 				"task_status":    testCase.wantStatus,
-				"retrieval_path": "/v1/responses/resp_pending",
+				"retrieval_path": "/retail/v1/responses/resp_pending",
 			}, metadata)
 
 			encoded, err := common.Marshal(response)

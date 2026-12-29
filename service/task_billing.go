@@ -24,6 +24,9 @@ import (
 // LogTaskConsumption 记录任务消费日志和统计信息（仅记录，不涉及实际扣费）。
 // 实际扣费已由 BillingSession（PreConsumeBilling + SettleBilling）完成。
 func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model.Task) {
+	if organizationTask(task) || requiresOrganizationBilling(c, info) {
+		return
+	}
 	tokenName := c.GetString("token_name")
 	logContent := []*common.Message{common.NewMessage("Action {{action}}", map[string]any{"action": info.Action})}
 	// 支持任务仅按次计费
@@ -118,6 +121,9 @@ func taskIsSubscription(task *model.Task) bool {
 
 // taskAdjustFunding 调整任务的资金来源（钱包或订阅），delta > 0 表示扣费，delta < 0 表示退还。
 func taskAdjustFunding(task *model.Task, delta int) error {
+	if organizationTask(task) {
+		return model.ErrSiteMismatch
+	}
 	if taskIsSubscription(task) {
 		_, err := model.SettleUserSubscriptionDelta(task.PrivateData.SubscriptionId, int64(delta))
 		return err
@@ -131,6 +137,9 @@ func taskAdjustFunding(task *model.Task, delta int) error {
 // taskAdjustTokenQuota 调整任务的令牌额度，delta > 0 表示扣费，delta < 0 表示退还。
 // 需要通过 resolveTokenKey 运行时获取 key（不从 PrivateData 中读取）。
 func taskAdjustTokenQuota(ctx context.Context, task *model.Task, delta int) {
+	if organizationTask(task) {
+		return
+	}
 	if task.PrivateData.TokenId <= 0 || delta == 0 {
 		return
 	}
@@ -263,6 +272,9 @@ func taskModelName(task *model.Task) string {
 // 当异步任务失败时，退还资金与令牌额度，并回减用户和渠道用量。
 // 返回资金来源是否已成功退还；失败时保留 quota，供显式重试或人工对账。
 func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool {
+	if organizationTask(task) {
+		return false
+	}
 	quota := task.Quota
 	if quota == 0 {
 		return true
@@ -310,6 +322,9 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 // reason 写入日志内容（例如按 token 重算或 adaptor 调整）。
 // clamps 可选：若计算 actualQuota 时发生额度饱和，将其记入日志 admin_info（仅管理员可见）。
 func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int, reason *common.Message, clamps ...*common.QuotaClamp) {
+	if organizationTask(task) {
+		return
+	}
 	if actualQuota < 0 {
 		return
 	}
@@ -381,6 +396,9 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 // 当任务成功且返回了 totalTokens 时，根据模型倍率和分组倍率重新计算实际扣费额度，
 // 与预扣费的差额进行补扣或退还。支持钱包和订阅计费来源。
 func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTokens int) bool {
+	if organizationTask(task) {
+		return false
+	}
 	if totalTokens <= 0 {
 		return false
 	}
@@ -450,4 +468,92 @@ func EvaluateTaskCompletionUsage(snap *billingexpr.BillingSnapshot, facts map[st
 		err = fmt.Errorf("task completion expression produced an invalid cost")
 	}
 	return result, usage, err
+}
+
+func organizationTask(task *model.Task) bool {
+	return task != nil && (task.OrganizationID != 0 || task.MemberID != 0 || task.OrganizationChargeID != "" ||
+		task.PrivateData.BillingSource == BillingSourceOrganization)
+}
+
+// No current contract, account or membership participates in a poll.
+func validOrganizationTaskSnapshot(task *model.Task, charge *model.OrganizationCharge) bool {
+	bc := task.PrivateData.BillingContext
+	if task.PrivateData.BillingSource != BillingSourceOrganization || task.PrivateData.TokenId != charge.TokenID ||
+		task.OrganizationChargeID != charge.ChargeID || task.ChannelId != charge.ChannelID ||
+		task.Properties.OriginModelName != charge.Model || bc == nil || bc.OriginModelName != charge.Model ||
+		common.UnmarshalJsonStr(charge.PriceSnapshot, &charge.Price) != nil ||
+		!charge.Price.SupportsTask(string(task.Platform)) || charge.Price.Model != charge.Model ||
+		charge.Price.ChannelID != charge.ChannelID {
+		return false
+	}
+	digest, err := model.OrganizationTaskDigest(task.TaskID, charge.Price.Revision, bc.TieredSnapshot)
+	return err == nil && charge.TaskSnapshot == digest
+}
+
+// Only an explicit upstream failure can release an enterprise reservation.
+// Missing delivery, invalid usage and broken snapshots all retain the hold.
+func FinishOrganizationTask(task *model.Task, from model.TaskStatus, result *relaycommon.TaskInfo) (bool, error) {
+	charge, err := task.OrganizationCharge()
+	if err != nil {
+		return false, err
+	}
+	review := func() (bool, error) {
+		return task.FinishOrganizationTask(charge, from, model.OrgReview, 0, "")
+	}
+	if result == nil || model.TaskStatus(result.Status) != task.Status || !validOrganizationTaskSnapshot(task, charge) {
+		return review()
+	}
+	if task.Status == model.TaskStatusFailure {
+		return task.FinishOrganizationTask(charge, from, model.OrgRelease, 0, "")
+	}
+	if task.Status != model.TaskStatusSuccess || result.UsageInvalid {
+		return review()
+	}
+	snap := task.PrivateData.BillingContext.TieredSnapshot
+	usage := make(map[string]any, len(snap.UsageFacts))
+	maps.Copy(usage, snap.UsageFacts)
+	maps.Copy(usage, result.UsageFacts)
+	quote, err := charge.Price.Settle(billingexpr.TokenParams{}, billingexpr.RequestInput{Usage: usage})
+	if err != nil || quote.Clamp != nil || quote.ActualQuotaAfterGroup < 0 {
+		return review()
+	}
+	// Persist only bounded facts in the frozen schema's order.
+	meter := organizationUsage{BillingUnit: billingexpr.BillingUnitRequest}
+	for _, field := range charge.Price.UsageFields {
+		meter.TaskFacts = append(meter.TaskFacts, usage[field.Name])
+	}
+	raw, err := common.Marshal(meter)
+	if err != nil {
+		return review()
+	}
+	return task.FinishOrganizationTask(charge, from, model.OrgSettle, quote.ActualQuotaAfterGroup, string(raw))
+}
+
+// PersistOrganizationTask leaves an asynchronous reservation open. Immediate
+// terminals use the same transactional path as a provider's later callback.
+func PersistOrganizationTask(ctx context.Context, task *model.Task, info *relaycommon.RelayInfo, result *relaycommon.TaskInfo) error {
+	charge, err := OrganizationBillingCharge(info)
+	if err != nil {
+		return err
+	}
+	if charge.TaskID != task.TaskID || charge.SiteID != task.SiteID || charge.OrganizationID != task.OrganizationID ||
+		charge.UserID != task.UserId || charge.Status != model.ChargeReserved {
+		return model.ErrSiteMismatch
+	}
+	task.MemberID = charge.MemberID
+	task.OrganizationChargeID = charge.ChargeID
+	if !validOrganizationTaskSnapshot(task, charge) {
+		return model.ErrContractPrice
+	}
+	if task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure {
+		won, err := FinishOrganizationTask(task, "", result)
+		if err == nil && !won {
+			return model.ErrOrganizationConflict
+		}
+		return err
+	}
+	if task.PrivateData.UpstreamTaskID == "" {
+		return model.ErrOrganizationOperation
+	}
+	return task.InsertWithContext(ctx)
 }

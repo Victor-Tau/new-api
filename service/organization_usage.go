@@ -23,6 +23,8 @@ import (
 // This is the complete set of usage fields allowed into the primary ledger.
 // Never persist the incoming body, provider response, headers or WS event ID.
 type organizationUsage struct {
+	IsStream          bool                     `json:"is_stream,omitempty"`
+	TaskFacts         []any                    `json:"task_facts,omitempty"`
 	PromptTokens      int                      `json:"prompt_tokens"`
 	CompletionTokens  int                      `json:"completion_tokens"`
 	CacheTokens       int                      `json:"cache_tokens,omitempty"`
@@ -50,6 +52,7 @@ type organizationToolUsage struct {
 }
 
 func (usage organizationUsage) encode(ctx *gin.Context, info *relaycommon.RelayInfo) (string, error) {
+	usage.IsStream = info.IsStream
 	if clamp := info.QuotaClamp; clamp != nil {
 		other := model.NewLogOther()
 		attachQuotaSaturation(ctx, info, other)

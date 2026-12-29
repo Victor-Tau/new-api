@@ -37,7 +37,8 @@ var (
 )
 
 func GetTask(c *gin.Context) {
-	task, exists, err := model.GetByTaskId(c.GetInt("id"), c.Param("key"))
+	c.Header("Cache-Control", "private, no-store")
+	task, exists, err := getTaskForArtifactRequest(c, c.Param("key"))
 	if err != nil {
 		videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to query task")
 		return
@@ -51,7 +52,7 @@ func GetTask(c *gin.Context) {
 		createdAt = task.SubmitTime
 	}
 	failReason := task.PublicFailReason()
-	if task.Status == model.TaskStatusSuccess && task.HasLegacyResultURL() {
+	if task.OrganizationID != 0 || task.Status == model.TaskStatusSuccess && task.HasLegacyResultURL() {
 		failReason = ""
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -66,7 +67,7 @@ func GetTask(c *gin.Context) {
 }
 
 func GetTaskArtifacts(c *gin.Context) {
-	task, exists, err := model.GetByTaskId(c.GetInt("id"), c.Param("key"))
+	task, exists, err := getTaskForArtifactRequest(c, c.Param("key"))
 	if err != nil {
 		writeTaskArtifactError(c, http.StatusInternalServerError, "artifact_internal_error", "Failed to query task")
 		return
@@ -100,7 +101,7 @@ func writeTaskArtifacts(c *gin.Context, task *model.Task, dashboard bool) {
 	}
 	items := make([]taskArtifactResponse, 0, len(artifacts))
 	for _, artifact := range artifacts {
-		contentURL, buildErr := service.BuildTaskArtifactContentURL(task.TaskID, artifact.Key)
+		contentURL, buildErr := service.BuildSiteArtifactContentURL(model.RequestSite(c.Request.Context()), task.TaskID, artifact.Key)
 		if buildErr != nil {
 			writeTaskArtifactError(c, http.StatusInternalServerError, "artifact_url_error", "Failed to build artifact content URL")
 			return
@@ -117,7 +118,7 @@ func writeTaskArtifacts(c *gin.Context, task *model.Task, dashboard bool) {
 		response["legacy_audio_clips"] = legacySunoAudioClips(task.Data)
 	}
 	if legacyVideoAvailable(task) {
-		legacyContentURL, buildErr := service.BuildTaskArtifactContentURL(task.TaskID, "video")
+		legacyContentURL, buildErr := service.BuildSiteArtifactContentURL(model.RequestSite(c.Request.Context()), task.TaskID, "video")
 		if buildErr != nil {
 			writeTaskArtifactError(c, http.StatusInternalServerError, "artifact_url_error", "Failed to build artifact content URL")
 			return
@@ -216,7 +217,21 @@ func initTaskArtifactAdaptor(task *model.Task) (relaychannel.TaskAdaptor, error)
 	if task == nil || !taskHasPluginExecution(task) {
 		return nil, errTaskArtifactPluginUnavailable
 	}
-	channelModel, err := model.CacheGetChannel(task.ChannelId)
+	var channelModel *model.Channel
+	var err error
+	if task.OrganizationID != 0 {
+		charge, loadErr := task.OrganizationCharge()
+		if loadErr != nil || charge.ChargeID != task.OrganizationChargeID || charge.Status != model.ChargeSettled ||
+			common.UnmarshalJsonStr(charge.PriceSnapshot, &charge.Price) != nil || !charge.Price.SupportsTask(string(task.Platform)) {
+			return nil, errTaskArtifactPluginUnavailable
+		}
+		channelModel, err = model.GetChannelById(task.ChannelId, true)
+		if err != nil || !charge.Price.MatchesChannel(*channelModel) {
+			return nil, errTaskArtifactPluginUnavailable
+		}
+	} else {
+		channelModel, err = model.CacheGetChannel(task.ChannelId)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: channel unavailable", errTaskArtifactPluginUnavailable)
 	}
@@ -253,7 +268,7 @@ func taskHasPluginExecution(task *model.Task) bool {
 }
 
 func legacyVideoAvailable(task *model.Task) bool {
-	if task == nil || task.Status != model.TaskStatusSuccess ||
+	if task == nil || task.OrganizationID != 0 || task.Status != model.TaskStatusSuccess ||
 		taskHasPluginExecution(task) || task.Platform == constant.TaskPlatformSuno ||
 		strings.TrimSpace(task.GetResultURL()) == "" {
 		return false
@@ -271,6 +286,9 @@ func legacyVideoAvailable(task *model.Task) bool {
 }
 
 func getTaskForArtifactRequest(c *gin.Context, taskID string) (*model.Task, bool, error) {
+	if c.Request != nil && model.RequestSite(c.Request.Context()) != nil {
+		return model.GetSiteTask(c.Request.Context(), c.GetInt("id"), c.GetInt("token_id"), taskID, middleware.IsTaskArtifactAccess(c))
+	}
 	if middleware.IsTaskArtifactAccess(c) {
 		task, exists, err := model.GetUniqueByOnlyTaskId(taskID)
 		if err != nil || !exists || task == nil {
@@ -336,7 +354,7 @@ func TaskArtifactContent(c *gin.Context) {
 		return
 	}
 	if !taskHasPluginExecution(task) {
-		if artifactKey != "video" || !legacyVideoAvailable(task) {
+		if task.OrganizationID != 0 || artifactKey != "video" || !legacyVideoAvailable(task) {
 			writeTaskArtifactError(c, http.StatusNotFound, "artifact_not_found", "Task or artifact not found")
 			return
 		}

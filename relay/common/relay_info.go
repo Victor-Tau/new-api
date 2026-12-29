@@ -1303,6 +1303,7 @@ func (t *TaskSubmitReq) UnmarshalMetadata(v any) error {
 }
 
 type TaskInfo struct {
+	UsageInvalid     bool            `json:"-"`
 	Code             int             `json:"code"`
 	TaskID           string          `json:"task_id"`
 	Status           string          `json:"status"`

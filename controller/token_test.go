@@ -20,9 +20,11 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 	"gorm.io/gorm"
 )
 
@@ -922,4 +924,44 @@ func TestOrganizationKeyEditPreservesSettlement(t *testing.T) {
 	assert.Equal(t, common.TokenStatusDisabled, archived.Status)
 	assert.EqualValues(t, 40, archived.ReservedQuota)
 	assert.Equal(t, 20, archived.UsedQuota)
+}
+
+func TestOrganizationBillingShowsOnlyKeyUsage(t *testing.T) {
+	db := setupTokenControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Site{}, &model.Organization{}, &model.OrganizationMember{}, &model.User{}, &model.OrganizationWallet{}))
+	org := model.Organization{Name: "Acme", Status: "active"}
+	require.NoError(t, db.Create(&org).Error)
+	site := model.Site{Kind: model.SiteOrganization, PathKey: []byte("acme"), OrganizationID: &org.ID, Status: "active"}
+	require.NoError(t, db.Create(&site).Error)
+	user := model.User{Username: "employee", AccountType: model.AccountOrganization, Status: common.UserStatusEnabled, Role: common.RoleCommonUser, Quota: 212121, UsedQuota: 939393}
+	require.NoError(t, db.Create(&user).Error)
+	member := model.OrganizationMember{OrganizationID: org.ID, UserID: user.Id, Status: model.MemberActive}
+	require.NoError(t, db.Create(&member).Error)
+	require.NoError(t, db.Create(&model.OrganizationWallet{OrganizationID: org.ID, Balance: 789789}).Error)
+	key := model.Token{SiteID: site.ID, OrganizationID: org.ID, MemberID: member.ID, UserId: user.Id, Key: "example", Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: 60, ReservedQuota: 15, UsedQuota: 40, AllowUserQuotaQuery: true}
+	require.NoError(t, db.Create(&key).Error)
+	cfg := operation_setting.GetGeneralSetting()
+	previous, stat := cfg.QuotaDisplayType, common.DisplayTokenStatEnabled
+	t.Cleanup(func() { cfg.QuotaDisplayType, common.DisplayTokenStatEnabled = previous, stat })
+	cfg.QuotaDisplayType, common.DisplayTokenStatEnabled = operation_setting.QuotaDisplayTypeTokens, false
+	get := func(fn gin.HandlerFunc) gjson.Result {
+		t.Helper()
+		c, w := newAuthenticatedContext(t, "GET", "/api/usage/token/", nil, user.Id)
+		c.Request = c.Request.WithContext(model.WithSite(c.Request.Context(), &site))
+		c.Request.Header.Set("Authorization", "Bearer sk-example")
+		c.Set("token_id", key.Id)
+		fn(c)
+		require.Equal(t, 200, w.Code)
+		for _, value := range []string{"user_quota", "212121", "939393", "789789"} {
+			assert.NotContains(t, w.Body.String(), value)
+		}
+		return gjson.ParseBytes(w.Body.Bytes())
+	}
+	assert.EqualValues(t, 45, get(GetTokenUsage).Get("data.total_available").Int())
+	assert.EqualValues(t, 40, get(GetTokenUsage).Get("data.total_used").Int())
+	assert.EqualValues(t, 4000, get(GetUsage).Get("total_usage").Int())
+	assert.EqualValues(t, 100, get(GetSubscription).Get("hard_limit_usd").Int())
+	require.NoError(t, db.Model(&key).Update("unlimited_quota", true).Error)
+	assert.False(t, get(GetTokenUsage).Get("data.total_granted").Exists())
+	assert.True(t, get(GetSubscription).Get("unlimited_quota").Bool())
 }

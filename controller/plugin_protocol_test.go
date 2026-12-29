@@ -428,7 +428,7 @@ func TestServeTaskPluginProtocolPostDurableObservationFailureUsesCanonicalRespon
 	assert.Equal(t, "server_error", response.Error.Code)
 	assert.Equal(t, "The task could not be observed.", response.Error.Message)
 	assert.Equal(t, "queued", response.Metadata["task_status"])
-	assert.Equal(t, "/v1/responses/resp_observation_failure", response.Metadata["retrieval_path"])
+	assert.Equal(t, "/retail/v1/responses/resp_observation_failure", response.Metadata["retrieval_path"])
 	assert.NotContains(t, recorder.Body.String(), "secret")
 	assert.NotContains(t, recorder.Body.String(), "database.invalid")
 }
@@ -1016,7 +1016,7 @@ func TestServeTaskPluginProtocolBackgroundNonStreamReturnsPendingWithoutObservat
 	require.True(t, ok)
 	assert.Equal(t, "task_background", metadata["task_id"])
 	assert.Equal(t, "queued", metadata["task_status"])
-	assert.Equal(t, "/v1/responses/resp_background", metadata["retrieval_path"])
+	assert.Equal(t, "/retail/v1/responses/resp_background", metadata["retrieval_path"])
 	assert.NotEqual(t, "text/event-stream", recorder.Header().Get("Content-Type"))
 }
 
@@ -1097,7 +1097,7 @@ func TestRetrieveTaskPluginResponsePendingSkipsRenderFinal(t *testing.T) {
 	assert.Empty(t, response["output"])
 	metadata, ok := response["metadata"].(map[string]any)
 	require.True(t, ok)
-	assert.Equal(t, "/v1/responses/resp_retrieve_pending", metadata["retrieval_path"])
+	assert.Equal(t, "/retail/v1/responses/resp_retrieve_pending", metadata["retrieval_path"])
 }
 
 func TestRetrieveTaskPluginResponseEchoesOriginModelName(t *testing.T) {

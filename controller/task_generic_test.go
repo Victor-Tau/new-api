@@ -174,7 +174,7 @@ func TestDashboardTaskArtifactsReturnsLegacyCapabilityWithoutUpstreamURL(t *test
 	assert.Empty(t, response.Data.Artifacts)
 	contentURL, err := url.Parse(response.Data.LegacyContentURL)
 	require.NoError(t, err)
-	assert.Equal(t, "/prefix/v1/tasks/"+task.TaskID+"/artifacts/video/content", contentURL.Path)
+	assert.Equal(t, "/prefix/retail/v1/tasks/"+task.TaskID+"/artifacts/video/content", contentURL.Path)
 	assert.True(t, service.VerifyTaskArtifactAccess(
 		contentURL.Query().Get(service.TaskArtifactAccessQueryParameter),
 		task.TaskID,
