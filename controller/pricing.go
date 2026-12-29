@@ -1,7 +1,9 @@
 package controller
 
 import (
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
@@ -39,7 +41,41 @@ func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string
 	return filtered
 }
 
+func organizationPricing(c *gin.Context) {
+	candidates, ok := organizationCatalog(c, "")
+	if !ok {
+		return
+	}
+	groups := make(map[string]string)
+	autoGroups := []string{}
+	models := make(map[string][]string)
+	for _, candidate := range candidates {
+		group, name := candidate.Group, candidate.Route.Model
+		if _, exists := groups[group.Code]; !exists {
+			groups[group.Code] = group.Name
+			autoGroups = append(autoGroups, group.Code)
+		}
+		if !slices.Contains(models[name], group.Code) {
+			models[name] = append(models[name], group.Code)
+		}
+	}
+	items := make([]gin.H, 0, len(models))
+	for _, name := range slices.Sorted(maps.Keys(models)) {
+		items = append(items, gin.H{"model_name": name, "enable_groups": models[name]})
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success":      true,
+		"data":         items,
+		"usable_group": groups,
+		"auto_groups":  autoGroups,
+	})
+}
+
 func GetPricing(c *gin.Context) {
+	if organizationCatalogRequest(c) {
+		organizationPricing(c)
+		return
+	}
 	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
 	usableGroup := service.GetUserUsableGroups(userGroup)
 	pricing := filterPricingByUsableGroups(model.GetPricing(), usableGroup)

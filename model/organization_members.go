@@ -104,7 +104,23 @@ func ListMembers(actor Actor, site *Site, memberID, offset, limit int) ([]Member
 
 // Grant nothing without a current contract explicitly covering every group.
 func validateMemberGroups(tx *gorm.DB, orgID int, ids []int) error {
-	if len(ids) != 0 {
+	if len(ids) == 0 {
+		return nil
+	}
+	contract, err := activeOrganizationContract(tx, orgID)
+	if err == ErrSiteMismatch {
+		return ErrOrganizationInput
+	}
+	if err != nil {
+		return err
+	}
+	var count int64
+	if err := tx.Table("contract_groups t").Joins("JOIN model_groups g ON g.id = t.model_group_id").
+		Where("t.contract_id = ? AND t.enabled = ? AND g.enabled = ? AND g.id IN ?", contract.ID, true, true, ids).
+		Count(&count).Error; err != nil {
+		return err
+	}
+	if count != int64(len(ids)) {
 		return ErrOrganizationInput
 	}
 	return nil

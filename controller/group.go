@@ -25,6 +25,19 @@ func GetGroups(c *gin.Context) {
 
 func GetUserGroups(c *gin.Context) {
 	usableGroups := make(map[string]map[string]any)
+	if organizationCatalogRequest(c) {
+		candidates, ok := organizationCatalog(c, "")
+		if !ok {
+			return
+		}
+		for _, candidate := range candidates {
+			group := candidate.Group
+			usableGroups[group.Code] = map[string]any{"id": group.ID, "desc": group.Name, "ratio": "contract"}
+		}
+		usableGroups["auto"] = map[string]any{"desc": "Auto", "ratio": "auto"}
+		c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": usableGroups})
+		return
+	}
 	userGroup := ""
 	// /api/user/groups is public, so anonymous requests have no user id and use the public groups
 	if userId := c.GetInt("id"); userId > 0 {

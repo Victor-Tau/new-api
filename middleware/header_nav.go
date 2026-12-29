@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
 )
 
@@ -103,6 +104,10 @@ func parseHeaderNavBool(value any, fallback bool) bool {
 
 func HeaderNavModuleAuth(module string) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if site := model.RequestSite(c.Request.Context()); site != nil && site.Kind == model.SiteOrganization {
+			UserAuth()(c)
+			return
+		}
 		access := getHeaderNavAccess(module)
 		if !access.Enabled {
 			// Keep root pricing management available without reopening the public model square.

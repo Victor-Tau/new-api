@@ -32,14 +32,24 @@ import (
 
 func ListCodexModels(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
-	groups, err := getModelListGroups(c)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": types.OpenAIError{Message: i18n.T(c, i18n.MsgDatabaseError), Type: string(types.ErrorTypeNewAPIError)}})
-		return
+	enterprise := organizationCatalogRequest(c)
+	var groups modelListGroups
+	var channels []*model.Channel
+	var allowedModels map[int]map[string]struct{}
+	var err error
+	if enterprise {
+		candidates, ok := organizationCatalog(c, "")
+		if !ok {
+			return
+		}
+		channels, allowedModels, err = organizationCodexChannels(c, candidates)
+	} else {
+		groups, err = getModelListGroups(c)
+		if err == nil {
+			channels, allowedModels, err = codexModelCatalogChannels(c, groups.ownerGroups)
+		}
 	}
-
 	models := make([]common.RawMessage, 0)
-	channels, allowedModels, err := codexModelCatalogChannels(c, groups.ownerGroups)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": types.OpenAIError{Message: i18n.T(c, i18n.MsgDatabaseError), Type: string(types.ErrorTypeNewAPIError)}})
 		return
@@ -53,7 +63,7 @@ func ListCodexModels(c *gin.Context) {
 	for _, channel := range channels {
 		if channel.Type != constant.ChannelTypeAdvancedCustom || channel.Status != common.ChannelStatusEnabled ||
 			!service.ChannelAllowsClientRequest(c, channel) ||
-			!slices.ContainsFunc(channel.GetGroups(), func(group string) bool { return slices.Contains(groups.ownerGroups, group) }) {
+			!enterprise && !slices.ContainsFunc(channel.GetGroups(), func(group string) bool { return slices.Contains(groups.ownerGroups, group) }) {
 			continue
 		}
 		config := channel.GetOtherSettings().AdvancedCustom
@@ -122,6 +132,22 @@ func ListCodexModels(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"models": models})
 }
 
+func organizationCodexChannels(c *gin.Context, candidates []model.OrganizationCandidate) ([]*model.Channel, map[int]map[string]struct{}, error) {
+	pin, pinned, _ := service.GetChannelConstraints(c).ResolvedPin()
+	allowed := make(map[int]map[string]struct{})
+	for _, candidate := range candidates {
+		route := candidate.Route
+		if route.ChannelType != constant.ChannelTypeAdvancedCustom || pinned && route.ChannelID != pin.ChannelId {
+			continue
+		}
+		if allowed[route.ChannelID] == nil {
+			allowed[route.ChannelID] = make(map[string]struct{})
+		}
+		allowed[route.ChannelID][route.Model] = struct{}{}
+	}
+	return loadCodexChannels(allowed)
+}
+
 func codexModelCatalogChannels(c *gin.Context, groups []string) ([]*model.Channel, map[int]map[string]struct{}, error) {
 	if len(groups) == 0 {
 		return nil, nil, nil
@@ -138,7 +164,6 @@ func codexModelCatalogChannels(c *gin.Context, groups []string) ([]*model.Channe
 		return nil, nil, err
 	}
 	channelModels := make(map[int]map[string]struct{})
-	channelIDs := make([]int, 0)
 	for _, ability := range abilities {
 		if ability.ChannelType != constant.ChannelTypeAdvancedCustom || !slices.Contains(groups, ability.Group) {
 			continue
@@ -153,13 +178,20 @@ func codexModelCatalogChannels(c *gin.Context, groups []string) ([]*model.Channe
 			continue
 		}
 		if channelModels[ability.ChannelId] == nil {
-			channelIDs = append(channelIDs, ability.ChannelId)
 			channelModels[ability.ChannelId] = make(map[string]struct{})
 		}
 		channelModels[ability.ChannelId][ability.Model] = struct{}{}
 	}
-	if len(channelIDs) == 0 {
+	return loadCodexChannels(channelModels)
+}
+
+func loadCodexChannels(channelModels map[int]map[string]struct{}) ([]*model.Channel, map[int]map[string]struct{}, error) {
+	if len(channelModels) == 0 {
 		return nil, nil, nil
+	}
+	channelIDs := make([]int, 0, len(channelModels))
+	for id := range channelModels {
+		channelIDs = append(channelIDs, id)
 	}
 	channels, err := model.GetChannelsByIds(channelIDs)
 	slices.SortFunc(channels, func(a, b *model.Channel) int {

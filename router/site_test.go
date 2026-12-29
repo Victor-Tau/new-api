@@ -14,6 +14,7 @@ import (
 
 	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -45,6 +46,7 @@ func TestSiteDispatch(t *testing.T) {
 		c.String(200, "%s %s %s", s.PathKey, c.Request.URL.Path, c.Request.RequestURI)
 	}
 	engine.GET("/v1/models", echo)
+	engine.GET("/v1/responses", echo)
 	engine.GET("/api/status", echo)
 	engine.POST("/api/user/login", echo)
 	engine.POST("/api/user/register", echo)
@@ -72,7 +74,7 @@ func TestSiteDispatch(t *testing.T) {
 		assert.Equal(t, 200, rec.Code, path)
 		assert.Equal(t, "console", rec.Body.String(), path)
 	}
-	for _, path := range []string{"/", "/v1/models", "/unknown/", "/retail/retail/", "/retail/retail/v1/models", "/retail/platform/", "/retail/api/setup", "/retail/api/unknown", "/retail/api/missing", "/retail/assets/missing.js", "/retail/invalid", "/platform/v1/models", "/平台/", "/acme/v1/models", "/acme/custom", "/platform/custom", "/retail/api/user/2", "/retail/v1/models/"} {
+	for _, path := range []string{"/", "/v1/models", "/unknown/", "/retail/retail/", "/retail/retail/v1/models", "/retail/platform/", "/retail/api/setup", "/retail/api/unknown", "/retail/api/missing", "/retail/assets/missing.js", "/retail/invalid", "/platform/v1/models", "/平台/", "/acme/v1/responses", "/acme/custom", "/platform/custom", "/retail/api/user/2", "/retail/v1/models/"} {
 		rec := request("GET", path)
 		assert.Equal(t, http.StatusNotFound, rec.Code, path)
 		assert.NotContains(t, rec.Body.String(), "console", path)
@@ -160,4 +162,70 @@ func TestRetailLoginWalletSubscriptionAndInvoice(t *testing.T) {
 	}
 	require.NoError(t, db.First(&user).Error)
 	assert.Equal(t, 56789, user.Quota)
+}
+
+func TestOrganizationKeyCatalogAndSelection(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	db := model.DB
+	require.NoError(t, i18n.Init())
+	require.NoError(t, db.AutoMigrate(&model.Site{}, &model.Channel{}, &model.Organization{}, &model.OrganizationMember{}, &model.OrganizationMemberGroup{}, &model.ModelGroup{}, &model.ModelGroupChannel{}, &model.ModelGroupModel{}, &model.OrganizationContract{}, &model.ContractGroup{}, &model.Option{}))
+	org := model.Organization{Name: "Acme", Status: "active"}
+	require.NoError(t, db.Create(&org).Error)
+	site := model.Site{Kind: model.SiteOrganization, PathKey: []byte("acme"), OrganizationID: &org.ID, Status: "active"}
+	require.NoError(t, db.Create(&site).Error)
+	retail := model.SiteRetail
+	require.NoError(t, db.Create(&model.Site{Kind: retail, PathKey: []byte(retail), SystemKey: &retail, Status: "active"}).Error)
+	employee := model.User{AccountType: model.AccountOrganization, Username: "employee", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "VIP0"}
+	require.NoError(t, db.Create(&employee).Error)
+	member := model.OrganizationMember{UserID: employee.Id, OrganizationID: org.ID, Status: model.MemberActive, LimitQuota: 50000}
+	require.NoError(t, db.Create(&member).Error)
+	channel := model.Channel{Key: "hidden", Type: 1, Group: "unrelated", Models: "X,Y", ModelMapping: new(`{"X":"Y"}`), Status: common.ChannelStatusEnabled}
+	require.NoError(t, db.Create(&channel).Error)
+	contract := model.OrganizationContract{OrganizationID: org.ID, Version: 1, Mode: "floating", Status: "published", EffectiveAt: time.Now().Unix() - 10, ExpiresAt: time.Now().Unix() + 600}
+	require.NoError(t, db.Create(&contract).Error)
+	require.NoError(t, db.Create(&model.Option{Key: "ModelPrice", Value: `{"X":1,"Y":2}`}).Error)
+	for i, code := range []string{"codex", "claude"} {
+		group := model.ModelGroup{Code: code, Name: code, Enabled: true, BaseRatio: 1}
+		require.NoError(t, db.Create(&group).Error)
+		require.NoError(t, db.Create(&model.ModelGroupModel{ModelGroupID: group.ID, Model: []string{"X", "Y"}[i]}).Error)
+		require.NoError(t, db.Create(&model.ModelGroupChannel{ModelGroupID: group.ID, ChannelID: channel.Id}).Error)
+		require.NoError(t, db.Create(&model.ContractGroup{ContractID: contract.ID, ModelGroupID: group.ID, Enabled: true, Position: i}).Error)
+		require.NoError(t, db.Create(&model.OrganizationMemberGroup{OrganizationID: org.ID, MemberID: member.ID, ModelGroupID: group.ID}).Error)
+	}
+	key := model.Token{UserId: employee.Id, Key: "employee", Group: "codex", SiteID: site.ID, MemberID: member.ID, OrganizationID: org.ID, UnlimitedQuota: true}
+	require.NoError(t, db.Create(&key).Error)
+	engine := gin.New()
+	engine.Use(siteRoute)
+	SetRelayRouter(engine)
+	handler := DispatchSite(engine)
+	read := func(path string, status int) gjson.Result {
+		t.Helper()
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("Authorization", "Bearer sk-employee")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, req)
+		require.Equal(t, status, response.Code, path)
+		assert.NotContains(t, response.Body.String(), "hidden")
+		return gjson.ParseBytes(response.Body.Bytes())
+	}
+	assert.EqualValues(t, 1, read("/acme/v1/models", 200).Get("data.#").Int())
+	assert.Equal(t, "X", read("/acme/v1/models/X", 200).Get("id").String())
+	read("/acme/v1/models/Y", 404)
+	read("/retail/v1/models", 403)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequestWithContext(model.WithSite(t.Context(), &site), "POST", "/v1/chat/completions", nil)
+	c.Set("id", employee.Id)
+	c.Set("token_id", key.Id)
+	c.Set("token_key", key.Key)
+	retry := &service.RetryParam{Ctx: c, ModelName: "X", TokenGroup: "codex", Retry: new(0)}
+	selected, group, problem := service.SelectChannelForRequest(c, "X", retry)
+	require.Nil(t, problem)
+	require.NotNil(t, selected)
+	assert.Equal(t, channel.Id, selected.Id)
+	assert.Equal(t, "codex", group)
+	require.NoError(t, db.Model(&member).Update("status", model.MemberDisabled).Error)
+	selected, _, problem = service.SelectChannelForRequest(c, "X", retry)
+	assert.Nil(t, selected)
+	assert.NotNil(t, problem)
+	read("/acme/v1/models", 403)
 }

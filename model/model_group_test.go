@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"math"
 	"testing"
+	"time"
 )
 
 func TestExplicitModelGroupRouting(t *testing.T) {
@@ -76,4 +77,110 @@ func TestExplicitModelGroupRouting(t *testing.T) {
 	groups, err := ListModelGroups(db)
 	require.NoError(t, err)
 	assert.Len(t, groups, 3)
+}
+
+func TestOrganizationCandidates(t *testing.T) {
+	db, actor := setupOrganizationProvisioning(t)
+	require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}, &OrganizationContract{}, &ContractGroup{}))
+	one, err := ProvisionOrganization(actor, "First", "first", MemberInput{Username: "u1", LimitQuota: 1000}, nil)
+	require.NoError(t, err)
+	two, err := ProvisionOrganization(actor, "Second", "second", MemberInput{Username: "u2"}, nil)
+	require.NoError(t, err)
+	require.NoError(t, ActivateMember(&one.Site, one.ActivationToken, "valid passphrase"))
+	userID, memberID, orgID := one.Member.UserID, one.Member.ID, one.Organization.ID
+	now := time.Now().Unix()
+	contract := OrganizationContract{OrganizationID: orgID, Version: 1, Status: "published", Mode: "floating", EffectiveAt: now - 60, ExpiresAt: now + 3600}
+	require.NoError(t, db.Create(&contract).Error)
+	channel := Channel{Type: 1, Key: "unused", Models: "X,Y,Z", Group: "codex", Status: common.ChannelStatusEnabled}
+	require.NoError(t, db.Create(&channel).Error)
+	require.NoError(t, db.Create(&Ability{Group: "codex", Model: "Z", ChannelId: channel.Id, Enabled: true}).Error)
+	group := func(code, model string, position int) *ModelGroupSpec {
+		spec, err := SaveModelGroup(actor, ModelGroupSpec{
+			ModelGroup: ModelGroup{Code: code, Name: code, Enabled: true, BaseRatio: 1},
+			Models:     []string{model}, ChannelIDs: []int{channel.Id},
+		})
+		require.NoError(t, err)
+		require.NoError(t, db.Create(&ContractGroup{ContractID: contract.ID, ModelGroupID: spec.ID, Enabled: true, Position: position}).Error)
+		require.NoError(t, db.Create(&OrganizationMemberGroup{OrganizationID: orgID, MemberID: memberID, ModelGroupID: spec.ID}).Error)
+		return spec
+	}
+	x, y := group("codex", "X", 2), group("claude", "Y", 1)
+	require.NoError(t, validateMemberGroups(db, orgID, []int{x.ID, y.ID}))
+	require.ErrorIs(t, validateMemberGroups(db, orgID, []int{x.ID, x.ID}), ErrOrganizationInput)
+	key := Token{SiteID: one.Site.ID, OrganizationID: orgID, MemberID: memberID, UserId: userID,
+		Key: "key", Status: common.TokenStatusEnabled, UnlimitedQuota: true}
+	require.ErrorIs(t, ValidateOrganizationKey(db, &one.Site, userID, &key), ErrOrganizationInput)
+	key.Group = "auto"
+	for _, value := range []string{"[]", "null", "invalid", `["codex","unknown"]`, `["codex","codex"]`} {
+		key.AutoGroups = value
+		require.ErrorIs(t, ValidateOrganizationKey(db, &one.Site, userID, &key), ErrOrganizationInput)
+	}
+	key.Group, key.AutoGroups = "codex", ""
+	require.NoError(t, ValidateOrganizationKey(db, &one.Site, userID, &key))
+	require.NoError(t, db.Create(&key).Error)
+	list := func(tokenID int, name, requested string) []OrganizationCandidate {
+		t.Helper()
+		rows, err := OrganizationCandidates(db, &one.Site, userID, tokenID, name, requested)
+		require.NoError(t, err)
+		return rows
+	}
+	denied := func(name string) {
+		t.Helper()
+		rows, err := OrganizationCandidates(db, &one.Site, userID, key.Id, name, "")
+		require.ErrorIs(t, err, ErrSiteMismatch)
+		require.Empty(t, rows)
+	}
+	fixed := list(key.Id, "", "")
+	require.Len(t, fixed, 1)
+	assert.Equal(t, "X", fixed[0].Route.Model)
+	assert.Equal(t, x.ID, fixed[0].Group.ID)
+	assert.False(t, fixed[0].Auto)
+	denied("Y")
+	denied("x")
+	denied("Z")
+	require.Len(t, list(0, "Y", "claude"), 1)
+	_, err = OrganizationCandidates(db, &one.Site, userID, 0, "Y", "codex")
+	require.ErrorIs(t, err, ErrSiteMismatch)
+	_, err = OrganizationCandidates(db, &two.Site, userID, key.Id, "X", "")
+	require.ErrorIs(t, err, ErrSiteMismatch)
+
+	updateKey := func(values map[string]any) {
+		t.Helper()
+		require.NoError(t, db.Model(&key).Updates(values).Error)
+	}
+	updateKey(map[string]any{"group": "auto", "cross_group_retry": true})
+	auto := list(key.Id, "", "")
+	require.Len(t, auto, 2)
+	assert.Equal(t, "claude", auto[0].Group.Code)
+	assert.True(t, auto[0].Auto)
+	assert.True(t, auto[0].CrossGroupRetry)
+	updateKey(map[string]any{"auto_groups": `["codex","claude"]`})
+	assert.Equal(t, "codex", list(key.Id, "", "")[0].Group.Code)
+	updateKey(map[string]any{"model_limits_enabled": true, "model_limits": "Y"})
+	denied("X")
+	require.Len(t, list(key.Id, "", ""), 1)
+	updateKey(map[string]any{"model_limits_enabled": false, "auto_groups": "[]"})
+	denied("X")
+	updateKey(map[string]any{"auto_groups": `["codex","claude"]`})
+	require.NoError(t, db.Where("member_id = ? AND model_group_id = ?", memberID, x.ID).Delete(&OrganizationMemberGroup{}).Error)
+	denied("X")
+	require.Len(t, list(key.Id, "Y", ""), 1)
+	updateKey(map[string]any{"auto_groups": `["codex"]`})
+	denied("Y")
+	updateKey(map[string]any{"auto_groups": "", "expired_time": now - 1})
+	denied("Y")
+	updateKey(map[string]any{"expired_time": -1, "status": common.TokenStatusDisabled})
+	denied("Y")
+	updateKey(map[string]any{"status": common.TokenStatusEnabled})
+	require.NoError(t, db.Model(&ContractGroup{}).Where("contract_id = ? AND model_group_id = ?", contract.ID, y.ID).Update("enabled", false).Error)
+	require.ErrorIs(t, validateMemberGroups(db, orgID, []int{y.ID}), ErrOrganizationInput)
+	denied("Y")
+	require.NoError(t, db.Model(&ContractGroup{}).Where("contract_id = ? AND model_group_id = ?", contract.ID, y.ID).Update("enabled", true).Error)
+	require.NoError(t, db.Model(&contract).Update("expires_at", now).Error)
+	denied("Y")
+	require.NoError(t, db.Model(&contract).Update("expires_at", now+3600).Error)
+	require.Len(t, list(key.Id, "Y", ""), 1)
+	_, err = ChangeOrganization(actor, orgID, "suspend", MemberInput{})
+	require.NoError(t, err)
+	denied("Y")
 }

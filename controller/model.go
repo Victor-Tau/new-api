@@ -2,6 +2,7 @@ package controller
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay"
@@ -274,7 +276,65 @@ func (p modelListPolicy) allows(name string) bool {
 	return p.acceptUnsetPrice || helper.HasModelBillingConfig(name)
 }
 
+func organizationCatalogRequest(c *gin.Context) bool {
+	if c.Request == nil {
+		return false
+	}
+	site := model.RequestSite(c.Request.Context())
+	return site != nil && site.Kind == model.SiteOrganization
+}
+
+func organizationCatalog(c *gin.Context, name string) ([]model.OrganizationCandidate, bool) {
+	c.Header("Cache-Control", "private, no-store")
+	candidates, err := service.OrganizationCandidates(c, name)
+	if err != nil || len(candidates) == 0 {
+		if name != "" {
+			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": types.OpenAIError{
+				Message: i18n.T(c, i18n.MsgDistributorModelNotFound, map[string]any{"Model": name}),
+				Type:    "invalid_request_error",
+				Param:   "model",
+				Code:    "model_not_found",
+			}})
+		} else {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": types.OpenAIError{
+				Message: i18n.T(c, i18n.MsgDistributorGroupAccessDenied),
+				Type:    "permission_denied",
+			}})
+		}
+		return nil, false
+	}
+	return candidates, true
+}
+
+func organizationModelNames(candidates []model.OrganizationCandidate, group string) []string {
+	names := make(map[string]struct{})
+	for _, candidate := range candidates {
+		if group == "" || group == "auto" || group == candidate.Group.Code {
+			names[candidate.Route.Model] = struct{}{}
+		}
+	}
+	return slices.Sorted(maps.Keys(names))
+}
+
+// The personal owner and endpoint caches include channels outside the contract.
+func organizationModel(name string) dto.OpenAIModels {
+	return dto.OpenAIModels{Id: name, Object: "model", Created: 1626777600, OwnedBy: "organization"}
+}
+
 func ListModels(c *gin.Context, modelType int) {
+	if organizationCatalogRequest(c) {
+		candidates, ok := organizationCatalog(c, "")
+		if !ok {
+			return
+		}
+		names := organizationModelNames(candidates, "")
+		items := make([]dto.OpenAIModels, 0, len(names))
+		for _, name := range names {
+			items = append(items, organizationModel(name))
+		}
+		writeModelList(c, modelType, items)
+		return
+	}
 	policy := requestModelListPolicy(c)
 	userModelNames := make([]string, 0)
 	groups, err := getModelListGroups(c)
@@ -303,6 +363,10 @@ func ListModels(c *gin.Context, modelType int) {
 		userOpenAiModels = append(userOpenAiModels, buildOpenAIModel(modelName, ownerByModel))
 	}
 
+	writeModelList(c, modelType, userOpenAiModels)
+}
+
+func writeModelList(c *gin.Context, modelType int, userOpenAiModels []dto.OpenAIModels) {
 	switch modelType {
 	case constant.ChannelTypeAnthropic:
 		useranthropicModels := make([]dto.AnthropicModel, len(userOpenAiModels))
@@ -382,7 +446,22 @@ func EnabledListModels(c *gin.Context) {
 
 func RetrieveModel(c *gin.Context, modelType int) {
 	modelId := c.Param("model")
-	if aiModel, ok := openAIModelsMap[modelId]; ok {
+	var aiModel dto.OpenAIModels
+	var ok bool
+	if organizationCatalogRequest(c) {
+		if modelId == "" {
+			c.AbortWithStatus(http.StatusNotFound)
+			return
+		}
+		candidates, allowed := organizationCatalog(c, modelId)
+		if !allowed {
+			return
+		}
+		aiModel, ok = organizationModel(candidates[0].Route.Model), true
+	} else {
+		aiModel, ok = openAIModelsMap[modelId]
+	}
+	if ok {
 		switch modelType {
 		case constant.ChannelTypeAnthropic:
 			c.JSON(200, dto.AnthropicModel{

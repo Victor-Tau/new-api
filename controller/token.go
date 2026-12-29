@@ -116,7 +116,7 @@ func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) boo
 			return false
 		}
 		seen[group] = struct{}{}
-		if !service.IsUserSelectableGroup(userGroup, group) {
+		if site := model.RequestSite(c.Request.Context()); (site == nil || site.Kind != model.SiteOrganization) && !service.IsUserSelectableGroup(userGroup, group) {
 			common.ApiErrorT(c, "Auto group {{group}} is unavailable or unauthorized", map[string]any{"group": group})
 			return false
 		}
@@ -176,6 +176,23 @@ func GetToken(c *gin.Context) {
 }
 
 func GetTokenAutoGroups(c *gin.Context) {
+	if site := model.RequestSite(c.Request.Context()); site != nil && site.Kind == model.SiteOrganization {
+		candidates, err := service.OrganizationCandidates(c, "")
+		if err != nil {
+			organizationFailure(c, err)
+			return
+		}
+		groups := []string{}
+		seen := map[string]bool{}
+		for _, candidate := range candidates {
+			if !seen[candidate.Group.Code] {
+				groups = append(groups, candidate.Group.Code)
+				seen[candidate.Group.Code] = true
+			}
+		}
+		common.ApiSuccess(c, gin.H{"groups": groups, "max_count": setting.GetMaxTokenAutoGroups()})
+		return
+	}
 	userGroup, err := getTokenRequestUserGroup(c)
 	if err != nil {
 		common.ApiError(c, err)
@@ -296,6 +313,22 @@ func GetTokenUsage(c *gin.Context) {
 	})
 }
 
+func validateSiteKey(c *gin.Context, token *model.Token, auto tokenAutoGroupsInput) bool {
+	site := model.RequestSite(c.Request.Context())
+	if site == nil || site.Kind != model.SiteOrganization {
+		return true
+	}
+	if auto.Set && (token.Group != "auto" || len(auto.Groups) == 0) {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return false
+	}
+	if err := model.ValidateOrganizationKey(model.DB.WithContext(c.Request.Context()), site, c.GetInt("id"), token); err != nil {
+		organizationFailure(c, err)
+		return false
+	}
+	return true
+}
+
 func AddToken(c *gin.Context) {
 	request := tokenRequest{}
 	err := c.ShouldBindJSON(&request)
@@ -366,6 +399,9 @@ func AddToken(c *gin.Context) {
 	cleanToken.AllowUserQuotaQuery = request.AllowUserQuotaQuery == nil || *request.AllowUserQuotaQuery
 	if err := cleanToken.BindToSite(c.Request.Context()); err != nil {
 		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	if !validateSiteKey(c, &cleanToken, request.AutoGroups) {
 		return
 	}
 	err = cleanToken.Insert()
@@ -473,6 +509,13 @@ func UpdateToken(c *gin.Context) {
 				return
 			}
 		}
+	}
+	if cleanToken.OrganizationID != 0 && cleanToken.Status == common.TokenStatusEnabled && previous.Status == common.TokenStatusDisabled {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	if (statusOnly == "" || cleanToken.Status == common.TokenStatusEnabled) && !validateSiteKey(c, cleanToken, request.AutoGroups) {
+		return
 	}
 	err = cleanToken.Update()
 	if err != nil {

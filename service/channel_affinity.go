@@ -594,6 +594,14 @@ func GetPreferredChannelByAffinity(c *gin.Context, modelName string, usingGroup 
 			ttlSeconds = setting.DefaultTTLSeconds
 		}
 		cacheKeySuffix := buildChannelAffinityCacheKeySuffix(rule, modelName, usingGroup, affinityValue)
+		if organizationRequest(c) {
+			// Rules may omit group and model names. Tenant isolation is mandatory
+			// even when a rule uses an arbitrary caller-provided session value.
+			site := model.RequestSite(c.Request.Context())
+			namespace := strings.Join([]string{strconv.Itoa(site.ID), strconv.Itoa(site.Binding().OrganizationID),
+				strconv.Itoa(c.GetInt("id")), strconv.Itoa(c.GetInt("token_id")), cacheKeySuffix}, ":")
+			cacheKeySuffix = "organization:" + common.GenerateHMACWithKey(authSigningKey("organization-affinity"), namespace)
+		}
 		cacheKeyFull := channelAffinityCacheNamespace + ":" + cacheKeySuffix
 		state.SessionMode, state.SessionModeSource = EffectiveSessionMode(setting, rule)
 		state.RuleName = rule.Name

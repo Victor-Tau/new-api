@@ -89,7 +89,22 @@ func Distribute() func(c *gin.Context) {
 		}
 		common.SetContextKey(c, constant.ContextKeyOriginalModel, modelRequest.Model)
 		_, pinned, _ := constraints.ResolvedPin()
-		if !pinned {
+		site := model.RequestSite(c.Request.Context())
+		enterprise := site != nil && site.Kind == model.SiteOrganization
+		if enterprise {
+			if !shouldSelectChannel || modelRequest.Model == "" {
+				abortRelayWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorTokenNoModelAccess))
+				return
+			}
+			if c.Request.URL.Path == "/pg/chat/completions" {
+				if _, ok := GetSessionAuthIdentity(c); !ok || modelRequest.Group == "" {
+					abortRelayWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorGroupAccessDenied))
+					return
+				}
+				c.Set("organization_playground_group", modelRequest.Group)
+				common.SetContextKey(c, constant.ContextKeyUsingGroup, modelRequest.Group)
+			}
+		} else if !pinned {
 			// Select a channel for the user
 			// check token model mapping
 			modelLimitEnable := common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled)
@@ -177,8 +192,14 @@ func Distribute() func(c *gin.Context) {
 			}
 		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
-		if setupErr := SetupContextForSelectedChannel(c, channel, modelRequest.Model); setupErr != nil && channel != nil {
-			service.RecordRelayErrorLog(c, channel.Id, setupErr, nil)
+		if setupErr := SetupContextForSelectedChannel(c, channel, modelRequest.Model); setupErr != nil {
+			if enterprise {
+				abortRelayWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorTokenNoModelAccess))
+				return
+			}
+			if channel != nil {
+				service.RecordRelayErrorLog(c, channel.Id, setupErr, nil)
+			}
 		}
 		c.Next()
 		if channel != nil && c.Writer != nil && c.Writer.Status() < http.StatusBadRequest {
@@ -723,6 +744,10 @@ func getTaskOriginModelName(c *gin.Context) string {
 }
 
 func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, modelName string) *types.NewAPIError {
+	if err := service.RevalidateOrganizationChannel(c, channel, modelName); err != nil {
+		return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgDistributorTokenNoModelAccess)), types.ErrorCodeAccessDenied,
+			http.StatusForbidden, types.ErrOptionWithSkipRetry())
+	}
 	c.Set("original_model", modelName) // for retry
 	expectedPlugin := c.GetString("expected_task_plugin_key")
 	if channel == nil {

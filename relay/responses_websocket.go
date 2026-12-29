@@ -913,7 +913,22 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 		}
 		return types.NewErrorWithStatusCode(errors.New("upstream route changed; reconnect required"), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
 	}
-	if pin, found, _ := service.GetChannelConstraints(c).ResolvedPin(); found {
+	pin, pinned, _ := service.GetChannelConstraints(c).ResolvedPin()
+	if site := appmodel.RequestSite(c.Request.Context()); site != nil && site.Kind == appmodel.SiteOrganization {
+		candidates, err := service.OrganizationCandidates(c, model)
+		matched := false
+		for _, candidate := range candidates {
+			if candidate.Group.Code == s.lockedGroup && candidate.Route.ChannelID == s.lockedChannelID {
+				c.Set("organization_candidate", candidate)
+				common.SetContextKey(c, appconstant.ContextKeyUsingGroup, s.lockedGroup)
+				matched = true
+				break
+			}
+		}
+		if err != nil || !matched || pinned && pin.ChannelId != s.lockedChannelID {
+			return types.NewErrorWithStatusCode(appmodel.ErrSiteMismatch, types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+		}
+	} else if pinned {
 		if pin.ChannelId != s.lockedChannelID {
 			return types.NewErrorWithStatusCode(errors.New("channel pin changed; reconnect required"), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
 		}
@@ -1366,6 +1381,13 @@ func buildResponsesWSErrorPayload(eventID, streamID string, apiErr *types.NewAPI
 // pinned to a channel: the check is stricter there on purpose, because a
 // persistent connection keeps serving the model after the pin was resolved.
 func checkResponsesWSModelAccess(c *gin.Context, modelName string) *types.NewAPIError {
+	if site := appmodel.RequestSite(c.Request.Context()); site != nil && site.Kind == appmodel.SiteOrganization {
+		candidates, err := service.OrganizationCandidates(c, modelName)
+		if err != nil || len(candidates) == 0 {
+			return types.NewErrorWithStatusCode(appmodel.ErrSiteMismatch, types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+		}
+		return nil
+	}
 	if !common.GetContextKeyBool(c, appconstant.ContextKeyTokenModelLimitEnabled) {
 		return nil
 	}

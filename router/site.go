@@ -126,12 +126,23 @@ func siteRoute(c *gin.Context) {
 }
 
 func siteAllows(kind, method, route string) bool {
+	if kind == model.SiteOrganization && method == http.MethodGet {
+		switch route {
+		case "/v1/models", "/v1/models/:model", "/v1/codex/models", "/v1beta/models", "/v1beta/openai/models",
+			"/api/user/self/groups", "/api/user/models", "/api/pricing":
+			return true
+		}
+	}
 	if !strings.HasPrefix(route, "/api/") {
 		return kind == model.SiteRetail && under(route, "/v1", "/v1beta", "/mj", "/:mode/mj", "/pg", "/dashboard/billing")
 	}
 	platform := kind == model.SitePlatform
 	retail := kind == model.SiteRetail
 	if kind == model.SiteOrganization {
+		switch route {
+		case "/api/token/", "/api/token/:id", "/api/token/:id/key", "/api/token/auto-groups":
+			return true
+		}
 		return under(route, "/api/organization/members") || route == "/api/organization/activate" || route == "/api/user/self" && method == http.MethodGet ||
 			under(route, "/api/user/login", "/api/user/auth", "/api/user/passkey", "/api/user/sessions", "/api/verify") ||
 			under(route, "/api/user/2fa") && route != "/api/user/2fa/stats"

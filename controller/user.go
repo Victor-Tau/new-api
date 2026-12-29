@@ -662,6 +662,19 @@ func generateDefaultSidebarConfig(userRole int) string {
 }
 
 func GetUserModels(c *gin.Context) {
+	if organizationCatalogRequest(c) {
+		candidates, ok := organizationCatalog(c, "")
+		if !ok {
+			return
+		}
+		names := organizationModelNames(candidates, c.Query("group"))
+		if len(names) == 0 {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
+		common.ApiSuccess(c, names)
+		return
+	}
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		id = c.GetInt("id")
