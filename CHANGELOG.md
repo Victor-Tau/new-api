@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v1.0.0...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v1.1.0...main)
+
+## [v1.1.0](https://github.com/Victor-Tau/new-api/compare/v1.0.0...v1.1.0) - 2026-12-30
 
 - **从 v1.0.0 升级时请同步更换客户前端和四个服务**。个人站登录、刷新、个人资料和用户管理接口移除 `role`，旧版客户前端无法识别新版登录响应。如有自定义插件，请先核对新增的保留路径 `/administrators` 和 `/billing`。请按[升级步骤](./docs/deployment/deployment.md#在线升级)备份并停写，不要重复初始化数据库或混用服务版本。新装请使用同版安装器。
 - 所有账号设置新密码时须为 8 至 128 个字符，含字母和数字，并且混用大小写字母或含特殊字符。旧密码可继续登录。
