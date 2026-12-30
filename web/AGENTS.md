@@ -193,7 +193,7 @@
 - 测试必须保护真实用户行为、稳定 API 契约或明确回归路径；禁止为了覆盖率添加 smoke、sleep/timing、随机输入、日志输出或只证明代码运行的测试。
 - 新增或大幅重写测试时优先使用 Vitest 与 React Testing Library 的标准断言和查询方式，避免手写通用断言辅助函数；只有表达项目特定业务不变量时才抽取测试 helper。
 - 清理测试时先合并重复场景、删除不明不白的实现细节断言；若旧测试间接覆盖了真实契约，需替换为更小、更直接的行为测试。
-- 在 `web/` 目录优先本地执行 `bun check -b`、`bun run test` 和涉及文件的 lint。获授权推送后，另行核对 [CI](../.github/workflows/ci.yml) 的提交 SHA 和结果。
+- 按[测试环境选择](../docs/deployment/local-development.md#选择测试环境)执行。在本机测试时，进入 `web/` 运行 `bun check -b`、`bun run test` 和涉及文件的 lint。使用 GitHub 远程测试时，核对 [CI](../.github/workflows/ci.yml) 的提交 SHA、前端检查及各测试分片结果。
 
 ### 3.15 依赖管理
 

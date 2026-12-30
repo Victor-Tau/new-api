@@ -6,7 +6,7 @@
 
 ## 验证记录
 
-列出本地验证命令、结果和未验证项。推送后附对应提交的 GitHub Actions 运行链接和结果。
+注明[测试环境](../docs/deployment/local-development.md#选择测试环境)、提交 SHA、结果和未覆盖项。选本机时列出命令和关键依赖版本，选远程时附 GitHub Actions 链接。两处都运行时分开列出。
 
 ## 提交前检查
 

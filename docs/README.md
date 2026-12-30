@@ -21,7 +21,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [部署指南](./deployment/deployment.md) | 四服务全新安装、站点代理、备份恢复和版本发布 |
-| [本地开发与持续集成](./deployment/local-development.md) | 本地编译与测试、GitHub Actions 多库验证、发布与产物校验 |
+| [本地开发与持续集成](./deployment/local-development.md) | 选择本机或 GitHub 远程测试、验证多库、发布与校验产物 |
 | [环境变量](./deployment/environment-variables.md) | 服务端配置、默认值和生效条件 |
 | [宝塔面板部署](./deployment/bt-panel.md) | 使用宝塔终端安装四服务，配置三个 HTTPS 站点 |
 

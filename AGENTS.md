@@ -20,8 +20,8 @@
 
 ## 本地开发与持续集成
 
-- 开发时优先在本地编译、检查类型和运行单元测试。按改动范围验证 Go 各模块、Rust 和前端，命令见[开发指南](docs/deployment/local-development.md#本地验证)。
-- 仅推送已获授权的分支。推送后由 GitHub Actions 的 [CI](.github/workflows/ci.yml) 完成最终多库验证，按需运行 [CPR 验证](.github/workflows/cpr.yml)。核对提交 SHA 和各项结果，分开报告本地与远程验证。CI 和 CPR 验证不发布、不部署。
+- 测试阶段可选[本机测试或 GitHub 远程测试](docs/deployment/local-development.md#选择测试环境)。按用户指定的方式执行，未指定时优先本机。根据变更范围覆盖 Go 各模块、Rust、前端和数据库。选择本机时，在本机完成验收即可，无需另行触发或等待远程 CI。
+- 仅推送已获授权的分支。选择远程测试时，通过 GitHub Actions 的 [CI](.github/workflows/ci.yml) 验证目标提交，按需运行 [CPR 验证](.github/workflows/cpr.yml)。记录所选环境、提交 SHA、实际结果和未覆盖项。两处都运行时分开报告。CI 和 CPR 验证不发布、不部署。
 - 正式服务端构建和发布必须在[同一工作流](.github/workflows/release.yml)完成。按[维护者发布流程](docs/deployment/deployment.md#维护者发布)，从已同步的 main 运行 `scripts/publish --check <tag>` 和 `scripts/publish <tag>`，原子推送 main 与注释标签。只发布 Linux amd64 单实例 Docker 版。核对版本、签名、校验和、镜像及安装包。不得移动标签、覆盖已发布版本或泄露密钥。正式版默认支持在线升级。就绪前的迁移须允许恢复旧进程。仅在验证升级后的数据和配置可由旧版读取时使用 `--rollback-safe` 开放手动回退。
 
 ## 后端

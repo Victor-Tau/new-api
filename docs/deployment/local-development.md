@@ -1,6 +1,17 @@
 # 本地开发与持续集成
 
-开发时优先在本地编译、检查类型和运行单元测试。获授权推送后，由 GitHub Actions 完成最终多库验证。正式发布须单独走[发布流程](#正式发布)。详见[仓库规则](../../AGENTS.md#本地开发与持续集成)、[前端规范](../../web/AGENTS.md#316-构建与部署)和[决策记录](../../.agents/notes/implemented/process/2026-12-30-local-development.md)。
+测试阶段可以选择本机或 GitHub Actions。正式版本单独走[发布流程](#正式发布)。详见[仓库规则](../../AGENTS.md#本地开发与持续集成)、[前端规范](../../web/AGENTS.md#316-构建与部署)和[决策记录](../../.agents/notes/implemented/process/2026-12-30-local-development.md)。
+
+## 选择测试环境
+
+按任务指定的环境执行。未指定时优先使用本机。两种方式都按改动范围核对验收条件，记录提交 SHA、测试结果、跳过项和未覆盖项。
+
+| 方式 | 适用场景 | 验收依据 |
+| --- | --- | --- |
+| [本机测试](#本地验证) | 需要快速反馈、远程排队或代码尚未推送 | 运行下方相应命令，记录工具和测试库版本。通过后即可完成测试阶段，无需触发或等待远程 CI。 |
+| [GitHub 远程测试](#推送后的验证) | 需要托管运行器、多库矩阵或可共享的运行记录 | 在获授权的分支上触发 CI，核对目标 SHA、各分片和矩阵结果，附运行链接。 |
+
+选择本机时，只报告实际运行的数据库版本和测试范围。切换环境后，排队、取消或跳过的任务不计为通过。已有失败需要说明原因并针对同一问题复测。两处均运行时分别记录。推送或拉取请求可能自动触发检查，仓库已有的分支保护规则继续生效。
 
 ## 本地验证
 
@@ -59,13 +70,20 @@ make build-tokenkit-rust
 
 ## 推送后的验证
 
-仅推送已获授权的分支。通过拉取请求触发 [CI](../../.github/workflows/ci.yml)，也可以在已推送的分支上手动运行。核对提交 SHA 和[各项结果](#检查范围)，分开记录本地和远程验证。未推送时明确标注 CI 未运行。
+选择 GitHub 远程测试时，仅推送已获授权的分支。通过拉取请求触发 [CI](../../.github/workflows/ci.yml)，也可以在已推送的分支上手动运行。下例用于当前分支已经与远端同步的情况。核对输出中的 `headSha` 与目标提交一致，再将 `RUN_ID` 替换为对应的 `databaseId`，查看[各项结果](#检查范围)。
+
+```bash
+branch=$(git branch --show-current)
+gh workflow run ci.yml --ref "$branch"
+gh run list --workflow ci.yml --branch "$branch" --commit "$(git rev-parse HEAD)" --json databaseId,headSha,status,conclusion,url
+gh run watch RUN_ID --exit-status
+```
 
 普通分支推送不会生成独立的服务端安装包。推送到 `codex/cpr-transfer` 会运行 [CPR 验证](../../.github/workflows/cpr.yml)，通过临时版本检查组件组装、程序版本和校验和。该流程无发布权限，后续推送会取消同分支尚未完成的旧验证。
 
 ## 正式发布
 
-**正式服务端构建与 GitHub Release 发布必须在同一工作流中完成。** 按[维护者发布流程](./deployment.md#维护者发布)准备新版本。不得发布本地开发产物。CI 和 CPR 验证不发布、不部署。
+**无论选择哪种测试方式，正式服务端构建、签名与 GitHub Release 发布都在同一发布工作流中完成。** 按[维护者发布流程](./deployment.md#维护者发布)准备新版本。不得发布本地开发产物。CI 和 CPR 验证不发布、不部署。
 
 1. 在已与远端同步的 `main` 上核对变更和更新日志。用相同选项依次执行 `scripts/publish --check <tag>` 和 `scripts/publish <tag>`，由脚本原子推送发布提交与新标签。
 2. [Release (Linux amd64)](../../.github/workflows/release.yml) 并行构建平台前端、客户前端、Rust 网关和 TokenKit，同步检查更新策略并准备 Go 依赖。组装任务下载同次运行中同一提交的平台前端、网关和原生库，校验下载摘要后静态链接。全部任务通过后，发布任务校验程序摘要，用它制作镜像、更新包和离线安装包。客户静态文件与代理示例单独打包。
