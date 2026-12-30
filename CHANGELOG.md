@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.6.0...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.6.1...main)
+
+## [v0.6.1](https://github.com/Victor-Tau/new-api/compare/v0.6.0...v0.6.1) - 2026-12-30
 
 - 平台恢复可折叠侧边栏，首页打开数据看板。企业列表、模型组、定价矩阵和企业账务可从「企业管理」直接进入，手机选页后自动收起菜单。
 - 恢复平台「请求日志」「任务日志」和有权限的「审计日志」入口。修复请求日志、绘图日志和数据看板查询返回 404 的问题。平台管理员可按条件查看和导出所有用户已记录的请求。

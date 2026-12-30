@@ -1,5 +1,5 @@
 {
-  "version": "v0.6.0",
+  "version": "v0.6.1",
   "minimum_version": "v0.4.0",
   "rollback_safe": true,
   "manual_rollback_safe": false
