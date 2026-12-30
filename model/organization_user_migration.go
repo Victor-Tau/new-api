@@ -13,6 +13,7 @@ import (
 )
 
 var ErrOrganizationDatabase = errors.New("ORG_SQL_DSN is required for enterprise accounts")
+var errOrganizationRevisionMismatch = errors.New("missing or mismatched enterprise user revision")
 
 // Initialized once before background writers and HTTP traffic. Without a
 // directory the service can run a retail-only installation.
@@ -167,7 +168,7 @@ func verifyPublishedProfiles(directory *gorm.DB) error {
 		}
 		for _, p := range page {
 			if _, err := p.user(byRevision[p.Revision]); err != nil {
-				return errors.New("missing or mismatched enterprise user revision")
+				return errOrganizationRevisionMismatch
 			}
 		}
 		return nil

@@ -207,7 +207,8 @@ func TestOrganizationUserDatabase(t *testing.T) {
 	require.Error(t, err)
 	require.NoError(t, CloseDB())
 	start()
-	require.ErrorContains(t, PrepareOrganizationUsers(), "missing or mismatched")
+	// GORM sanitizes the message while retaining the cause for errors.Is.
+	require.ErrorIs(t, PrepareOrganizationUsers(), errOrganizationRevisionMismatch)
 }
 
 func verifySharedOrganizationChannel(t *testing.T, actor Actor, a, b *ProvisionResult) {
