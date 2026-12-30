@@ -3,31 +3,35 @@
 # for the duration of one command, never on a Docker host interface.
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true ]]
+# Unit shards run on Ubuntu 24.04, which ships PostgreSQL 16. Create a
+# separate cluster, never start the machine's default database service.
+if [[ ${1:-} == --native ]]; then
+  shift
+  export PATH="/usr/lib/postgresql/16/bin:$PATH"
+  postgres --version | grep -E 'PostgreSQL.* 16\.'
+  data=$(mktemp -d /dev/shm/newapi-postgres.XXXXXXXX)
+  cleanup_cluster() {
+    if [[ -f "$data/postmaster.pid" ]]; then
+      pg_ctl -D "$data" -m fast -w stop || return 1
+    fi
+    rm -rf -- "$data"
+  }
+  trap cleanup_cluster EXIT
+  initdb -D "$data" -U postgres -A trust -E UTF8 --no-sync > "$RUNNER_TEMP/initdb.log"
+  pg_ctl -D "$data" -l "$RUNNER_TEMP/postgres.log" -w start \
+    -o "-h 127.0.0.1 -p 54321 -k $data -c jit=off"
+  createdb -h "$data" -p 54321 -U postgres transport_test
+  createdb -h "$data" -p 54321 -U postgres cpr_rollback
+  export TEST_POSTGRES_DSN='postgres://postgres@127.0.0.1:54321/transport_test?sslmode=disable'
+  export CPR_ROLLBACK_POSTGRES='postgres://postgres@127.0.0.1:54321/cpr_rollback?sslmode=disable'
+  "$@"
+  exit 0
+fi
+
+grep -Ex 'Cpus_allowed_list:[[:space:]]*0-1' /proc/self/status
 proxy=/usr/lib/systemd/systemd-socket-proxyd
 test -x "$proxy"
-
-start_database() {
-  docker run --rm --name "$container" --cpuset-cpus="$cpus" --network "$network" -d \
-    -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=transport_test \
-    "$@" "postgres:${TEST_POSTGRES_VERSION:-16}"
-}
-
-# Shards can start the server during artifact/cache downloads. No socket
-# is exposed until the foreground invocation has checked the container.
-cpus=$(awk '/^Cpus_allowed_list:/ {print $2}' /proc/self/status)
-mode=${1:-}
-if [[ "$mode" == --prepared ]]; then
-  shift
-  network=${CI_POSTGRES_NETWORK:?}
-  container=${CI_POSTGRES_CONTAINER:?}
-else
-  if [[ "$mode" != --prepare ]]; then
-    [[ "$cpus" == 0-1 ]]
-    cpus=0,1
-  fi
-  container="test-db-$GITHUB_RUN_ID-$RANDOM"
-  network=$(docker network create --internal "$container")
-fi
+network=$(docker network create --internal "test-db-$GITHUB_RUN_ID-$RANDOM")
 cleanup() {
   if [[ -n ${pid:-} ]]; then
     kill "$pid" || true
@@ -37,23 +41,11 @@ cleanup() {
   docker network rm "$network"
   echo "Removed PostgreSQL test container and internal network"
 }
-if [[ "$mode" == --prepare ]]; then
-  echo "CI_POSTGRES_NETWORK=$network" >> "$GITHUB_ENV"
-  echo "CI_POSTGRES_CONTAINER=$container" >> "$GITHUB_ENV"
-  start_database --tmpfs /var/lib/postgresql/data:rw,size=2g \
-    < /dev/null > "$RUNNER_TEMP/postgres-start.log" 2>&1 &
-  exit 0
-fi
-
 trap cleanup EXIT
-if [[ "$mode" != --prepared ]]; then
-  start_database
-fi
-if ! timeout 120 bash -c 'until docker exec "$1" pg_isready -h127.0.0.1 -U postgres >/dev/null 2>&1; do sleep 1; done' _ "$container"; then
-  if [[ -f "$RUNNER_TEMP/postgres-start.log" ]]; then cat "$RUNNER_TEMP/postgres-start.log"; fi
-  exit 1
-fi
-docker inspect -f '{{.HostConfig.CpusetCpus}}' "$container" | grep -Fx "$cpus"
+container=$(docker run --rm --cpuset-cpus=0,1 --network "$network" -d \
+  -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=transport_test "postgres:${TEST_POSTGRES_VERSION:-16}")
+docker inspect -f '{{.HostConfig.CpusetCpus}}' "$container" | grep -x '0,1'
+timeout 120 bash -c 'until docker exec "$1" pg_isready -h127.0.0.1 -U postgres; do sleep 1; done' _ "$container"
 docker exec "$container" postgres --version
 docker exec "$container" createdb -U postgres cpr_rollback
 ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$container")

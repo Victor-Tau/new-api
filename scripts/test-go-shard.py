@@ -10,7 +10,7 @@ from pathlib import Path
 
 # Large packages share mutable globals. Split them across test processes,
 # keeping every subtest of a top-level test in the same process.
-LARGE = {"controller": 5, "model": 3, "router": 2, "service": 1}
+LARGE = {"controller": 4, "model": 3, "router": 1, "service": 1}
 OTHER = 4
 
 
@@ -51,9 +51,10 @@ def execute(package, index, binary):
     tests = [s for s in output.splitlines() if re.fullmatch(r"(Test|Example|Fuzz)\w*", s)]
     if len(tests) < count or len(set(tests)) != len(tests):
         raise ValueError("expected distinct runnable tests for each shard")
-    # Both processes share one link step. Each uses its own package globals
+    # Each worker uses the same test program with its own package globals
     # and testdb allocates a fresh schema for each fixture, including TestMain.
-    lanes = split_tests(tests, count * 2)
+    workers = 3 if package in ("controller", "router") else 2
+    lanes = split_tests(tests, count * workers)
     groups = [names for names in lanes[index::count] if names]
     print(f"Running {sum(map(len, groups))}/{len(tests)} top-level tests", flush=True)
     args = ["-test.v", "-test.timeout=10m", "-test.count=1", "-test.paniconexit0"]

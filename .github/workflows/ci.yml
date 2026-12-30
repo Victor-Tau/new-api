@@ -24,11 +24,12 @@ jobs:
     name: Backend vet and build
     outputs:
       shards: ${{ steps.binaries.outputs.shards }}
+      other: ${{ steps.binaries.outputs.other }}
     defaults:
       run:
         shell: bash
     if: github.event.action != 'closed' || github.event.pull_request.merged == true
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
       GOWORK: 'off'
@@ -54,6 +55,7 @@ jobs:
         run: |
           echo "modules=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
           echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "image=$ImageOS" >> "$GITHUB_OUTPUT"
           version=$(go env GOVERSION)
           # An exact fallback match can outrank a more recent CI prefix.
           deps="${{ hashFiles('go.sum', 'relaykit/go.sum', 'tokenkit/go.sum', 'pluginkit/go.sum') }}"
@@ -68,9 +70,10 @@ jobs:
           path: |
             ${{ steps.paths.outputs.modules }}
             ${{ steps.paths.outputs.build }}
-          key: ci-go-v1-${{ hashFiles('**/go.mod', '**/go.sum') }}-${{ hashFiles('**/*.go') }}
+          key: ci-go-v1-${{ steps.paths.outputs.image }}-${{ hashFiles('**/go.mod', '**/go.sum') }}-${{ hashFiles('**/*.go') }}
           restore-keys: |
-            ci-go-v1-${{ hashFiles('**/go.mod', '**/go.sum') }}-
+            ci-go-v1-${{ steps.paths.outputs.image }}-${{ hashFiles('**/go.mod', '**/go.sum') }}-
+            ci-go-v1-${{ steps.paths.outputs.image }}-
             ci-go-v1-
             ${{ steps.paths.outputs.fallback }}
 
@@ -113,7 +116,9 @@ jobs:
       - name: Link shared Go test binaries once
         id: binaries
         run: |
-          echo "shards=$(python3 scripts/test-go-shard.py matrix)" >> "$GITHUB_OUTPUT"
+          matrix=$(python3 scripts/test-go-shard.py matrix)
+          echo "shards=$(jq -c 'map(select(.package != "other"))' <<< "$matrix")" >> "$GITHUB_OUTPUT"
+          echo "other=$(jq -c 'map(select(.package == "other"))' <<< "$matrix")" >> "$GITHUB_OUTPUT"
           mkdir -p "$RUNNER_TEMP/tests"
           python3 scripts/test-go-shard.py build "$RUNNER_TEMP/tests"
           tar -C "$RUNNER_TEMP/tests" -I 'zstd -1 -T0' -cf "$RUNNER_TEMP/tests.tar.zst" .
@@ -158,33 +163,53 @@ jobs:
           cd tokenkit
           go test -tags tokenkit_rust,netgo,osusergo -ldflags '-extldflags=-static' -count=1 ./...
 
-  backend-test:
+  # Give packages that still link on the runner a head start. The other
+  # shards only need a small download, and can use the freed Vitest runners.
+  backend-other:
     needs: backend
+    name: Go tests (${{ matrix.package }} ${{ matrix.index }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.backend.outputs.other) }}
+    env:
+      GOWORK: 'off'
+    steps:
+      - *checkout
+      - *go-compiler
+      - *go-paths
+      - *go-cache
+      - *frontend-placeholder
+      - &test-shard
+        name: Test root packages with isolated PostgreSQL
+        env:
+          PACKAGE: ${{ matrix.package }}
+          INDEX: ${{ matrix.index }}
+        run: bash scripts/with-test-postgres.sh --native python3 scripts/test-go-shard.py "$PACKAGE" "$INDEX" "$RUNNER_TEMP/tests"
+
+  backend-test:
+    needs: [backend, frontend-test]
     defaults:
       run:
         shell: bash
     name: Go tests (${{ matrix.package }} ${{ matrix.index }})
-    if: github.event.action != 'closed' || github.event.pull_request.merged == true
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && needs.backend.result == 'success' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 18
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.backend.outputs.shards) }}
-    env:
-      GOWORK: 'off'
-      BINARIES_ONLY: ${{ matrix.package != 'other' }}
     steps:
       - *checkout
-      - name: Start isolated PostgreSQL while restoring test dependencies
-        run: bash scripts/with-test-postgres.sh --prepare
-      - *go-compiler
-      - *go-paths
-      - *go-cache
       - *frontend-placeholder
       - &download-tests
         name: Download test programs from this run
-        if: matrix.package != 'other'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: go-tests-${{ github.sha }}
@@ -192,15 +217,10 @@ jobs:
           digest-mismatch: error
       - &extract-tests
         name: Extract test programs
-        if: matrix.package != 'other'
         run: |
           mkdir -p "$RUNNER_TEMP/tests"
           tar -C "$RUNNER_TEMP/tests" --zstd -xf "$RUNNER_TEMP/tests.tar.zst"
-      - name: Test root packages with isolated PostgreSQL
-        env:
-          PACKAGE: ${{ matrix.package }}
-          INDEX: ${{ matrix.index }}
-        run: bash scripts/with-test-postgres.sh --prepared python3 scripts/test-go-shard.py "$PACKAGE" "$INDEX" "$RUNNER_TEMP/tests"
+      - *test-shard
 
   frontend:
     name: Frontend checks and builds
@@ -271,7 +291,7 @@ jobs:
         shell: bash
     name: Tenant migration and isolation (${{ matrix.database }})
     if: github.event.action != 'closed' || github.event.pull_request.merged == true
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     strategy:
       fail-fast: false
