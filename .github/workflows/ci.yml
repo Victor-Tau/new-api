@@ -21,7 +21,10 @@ concurrency:
 # queued runs start, and a base branch can advance after the merge event.
 jobs:
   backend:
-    name: Backend vet, build, and test
+    name: Backend vet and build
+    defaults:
+      run:
+        shell: bash
     if: github.event.action != 'closed' || github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -29,12 +32,14 @@ jobs:
       GOWORK: 'off'
 
     steps:
-      - name: Checkout
+      - &checkout
+        name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           ref: ${{ github.sha }}
 
-      - name: Set up Go
+      - &setup-go
+        name: Set up Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
@@ -76,6 +81,25 @@ jobs:
         working-directory: tokenkit
         run: go build ./...
 
+      - name: Build pluginkit independently
+        working-directory: pluginkit
+        run: go build ./...
+
+  backend-modules:
+    name: Independent Go modules and Rust comparison
+    if: github.event.action != 'closed' || github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      GOWORK: 'off'
+    steps:
+      - *checkout
+      - *setup-go
+      - name: Test independent modules
+        run: |
+          for module in relaykit tokenkit pluginkit; do
+            (cd "$module" && go test -count=1 ./...)
+          done
       - name: Test Rust token counting against the Go implementation
         env:
           CGO_ENABLED: '1'
@@ -84,15 +108,26 @@ jobs:
           cd tokenkit
           go test -tags tokenkit_rust,netgo,osusergo -ldflags '-extldflags=-static' -count=1 ./...
 
-      - name: Build pluginkit independently
-        working-directory: pluginkit
-        run: go build ./...
-
-      - name: Test root, relaykit, tokenkit, and pluginkit modules
-        run: bash scripts/with-test-postgres.sh make test
+  backend-test:
+    name: Go tests (${{ matrix.shard }})
+    if: github.event.action != 'closed' || github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    env:
+      GOWORK: 'off'
+    steps:
+      - *checkout
+      - *setup-go
+      - *frontend-placeholder
+      - name: Test root packages with isolated PostgreSQL
+        run: bash scripts/with-test-postgres.sh --tmpfs python3 scripts/test-go-shard.py ${{ matrix.shard }} ${{ strategy.job-total }}
 
   frontend:
-    name: Frontend typecheck and test
+    name: Frontend checks and builds
     if: github.event.action != 'closed' || github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     timeout-minutes: 18
@@ -101,17 +136,15 @@ jobs:
         working-directory: web
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          ref: ${{ github.sha }}
-
-      - name: Set up Bun
+      - *checkout
+      - &setup-bun
+        name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: '1.4.4'
 
-      - name: Install dependencies
+      - &install-web
+        name: Install dependencies
         run: bun install --frozen-lockfile
 
       - name: Lint changed frontend files
@@ -130,13 +163,30 @@ jobs:
       - name: Typecheck
         run: bun check -b
 
-      - name: Test
-        run: bun run test
-
       - name: Build the embedded multi-site console
         run: bun run build
       - name: Build external customer frontend
         run: bun run build:customer
+
+  frontend-test:
+    name: Vitest (${{ matrix.shard }})
+    if: github.event.action != 'closed' || github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+    defaults:
+      run:
+        working-directory: web
+        shell: bash
+    steps:
+      - *checkout
+      - *setup-bun
+      - *install-web
+      - name: Test
+        run: bun run test --maxWorkers=3 --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
   tenant-databases:
     name: Tenant migration and isolation (${{ matrix.database }})

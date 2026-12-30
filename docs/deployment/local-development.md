@@ -103,7 +103,7 @@ chmod +x "new-api-$tag" &&
 | Release (Linux amd64) | 带签名的镜像和更新清单、二进制及校验和、Docker 安装包、客户静态包、Compose 配置和安装脚本 |
 | CI 后端 | 根模块及三个独立 Go 模块的 vet、构建和测试，Rust 与 Go 计数对照 |
 | CI 企业多租户 | 隔离验证站点和账务数据表、独立日志和 ClickHouse 投递。PostgreSQL 另验证分域空库初始化、拒绝旧库与服务恢复 |
-| CI 前端 | 变更文件的 lint 和格式检查、Bun 类型检查和测试。前后端任务并行执行，每项任务最多使用两核 |
+| CI 前端 | 变更文件的 lint 和格式检查、Bun 类型检查、两套构建和分片执行的全量 Vitest 测试。前后端测试、静态检查和构建并行执行 |
 | CI 传输验证 | 仅手动触发 CI 时运行，检查独立 CPR 网关、PostgreSQL 配置往返、HTTPS 代理、中转和并发取消 |
 | [Verify Agent Notes](../../.github/workflows/verify-notes.yml) | 拉取请求或推送到 `main` 时校验笔记目录、格式、相对链接和归档封印。提交前按[文档规范](../../.agents/rules/documentation.md)运行 `make verify-notes` |
 | [Build Electron App](../../.github/workflows/electron-build.yml) | 手动选择分支，下载 Windows 桌面开发安装包 |

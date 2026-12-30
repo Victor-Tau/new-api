@@ -16,20 +16,67 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { statSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { defineConfig } from 'vitest/config'
+import { BaseSequencer, type TestSpecification } from 'vitest/node'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
+// Every runner must agree on membership, even with different local timing
+// caches. Use the same inputs as the checkout, and start costly suites first.
+class BalancedSequencer extends BaseSequencer {
+  override async shard(files: TestSpecification[]) {
+    const shard = this.ctx.config.shard
+    if (!shard) return files
+    const bins = Array.from({ length: shard.count }, () => ({
+      weight: 0,
+      files: [] as TestSpecification[],
+    }))
+    const weighted = files.map((file) => {
+      const name = path.relative(__dirname, file.moduleId)
+      // Relative cost from CI. Pure TS suites are mostly environment setup.
+      const slow =
+        /^(channel-configuration(-.+)?|priority-order|visual-billing-editor)\.test\.tsx$/.test(
+          path.basename(name)
+        )
+      const weight = name.endsWith('.ts')
+        ? 6
+        : (slow ? 66 : 18) + statSync(file.moduleId).size / 1000
+      return { file, name, weight }
+    })
+    weighted.sort(
+      (a, b) => b.weight - a.weight || a.name.localeCompare(b.name, 'en')
+    )
+    for (const { file, weight } of weighted) {
+      const bin = bins.reduce((a, b) => (a.weight <= b.weight ? a : b))
+      bin.files.push(file)
+      bin.weight += weight
+    }
+    return bins[shard.index - 1].files
+  }
+
+  override async sort(files: TestSpecification[]) {
+    return this.ctx.config.shard ? files : super.sort(files)
+  }
+}
+
 export default defineConfig({
   resolve: {
-    alias: {
-      '@': path.resolve(__dirname, './src'),
-    },
+    alias: [
+      { find: '@', replacement: path.resolve(__dirname, './src') },
+      // The package's bundled ESM entry avoids loading thousands of modules
+      // per isolated jsdom environment. Keep individual icon imports intact.
+      {
+        find: /^@hugeicons\/core-free-icons$/,
+        replacement: '@hugeicons/core-free-icons/dist/esm/index.min',
+      },
+    ],
   },
   test: {
+    sequence: { sequencer: BalancedSequencer },
     environment: 'jsdom',
     server: {
       deps: { inline: [/@lobehub\//, /antd-style/] },
