@@ -91,6 +91,9 @@ func init() {
 	bind("DeleteInvalidRedemption", "DELETE", "/api/redemption/invalid", "", write, admin, DeleteInvalidRedemption)
 	bind("DeleteRedemption", "DELETE", "/api/redemption/:id", "", write, admin, DeleteRedemption)
 	reports := authz.RetailLogs
+	architecture := management.Endpoint{Method: http.MethodGet, Route: "/api/data/architecture", Handler: readRelayCalls}
+	management.Declare("Retail.Architecture", domain.Retail, reports, architecture)
+	management.Declare("Org.Architecture", domain.Enterprise, authz.OrganizationLogs, architecture)
 	bind("Audit", "GET", "/api/audit", page+" "+dates+" category token_ref exclude_token_ref request_id success", authz.AuditRead, admin, GetAuditLogs)
 	bind("Logs", "GET", "/api/log/", logs, reports, admin, readLogWindow)
 	bind("LogStats", "GET", "/api/log/stat", logs, reports, admin, GetLogsStat)

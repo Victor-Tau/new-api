@@ -1,6 +1,8 @@
 # 中转计时与性能排查
 
-先用请求 ID 关联用量日志、网关访问日志和反向代理记录。对比同一模型、相近的输入输出规模和相同的传输方式，分别统计成功、失败和中断请求。
+先确认请求来自个人站还是企业站，再用请求 ID 关联原站日志和反向代理记录。两站分别授权、预留和结算，共享模型服务负责连接上游。对比同一模型、相近的输入输出规模和相同的传输方式，分别统计成功、失败和中断请求。
+
+平台「请求日志」默认合并获准查看的来源，管理员没有「仅自己」视图。可用 `GET /platform/api/log/` 的 `source=retail` 或 `source=enterprise` 单独查询。企业同名用户还需核对 `organization_id`。部分来源不可用时，列表和统计通过 `unavailable_sources` 提示缺失，导出要求所选来源全部可用。企业消费日志按流水投递，金额以[原站账本](../deployment/deployment.md#请求日志)为准。
 
 | 现象 | 优先检查 |
 | --- | --- |
@@ -23,9 +25,9 @@ HTTP POST 在站点分发后的内部路径 `/v1/`、`/v1beta/` 和 `/pg/` 下�
 
 个人用量日志列表、移动端卡片和 CSV 显示**首 SSE、首字和总耗时**。首 SSE 从 New API 收到请求算到收到首个有效 SSE 业务事件。首字从同一入口算到首次成功写出非空正文。若首个 SSE 在 1.41 秒到达、首次工具调用在 21.34 秒写出且全程没有正文，列表显示「首 SSE 1.41 秒」和总耗时，省略首字。
 
-个人日志、按令牌查询和个人导出在[读取日志时](../../model/log_other.go)统一筛选耗时。`other.timing` 只保留实测的 `first_event_ms`（流式 SSE）、`first_text_ms`（流式正文）和 `elapsed_ms`。WebSocket 有正文时显示首字和总耗时。非流式请求仅显示总耗时。缺少实测数据时省略相应字段，实测零值保留。旧日志没有 `elapsed_ms` 时，使用顶层 `use_time` 秒数。个人视图不提供详细时间线，管理员切换到「仅自己」时同样适用。
+个人日志、按令牌查询和个人导出在[读取日志时](../../model/log_other.go)统一筛选耗时。`other.timing` 只保留实测的 `first_event_ms`（流式 SSE）、`first_text_ms`（流式正文）和 `elapsed_ms`。WebSocket 有正文时显示首字和总耗时。非流式请求仅显示总耗时。缺少实测数据时省略相应字段，实测零值保留。日志没有 `elapsed_ms` 时，使用顶层 `use_time` 秒数。个人视图不提供详细时间线。
 
-管理员在「全部」视图点击**耗时**，可查看[请求时间线](../../web/src/features/usage-logs/components/dialogs/request-timeline.tsx)，再按需展开[查看详细耗时](../../web/src/features/usage-logs/components/dialogs/relay-timing-details.tsx)。WebSocket 的首个业务事件单独标为「首 WS」。时间线按事件发生顺序列出距入口的累计毫秒数。失败或中断时，结合错误码、`stream_status` 和尝试状态判断原因。总耗时只说明采集快照的时刻，HTTP 200 也可能伴随流中断。
+管理员在「请求日志」点击**耗时**，可查看[请求时间线](../../web/src/features/usage-logs/components/dialogs/request-timeline.tsx)，再按需展开[查看详细耗时](../../web/src/features/usage-logs/components/dialogs/relay-timing-details.tsx)。WebSocket 的首个业务事件单独标为「首 WS」。时间线按事件发生顺序列出距入口的累计毫秒数。失败或中断时，结合错误码、`stream_status` 和尝试状态判断原因。总耗时只说明采集快照的时刻，HTTP 200 也可能伴随流中断。
 
 [Responses WS](../../relay/responses_websocket.go) 逐轮计时，起点是 New API 读完本轮 `response.create` 的时刻，包含消息解析、调度、逐轮鉴权和限流，排除客户端握手、接收本轮消息所用时间和轮间空闲。复用连接时各轮有独立的请求 ID。上游新建连接的耗时计入触发建连的那一轮。
 
@@ -47,7 +49,7 @@ HTTP POST 在站点分发后的内部路径 `/v1/`、`/v1beta/` 和 `/pg/` 下�
 
 例如，首个业务事件在 0.5 s 到达，首次工具调用在 2.1 s 写出，首字在 4.0 s 写出，**首输出等待为 1.6 s**。这段时间可能包含排队、输入处理、模型推理、网络传输和网关写入，无法直接推算模型内部思考时间。
 
-旧日志缺少 `timing` 时，管理员在「全部」视图中可看到流式请求的正值 `frt`，按毫秒显示为「首响应（旧口径）」。首响应可能只计到元数据。缺少生命周期事件的历史日志默认省略相应节点。若已有 New API 实测创建时间，管理员界面还可读取可选的 `other.admin_info.timing.verified_cpr_interval`。仅在末次尝试序号和响应 ID 都与可信记录匹配且缺少实测处理中时间时，界面才可加上 `created_to_in_progress_ms` 并标记为估算。两端转发延迟可能不同。当前网关不生成该间隔，也不回查 CPR 日志。估算值不进入统计。
+日志缺少 `timing` 时，管理员可看到流式请求的正值 `frt`，按毫秒显示为「首响应（旧口径）」。首响应可能只计到元数据。缺少生命周期事件的历史日志默认省略相应节点。若已有 New API 实测创建时间，管理员界面还可读取可选的 `other.admin_info.timing.verified_cpr_interval`。仅在末次尝试序号和响应 ID 都与可信记录匹配且缺少实测处理中时间时，界面才可加上 `created_to_in_progress_ms` 并标记为估算。两端转发延迟可能不同。当前网关不生成该间隔，也不回查 CPR 日志。估算值不进入统计。
 
 [性能页](../../pkg/perf_metrics/metrics.go)沿用原有采样口径。流式 TTFT 取 `RelayInfo.FirstResponseTime - RelayInfo.StartTime`，按样本求 `avg_ttft_ms`。TPS 的生成时长从同一首响应时间算至采样时刻，缺少首响应或生成时长非正时沿用请求延迟。时间线新增的事件不改变这两个指标。
 
@@ -57,12 +59,14 @@ HTTP POST 在站点分发后的内部路径 `/v1/`、`/v1beta/` 和 `/pg/` 下�
 
 管理员开启敏感信息显示后，可在「查看详细耗时」检查 `other.admin_info.timing` 的网关和上游阶段。普通用户接口会移除 `admin_info`。各阶段的起点不同，区间存在重叠，不能直接相加。
 
+原站记录本站可观测的阶段。[共享执行回执](../../internal/sharedrelay/protocol.go)只携带关联标识、执行结果、状态码和用量。模型服务的上游连接、首字节和传输明细可能缺失。企业流水投递和个人站补写的消费日志也可能没有时间线。缺少 `attempts` 或本站 `attempt_count` 为零时，仍需核对执行回执。
+
 | 字段 | 含义 |
 | --- | --- |
 | `request_encoding`、`content_length`、`request_body_bytes` | HTTP 入口编码、已知的 Content-Length、首次读取成功后保存的请求体字节数。入口编码与发往上游的编码分开记录。 |
 | `request_body_read_ms`、`queue_ms` | 首次读入、流式解压和缓存请求体的耗时，以及发生准入排队时的等待。重复读取缓存不计入。 |
-| `channel_select_ms`、`token_count_ms`、`settlement_ms` | 选渠或恢复绑定渠道的累计耗时、构造计数信息及估算耗时、同步结算和计数更新耗时。异步批量入账的后台等待不在其中。 |
-| `attempt_count`、`attempts` | 上游尝试总次数及最近 8 次明细。HTTP 每次 `Client.Do` 算一次，传输层内部重试不单独计数。WS 在新建或复用上游连接发起本轮请求时记录。私有 WS 握手满载后改走直连时保留两次尝试。 |
+| `channel_select_ms`、`token_count_ms`、`settlement_ms` | 选渠或恢复绑定渠道的累计耗时、构造计数信息及估算耗时、同步结算和计数更新耗时。后台回执核对耗时另计。 |
+| `attempt_count`、`attempts` | 当前进程记录的尝试次数及最近 8 次明细。带计时的 HTTP 每次 `Client.Do` 算一次，传输层内部重试不单独计数。WS 在新建或复用连接发起本轮请求时记录。原站到共享服务的握手也可能计入。 |
 
 保留的第 `i` 条记录（从 0 开始）对应原始序号 `attempt_count - attempts.length + i + 1`。每次上游尝试的 `start_ms` 从本次请求入口算起。将它与同次尝试的 HTTP `upstream_ttfb_ms` 或 WS `ws_first_frame_ms` 相加得到首字节或首帧的累计时间。例如 HTTP 首字节为 `235.090 + 562.287 = 797.377 ms`，显示为 `797 ms`。尝试中保存的 `upstream_created_ms` 和 `upstream_in_progress_ms` 已经从入口起算。
 
@@ -93,13 +97,13 @@ HTTP POST 在站点分发后的内部路径 `/v1/`、`/v1beta/` 和 `/pg/` 下�
 
 [HTTP 访问日志](../../middleware/logger.go)保留原有 `[GIN]` 行，另输出可按 `request_id` 关联的 `[RELAY]` JSON 行。用 `gateway_total_ms` 查看从入口到 Gin 处理完成的总耗时，结合 `http_status`、`response_bytes`、`attempt_count`、末次 `upstream_status`、`end_reason` 和 `response_status` 判断是否完整。未进入数据库错误日志的快速拒绝也能记录 `rejection`，包括排队满或超时、并发限制、CPU / 内存 / 磁盘保护和渠道选择失败。新增计时数据不含请求正文、生成文本、工具参数、地址或凭据。
 
-用量日志列表和 CSV 优先显示 `elapsed_ms`。分析整个时段可导出筛选后的 CSV，按请求 ID 关联完成记录。管理员在「全部」视图开启敏感信息显示后导出的 CSV 还保留首次工具调用、首输出等待等明细。统计时应区分缺失值和零毫秒，并单独统计失败和中断。
+用量日志列表和 CSV 优先显示 `elapsed_ms`。分析整个时段可导出筛选后的 CSV，按来源和请求 ID 关联完成记录。管理员开启敏感信息显示后导出的 CSV 还保留首次工具调用、首输出等待等明细。统计时应区分缺失值和零毫秒，并单独统计失败和中断。
 
 如需和 Nginx 对齐，建议在现有访问日志中加入 `$msec`、`$request_length`、`$http_content_encoding` 及 `$upstream_http_x_oneapi_request_id`，后者对应网关返回的 `X-Oneapi-Request-Id`。请求长度包含请求行、请求头和请求体。仅在可信日志配置中以 JSON 转义写入需要的字段。
 
 ## 请求上传与上下文传输
 
-上游缓存命中率只能反映输入复用情况。检查上传耗时时，请分别核对客户端到代理、代理到 New API、New API 到上游这三段的请求体。
+上游缓存命中率只能反映输入复用情况。检查上传耗时时，请分别核对客户端到代理、代理到原站、原站到共享模型服务、模型服务到上游这四段的请求体。
 
 1. 对照 Nginx 的 `$request_time` 和 `$upstream_response_time`。仅有一次代理尝试时，差值还包括响应收尾时间，不能全部归入上传。开启请求缓冲时，Nginx 收齐正文后才转发。关闭缓冲会改变等待发生的位置，也会限制代理切换上游的能力。
 2. [解压中间件](../../middleware/gzip.go)支持 Zstd、Gzip 和 Brotli。对长 JSON 请求，同时比较入口编码、传输字节数、网关读入和解压耗时，以及客户端测得的首字时间。
@@ -109,10 +113,11 @@ HTTP POST 在站点分发后的内部路径 `/v1/`、`/v1beta/` 和 `/pg/` 下�
 
 - 先用 `[RELAY]` 中的 `rejection` 检查准入、资源保护和选渠。若已发起上游请求，按 `attempts` 查看各次状态、建连、写入和首字节。类型 65 的交付与回退条件见[渠道设置](../guides/channel-settings.md#独立-cpr-渠道)。
 - 对流式请求同时核对 HTTP 状态、流结束原因和响应终态。分开排查客户端取消、上游失败、空闲超时与写入失败。根据最长无数据间隔核对客户端、代理和网关超时，参见[反向代理](../deployment/deployment.md#反向代理)。
+- 结果不明时，按请求 ID 在原站核对 [HTTP/SSE 尝试](../../model/shared_relay.go)或[异步任务派发](../../model/task_dispatch.go)。保留预留及未确认回执，避免直接重发、退款或清理回执目录。
 
 ## 如何定位线上等待
 
-根管理员可对同一实例的 [`GET /platform/api/performance/stats`](../../controller/performance.go) 采样两次。下表中的字段均位于响应的 `data` 下。`Δ` 表示第二次读数减去第一次读数。分母为零时跳过，实例重启或累计值回退后重新采样。
+超级管理员调用 [`GET /platform/api/performance/stats`](../../controller/performance.go) 只能看到平台进程的本地数据。排查客户请求时，分别核对原站和模型服务的日志与监控。下表说明各进程本地指标的含义。对同一实例采样两次，`Δ` 表示第二次读数减去第一次读数。分母为零时跳过，实例重启或累计值回退后重新采样。
 
 | 排查位置 | 如何判断 |
 | --- | --- |
@@ -123,7 +128,7 @@ HTTP POST 在站点分发后的内部路径 `/v1/`、`/v1beta/` 和 `/pg/` 下�
 
 ## 短请求与高并发收尾
 
-在[中转负载测试](../../scripts/README.md#中转负载测试)中，对比 `qps` 与 `settled_qps` 可以区分客户端收完响应和处理器退出两个时点。对照 `burst_finish_32` 的批量入账等待和 `slow_reader_8` 的单次写入耗时，判断瓶颈来自结算还是下行回压。[逐轮数据](../../scripts/testdata/relay_p4_compare.csv)保留了历史对照，跨版本比较时需保持数据库、缓存、CPU 和计时终点一致。
+1.0.0 业务服务禁用 `BATCH_UPDATE_ENABLED`。在[中转负载测试](../../scripts/README.md#中转负载测试)中，对比 `qps` 与 `settled_qps` 可以区分客户端收完响应和处理器退出两个时点。对照 `burst_finish_32` 的集中结算等待和 `slow_reader_8` 的单次写入耗时，判断瓶颈来自结算还是下行回压。[逐轮数据](../../scripts/testdata/relay_p4_compare.csv)保留了历史对照，评估四服务容量需按实际网络和数据库部署重新测量。
 
 ## Rust 分词与估算实测
 

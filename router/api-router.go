@@ -393,6 +393,7 @@ func SetApiRouter(router *gin.Engine) {
 			systemTaskRoute.GET("/:task_id", controller.OwnerOperation, controller.GetSystemTask)
 		}
 		dataRoute := apiRouter.Group("/data")
+		dataRoute.GET("/architecture", middleware.DisableCache(), middleware.AdminAuth(), controller.GetDashboardArchitecture)
 		dataRoute.GET("/perf-metrics/summary", middleware.DisableCache(), middleware.AdminAuth(), controller.OwnerOperation, controller.GetDashboardPerfMetricsSummary)
 		dataRoute.GET("/", middleware.AdminAuth(), controller.OwnerOperation, controller.GetAllQuotaDates)
 		dataRoute.GET("/users", middleware.AdminAuth(), controller.OwnerOperation, controller.GetQuotaDatesByUser)

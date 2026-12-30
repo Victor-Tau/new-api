@@ -6,7 +6,7 @@
 
 ## 分域运行
 
-先按[业务域分库](./deployment.md#业务域分库)准备空库，隔离账号、网络、日志、目录和备份。每个服务只运行一个实例。统一程序使用子命令或 `NEW_API_SERVICE` 指定角色。独立命令见下表。
+先按[业务域分库](./deployment.md#业务域分库)准备空库，隔离账号、网络、日志、目录和备份。每个服务只运行一个实例。统一程序使用子命令或 `NEW_API_SERVICE` 指定角色。两者同时设置时必须一致。独立命令见下表。
 
 | 入口 | 公网入口与凭据 | 内部连接 |
 | --- | --- | --- |
@@ -28,7 +28,7 @@
 | `SITE_SETTINGS_FILE` | 可选，只读 JSON 对象。值均为字符串。各域可独立设置邮件和 Turnstile，个人站还可配置 GitHub OAuth、支付和分组。仅接受[允许的键](../../model/published_policy.go)，启动时读取，更新后重启。示例为 `{"SMTPServer":"smtp.example.com","SMTPPort":"587","SMTPStartTLSEnabled":"true"}`。限制文件读取权限 |
 | `RELAY_STATE_DIR` | 模型服务的持久目录，预先创建并仅授予模型服务读写。包含配置与按域分开的最小回执。不得删除待确认回执 |
 | `RELAY_DISABLED_CHANNELS_FILE` | 模型服务可选的本地紧急禁用名单。指向只读 JSON 文件，使用正整数渠道编号数组，如 `[8,12]`。空名单为 `[]`。文件限 64 KiB，已配置但缺失、过大或解析失败时拒绝所有新调用。使用同目录临时文件原子替换，无需重启 |
-| `RELAY_UPSTREAM_CHANNEL_<ID>` | 模型服务每个已发布渠道的 JSON 凭据，含 `base_url` 和 `key`。例如渠道 8 使用 `RELAY_UPSTREAM_CHANNEL_8`。地址与平台发布值逐字一致，缺省地址为 `https://api.openai.com`。轮换凭据后重启并核对配置状态 |
+| `RELAY_UPSTREAM_CHANNEL_<ID>` | 模型服务按渠道读取 JSON 凭据，如 `RELAY_UPSTREAM_CHANNEL_8`。`base_url` 须与平台发布的实际地址逐字一致，平台留空时也须填入该类型的默认地址。轮换后重建容器并核对[配置状态](#渠道和回执) |
 | `NEW_API_WEB_TARGET` | 构建变量，`bun run build:customer` 自动设为 `customer`。客户静态产物不放入管理服务的内嵌目录 |
 
 ### 本地构建和接入
@@ -56,22 +56,23 @@ RELAY_UPSTREAM_CHANNEL_9='{"type":65,"base_url":"https://gateway.example.org","k
 
 ## 必须关注
 
-三个业务进程各自需要 `SQL_DSN`。模型进程拒绝数据库连接。生产环境还应设置 `SESSION_SECRET` 和 `TRUSTED_PROXIES`。使用 HTTPS 控制台时还需设置 `SESSION_COOKIE_SECURE` 和 `SESSION_COOKIE_TRUSTED_URL`。
+1.0.0 只支持[空库安装](./deployment.md#业务域分库)。禁止携带旧版 `PLATFORM_SQL_DSN`、`RETAIL_SQL_DSN`、`ENTERPRISE_SQL_DSN`。初始化账号与运行账号分开，安装后只给服务提供运行凭据。默认 Compose 通过各自的 `env_file` 和 `environment` 注入环境，后者优先。修改环境变量后需重建对应容器。
 
-首次部署与升级都从 `/platform/` 开始。健康检查固定使用 `GET /platform/api/status`。默认个人站入口为 `/retail/`，个人 OpenAI Base URL 为 `https://example.com/retail/v1`。公开服务地址设置为域名根地址，例如 `https://example.com`。更换站点前缀涉及客户端、OAuth 与支付回调，详见[切换步骤](./deployment.md#从旧版迁移)。
+平台安装入口为 `/platform/`，健康检查为 `GET /platform/api/status`。个人站默认入口为 `/retail/`，个人 OpenAI Base URL 为 `https://user.example.com/retail/v1`。更换域名时同步调整客户端、OAuth 和支付回调，核对[站点入口和健康检查](./deployment.md#站点入口和健康检查)。
 
 ## 服务
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `CPR_TRANSFER_PROFILES_FILE` | 空 | [独立 CPR 渠道](../guides/channel-settings.md#独立-cpr-渠道)的只读 JSON 配置清单。专属传输仅用于类型 65，不改变其他渠道的请求限制。[远程 Rust 网关管理](./deployment.md#远程-rust-网关)也会核对这份清单，另需只读 SSH 清单。远端的 `RUNTIME_DIRECTORY` 由 systemd 用户服务设置，无需在应用环境中配置 |
-| `HOST` | 空 | 监听地址，空表示所有网卡 |
+| `NEW_API_SERVICE` | 空 | 统一程序的运行角色，取 `platform`、`retail`、`enterprise` 或 `relay`。未设置时必须显式传入子命令 |
+| `HOST` | 空 | 平台、个人和企业的公开监听地址，空表示所有网卡 |
 | `PORT` | `3000` | 监听端口，优先于 `--port` |
-| `RETAIL_SITE_PATH` | `retail` | 首次迁移登记的个人站路径段，不带斜杠。后续启动须与登记值一致，否则启动失败。`retail` 和 `platform` 始终保留，企业不能占用 |
-| `SHUTDOWN_TIMEOUT_SECONDS` | `120` | 收到停止信号后等待 HTTP 请求结束的秒数。容器停止宽限期还需为后台任务、退款、记账和看板统计额外预留至少 55 秒，其中看板写入最多等待 5 秒 |
+| `RETAIL_SITE_PATH` | `retail` | 初始化三个业务域时使用相同的个人站路径段，不带斜杠。后续若显式设置，须与登记值一致。`retail` 和 `platform` 始终保留，企业不能占用 |
+| `SHUTDOWN_TIMEOUT_SECONDS` | `120` | 收到停止信号后等待 HTTP 请求结束的秒数。还需为后台任务、邮件、退款等清理工作预留时间，默认 Compose 停止宽限期为 210 秒 |
 | `DEFAULT_LANGUAGE` | `en` | 日志语言，以及对方未指定语言时的消息和邮件语言：`en` 或 `zh-CN` |
-| `GIN_MODE` | release | 设为 `debug` 时启用 Gin 调试模式 |
-| `DEBUG` | `false` | 调试日志，仅 `true` |
+| `GIN_MODE` | `release` | 服务入口固定使用发布模式 |
+| `DEBUG` | `false` | 业务服务调试日志，仅 `true`。模型服务禁止启用 |
 | `ERROR_LOG_ENABLED` | `false` | 记录并展示错误日志 |
 
 ## 会话与安全
@@ -80,10 +81,10 @@ RELAY_UPSTREAM_CHANNEL_9='{"type":65,"base_url":"https://gateway.example.org","k
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `SESSION_SECRET` | 每次启动随机生成 | 鉴权密钥，重建容器时保持不变。设为 `random_string` 时拒绝启动 |
-| `CRYPTO_SECRET` | 同 `SESSION_SECRET` | 缓存键摘要等用途的密钥；未设置任何密钥时每次启动随机生成 |
-| `SESSION_COOKIE_SECURE` | `false` | 启用 Secure Refresh Cookie 和来源校验，用于 HTTPS 控制台 |
-| `SESSION_COOKIE_TRUSTED_URL` | 空 | Secure 模式下必填的 HTTPS Origin，逗号分隔。仅填写协议、主机和可选端口，不含站点路径。非 Secure 模式不得设置 |
+| `SESSION_SECRET` | 业务服务必填 | 每站独立的随机鉴权密钥，重建容器时保持不变。设为 `random_string` 时拒绝启动 |
+| `CRYPTO_SECRET` | 同 `SESSION_SECRET` | 缓存键摘要等用途的密钥，安装器为各站单独生成 |
+| `SESSION_COOKIE_SECURE` | 业务服务须为 `true` | 启用 Secure Refresh Cookie 和来源校验。开发环境也需准备 HTTPS 来源 |
+| `SESSION_COOKIE_TRUSTED_URL` | 业务服务必填 | 仅填本站唯一的 HTTPS Origin，包括协议、主机和可选端口。不要附加站点路径或其他来源 |
 | `TRUSTED_PROXIES` | 回环与私网地址 | 可信反向代理的 IP/CIDR，或 `none` |
 | `TRUSTED_REDIRECT_DOMAINS` | 空 | 支付回跳地址允许的域名，包含子域名，逗号分隔 |
 | `PASSWORD_LOGIN_ENCRYPTION_ENABLED` | `false` | 加密登录请求中的密码，不能替代 HTTPS |
@@ -93,7 +94,7 @@ RELAY_UPSTREAM_CHANNEL_9='{"type":65,"base_url":"https://gateway.example.org","k
 | `USER_SESSION_ISSUANCE_WINDOW_SECONDS` | `86400` | 签发窗口秒数，不超过撤销记录保留期 |
 | `USER_SESSION_REVOKED_RETENTION_DAYS` | `7` | 已撤销会话的保留天数 |
 | `USER_SESSION_HOURLY_ALERT_THRESHOLD` | `5000` | 每小时全站签发量的告警阈值，只告警 |
-| `TLS_INSECURE_SKIP_VERIFY` | `false` | 全局跳过上游证书校验 |
+| `TLS_INSECURE_SKIP_VERIFY` | `false` | 四个服务均拒绝以 `true` 启动 |
 | `GENERATE_DEFAULT_TOKEN` | `false` | 注册时自动创建初始 API 令牌 |
 
 ## 数据库
@@ -102,9 +103,9 @@ RELAY_UPSTREAM_CHANNEL_9='{"type":65,"base_url":"https://gateway.example.org","k
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `SQL_DSN` | 必填 | PostgreSQL 主库连接地址 |
-| `ORG_SQL_DSN` | 空 | [企业用户专库](./deployment.md#企业用户库)的 PostgreSQL 地址。企业服务必填。库名必须与主库、日志库不同。独立连接池沿用三个 `SQL_MAX_*` 设置 |
-| `LOG_SQL_DSN` | 空 | 独立 PostgreSQL 日志库连接地址。为空时与主库共用连接池 |
+| `SQL_DSN` | 业务服务必填 | 当前域的 PostgreSQL 主库地址。模型服务禁止设置数据库连接 |
+| `ORG_SQL_DSN` | 空 | [企业用户专库](./deployment.md#企业用户库)的 PostgreSQL 地址。仅企业服务及其初始化命令设置，且必填。库名必须与主库、日志库不同。独立连接池沿用三个 `SQL_MAX_*` 设置 |
+| `LOG_SQL_DSN` | 空 | 当前域独立的 PostgreSQL 日志库地址。为空时与主库共用连接池。初始化后不可直接切换模式或更换为未配对的库 |
 | `ORGANIZATION_CLICKHOUSE_URL` | 空 | 可选的企业消费日志镜像。填写独立 ClickHouse HTTP 接口地址，不含查询串或片段。建议使用 HTTPS 和专用 Basic Auth 凭据。 |
 | `SQL_MAX_IDLE_CONNS` | `100` | 最大空闲连接数 |
 | `SQL_MAX_OPEN_CONNS` | `1000` | 最大打开连接数 |
@@ -114,7 +115,7 @@ RELAY_UPSTREAM_CHANNEL_9='{"type":65,"base_url":"https://gateway.example.org","k
 | `LOG_SQL_MAX_LIFETIME` | 继承 `SQL_MAX_LIFETIME` | 独立日志库连接最大生命周期（秒），共用池时忽略 |
 | `CONSUME_LOG_LANES` | `4` | 消费明细并发写入队列数，限制为 1 至 4 |
 | `CONSUME_LOG_WAIT_US` | `0` | 空闲队列首笔消费明细的合批等待目标，限制为 0 至 1000 微秒，满 32 笔提前写入 |
-| `WALLET_WRITE_RECEIPTS` | `false` | 为钱包与令牌的预扣和补扣写入[交易回执](#钱包写入回执)。启用前需评估主库存储空间 |
+| `WALLET_WRITE_RECEIPTS` | 强制开启 | 业务服务为钱包与令牌的预扣和补扣写入[交易回执](#钱包写入回执)，设置为 `false` 也无法关闭 |
 | `SQL_SLOW_THRESHOLD_MS` | `200` | 慢查询日志阈值，单位毫秒，`0` 表示关闭 |
 | `SKIP_64BIT_QUOTA_SCHEMA_CHECK` | `false` | 跳过额度列的 64 位检查 |
 
@@ -122,7 +123,7 @@ RELAY_UPSTREAM_CHANNEL_9='{"type":65,"base_url":"https://gateway.example.org","k
 
 ### 钱包写入回执
 
-启用 `WALLET_WRITE_RECEIPTS` 后，[钱包写入逻辑](../../model/wallet_settlement.go)在扣款事务中先写入回执，以操作阶段和服务端请求 ID 区分每笔预扣和补扣。回执持续保留，需单独规划存储和归档。
+[业务服务启动时](../../internal/siteapp/run.go)强制开启回执。[钱包写入逻辑](../../model/wallet_settlement.go)在扣款事务中先写入回执，以操作阶段和服务端请求 ID 区分每笔预扣和补扣。回执持续保留，需单独规划存储和归档。
 
 如果事务提交报错，网关会核对本批回执。全部匹配时，`usage_writes.wallet_confirmed_after_error` 增加。无法确认时，`usage_writes.wallet_uncertain` 增加，应按请求 ID 核对账目，避免重复扣款。回执只覆盖同一事务内的钱包和令牌写入，客户端重发请求会生成新的请求 ID。
 
@@ -130,12 +131,10 @@ RELAY_UPSTREAM_CHANNEL_9='{"type":65,"base_url":"https://gateway.example.org","k
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `REDIS_CONN_STRING` | 空 | Redis 连接字符串，未设置时不使用 Redis |
-| `REDIS_POOL_SIZE` | `10` | Redis 连接池大小 |
-| `MEMORY_CACHE_ENABLED` | `false` | 内存缓存，仅 `true`；启用 Redis 后自动开启 |
-| `SYNC_FREQUENCY` | `60` | 定期同步配置和渠道缓存的间隔，单位秒 |
-| `BATCH_UPDATE_ENABLED` | `false` | 合并额度等数据库更新，仅 `true` 启用，分域进程禁止启用 |
-| `BATCH_UPDATE_INTERVAL` | `5` | 批量更新间隔，单位秒，低于 1 时按 1 处理 |
+| `REDIS_CONN_STRING` | 空 | 四个服务均拒绝非空值。`REDIS_POOL_SIZE` 不生效 |
+| `MEMORY_CACHE_ENABLED` | `false` | 服务启动时强制禁用渠道内存缓存 |
+| `SYNC_FREQUENCY` | `60` | 旧缓存同步间隔，单位秒。分域配置发布和回执重送不使用这个间隔 |
+| `BATCH_UPDATE_ENABLED` | `false` | 业务服务拒绝开启批量记账，`BATCH_UPDATE_INTERVAL` 不生效 |
 | `SUBSCRIPTION_PLAN_CACHE_TTL` | `300` | 订阅套餐缓存时间，单位秒 |
 | `SUBSCRIPTION_PLAN_CACHE_CAP` | `5000` | 订阅套餐缓存容量 |
 | `SUBSCRIPTION_PLAN_INFO_CACHE_TTL` | `120` | 订阅套餐信息缓存时间，单位秒 |
@@ -255,19 +254,13 @@ RELAY_UPSTREAM_CHANNEL_9='{"type":65,"base_url":"https://gateway.example.org","k
 
 ## 统计与诊断
 
+以下统计脚本只注入[平台控制台](../../internal/siteapp/analytics.go)。四服务入口未启动旧版 pprof 或 Pyroscope，`ENABLE_PPROF`、`PYROSCOPE_*` 不生效。
+
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `GOOGLE_ANALYTICS_ID` | 空 | Google Analytics 测量 ID |
 | `UMAMI_WEBSITE_ID` | 空 | Umami 网站 ID |
 | `UMAMI_SCRIPT_URL` | `https://analytics.umami.is/script.js` | Umami 脚本地址 |
-| `ENABLE_PPROF` | `false` | 在 `HOST` 的 8005 端口启用 pprof，仅 `true`；不要暴露到公网 |
-| `PYROSCOPE_URL` | 空 | Pyroscope 地址，未设置时不启用 |
-| `PYROSCOPE_APP_NAME` | `new-api` | Pyroscope 应用名 |
-| `PYROSCOPE_BASIC_AUTH_USER` | 空 | Pyroscope 用户名 |
-| `PYROSCOPE_BASIC_AUTH_PASSWORD` | 空 | Pyroscope 密码 |
-| `PYROSCOPE_MUTEX_RATE` | `5` | 互斥锁采样率 |
-| `PYROSCOPE_BLOCK_RATE` | `5` | 阻塞采样率 |
-| `HOSTNAME` | `new-api` | Pyroscope 的 hostname 标签 |
 
 ## 无效变量
 

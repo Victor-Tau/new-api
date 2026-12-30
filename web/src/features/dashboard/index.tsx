@@ -49,7 +49,8 @@ import {
 import {
   type DashboardSectionId,
   DASHBOARD_DEFAULT_SECTION,
-  DASHBOARD_SECTION_IDS,
+  dashboardTabs,
+  getDashboardSection,
 } from './section-registry'
 import type {
   DashboardChartPreferences,
@@ -181,26 +182,17 @@ function PerformanceOverviewFallback() {
   )
 }
 
-const SECTION_META: Record<DashboardSectionId, { titleKey: string }> = {
-  overview: {
-    titleKey: 'Overview',
-  },
-  models: {
-    titleKey: 'Model Call Analytics',
-  },
-  flow: {
-    titleKey: 'Flow',
-  },
-  users: {
-    titleKey: 'User Analytics',
-  },
-}
+const LazyArchitecture = lazy(() =>
+  import('./components/architecture/service-map').then((m) => ({
+    default: m.ServiceMap,
+  }))
+)
 
 export function Dashboard() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const params = route.useParams()
-  const userRole = useAuthStore((state) => state.auth.user?.role)
+  const user = useAuthStore((state) => state.auth.user)
   const activeSection = (params.section ??
     DASHBOARD_DEFAULT_SECTION) as DashboardSectionId
 
@@ -248,15 +240,9 @@ export function Dashboard() {
     []
   )
 
-  const meta = SECTION_META[activeSection] ?? SECTION_META.overview
-  const isAdmin = Boolean(userRole && userRole >= ROLE.ADMIN)
-  const visibleSections = useMemo(
-    () =>
-      DASHBOARD_SECTION_IDS.filter(
-        (section) => section !== 'overview' && (section !== 'users' || isAdmin)
-      ),
-    [isAdmin]
-  )
+  const meta = getDashboardSection(activeSection)
+  const isAdmin = (user?.role ?? ROLE.GUEST) >= ROLE.ADMIN
+  const visibleSections = useMemo(() => dashboardTabs(user), [user])
   const handleSectionChange = useCallback(
     (section: string) => {
       void navigate({
@@ -337,7 +323,7 @@ export function Dashboard() {
                 <TabsList className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'>
                   {visibleSections.map((section) => (
                     <TabsTrigger key={section} value={section}>
-                      {t(SECTION_META[section].titleKey)}
+                      {t(getDashboardSection(section).titleKey)}
                     </TabsTrigger>
                   ))}
                 </TabsList>
@@ -396,6 +382,14 @@ export function Dashboard() {
               </FadeIn>
             </>
           )}
+          {activeSection === 'architecture' &&
+            visibleSections.includes('architecture') && (
+              <FadeIn>
+                <Suspense fallback={<ModelChartsFallback />}>
+                  <LazyArchitecture />
+                </Suspense>
+              </FadeIn>
+            )}
           {activeSection === 'users' && (
             <FadeIn>
               <Suspense fallback={<ModelChartsFallback />}>

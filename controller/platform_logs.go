@@ -17,6 +17,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// Note: .agents/notes/implemented/architecture/2026-12-30-platform-request-logs.md
 type logWindow struct {
 	Items    []*model.Log `json:"items"`
 	Total    int64        `json:"total"`

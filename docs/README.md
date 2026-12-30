@@ -18,10 +18,10 @@
 
 | 文档 | 内容 |
 | --- | --- |
-| [部署指南](./deployment/deployment.md) | Docker 单实例部署、版本发布、在线升级与回退 |
+| [部署指南](./deployment/deployment.md) | 四服务全新安装、站点代理、备份恢复和版本发布 |
 | [本地开发与持续集成](./deployment/local-development.md) | 本地编译与测试、GitHub Actions 多库验证、发布与产物校验 |
 | [环境变量](./deployment/environment-variables.md) | 服务端配置、默认值和生效条件 |
-| [宝塔面板部署](./deployment/bt-panel.md) | 使用宝塔 Docker 功能部署 |
+| [宝塔面板部署](./deployment/bt-panel.md) | 使用宝塔终端安装四服务，配置三个 HTTPS 站点 |
 
 ## 使用指南
 
@@ -49,7 +49,7 @@ OpenAPI 描述文件：[管理接口](./openapi/api.json)、[模型接口](./ope
 | [前端数据表格](../web/src/components/data-table/README.md) | 数据表格组件 |
 | [constant/README.md](../constant/README.md) | 常量包约定 |
 | [electron/README.md](../electron/README.md) | 桌面端开发与打包 |
-| [scripts/README.md](../scripts/README.md) | 发布、上游耗时测量和中转负载测试 |
+| [scripts/README.md](../scripts/README.md) | 四服务安装、发布、上游耗时测量和中转负载测试 |
 
 ## 协作与治理
 
@@ -57,7 +57,7 @@ OpenAPI 描述文件：[管理接口](./openapi/api.json)、[模型接口](./ope
 
 ## 归档
 
-[历史文件说明](./archive/README.md)列出旧版 SQL 和图片。当前版本迁移请按[部署指南](./deployment/deployment.md#从旧版迁移)操作。
+[历史文件说明](./archive/README.md)列出旧版 SQL 和图片。1.0.0 只接受全新空库。旧环境的备份和切换见[部署指南](./deployment/deployment.md#从旧版迁移)。
 
 ## 控制台截图
 

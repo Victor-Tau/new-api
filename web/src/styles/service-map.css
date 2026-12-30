@@ -1,0 +1,125 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+
+/* The same five edges run top-to-bottom in compact spaces and left-to-right
+   when the dashboard has room for the two outer bends. */
+.service-map {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 5rem minmax(0, 1fr);
+  grid-template-rows: auto 4.25rem auto 4.25rem auto;
+  grid-template-areas:
+    'platform platform platform'
+    'manageRetail configure manageEnterprise'
+    'retail configure enterprise'
+    'retailRelay configure enterpriseRelay'
+    'relay relay relay';
+}
+
+.service-control {
+  color: var(--muted-foreground);
+  --line: dashed;
+}
+
+.service-turn {
+  display: none;
+}
+
+.service-link {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+}
+
+.service-link:not(.service-control),
+.service-turn:not(.service-control) {
+  color: var(--info);
+}
+
+.service-link::before {
+  content: '';
+  position: absolute;
+  height: 100%;
+  border-left: 2px var(--line, solid) currentColor;
+}
+
+.service-link::after,
+.service-turn:not(.service-control)::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  border: 5px solid transparent;
+  border-top: 7px solid currentColor;
+  border-bottom: 0;
+}
+
+@container (min-width: 43rem) {
+  .service-map {
+    grid-template-columns: 1fr 0.85fr 1.1fr 0.85fr 1fr;
+    grid-template-rows: auto minmax(9rem, auto) auto;
+    grid-template-areas:
+      'startTop manageRetail retail retailRelay endTop'
+      'platform configure configure configure relay'
+      'startBottom manageEnterprise enterprise enterpriseRelay endBottom';
+  }
+
+  .service-link::before {
+    width: 100%;
+    height: 0;
+    border-top: 2px var(--line, solid) currentColor;
+    border-left: 0;
+  }
+
+  .service-link::after {
+    right: 0;
+    bottom: auto;
+    border: 5px solid transparent;
+    border-left: 7px solid currentColor;
+    border-right: 0;
+  }
+
+  .service-link:not(.service-control)::after {
+    display: none;
+  }
+
+  .service-turn {
+    position: relative;
+    display: block;
+    width: 50%;
+    height: calc(50% + 1px);
+    align-self: end;
+    border-top: 2px var(--line, solid) currentColor;
+    border-right: 2px var(--line, solid) currentColor;
+    border-top-right-radius: 1.5rem;
+  }
+
+  .service-turn::after {
+    right: -6px;
+  }
+
+  .service-turn.service-control {
+    justify-self: end;
+    scale: -1 1;
+  }
+
+  .service-turn.service-bottom {
+    align-self: start;
+    transform: scaleY(-1);
+  }
+}

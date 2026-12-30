@@ -12,14 +12,17 @@
 (cd web && bun install --frozen-lockfile && bun check -b && bun run test)
 ```
 
-与其他编译任务并行时，可在 `web/` 下用 `bun run test --maxWorkers=4` 限制并发。修改 TypeScript 或 TSX 后还要检查涉及文件的 lint 和格式。运行 `bun run dev` 启动 Rsbuild，或运行 `bun run build` 生成供 Go 嵌入的 `web/dist`。另运行 `bun run build:customer` 生成客户前端。两个构建都完成后再编译 Go，避免重写内嵌资源。
+与其他编译任务并行时，可在 `web/` 下用 `bun run test --maxWorkers=4` 限制并发。修改 TypeScript 或 TSX 后还要检查涉及文件的 lint 和格式。在 `web/` 运行 `bun run dev` 启动 Rsbuild。仓库根目录的 `make build-all-web` 使用锁定依赖，依次运行 `build` 和 `build:customer`。平台使用 `web/dist`，个人和企业前端分别部署同一个 `web/customer-dist`。
 
 ### Go
 
-[控制台](../../web/console.go)由平台和统一入口嵌入。运行前先执行 `make build-all-web`，服务和测试数据库按[四服务安装](./deployment.md#四服务-docker-安装)分开配置。仅检查后端时，可以像 CI 一样创建占位文件。
+统一入口和 `cmd/platform` 通过 [Go embed](../../web/console.go) 嵌入 `web/dist`。运行平台前先执行 `make build-web`。后端构建和 `make test` 也会编译嵌入包，仅检查后端时可创建占位页。四进程验证要求 `index.html` 非空。占位页无法用于登录或管理。
 
 ```bash
-mkdir -p web/dist && touch web/dist/index.html
+mkdir -p web/dist
+if [ ! -s web/dist/index.html ]; then
+  printf '<html><head></head></html>' > web/dist/index.html
+fi
 (
   set -e
   export GOWORK=off
@@ -29,13 +32,15 @@ mkdir -p web/dist && touch web/dist/index.html
 )
 ```
 
+`make start-api` 默认运行 `go run . platform`。可用 `make start-api NEW_API_SERVICE=retail` 选择单个角色。该命令需要预先[初始化独立数据库](./deployment.md#业务域分库)并配置[服务环境](./environment-variables.md#分域运行)。编译命令不会自动创建数据库。使用 Docker 联调见[开发镜像](#使用开发镜像)。
+
 独立模块可在各自目录运行 `GOWORK=off go test ./...`。运行四个模块的 `make test` 时，先准备仅供测试的 PostgreSQL 数据库，并用 `TEST_POSTGRES_DSN` 传入连接地址。[internal/testdb](../../internal/testdb/postgres.go) 要求地址为回环 IP、库名以 `_test` 结尾，测试账号须能创建和删除 schema。示例假定已创建 `newapi_test` 并配置好本机认证。
 
 ```bash
 TEST_POSTGRES_DSN='postgres://127.0.0.1:5432/newapi_test?sslmode=disable' make test
 ```
 
-涉及数据库行为的改动须在隔离的 PostgreSQL 实例上验证，覆盖日志共用主库和独立日志库两种配置。记录版本、命令和结果。CI 专用的多库和升级用例留给[企业站验证](#企业站验证)。
+涉及数据库行为的改动须在隔离的 PostgreSQL 实例上验证，覆盖日志共用主库和独立日志库两种配置。记录版本、命令和结果。涉及分域启动或共享模型服务时，按[企业站验证](#企业站验证)准备额外的空库。
 
 ### Rust
 
@@ -63,7 +68,7 @@ make build-tokenkit-rust
 **正式服务端构建与 GitHub Release 发布必须在同一工作流中完成。** 按[维护者发布流程](./deployment.md#维护者发布)准备新版本。不得发布本地开发产物。CI 和 CPR 验证不发布、不部署。
 
 1. 在已与远端同步的 `main` 上核对变更和更新日志。用相同选项依次执行 `scripts/publish --check <tag>` 和 `scripts/publish <tag>`，由脚本原子推送发布提交与新标签。
-2. [Release (Linux amd64)](../../.github/workflows/release.yml) 并行准备前端、Rust 网关、更新策略检查及 TokenKit。全部通过后，工作流将同一次运行、同一提交的组件链接到一个程序，用它制作镜像、在线更新包和离线安装包。
+2. [Release (Linux amd64)](../../.github/workflows/release.yml) 并行准备前端、Rust 网关、更新策略检查及 TokenKit。全部通过后，工作流将同一次运行、同一提交的组件链接到一个程序，用它制作镜像、更新包和离线安装包。客户静态文件与代理示例单独打包。
 3. 工作流完成校验和签名后默认直接发布。使用 `--stage` 时，先按维护者发布流程验收草稿。核对 GitHub Release、镜像摘要、签名和安装文件。失败时检查运行日志，不得移动已有标签或覆盖已发布的版本。
 
 主分支的构建规则或依赖清单变更后，[依赖预热](../../.github/workflows/release-parts.yml)会准备 Bun、Cargo 和 Go 缓存。标签可读取主分支缓存。无需等待预热完成即可发版，缓存未命中时会从源码构建。发布时始终根据目标提交重新生成前端和网关，并写入该版本的提交号、构建时间及更新验签公钥。
@@ -82,22 +87,22 @@ gh run watch RUN_ID --exit-status
 在 Linux amd64 上下载并校验正式版二进制。请在空目录中执行以下命令，示例版本可替换为需要核对的标签。
 
 ```bash
-tag=v0.5.5
+tag=v1.0.0
 gh release download "$tag" -R Victor-Tau/new-api -p "new-api-$tag" -p checksums-linux.txt &&
 sha256sum --check checksums-linux.txt &&
 chmod +x "new-api-$tag" &&
 "./new-api-$tag" --version
 ```
 
-输出应与标签一致。服务端只支持[单实例 Docker 部署](./deployment.md)。
+输出应与标签一致。`checksums-linux.txt` 仅校验服务端二进制。安装器和 `new-api-customer-<tag>.tar.gz` 须另行核对同一 Release 的资产摘要。部署按[四服务安装](./deployment.md#四服务-docker-安装)执行，每个角色运行一个实例。
 
 ## 检查范围
 
 | 工作流 | 检查或产物 |
 | --- | --- |
-| Release (Linux amd64) | 带签名的镜像和更新清单、二进制及校验和、Docker 安装包、Compose 配置和安装脚本 |
+| Release (Linux amd64) | 带签名的镜像和更新清单、二进制及校验和、Docker 安装包、客户静态包、Compose 配置和安装脚本 |
 | CI 后端 | 根模块及三个独立 Go 模块的 vet、构建和测试，Rust 与 Go 计数对照 |
-| CI 企业多租户 | 隔离验证 SQLite、MySQL、PostgreSQL 的站点与账务迁移，核对独立日志和 ClickHouse 投递。生产主库与独立日志库仍使用 PostgreSQL |
+| CI 企业多租户 | 隔离验证站点和账务数据表、独立日志和 ClickHouse 投递。PostgreSQL 另验证分域空库初始化、拒绝旧库与服务恢复 |
 | CI 前端 | 变更文件的 lint 和格式检查、Bun 类型检查和测试。前后端任务并行执行，每项任务最多使用两核 |
 | CI 传输验证 | 仅手动触发 CI 时运行，检查独立 CPR 网关、PostgreSQL 配置往返、HTTPS 代理、中转和并发取消 |
 | [Verify Agent Notes](../../.github/workflows/verify-notes.yml) | 拉取请求或推送到 `main` 时校验笔记目录、格式、相对链接和归档封印。提交前按[文档规范](../../.agents/rules/documentation.md)运行 `make verify-notes` |
@@ -107,7 +112,7 @@ chmod +x "new-api-$tag" &&
 
 准备 Docker Compose、OpenSSL 和回环端口 3000 至 3002。运行 `make dev-api-rebuild` 从 [Dockerfile.dev](../../Dockerfile.dev) 构建后端。已有 1.0.0 镜像也可先标记为 `new-api-dev:local`，再运行 `make dev-api`。首次运行会在 `~/.local/share/new-api-dev-v1` 创建[独立栈](../../scripts/domain-stack)，后续启动复用同一目录。可用 `DEV_STACK_DIR` 选择其他新目录。
 
-开发镜像只嵌入占位页。调试管理页面时使用包含控制台的镜像。将三个 HTTPS 测试来源 `https://admin.localhost`、`https://user.localhost`、`https://biz.localhost` 分别代理至本地平台、个人和企业服务，保留路径。首次创建时可用 `DEV_PLATFORM_ORIGIN`、`DEV_RETAIL_ORIGIN`、`DEV_ENTERPRISE_ORIGIN` 修改来源。检查 `/platform/api/status` 和 `/retail/api/site/bootstrap`。使用 `make dev-web` 运行客户前端时，按[代理示例](../../deploy/customer-site.conf.example)将个人站页面转至开发服务器，接口转至个人服务。
+开发镜像只嵌入占位页。调试管理页面时使用包含控制台的镜像。将 `https://admin.localhost/platform/` 代理至平台，将 `https://user.localhost` 和 `https://biz.localhost` 的接口分别代理至个人和企业服务，保留路径。为两个客户站提供 `web/customer-dist` 或客户开发服务器页面。首次创建时可用 `DEV_PLATFORM_ORIGIN`、`DEV_RETAIL_ORIGIN`、`DEV_ENTERPRISE_ORIGIN` 修改来源。检查 `/platform/api/status` 和 `/retail/api/site/bootstrap`。`make dev-web` 启动客户开发服务器，默认监听 `0.0.0.0:5173`，请限制访问来源。内置代理只覆盖部分 `/retail/` 接口。按[代理示例](../../deploy/customer-site.conf.example)将页面转至开发服务器，接口转至对应业务服务。
 
 ## 重置安装向导
 
@@ -115,4 +120,15 @@ chmod +x "new-api-$tag" &&
 
 ## 企业站验证
 
-[CI](../../.github/workflows/ci.yml) 在 PostgreSQL 9.6 和 16 上检验空库初始化、拒绝旧库、重复启动、独立日志、预留和权限。四进程测试还会验证相同编号的个人与企业用户日志、单站离线和配置重投。SQLite、MySQL 和 ClickHouse 用于部分模块测试，生产主库和独立日志库使用 PostgreSQL。
+[CI](../../.github/workflows/ci.yml) 在 PostgreSQL 9.6 和 16 上检验空库初始化、拒绝旧库、重复启动、独立日志、预留和权限。四进程测试还会验证相同编号的个人与企业用户日志、单站离线和配置重投。SQLite、MySQL 和 ClickHouse 用于部分模块测试，生产主库和独立日志库使用 PostgreSQL。矩阵中的旧表升级测试只覆盖模块行为，1.0.0 [拒绝接管旧库](./deployment.md#从旧版迁移)。
+
+本地复核时，在专用 PostgreSQL 16 实例创建 `newapi_test`、`platform_test`、`retail_test`、`enterprise_test`、`organization_users_test`、`organization_logs_test` 六个空库。使用能在这些库中创建和清理 schema、创建和切换临时角色的测试账号。停止同实例其他测试，备好上文的非空嵌入页后，从仓库根目录运行以下命令。核对每个目标用例输出 `PASS`，跳过的用例不计入验证。
+
+```bash
+export TEST_POSTGRES_DSN='postgres://127.0.0.1:5432/newapi_test?sslmode=disable'
+TEST_DOMAIN_DATABASES=1 go test -v -count=1 -run '^TestDomainDatabase$' ./model
+TEST_DOMAIN_DATABASES=1 go test -v -count=1 -run '^TestShared(RelaySite|Socket|Task)Cutover$' ./router
+export TEST_DOMAIN_BIN_DIR="$PWD/build/domain-commands"
+go build -o "$TEST_DOMAIN_BIN_DIR/" ./cmd/...
+go test -v -count=1 -run '^TestDomainProcesses$' ./internal/siteapp
+```

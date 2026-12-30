@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-1.0.0 采用全新安装。[初始化命令](../../../../cmd/domain-init/main.go)按业务域创建一组专用数据库中的表。它锁定全部目标库，检查每个用户 schema 中的表、序列、函数和类型，拒绝在已有数据的库里另建 schema 启动。先提交辅助库，最后提交主库。运行服务没有建表职责。
+1.0.0 采用全新安装。[初始化命令](../../../../cmd/domain-init/main.go)按业务域创建一组专用数据库中的表。每次调用只处理一个域，锁定本域全部目标库，检查每个用户 schema 中的表、序列、函数和类型，拒绝在已有数据的库里另建 schema 启动。先提交辅助库，最后提交主库。运行服务没有建表职责。
 
 [数据库归属](../../../../model/domain_database.go)记录格式版本、服务名、实例标识和独立日志配置。[业务进程](./2026-12-30-domain-services.md)按固定身份核对所有标识、所需表、站点路径和写入者锁。企业服务沿用[有效版本规则](./2026-12-30-organization-database.md)，用本域序列分配主体 ID。资料库还需核对配对记录和每个有效资料引用，检查通过才允许清理未引用版本。
 
@@ -22,8 +22,8 @@ Status: implemented
 
 ## Consequences
 
-运行账号只需使用本域数据，错误版本、错库或部分恢复会阻止进程上线。旧版需保留独立环境，不能直接升级。跨库提交中断可能留下部分初始化的辅助库。此时保留现场，重新准备全套空库，不得删除标识来强行接管。
+运行账号只需使用本域数据，错误版本、错库或部分恢复会阻止进程上线。按[部署指南](../../../../docs/deployment/deployment.md#从旧版迁移)保留原环境处理旧订单。已有 1.0.0 实例重启时直接核对数据库归属，重复执行初始化会被拒绝。跨库提交中断可能留下部分初始化的辅助库。此时保留现场，重新准备全套空库，不得删除标识来强行接管。
 
 ## Verification
 
-[数据库用例](../../../../model/domain_database_test.go)用 `internal/testdb` 隔离样本。PostgreSQL 9.6.24 和 16.16 执行 `TEST_DOMAIN_DATABASES=1 go test -v -count=1 -run '^TestDomainDatabase$' ./model` 通过，覆盖受限角色、独立日志、连续启动、旧库及不同 schema、版本不符、部分恢复和错误配对。[数据库矩阵](../../../../.github/workflows/ci.yml)列出所需库名。[服务测试](../../../../internal/siteapp/process_test.go)使用实际命令与独立证书检查站点隔离、企业开户、配置发布和故障恢复。合成数据不能证明生产系统的恢复点、密钥托管或实际域名配置。
+[数据库用例](../../../../model/domain_database_test.go)用 `internal/testdb` 隔离样本。PostgreSQL 9.6.24 和 16.16 执行 `TEST_DOMAIN_DATABASES=1 go test -v -count=1 -run '^TestDomainDatabase$' ./model` 通过，覆盖受限角色、独立日志、连续启动、旧库及不同 schema、版本不符、部分恢复和错误配对。[数据库矩阵](../../../../.github/workflows/ci.yml)中的旧表升级测试仅验证模块行为。按[本地多库步骤](../../../../docs/deployment/local-development.md#企业站验证)确认空库初始化、拒绝旧库和重启测试实际执行，结果与[远端验证](../process/2026-12-30-local-development.md)分别记录。[服务测试](../../../../internal/siteapp/process_test.go)使用实际命令与独立证书检查站点隔离、企业开户、配置发布和故障恢复。合成数据不能证明生产系统的恢复点、密钥托管或实际域名配置。

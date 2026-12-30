@@ -49,6 +49,7 @@ import type {
   SidebarBadges,
   SidebarData,
 } from '@/components/layout/types'
+import { canViewArchitecture } from '@/features/dashboard/section-registry'
 import { getPlatformSections } from '@/features/enterprise/lib/platform-navigation'
 import { hasPermission } from '@/lib/admin-permissions'
 import { ROLE } from '@/lib/roles'
@@ -66,6 +67,8 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
 
   const user = useAuthStore((state) => state.auth.user)
   const platform = siteKind === 'platform'
+  const architectureOnly =
+    canViewArchitecture(user) && !hasPermission(user, 'retail', 'logs')
   const chat: NavGroup = {
     id: 'chat',
     title: t('Chat'),
@@ -93,8 +96,12 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
       },
       {
         title: t('Dashboard'),
-        url: '/dashboard/models',
-        activeUrls: ['/dashboard/flow', '/dashboard/users'],
+        url: architectureOnly ? '/dashboard/architecture' : '/dashboard/models',
+        activeUrls: [
+          '/dashboard/flow',
+          '/dashboard/users',
+          '/dashboard/architecture',
+        ],
         icon: LayoutDashboard,
       },
       {
@@ -230,6 +237,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
   if (splitPlatform) {
     general.items = general.items.filter(
       (item) =>
+        item.url === '/dashboard/architecture' ||
         item.url === '/usage-logs/audit' ||
         hasPermission(user, 'retail', 'logs') ||
         (item.url === '/usage-logs/common' &&

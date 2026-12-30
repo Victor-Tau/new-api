@@ -20,6 +20,7 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 
 import { Dashboard } from '@/features/dashboard'
 import {
+  canViewArchitecture,
   DASHBOARD_SECTION_IDS,
   DASHBOARD_DEFAULT_SECTION,
 } from '@/features/dashboard/section-registry'
@@ -33,14 +34,19 @@ export const Route = createFileRoute('/_authenticated/dashboard/$section')({
   beforeLoad: ({ params }) => {
     const section = params.section
     if (siteKind === 'platform' && isPlatformSection(section)) return
+    if (section === 'architecture') {
+      if (canViewArchitecture(useAuthStore.getState().auth.user)) return
+      throw redirect({ to: '/security', replace: true })
+    }
     // Setup and invited administrators enroll a second factor before their
     // first management request. Usage analytics require their own grant.
     if (
       splitPlatform &&
       (section === 'overview' ||
         !hasPermission(useAuthStore.getState().auth.user, 'retail', 'logs'))
-    )
-      {throw redirect({ to: '/security', replace: true })}
+    ) {
+      throw redirect({ to: '/security', replace: true })
+    }
     if (
       !DASHBOARD_SECTION_IDS.some((id) => id === section) ||
       (siteKind === 'platform' && section === 'overview')

@@ -12,7 +12,7 @@ Status: implemented
 
 [计费会话](../../../../service/organization_funding.go)连同 Key 一起处理。首次放行保存[合同候选报价](./2026-12-29-contract-pricing.md)。换组前复查授权并按目标总额追加预留。实时分段按事件去重，终态只扣差额。异步任务终态与资金变更在同一笔事务中保存。未知结果或快照损坏保留占用，等待核对。
 
-[对账](../../../../model/organization_report.go)按入账时间累计余额变动，按请求归属周期统计员工净消费。日志投递按流水事件和接收端记录进度。独立日志库不可用时仍能查账。ClickHouse 镜像通过[按排序键去重的查询](https://clickhouse.com/docs/engines/table-engines/mergetree-family/replacingmergetree)读取回补结果。
+[对账](../../../../model/organization_report.go)按入账时间累计余额变动，按请求归属周期统计员工净消费。日志投递按流水事件和接收端记录进度。独立日志库不可用时仍能查账。[平台请求日志](./2026-12-30-platform-request-logs.md)只读取已投递的账本事件。ClickHouse 镜像通过[按排序键去重的查询](https://clickhouse.com/docs/engines/table-engines/mergetree-family/replacingmergetree)读取回补结果。
 
 ## Alternatives considered
 

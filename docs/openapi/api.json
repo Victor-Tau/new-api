@@ -4299,9 +4299,8 @@
     },
     "/api/log/": {
       "get": {
-        "summary": "获取所有日志",
-        "deprecated": false,
-        "description": "👨‍💼 需要管理员权限（Admin）",
+        "summary": "按来源查询已授权的请求日志",
+        "description": "需要启用 2FA 或 Passkey 的平台管理员浏览器会话。个人站和企业站分别需要 retail.logs 和 organization.logs 权限。请求路径为 /platform/api/log/，保留末尾斜杠。按时间倒序、来源升序、站内日志编号倒序返回。",
         "tags": [
           "日志"
         ],
@@ -4309,34 +4308,210 @@
           {
             "name": "p",
             "in": "query",
-            "description": "",
-            "required": false,
+            "description": "页码，从 1 开始。",
             "schema": {
-              "type": "integer"
+              "type": "integer",
+              "minimum": 1
             }
           },
           {
             "name": "page_size",
             "in": "query",
-            "description": "",
-            "required": false,
+            "description": "每页最多 100 条。",
             "schema": {
-              "type": "integer"
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
             }
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogSource"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogSite"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogUser"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogUsername"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogRequest"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogUpstream"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogStart"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogEnd"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogModel"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogToken"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogChannel"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogGroup"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogType"
           }
         ],
         "responses": {
           "200": {
-            "description": "成功",
-            "headers": {}
+            "description": "请检查 data.unavailable_sources，total 为可用来源的总数。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "page": {
+                          "type": "integer"
+                        },
+                        "page_size": {
+                          "type": "integer"
+                        },
+                        "total": {
+                          "type": "integer",
+                          "format": "int64"
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "description": "按权限筛选字段。来源和站内日志编号共同标识一条记录。",
+                            "properties": {
+                              "source": {
+                                "type": "string",
+                                "enum": [
+                                  "retail",
+                                  "enterprise"
+                                ]
+                              },
+                              "id": {
+                                "type": "integer",
+                                "minimum": 1
+                              },
+                              "site_id": {
+                                "type": "integer",
+                                "minimum": 1
+                              },
+                              "organization_id": {
+                                "type": "integer",
+                                "minimum": 1
+                              },
+                              "member_id": {
+                                "type": "integer",
+                                "minimum": 1
+                              },
+                              "user_id": {
+                                "type": "integer"
+                              },
+                              "username": {
+                                "type": "string"
+                              },
+                              "created_at": {
+                                "type": "integer",
+                                "format": "int64"
+                              },
+                              "type": {
+                                "type": "integer"
+                              },
+                              "request_id": {
+                                "type": "string"
+                              },
+                              "upstream_request_id": {
+                                "type": "string"
+                              },
+                              "model_name": {
+                                "type": "string"
+                              },
+                              "token_name": {
+                                "type": "string"
+                              },
+                              "channel": {
+                                "type": "integer"
+                              },
+                              "channel_name": {
+                                "type": "string"
+                              },
+                              "group": {
+                                "type": "string"
+                              },
+                              "quota": {
+                                "type": "integer"
+                              },
+                              "prompt_tokens": {
+                                "type": "integer"
+                              },
+                              "completion_tokens": {
+                                "type": "integer"
+                              },
+                              "is_stream": {
+                                "type": "boolean"
+                              },
+                              "other": {
+                                "type": "string"
+                              },
+                              "error_detail": {
+                                "type": "object"
+                              }
+                            }
+                          }
+                        },
+                        "unavailable_sources": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "retail",
+                              "enterprise"
+                            ]
+                          },
+                          "description": "本次无法读取的已授权来源。非空时只包含可用来源的数据。"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "来源或筛选参数无效。"
+          },
+          "401": {
+            "description": "没有有效的登录会话。"
+          },
+          "403": {
+            "description": "未完成安全因子设置或没有所选来源的权限。"
+          },
+          "503": {
+            "description": "所有选定来源均不可用或无法完成本次查询。"
           }
         },
         "security": [
           {
-            "Combination343": []
-          },
-          {
-            "Combination1243": []
+            "PlatformLogSession": []
           }
         ]
       }
@@ -4378,25 +4553,200 @@
     },
     "/api/log/stat": {
       "get": {
-        "summary": "获取日志统计",
-        "deprecated": false,
-        "description": "👨‍💼 需要管理员权限（Admin）",
+        "summary": "统计已授权来源的消费",
+        "description": "需要启用 2FA 或 Passkey 的平台管理员浏览器会话。个人站和企业站分别需要 retail.logs 和 organization.logs 权限。仅统计消费记录。时间范围用于额度合计，RPM 和 TPM 取最近一分钟的数据。",
         "tags": [
           "日志"
         ],
-        "parameters": [],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestLogSource"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogSite"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogUser"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogUsername"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogRequest"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogUpstream"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogStart"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogEnd"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogModel"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogToken"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogChannel"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogGroup"
+          }
+        ],
         "responses": {
           "200": {
-            "description": "成功",
-            "headers": {}
+            "description": "仅合计可用来源。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "quota": {
+                          "type": "integer"
+                        },
+                        "rpm": {
+                          "type": "integer"
+                        },
+                        "tpm": {
+                          "type": "integer"
+                        },
+                        "unavailable_sources": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "retail",
+                              "enterprise"
+                            ]
+                          },
+                          "description": "本次无法读取的已授权来源。非空时只包含可用来源的数据。"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "来源或筛选参数无效。"
+          },
+          "401": {
+            "description": "没有有效的登录会话。"
+          },
+          "403": {
+            "description": "未完成安全因子设置或没有所选来源的权限。"
+          },
+          "503": {
+            "description": "所有选定来源均不可用或无法完成本次查询。"
           }
         },
         "security": [
           {
-            "Combination343": []
+            "PlatformLogSession": []
+          }
+        ]
+      }
+    },
+    "/api/log/export": {
+      "get": {
+        "summary": "导出已授权的请求日志",
+        "description": "需要启用 2FA 或 Passkey 的平台管理员浏览器会话。个人站和企业站分别需要 retail.logs 和 organization.logs 权限。按列表顺序分批导出，每批至多 100 条。须满足日志导出的时间范围限制。缺失任一所选来源时中止导出。",
+        "tags": [
+          "日志"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestLogSource"
           },
           {
-            "Combination1243": []
+            "$ref": "#/components/parameters/RequestLogOrganization"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogSite"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogUser"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogUsername"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogRequest"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogUpstream"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogStart"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogEnd"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogModel"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogToken"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogChannel"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogGroup"
+          },
+          {
+            "$ref": "#/components/parameters/RequestLogType"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "每行一个 JSON 日志对象。仅当末条响应 success 为 true 时导出完成，data.count 是导出数量。若缺少成功标记，请丢弃不完整结果。",
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "{\"source\":\"enterprise\",\"id\":2,\"site_id\":3,\"organization_id\":1,\"user_id\":8,\"type\":8}\n{\"success\":true,\"data\":{\"count\":1}}"
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "来源或筛选参数无效。"
+          },
+          "401": {
+            "description": "没有有效的登录会话。"
+          },
+          "403": {
+            "description": "未完成安全因子设置或没有所选来源的权限。"
+          },
+          "503": {
+            "description": "开始导出时至少一个所选来源不可用。"
+          }
+        },
+        "security": [
+          {
+            "PlatformLogSession": []
           }
         ]
       }
@@ -4429,8 +4779,8 @@
     "/api/log/search": {
       "get": {
         "summary": "搜索日志",
-        "deprecated": false,
-        "description": "👨‍💼 需要管理员权限（Admin）",
+        "deprecated": true,
+        "description": "已废弃。请改用 GET /platform/api/log/ 的筛选参数。",
         "tags": [
           "日志"
         ],
@@ -4447,7 +4797,7 @@
         ],
         "responses": {
           "200": {
-            "description": "成功",
+            "description": "返回接口已废弃提示。",
             "headers": {}
           }
         },
@@ -4489,8 +4839,8 @@
     "/api/log/self/search": {
       "get": {
         "summary": "搜索个人日志",
-        "deprecated": false,
-        "description": "🔐 需要登录（User权限）",
+        "deprecated": true,
+        "description": "已废弃。请改用 GET /retail/api/log/self 的筛选参数。",
         "tags": [
           "日志"
         ],
@@ -4507,7 +4857,7 @@
         ],
         "responses": {
           "200": {
-            "description": "成功",
+            "description": "返回接口已废弃提示。",
             "headers": {}
           }
         },
@@ -4554,6 +4904,94 @@
             "Combination1243": []
           }
         ]
+      }
+    },
+    "/api/data/architecture": {
+      "get": {
+        "summary": "查看系统架构图的服务间调用次数",
+        "description": "GET /platform/api/data/architecture 仅接受平台管理员会话，至少需要 retail.logs 或 organization.logs 之一。未授权的站点省略。platform_to_relay 需要 channel.read。每条连线从调用方启动开始累计，包含重试和失败，不含本图查询。每次 WebSocket 握手计一次。原站不可用时对应 to_relay 为 null。",
+        "tags": [
+          "数据统计"
+        ],
+        "security": [
+          {
+            "PlatformLogSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "各发起服务的累计调用次数",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "retail": {
+                          "type": "object",
+                          "required": [
+                            "from_platform",
+                            "to_relay"
+                          ],
+                          "properties": {
+                            "from_platform": {
+                              "type": "integer",
+                              "format": "int64",
+                              "minimum": 0
+                            },
+                            "to_relay": {
+                              "type": "integer",
+                              "format": "int64",
+                              "minimum": 0,
+                              "nullable": true
+                            }
+                          }
+                        },
+                        "enterprise": {
+                          "type": "object",
+                          "required": [
+                            "from_platform",
+                            "to_relay"
+                          ],
+                          "properties": {
+                            "from_platform": {
+                              "type": "integer",
+                              "format": "int64",
+                              "minimum": 0
+                            },
+                            "to_relay": {
+                              "type": "integer",
+                              "format": "int64",
+                              "minimum": 0,
+                              "nullable": true
+                            }
+                          }
+                        },
+                        "platform_to_relay": {
+                          "type": "integer",
+                          "format": "int64",
+                          "minimum": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "缺少站点日志权限或管理命令被拒绝。"
+          }
+        }
       }
     },
     "/api/data/": {
@@ -5390,6 +5828,132 @@
     }
   },
   "components": {
+    "parameters": {
+      "RequestLogSource": {
+        "name": "source",
+        "in": "query",
+        "description": "默认查询当前管理员获准查看的所有来源。",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "all",
+            "retail",
+            "enterprise"
+          ],
+          "default": "all"
+        }
+      },
+      "RequestLogOrganization": {
+        "name": "organization_id",
+        "in": "query",
+        "description": "仅查询指定企业。与 source=retail 同时使用会返回 400。",
+        "schema": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "RequestLogSite": {
+        "name": "site_id",
+        "in": "query",
+        "description": "按来源站点编号筛选。",
+        "schema": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "RequestLogUser": {
+        "name": "user_id",
+        "in": "query",
+        "description": "用户编号在各服务独立分配。定位一个用户时请同时限定来源。",
+        "schema": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "RequestLogUsername": {
+        "name": "username",
+        "in": "query",
+        "description": "登录名。不同企业和个人站可以同名。",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "RequestLogRequest": {
+        "name": "request_id",
+        "in": "query",
+        "description": "网关请求编号。",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "RequestLogUpstream": {
+        "name": "upstream_request_id",
+        "in": "query",
+        "description": "上游请求编号。",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "RequestLogStart": {
+        "name": "start_timestamp",
+        "in": "query",
+        "description": "开始时间，含该 Unix 秒。",
+        "schema": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "RequestLogEnd": {
+        "name": "end_timestamp",
+        "in": "query",
+        "description": "结束时间，含该 Unix 秒。",
+        "schema": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "RequestLogModel": {
+        "name": "model_name",
+        "in": "query",
+        "description": "模型名称。",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "RequestLogToken": {
+        "name": "token_name",
+        "in": "query",
+        "description": "模型 Key 的名称。",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "RequestLogChannel": {
+        "name": "channel",
+        "in": "query",
+        "description": "渠道编号。",
+        "schema": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "RequestLogGroup": {
+        "name": "group",
+        "in": "query",
+        "description": "分组。",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "RequestLogType": {
+        "name": "type",
+        "in": "query",
+        "description": "0 全部，1 充值，2 消费，3 管理，4 系统，5 错误，6 退款，7 登录，8 未产生结算记录的请求。",
+        "schema": {
+          "type": "integer"
+        }
+      }
+    },
     "schemas": {
       "ApiResponse": {
         "type": "object",
@@ -5616,6 +6180,12 @@
       }
     },
     "securitySchemes": {
+      "PlatformLogSession": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "仅接受平台管理员的浏览器登录会话，不接受个人访问令牌（PAT）或模型 Key。"
+      },
       "SessionAuth1": {
         "type": "apiKey",
         "in": "cookie",

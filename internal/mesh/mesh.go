@@ -178,6 +178,7 @@ func Do(ctx context.Context, target, path string, body []byte) (*http.Response, 
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
+	outgoing.record(target, path)
 	return e.client(target).Do(req)
 }
 
@@ -232,6 +233,7 @@ func DialRelaySocket(ctx context.Context, body []byte) (*websocket.Conn, error) 
 	headers.Set("Authorization", "Bearer "+token)
 	headers.Set(socketHeader, base64.RawURLEncoding.EncodeToString(body))
 	dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second, TLSClientConfig: e.peerTLS(domain.Relay)}
+	outgoing.record(domain.Relay, RelaySocketPath)
 	ws, response, err := dialer.DialContext(ctx, root.String(), headers)
 	if err != nil && response != nil {
 		response.Body.Close()

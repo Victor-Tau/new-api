@@ -8,9 +8,9 @@ Docker 镜像中的启动进程可以比应用旧多个版本。新版启动失�
 
 ## Decision
 
-[发布脚本](../../../../scripts/publish)在第 1 版签名清单中保留 `rollback_safe: true`，兼容每次启动都检查该字段的旧进程。`minimum_version` 默认固定为 v0.4.0。只有验证过兼容范围内的旧版能读取新版运行后写入的数据和配置，才通过 `--rollback-safe` 将 `manual_rollback_safe` 设为真。
+[发布脚本](../../../../scripts/publish)在第 1 版签名清单中保留 `rollback_safe: true`，兼容每次启动都检查该字段的旧进程。`minimum_version` 的下限和默认值均为 v1.0.0。[全新安装](./2026-12-30-domain-migration.md)要求新身份和独立空库，0.x 不在兼容范围。只有验证过兼容范围内的旧版能读取新版运行后写入的数据和配置，才通过 `--rollback-safe` 将 `manual_rollback_safe` 设为真。
 
-[应用入口](../../../../main.go)在迁移、端口绑定和数据库连通检查成功后调用 `Ready`，随后启动定时任务和 HTTP 服务。候选进程在 `starting` 阶段退出或三分钟内未就绪时，[启动进程](../../../../internal/update/supervisor_linux.go)尝试恢复原应用。
+在受更新进程管理的部署中，[站点入口](../../../../internal/siteapp/run.go)在核对数据库归属、绑定公开端口和检查数据库连通性后调用 `Ready`。[模型服务](../../../../internal/siteapp/relay.go)在加载配置、注册内部处理器后通知就绪。默认[四服务安装](../../../../docker-compose.yml)直接启动各角色，不经过此更新进程。候选进程在 `starting` 阶段退出或三分钟内未就绪时，[启动进程](../../../../internal/update/supervisor_linux.go)尝试恢复原应用。
 
 就绪后，[refreshRollback](../../../../internal/update/runtime.go)每次读取状态都依据当前运行版本的签名清单重算权限。旧启动进程重写状态文件会丢弃新字段，待安装版本的声明也不能决定当前版本能否回退。[canRollBackTo](../../../../internal/update/release.go)仅在旧清单缺少新字段时沿用原回退声明。手动回退只允许切回同一主版本且不低于最低版本的上一运行版本，重启前还须校验旧程序。
 

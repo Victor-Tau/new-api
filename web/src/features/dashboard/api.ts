@@ -91,3 +91,21 @@ export async function getUptimeStatus() {
   )
   return res.data
 }
+
+type SiteCalls = {
+  from_platform: number
+  to_relay: number | null
+}
+
+export type ArchitectureCalls = {
+  retail?: SiteCalls
+  enterprise?: SiteCalls
+  platform_to_relay?: number
+}
+
+export async function getArchitectureCalls() {
+  const res = await api.get<{ success: boolean; data: ArchitectureCalls }>(
+    '/api/data/architecture'
+  )
+  return res.data
+}

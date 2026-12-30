@@ -164,6 +164,8 @@ func TestDomainProcesses(t *testing.T) {
 	ready(retail, "/retail/api/site/bootstrap", 200)
 	ready(enterprise, "/retail/api/status", 404)
 	require.Equal(t, 200, platform.status("/platform/"))
+	require.Equal(t, 200, platform.status("/platform/dashboard/architecture"))
+	require.Equal(t, 404, retail.status("/retail/api/data/architecture"))
 	require.Equal(t, 404, platform.status("/retail/api/status"))
 	require.Equal(t, 404, platform.status("/platform/v1/models"))
 	for _, path := range []string{"/retail/", "/retail/missing", "/platform/api/status", "/api/status"} {
@@ -228,6 +230,16 @@ func TestDomainProcesses(t *testing.T) {
 		start(name)
 	}
 	verifySites()
+	// Load an enterprise-only reader's grants at platform startup.
+	reader := model.User{Username: "org-reader", Role: common.RoleAdminUser, Status: common.UserStatusEnabled, AuthVersion: 1}
+	require.NoError(t, platformDB.Omit("AffCode", "VIPLevel").Create(&reader).Error)
+	require.NoError(t, platformDB.Create(&model.TwoFA{UserId: reader.Id, IsEnabled: true}).Error)
+	require.NoError(t, authz.Init(platformDB))
+	require.NoError(t, authz.SetUserPermissions(reader.Id, authz.PermissionsMap{
+		authz.ResourceOrganization: {authz.ActionLogs: true},
+		authz.ResourceRetail:       {authz.ActionLogs: false},
+		authz.ResourceChannel:      {authz.ActionRead: false},
+	}))
 	start(domain.Platform)
 	ready(platform, "/platform/api/status", 200)
 	relay.stop(t)
@@ -236,13 +248,13 @@ func TestDomainProcesses(t *testing.T) {
 	waitFor(2, 2)
 	start(domain.Relay)
 	waitFor(2, 3)
-	checkFederatedLogs(t, platform, enterprise, platformDB, stores, site)
 	verifyMJ()
+	checkFederatedLogs(t, platform, enterprise, platformDB, stores, site, reader)
 }
 
 // Exercise the public handler and both delegated reads. Each database may
 // allocate the very same log ID, local user ID and timestamp independently.
-func checkFederatedLogs(t *testing.T, p, enterprise *process, platform *gorm.DB, stores map[string]string, site *model.Site) {
+func checkFederatedLogs(t *testing.T, p, enterprise *process, platform *gorm.DB, stores map[string]string, site *model.Site, reader model.User) {
 	t.Helper()
 	previousDB, previousSecret := model.DB, common.SessionSecret
 	defer func() { model.DB, common.SessionSecret = previousDB, previousSecret }()
@@ -275,10 +287,10 @@ func checkFederatedLogs(t *testing.T, p, enterprise *process, platform *gorm.DB,
 		require.NoError(t, db.Create(&row).Error)
 		require.NoError(t, pool.Close())
 	}
-	read := func(path string, expected int) string {
-		req, err := http.NewRequestWithContext(t.Context(), "GET", "http://"+p.public+"/platform/api/log/"+path, nil)
+	readAs := func(token, path string, expected int) string {
+		req, err := http.NewRequestWithContext(t.Context(), "GET", "http://"+p.public+"/platform/api/"+path, nil)
 		require.NoError(t, err)
-		req.Header.Set("Authorization", "Bearer "+session.AccessToken)
+		req.Header.Set("Authorization", "Bearer "+token)
 		res, err := http.DefaultClient.Do(req)
 		require.NoError(t, err)
 		defer res.Body.Close()
@@ -287,7 +299,36 @@ func checkFederatedLogs(t *testing.T, p, enterprise *process, platform *gorm.DB,
 		require.Equal(t, expected, res.StatusCode, "%s", b)
 		return string(b)
 	}
-	get := func(path string) string { return read(path, http.StatusOK) }
+	read := func(path string, expected int) string { return readAs(session.AccessToken, path, expected) }
+	get := func(path string) string { return read("log/"+path, http.StatusOK) }
+	architecture := func() string { return read("data/architecture", http.StatusOK) }
+	var calls struct {
+		Data struct {
+			Retail, Enterprise struct {
+				Management uint64  `json:"from_platform"`
+				Relay      *uint64 `json:"to_relay"`
+			}
+			Configuration uint64 `json:"platform_to_relay"`
+		}
+	}
+	snapshot := architecture()
+	require.NoError(t, common.UnmarshalJsonStr(snapshot, &calls))
+	require.Positive(t, calls.Data.Retail.Management)
+	require.Positive(t, calls.Data.Enterprise.Management)
+	require.Positive(t, calls.Data.Configuration)
+	require.NotNil(t, calls.Data.Retail.Relay)
+	require.Positive(t, *calls.Data.Retail.Relay)
+	require.NotNil(t, calls.Data.Enterprise.Relay)
+	require.Zero(t, *calls.Data.Enterprise.Relay)
+	require.JSONEq(t, snapshot, architecture(), "reading the map must not count itself")
+	require.NotContains(t, snapshot, "same-name")
+	limited, err := service.CreateSiteLoginSession(site.Binding(), reader.Id, reader.AuthVersion, "test", "127.0.0.1", "test")
+	require.NoError(t, err)
+	restricted := readAs(limited.AccessToken, "data/architecture", http.StatusOK)
+	require.Contains(t, restricted, `"enterprise":`)
+	require.NotContains(t, restricted, `"retail":`)
+	require.NotContains(t, restricted, `"platform_to_relay":`)
+	readAs(limited.AccessToken, "log/?source=retail", http.StatusForbidden)
 	all := get("?username=same-name")
 	require.Contains(t, all, `"source":"enterprise"`)
 	require.Contains(t, all, `"source":"retail"`)
@@ -298,12 +339,16 @@ func checkFederatedLogs(t *testing.T, p, enterprise *process, platform *gorm.DB,
 	require.Contains(t, get("export?username=same-name"), `"count":2`)
 
 	enterprise.stop(t)
+	require.NoError(t, common.UnmarshalJsonStr(architecture(), &calls))
+	require.Nil(t, calls.Data.Enterprise.Relay)
+	require.NotNil(t, calls.Data.Retail.Relay)
+	require.Positive(t, calls.Data.Enterprise.Management)
 	partial := get("?username=same-name")
 	require.Contains(t, partial, `"unavailable_sources":["enterprise"]`)
 	require.Contains(t, partial, `"total":1`)
 	require.Contains(t, partial, `"source":"retail"`)
 	require.NotContains(t, partial, "test-enterprise")
-	read("export?username=same-name", http.StatusServiceUnavailable)
+	read("log/export?username=same-name", http.StatusServiceUnavailable)
 	require.Contains(t, get("export?username=same-name&source=retail"), `"count":1`)
 }
 

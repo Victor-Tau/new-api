@@ -12,7 +12,7 @@ Status: implemented
 
 [路由](../../../../router/domain.go)在现有站点访问规则之前核对所属服务、方法、模板。内置页面只挂在平台。客户页面从[本站接口](../../../../web/src/lib/customer-site.ts)取得登记结果，确认路径后加载应用。[管理命令](./2026-12-30-management-commands.md)经[操作清单](../../../../internal/management/management.go)授权后在原站执行。高风险命令先验证一次性操作凭据，原站按操作号和请求内容去重。平台保留操作审计，不缓存客户列表。旧管理员客户凭据不进入新平台。
 
-[服务间调用](../../../../internal/mesh/mesh.go)使用独立 CA、双向 TLS 和证书中的服务 URI。短时授权绑定调用方、目标、操作路径和请求摘要，在一次进程生命周期内拒绝重复使用。业务幂等依赖持久回执，网络重送时重新签发授权。微服务认证依据为 [ASVS 5.0.0](https://asvs.owasp.org/) 和 [OWASP 微服务指南](https://cheatsheetseries.owasp.org/cheatsheets/Microservices_Security_Cheat_Sheet.html)。浏览器仍遵循[登录挑战事务](./2026-09-06-login-challenge-transaction.md)，每个进程只接受一个显式 HTTPS 来源。
+[服务间调用](../../../../internal/mesh/mesh.go)使用独立 CA、双向 TLS 和证书中的服务 URI。短时授权绑定调用方、目标、操作路径和请求摘要，在一次进程生命周期内拒绝重复使用。业务幂等依赖持久回执，网络重送时重新签发授权。平台[系统架构图](../feature/2026-12-30-service-map.md)统计各进程发出的内部调用。微服务认证依据为 [ASVS 5.0.0](https://asvs.owasp.org/) 和 [OWASP 微服务指南](https://cheatsheetseries.owasp.org/cheatsheets/Microservices_Security_Cheat_Sheet.html)。浏览器仍遵循[登录挑战事务](./2026-09-06-login-challenge-transaction.md)，每个进程只接受一个显式 HTTPS 来源。
 
 [发布程序](../../../../internal/publication/platform.go)把渠道、模型组、[插件配置](./2026-12-30-plugin-publication.md)和选定设置视为草稿。管理员确认预览版本及摘要后，平台在一个事务中创建版本和三份待发事件。企业站取得模型组与计价变体摘要，原始地址只发给[模型服务](./2026-12-30-shared-relay.md)。变体摘要保留旧版对空值的区分，避免分库导致已锁价的合同丢失匹配。各实例只接收递增的完整版本。同版本同摘要可重复确认。回退重新发布历史内容，版本号递增。并发发布由唯一版本约束仲裁。
 
@@ -24,7 +24,7 @@ Status: implemented
 
 ## Consequences
 
-入口沿用相同的模块和业务代码。分域运行须为每个服务独立配置凭据、磁盘和网络。1.0.0 采用全新空库，拒绝旧数据库。请求日志按原站权限经[聚合查询](../../../../controller/platform_logs.go)读取，平台仅保存访问审计。平台离线时快照最长使用至发布后 24 小时。版本不一致会拒绝模型执行。实例必须监控配置到期、待确认记录和磁盘空间。
+入口沿用相同的模块和业务代码。分域运行须为每个服务独立配置凭据、磁盘和网络。1.0.0 采用全新空库，拒绝旧数据库。[请求日志](./2026-12-30-platform-request-logs.md)按原站权限归并，平台仅保存访问审计。平台离线时快照最长使用至发布后 24 小时。版本不一致会拒绝模型执行。实例必须监控配置到期、待确认记录和磁盘空间。
 
 ## Verification
 

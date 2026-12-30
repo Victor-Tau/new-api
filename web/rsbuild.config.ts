@@ -15,6 +15,7 @@ export default defineConfig(({ envMode }) => {
     env.rawPublicVars.VITE_REACT_APP_SERVER_URL ||
     'http://localhost:3000'
 
+  // Note: .agents/notes/implemented/process/2026-12-30-local-development.md
   const external = process.env.NEW_API_WEB_TARGET === 'customer'
   const isProd = envMode === 'production'
   const devProxy = Object.fromEntries(

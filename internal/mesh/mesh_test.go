@@ -86,3 +86,16 @@ func TestMeshBodyLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestCallCountersByDestination(t *testing.T) {
+	var counters callCounters
+	counters.record(domain.Retail, "/management/Retail.Architecture")
+	counters.record(domain.Enterprise, "/management/Org.Architecture")
+	counters.record(domain.Retail, "/management/Retail.Logs")
+	counters.record(domain.Relay, "/configuration/apply")
+	counters.record(domain.Relay, RelaySocketPath)
+	counters.record(domain.Relay, "/relay/execute")
+	assert.EqualValues(t, 1, counters.retail.Load())
+	assert.Zero(t, counters.enterprise.Load())
+	assert.EqualValues(t, 3, counters.relay.Load())
+}

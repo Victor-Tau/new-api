@@ -700,6 +700,7 @@ export const STATIC_I18N_KEYS = [
   'Console Area',
   'Data management and log viewing',
   'Dashboard',
+  'System architecture',
   'System data statistics',
   'Flow',
   'Flow Filters',

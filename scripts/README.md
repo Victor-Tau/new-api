@@ -2,14 +2,14 @@
 
 | 任务 | 入口 | 注意事项 |
 | --- | --- | --- |
-| 安装 1.0.0 独立服务 | [`domain-stack`](./domain-stack) | 从仓库根按[四服务 Docker 安装](../docs/deployment/deployment.md#四服务-docker-安装)执行，生成凭据时使用仓库外的新目录 |
+| 安装 1.0.0 独立服务 | [`domain-stack`](./domain-stack) | 按[四服务 Docker 安装](../docs/deployment/deployment.md#四服务-docker-安装)在仓库根目录执行 `init`，目标为仓库外的新目录，需要调整端口时分为 `prepare` 和一次性 `bootstrap`。重启在安装目录使用 `docker compose up -d` |
 | 检查版本并推送发布标签 | [`publish`](./publish) | 先执行 `scripts/publish --check <tag>`，再按[发布流程](../docs/deployment/deployment.md#维护者发布)操作 |
 | 截取个人日志及管理员列表、时间线和传输面板 | [`usage-log-screenshots.mjs`](./usage-log-screenshots.mjs) | 准备 `web/dist`、Chrome、中文字体和 `playwright-core` 后，从仓库根执行 `node scripts/usage-log-screenshots.mjs`。仅使用合成数据，桌面和移动端截图输出到 `screenshots/` |
 | 测量真实上游响应时间 | [`time_test.sh`](./time_test.sh) | `./scripts/time_test.sh <domain> <key> <count> [<model>]` 会真实调用上游并计费 |
 | 在临时 PostgreSQL 上运行测试 | [`with-test-postgres.sh`](./with-test-postgres.sh) | 仅供 GitHub 托管 Linux 运行器调用，自动清理隔离的容器与网络 |
 | 验证中转性能与逐笔对账 | [`relay_load.sh`](./relay_load.sh) | 本地使用模拟上游和临时数据库 |
 
-`time_test.sh` 依赖 `curl`、`awk` 和 `bc`。域名不带协议前缀，脚本通过 HTTPS 请求 `/v1/chat/completions`，默认模型为 `gpt-3.5-turbo`。输出包含各次请求的状态码和耗时，以及平均值和标准差。
+`time_test.sh` 依赖 `curl`、`awk` 和 `bc`。测试本站时，`<domain>` 填域名和站点前缀，例如 `user.example.com/retail`。省略协议和尾斜杠。脚本会追加 `/v1/chat/completions` 并通过 HTTPS 请求，默认模型为 `gpt-3.5-turbo`。输出包含各次请求的状态码和耗时，以及平均值和标准差。
 
 ## 中转负载测试
 
@@ -18,6 +18,8 @@
 ```bash
 ./scripts/relay_load.sh
 ```
+
+以下 Redis 模式和可选钱包回执仅供隔离测试对比。1.0.0 业务进程禁用 Redis 并强制写入[钱包回执](../docs/deployment/environment-variables.md#钱包写入回执)。
 
 脚本用临时目录和 Unix 套接字启动独立的 PostgreSQL 和 Redis，网关与模拟上游只监听回环地址。脚本及子进程共用最多两个逻辑 CPU，退出时清理临时实例和数据。
 

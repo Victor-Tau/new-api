@@ -80,7 +80,7 @@ func TestSiteDispatch(t *testing.T) {
 		assert.Equal(t, 200, rec.Code, path)
 		assert.Equal(t, "console", rec.Body.String(), path)
 	}
-	for _, section := range []string{"organizations", "organization-users", "model-groups", "pricing", "billing"} {
+	for _, section := range []string{"organizations", "organization-users", "model-groups", "pricing", "billing", "architecture"} {
 		path := "/dashboard/" + section
 		assert.Equal(t, "console", request("GET", "/platform"+path).Body.String(), path)
 		for _, site := range []string{"/retail", "/acme"} {
