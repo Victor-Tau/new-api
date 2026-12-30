@@ -178,7 +178,8 @@ async function openAuthenticatedSite(
     user: {
       id: account,
       username: 'user-' + account,
-      role: account === 1 ? 100 : 1,
+      ...(kind === 'platform' && { role: 100 }),
+      ...(kind === 'organization' && { role: 1 }),
     },
     session: {
       sid: 'session-' + id,
@@ -223,6 +224,10 @@ async function openAuthenticatedSite(
   expect(mock).toHaveBeenCalledTimes(1)
   mock.mockRestore()
   auth.applyAuthBundle(bundle, false)
+  const { useAuthStore } = await import('@/stores/auth-store')
+  expect(useAuthStore.getState().auth.user?.role).toBe(
+    kind === 'platform' ? 100 : 1
+  )
   const client = new QueryClient()
   client.setQueryData(['account'], id)
   const theme = await import('../theme-storage')
