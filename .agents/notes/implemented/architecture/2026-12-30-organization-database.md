@@ -30,4 +30,6 @@ Status: implemented
 
 ## Verification
 
-[三库测试](../../../../model/organization_user_test.go)以 `TEST_ORGANIZATION_DATABASES=1 go test -v -p 1 -parallel 2 -count=1 -run '^TestOrganizationUserDatabase$' ./model` 覆盖独立库、序列、同名登录、首次改密、停用、错库、回滚、重启，以及同渠道同模型下的独立报价和分账。[发布版迁移测试](../../../../model/site_release_test.go)覆盖 v0.7.1 就绪拒绝、旧进程改密和再次升级。[CI](../../../../.github/workflows/ci.yml)设置 PostgreSQL 9.6、16 和隔离数据库，实际小版本与执行结果须以对应提交的运行日志为准。认证依据沿用[账号交接规范](./2026-12-30-organization-accounts.md)。
+[三库测试](../../../../model/organization_user_test.go)以 `TEST_ORGANIZATION_DATABASES=1 go test -v -p 1 -parallel 2 -count=1 -run '^TestOrganizationUserDatabase$' ./model` 覆盖独立库、序列、同名登录、首次改密、停用、错库、回滚、重启，以及同渠道同模型下的独立报价和分账。[发布版迁移测试](../../../../model/site_release_test.go)覆盖 v0.7.1 就绪拒绝、旧进程改密和再次升级。认证依据沿用[账号交接规范](./2026-12-30-organization-accounts.md)。
+
+[提交 b93783b03 的 CI](https://github.com/Victor-Tau/new-api/actions/runs/52674653013) 在 [PostgreSQL 9.6.24](https://github.com/Victor-Tau/new-api/actions/runs/52674653013/job/163014050193) 和 [16.16](https://github.com/Victor-Tau/new-api/actions/runs/52674653013/job/163014050299) 上通过三库测试。16.16 另用 `TEST_SITE_RELEASE_PHASE="$phase" go test -v -p 1 -parallel 2 -count=1 -run '^TestSiteReleaseUpgradePostgres$' ./model` 验证 v0.5.5、v0.6.1 和 v0.7.1。建库、升级、恢复旧进程、再次升级四个阶段各启动两次，结果均通过。v0.7.1 恢复期间修改的密码、新成员、原管理员的 Key、任务、钱包及独立日志均通过核对。
