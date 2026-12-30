@@ -58,7 +58,32 @@ def registered(ref):
     return registry({p: git("show", f"{ref}:{p}") for p in paths}) if paths else {}
 
 
-def check(parents, current, implementation, references):
+def check_renumber(parent, commit, previous):
+    def content(ref):
+        if ref is None:
+            return Path(OPEN).read_bytes()
+        return subprocess.check_output(["git", "show", f"{ref}:{OPEN}"])
+
+    # Compare bytes, including line endings, masking only the issue heading IDs.
+    before, after = content(parent), content(commit)
+    heading = re.compile(rb"(?m)(?<=^### )ISS-[0-9]+(?=[ \t])")
+    refs = [parent, commit] if commit else [parent]
+    if heading.sub(b"", before) != heading.sub(b"", after) or git("diff", "--summary", *refs, "--", OPEN):
+        raise ValueError("改号时只能修改 issue.md 三级标题中的编号")
+    pairs = zip(heading.findall(before), heading.findall(after))
+    changes = [(a.decode(), b.decode()) for a, b in pairs if a != b]
+    highest = max(int(key[4:]) for key in previous)
+    if not changes or any(int(new[4:]) <= highest for _, new in changes):
+        raise ValueError("改号后的编号须大于清单和归档中的最大编号")
+    if commit:
+        message = git("show", "-s", "--format=%B", commit)
+        mapping = [line for line in message.splitlines() if line.startswith("Issue-Renumber:")]
+        if mapping != [f"Issue-Renumber: {a} -> {b}" for a, b in changes]:
+            raise ValueError("请按条目顺序逐行注明改号映射，例如 Issue-Renumber: ISS-001 -> ISS-101")
+
+
+def check(parent_refs, current, files, implementation, references, commit=None):
+    parents = [registered(ref) for ref in parent_refs]
     if not current:
         raise ValueError("缺少 issue.md")
     if ARCHIVE not in current and any(ARCHIVE in parent for parent in parents):
@@ -66,7 +91,9 @@ def check(parents, current, implementation, references):
     previous = set().union(*(ids for parent in parents for ids in parent.values()))
     missing = previous - set().union(*current.values())
     if missing:
-        raise ValueError("请保留登记编号 " + ", ".join(sorted(missing)))
+        if len(parents) != 1 or ARCHIVE not in parents[0] or files != {OPEN}:
+            raise ValueError("请保留登记编号 " + ", ".join(sorted(missing)))
+        check_renumber(parent_refs[0], commit, previous)
     unregistered = current.get(ARCHIVE, set()) - previous
     if unregistered:
         raise ValueError("新编号须先在 issue.md 登记 " + ", ".join(sorted(unregistered)))
@@ -79,15 +106,14 @@ def check(parents, current, implementation, references):
 def check_worktree():
     paths = git("diff", "--no-renames", "--name-only", "-z", "HEAD", "--")
     paths += git("ls-files", "--others", "--exclude-standard", "-z")
-    work = set(paths.split("\0")) - {""} - REGISTRIES
+    files = set(paths.split("\0")) - {""}
     current = registry({p: Path(p).read_text(encoding="utf-8") for p in REGISTRIES if Path(p).exists()})
-    check([registered("HEAD")], current, bool(work), set(os.getenv("ISSUES", "").split()))
+    check(["HEAD"], current, files, bool(files - REGISTRIES), set(os.getenv("ISSUES", "").split()))
 
 
 # Note: 实施提交的编号须先登记 — 见 .agents/notes/implemented/process/2026-12-30-local-development.md
 def check_commit(commit):
     parents = git("show", "-s", "--format=%P", commit).split()
-    previous = [registered(parent) for parent in parents]
     current = registered(commit)
     # Check manual changes introduced at merge time, not the two branches again.
     mode = "--remerge-diff" if len(parents) == 2 else "-c"
@@ -102,7 +128,7 @@ def check_commit(commit):
     )
     implementation = bool(files - REGISTRIES) and not release
     references = set(re.findall(r"\bISS-[0-9]+\b", message, re.ASCII)) if implementation else set()
-    check(previous, current, implementation, references)
+    check(parents, current, files, implementation, references, commit)
 
 
 def main():

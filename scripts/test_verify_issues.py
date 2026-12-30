@@ -106,6 +106,56 @@ class VerifyIssuesTest(unittest.TestCase):
         root.write_text(root.read_text().replace("[ ]", "[x]"))
         self.verify(False)
 
+    def split_registry(self):
+        self.register(1, 2, 9)
+        self.commit("Register three issues")
+        archive = self.archive_first()
+        self.register(2, 9)
+        self.commit("Archive first issue")
+        return self.repo / "issue.md", archive
+
+    def test_renumber_tracks_each_mapping_and_future_references(self):
+        root, _ = self.split_registry()
+        root.write_text(root.read_text().replace("ISS-002", "ISS-101").replace("ISS-009", "ISS-102"))
+        self.verify(True)
+        msg = "Resolve collisions\n\nIssue-Renumber: ISS-002 -> ISS-101"
+        self.verify(False, ISSUE_BASE=self.base, ISSUE_HEAD=self.commit(msg))
+        self.git("commit", "--amend", "-qm", msg + "\nIssue-Renumber: ISS-009 -> ISS-102")
+        (self.repo / "app.py").touch()
+        self.verify(False, ISSUES="ISS-002")
+        self.verify(True, ISSUE_BASE=self.base, ISSUE_HEAD=self.commit("Implement ISS-101 ISS-102"))
+
+    def test_renumber_permits_only_new_heading_numbers(self):
+        root, archive = self.split_registry()
+        original = root.read_text()
+        moved = original.replace("ISS-002", "ISS-101")
+        for invalid in (
+            moved.replace("事项2", "修改内容"), moved.replace("\n", "\r\n"),
+            moved.replace("ISS-009", "ISS-002"), moved.replace("ISS-101", "ISS-003"),
+            moved.split("### ISS-009")[0],
+        ):
+            root.write_text(invalid)
+            self.verify(False)
+        root.write_text(moved)
+        (self.repo / "app.py").touch()
+        self.verify(False, ISSUES="ISS-002")
+        (self.repo / "app.py").unlink()
+        archive.write_text(archive.read_text() + "\n")
+        self.verify(False)
+        msg = "Change both files\n\nIssue-Renumber: ISS-002 -> ISS-101"
+        self.verify(False, ISSUE_BASE=self.base, ISSUE_HEAD=self.commit(msg))
+
+    def test_renumber_cannot_hide_merge_loss(self):
+        root, _ = self.split_registry()
+        branch = self.git("branch", "--show-current")
+        self.git("switch", "-qc", "batch")
+        self.git("commit", "--allow-empty", "-qm", "Batch")
+        self.git("switch", "-q", branch)
+        self.git("merge", "--no-ff", "-qm", "Merge batch", "batch")
+        root.write_text(root.read_text().replace("ISS-002", "ISS-101"))
+        self.git("commit", "-qa", "--amend", "-m", "Merge batch\n\nIssue-Renumber: ISS-002 -> ISS-101")
+        self.verify(False, ISSUE_BASE=self.base, ISSUE_HEAD="HEAD")
+
     def test_registration_and_history(self):
         self.verify(True)
         self.verify(True, ISSUE_BASE=self.base, ISSUE_HEAD=self.commit("Register first issue"))
