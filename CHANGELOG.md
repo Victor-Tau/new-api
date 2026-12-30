@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.7.1...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.8.0...main)
+
+## [v0.8.0](https://github.com/Victor-Tau/new-api/compare/v0.7.1...v0.8.0) - 2026-12-30
 
 - **升级前配置企业用户库** 已有企业的实例须先备份并创建独立 PostgreSQL 库，设置 [`ORG_SQL_DSN`](./docs/deployment/deployment.md#企业用户库)。启动时迁移企业账号并保留原用户 ID。切换后禁止直接降级。仅运行个人站可不配置。
 - 平台「企业管理」新增「用户列表」。有企业查看权限的管理员可按企业查看管理员和员工，包含已暂停企业。个人用户列表保持独立。
