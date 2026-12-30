@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   pull_request:
     types: [opened, synchronize, closed]
-    paths-ignore: [issue.md]
+    paths-ignore: [issue.md, docs/issues.md]
 
 permissions:
   contents: read

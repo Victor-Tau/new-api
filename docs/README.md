@@ -4,6 +4,8 @@
 
 本仓库是 [QuantumNous/new-api](https://github.com/QuantumNous/new-api) 的二开版本。上游通用功能的完整教程见[官方文档](https://docs.newapi.ai/en/docs)，这里只收录随代码维护的内容。文档与代码不一致时，以代码为准。
 
+新问题请登记到[待解决清单](../issue.md)。已验收的问题、验证记录和对应版本见[已解决问题归档](./issues.md)。
+
 ## 架构
 
 | 文档 | 内容 |

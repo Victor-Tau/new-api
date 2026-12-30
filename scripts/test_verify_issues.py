@@ -46,6 +46,66 @@ class VerifyIssuesTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode == 0, expected, result.stdout + result.stderr)
 
+    def archive_first(self):
+        archive = self.repo / "docs/issues.md"
+        archive.parent.mkdir()
+        self.register()
+        archive.write_text(
+            "# 归档\n\n### ISS-001 事项1\n\n**已完成**\n\n**验收条件**\n\n- [x] 显示事项1。\n",
+            encoding="utf-8",
+        )
+        return archive
+
+    def test_migrate_legacy_registry_and_archive_last_issue(self):
+        self.commit("Register first issue")
+        root = self.repo / "issue.md"
+        root.write_text(root.read_text().replace("待实现", "已完成").replace("[ ]", "[x]"))
+        self.commit("Complete first issue in legacy registry")
+        archive = self.archive_first()
+        self.verify(True)
+        self.commit("Move to archive")
+        archive.write_text(archive.read_text().replace("已完成", "已发布 v1.1.0"))
+        self.verify(True)
+        self.commit("Record release")
+        self.verify(True, ISSUE_BASE=self.base, ISSUE_HEAD="HEAD")
+        root.unlink()
+        self.verify(False)
+
+    def test_duplicate_and_lost_archive_entries(self):
+        self.commit("Register first issue")
+        archive = self.archive_first()
+        base = self.commit("Archive first issue")
+        self.register(1)
+        self.verify(False)
+        self.register(2)
+        archive.write_text("# 归档\n")
+        self.verify(False)
+        self.verify(False, ISSUE_BASE=base, ISSUE_HEAD=self.commit("Lose first issue"))
+
+    def test_archive_requires_previous_registration(self):
+        base = self.commit("Register first issue")
+        archive = self.archive_first()
+        archive.write_text(archive.read_text().replace("ISS-001", "ISS-002"))
+        self.register(1)
+        self.verify(False)
+        self.verify(False, ISSUE_BASE=base, ISSUE_HEAD=self.commit("Invent closed issue"))
+
+    def test_only_completed_issues_move_to_archive(self):
+        self.commit("Register first issue")
+        archive = self.archive_first()
+        done = archive.read_text().replace("已完成", "待发布")
+        archive.write_text(done)
+        self.verify(True)
+        archive.write_text(done + "- [ ] 仍有未解决问题。\n")
+        self.verify(False)
+        archive.write_text(done.replace("待发布", "处理中"))
+        self.verify(False)
+        archive.write_text(done)
+        self.register(2)
+        root = self.repo / "issue.md"
+        root.write_text(root.read_text().replace("[ ]", "[x]"))
+        self.verify(False)
+
     def test_registration_and_history(self):
         self.verify(True)
         self.verify(True, ISSUE_BASE=self.base, ISSUE_HEAD=self.commit("Register first issue"))
