@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.7.0...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.7.1...main)
+
+## [v0.7.1](https://github.com/Victor-Tau/new-api/compare/v0.7.0...v0.7.1) - 2026-12-30
 
 - 修复管理平台在线更新显示「未知版本」、无法提示新版本和下载更新的问题。系统维护页和更新弹窗现在显示同一运行版本。
 
