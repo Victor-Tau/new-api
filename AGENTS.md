@@ -2,6 +2,20 @@
 
 本仓库基于 [QuantumNous/new-api](https://github.com/QuantumNous/new-api) 二次开发。保留项目名称、作者署名、[上游许可声明](NOTICE)与模块路径。删代码或合并上游前查阅[定制特性](docs/architecture/fork-features.md)。回复简洁，说明验证结果与未完成项。
 
+## 每次任务必须先执行
+
+1. **先查决策。** 动手前检索 `.agents/notes/` 中的现行笔记和拟改路径上的 `// Note:`、`# Note:` 锚点，顺着链接阅读相关决定。涉及计费或额度，先完整阅读[计费规则](.agents/rules/billing.md)。
+2. **先登记再实施。** 所有需求和问题一律先在 [issue.md](./issue.md) 查重。已有事项沿用编号并补充变化，新事项先写明范围、需求或复现信息及可验证的验收条件。紧急修复、小改动和开发中发现的新问题同样适用。未登记不得实施。
+3. **按指令选择范围。** 用户只提出事项、未要求实施时，只更新清单，不编译、不发版。要求立即实施时先完成登记。收到「读取 issue.md，集中解决」时，按依赖顺序处理「下一版本」中的未完成事项，跳过已验收和待发布项。用户指定编号时只处理指定项。逐项回填验收和验证结果，受阻项保留未勾选条件并说明原因，继续处理独立事项。
+4. **限制改动。** 严禁修改无关模块，禁止在仓库遗留 `PLAN.md`、`TODO.md` 等临时文件。严禁自动 `git push`。集中更新不包含推送、发版或部署。
+5. **同步决策。** 行为、架构边界、跨文件契约、配置或协议格式变化时，按[文档规范](.agents/rules/documentation.md)和[笔记技能](.agents/skills/write-notes-like-deepseek/SKILL.md)新增或就地更新 `.agents/notes/`。完全推翻旧决策时运行 `archive-agent-note.ts <旧路径> --superseded-by <新路径>`，严禁手动 `mv`。仅在影响用户或运维使用时同步更新 `docs/`。
+6. **完成前验证。** 遵守下述构建约束，运行涉及包的单元测试、`make verify-notes` 和 `make check-anchors`，检查报告，全部通过后再标记完成。按编号报告验证结果和未完成项。
+
+## 提交前检查登记
+
+- 新编号先单独提交 `issue.md`，可一次登记多项。每个实施提交的消息写明所涉及的全部 `ISS-编号`，保留登记提交与实施提交的先后顺序。
+- 仅登记时运行 `make verify-issues`。实施时将实际编号传给检查命令，例如 `make verify-issues ISSUES="ISS-001 ISS-002"`。检查失败时先核对登记，禁止借用无关编号。
+
 ## 本地开发与持续集成
 
 - 开发时优先在本地编译、检查类型和运行单元测试。按改动范围验证 Go 各模块、Rust 和前端，命令见[开发指南](docs/deployment/local-development.md#本地验证)。
@@ -31,5 +45,3 @@
 - 脚本放在 scripts/ 并登记到其 README，部署示例放在 deploy/。变更环境变量同步[环境变量文档](docs/deployment/environment-variables.md)和示例。未经请求不新增 docs/ 文件，禁止在 plugins/ 下添加文档。
 - 移动或删除文件先核对引用、嵌入资源、构建与部署配置。保留 VERSION。不要提交日志、备份、草稿或生成物。
 - 不修改 Git 配置。提交前核对变更范围和验证记录。
-
-文档与非平凡决策遵循[文档规范](.agents/rules/documentation.md)和[笔记技能](.agents/skills/write-notes-like-deepseek/SKILL.md)，提交前运行 `make verify-notes`。

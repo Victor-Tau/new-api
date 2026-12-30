@@ -2,6 +2,7 @@ name: CPR verification
 on:
   push:
     branches: [codex/cpr-transfer]
+    paths-ignore: [issue.md]
 concurrency:
   group: cpr-${{ github.ref }}
   cancel-in-progress: true

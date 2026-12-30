@@ -111,7 +111,10 @@ reset-setup:
 NOTE_SCRIPTS := .agents/skills/write-notes-like-deepseek/scripts
 NOTES_BOARD_TITLE := new-api 工程决策看板
 
-.PHONY: verify-notes check-anchors notes-board notes-board-bundle
+.PHONY: verify-issues verify-notes check-anchors notes-board notes-board-bundle
+verify-issues:
+	python3 scripts/verify_issues.py
+
 verify-notes:
 	npx tsx $(NOTE_SCRIPTS)/verify-agent-note-tree.ts
 	npx tsx $(NOTE_SCRIPTS)/verify-agent-note-format.ts
