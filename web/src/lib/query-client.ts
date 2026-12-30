@@ -18,8 +18,35 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { MutationCache, QueryCache, QueryClient } from '@tanstack/react-query'
 
-import { handleServerError } from './handle-server-error'
-import { getServerErrorStatus } from './server-error-message'
+import {
+  handleServerError,
+  markServerErrorHandled,
+} from './handle-server-error'
+import {
+  ENROLLMENT_REQUIRED_MESSAGE,
+  getServerErrorMessageKey,
+  getServerErrorStatus,
+} from './server-error-message'
+
+// The dashboard loads multiple independent queries. They all need one action.
+let enrollmentNoticeShown = false
+
+export function resetEnrollmentNotice() {
+  enrollmentNoticeShown = false
+}
+
+export function reportEnrollmentError(error: unknown): boolean {
+  if (getServerErrorMessageKey(error) !== ENROLLMENT_REQUIRED_MESSAGE) {
+    return false
+  }
+  if (enrollmentNoticeShown) {
+    markServerErrorHandled(error)
+  } else {
+    enrollmentNoticeShown = true
+    handleServerError(error)
+  }
+  return true
+}
 
 interface ErrorNotificationMeta extends Record<string, unknown> {
   /** Disable automatic notifications when a caller presents the failure itself. */
@@ -57,7 +84,9 @@ export function createAppQueryClient(
     }),
     queryCache: new QueryCache({
       onError: (error, query) => {
-        if (query.meta?.errorToast !== false) handleServerError(error)
+        if (query.meta?.errorToast !== false && !reportEnrollmentError(error)) {
+          handleServerError(error)
+        }
         if (getServerErrorStatus(error) === 500) onInternalServerError?.()
       },
     }),

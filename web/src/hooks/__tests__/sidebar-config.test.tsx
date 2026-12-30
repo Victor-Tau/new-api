@@ -304,25 +304,24 @@ describe('sidebar badges', () => {
     expect(screen.getByText('Invoice management: 3')).toBeInTheDocument()
   })
 
-  it('counts each task model once on the System Settings entry of the main sidebar', async () => {
+  it('counts each task model once on the Model Pricing entry of the main sidebar', async () => {
     await renderSidebar('/dashboard/overview', ROLE.SUPER_ADMIN, () => [
       issue('kling-v3', 'kling'),
       issue('shared-video', 'alpha'),
       issue('shared-video', 'beta'),
     ])
 
-    expect(await screen.findByText('System Settings: 2')).toBeInTheDocument()
+    expect(await screen.findByText('Model Pricing: 2')).toBeInTheDocument()
     expect(badgedEntries()).toHaveLength(1)
   })
 
-  it('inside System Settings shows the count on Billing & Payment and Model Pricing', async () => {
+  it('inside System Settings the billing menu no longer carries model pricing alerts', async () => {
     await renderSidebar('/system-settings/site', ROLE.SUPER_ADMIN, () => [
       issue('kling-v3', 'kling'),
     ])
 
-    expect(await screen.findByText('Model Pricing: 1')).toBeInTheDocument()
-    expect(screen.getByText('Billing & Payment: 1')).toBeInTheDocument()
-    expect(badgedEntries()).toHaveLength(2)
+    await screen.findByRole('list', { name: 'Badged entries' })
+    expect(badgedEntries()).toHaveLength(0)
   })
 
   it('follows plugin changes and saved prices without a page reload', async () => {
@@ -332,14 +331,14 @@ describe('sidebar badges', () => {
       ROLE.SUPER_ADMIN,
       () => issues
     )
-    await screen.findByText('System Settings: 1')
+    await screen.findByText('Model Pricing: 1')
 
     // A plugin action refreshes the count it may have changed.
     issues = [issue('kling-v3', 'kling'), issue('vidu-q3', 'vidu')]
     await act(() =>
       client.invalidateQueries({ queryKey: MODEL_PRICING_ISSUES_QUERY_KEY })
     )
-    expect(await screen.findByText('System Settings: 2')).toBeInTheDocument()
+    expect(await screen.findByText('Model Pricing: 2')).toBeInTheDocument()
 
     // Every pricing save runs this invalidation.
     issues = []

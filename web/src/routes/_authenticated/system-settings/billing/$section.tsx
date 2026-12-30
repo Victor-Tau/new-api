@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
 import { BillingSettings } from '@/features/system-settings/billing'
+import { businessRegistry } from '@/features/system-settings/billing/business-sections'
 import {
   BILLING_DEFAULT_SECTION,
   BILLING_SECTION_IDS,
@@ -28,8 +29,16 @@ export const Route = createFileRoute(
   '/_authenticated/system-settings/billing/$section'
 )({
   beforeLoad: ({ params }) => {
-    const validSections = BILLING_SECTION_IDS as unknown as string[]
-    if (!validSections.includes(params.section)) {
+    if (
+      businessRegistry.sectionIds.some((section) => section === params.section)
+    ) {
+      throw redirect({
+        to: '/billing/$section',
+        params: { section: params.section },
+        replace: true,
+      })
+    }
+    if (!BILLING_SECTION_IDS.some((section) => section === params.section)) {
       throw redirect({
         to: '/system-settings/billing/$section',
         params: { section: BILLING_DEFAULT_SECTION },

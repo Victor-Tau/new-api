@@ -40,6 +40,7 @@ func registerOrganizationRoutes(api *gin.RouterGroup) {
 	members.GET("/groups", controller.OrganizationMemberGroups)
 	members.GET("/:id", controller.OrganizationMembers)
 	members.GET("/:id/keys", controller.OrganizationMemberKeys)
+	members.POST("/enrollment", middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimit(), controller.ManageOrganizationEnrollment)
 	members.POST("", middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimit(), controller.OrganizationMembers)
 	members.PATCH("", middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimit(), controller.OrganizationMembers)
 	members.PATCH("/:id", middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimit(), controller.OrganizationMembers)

@@ -47,17 +47,22 @@ function ruleMet(password: string, ruleId: string) {
   )?.met
 }
 
-describe('password length requirement', () => {
+describe('account password requirements', () => {
   test.each([
-    ['7 ASCII characters', 'a'.repeat(7), false],
-    ['8 ASCII characters', 'a'.repeat(8), true],
-    ['128 ASCII characters', 'a'.repeat(128), true],
-    ['129 ASCII characters', 'a'.repeat(129), false],
-    ['7 emoji', '🔒'.repeat(7), false],
-    ['8 emoji', '🔒'.repeat(8), true],
-    ['128 emoji', '🔒'.repeat(128), true],
-    ['129 emoji', '🔒'.repeat(129), false],
-    ['128 CJK characters', '界'.repeat(128), true],
+    ['7 characters', 'Ab1!xyz', false],
+    ['8 characters with mixed case', 'Ab123456', true],
+    ['8 characters with a symbol', 'ab!12345', true],
+    ['8 characters with both', 'Ab!12345', true],
+    ['8 characters without letters', '12!34567', false],
+    ['8 characters without digits', 'abcdefG!', false],
+    ['whitespace is not a symbol', 'abc 1234', false],
+    ['Unicode digits and letters', '密码！１２３４５', true],
+    ['128 characters', `Ab1${'a'.repeat(125)}`, true],
+    ['129 characters', `Ab1${'a'.repeat(126)}`, false],
+    ['7 characters with emoji', `a1${'🔒'.repeat(5)}`, false],
+    ['8 characters with emoji', `a1${'🔒'.repeat(6)}`, true],
+    ['128 characters with emoji', `a1${'🔒'.repeat(126)}`, true],
+    ['129 characters with emoji', `a1${'🔒'.repeat(127)}`, false],
   ])(
     '%s: meter and submit validation agree on acceptance (%s)',
     (_name, password, accepted) => {
@@ -76,10 +81,10 @@ describe('password length requirement', () => {
   })
 
   test.each(['alllowercase', 'ALLUPPERCASE', '12345678', 'password123'])(
-    'accepts %s even when composition hints are unmet',
+    'rejects %s without the required combination',
     (password) => {
-      expect(evaluatePasswordStrength(password).meetsRequirements).toBe(true)
-      expect(accountPasswordSchema.safeParse(password).success).toBe(true)
+      expect(evaluatePasswordStrength(password).meetsRequirements).toBe(false)
+      expect(accountPasswordSchema.safeParse(password).success).toBe(false)
     }
   )
 })
@@ -103,9 +108,9 @@ describe('password strength score', () => {
 
   test.each([
     ['8–11 characters of one kind', 'moonlight', 'Password strength weak'],
-    ['8–11 characters of two kinds', 'Moonlight', 'Password strength fair'],
+    ['8–11 characters of two kinds', 'Moonlight', 'Password strength weak'],
     ['8 characters of every kind', 'Aa1!aaab', 'Password strength fair'],
-    ['12–14 characters of one kind', 'alllowercase', 'Password strength fair'],
+    ['12–14 characters of one kind', 'alllowercase', 'Password strength weak'],
     [
       '12–14 characters of three kinds',
       'Forest7!Lake',
@@ -114,7 +119,7 @@ describe('password strength score', () => {
     [
       '15–19 characters of one kind',
       'moonlightharbor',
-      'Password strength good',
+      'Password strength weak',
     ],
     [
       '15+ characters of two kinds',
@@ -124,11 +129,11 @@ describe('password strength score', () => {
     [
       'a 20+ character lowercase passphrase',
       'correct horse battery staple',
-      'Password strength strong',
+      'Password strength weak',
     ],
     [
       'a 20+ character mixed passphrase',
-      'Property-Garden-Lamp-River',
+      'Property-Garden-Lamp-River-7',
       'Password strength strong',
     ],
   ])('rates %s (%s) by length first: %s', (_name, password, label) => {
@@ -139,20 +144,20 @@ describe('password strength score', () => {
   })
 
   test.each([
-    ['a common password', 'password', true],
-    ['a common password with a digit suffix', 'password123', true],
+    ['a common password', 'password', false],
+    ['a common password with a digit suffix', 'password123', false],
     ['a capitalised common password with a suffix', 'Password123!', true],
-    ['a keyboard word with a year', 'qwerty2024', true],
+    ['a keyboard word with a year', 'qwerty2024', false],
     ['a short common password with a symbol', 'admin!', false],
-    ['one repeated character', 'aaaaaaaa', true],
-    ['16 repeated characters', 'aaaaaaaaaaaaaaaa', true],
-    ['an ascending digit run', '12345678', true],
-    ['a wrapping 16-digit run', '1234567890123456', true],
-    ['a descending digit run', '87654321', true],
-    ['an alphabet run', 'abcdefgh', true],
-    ['a keyboard row run', 'qwertyui', true],
+    ['one repeated character', 'aaaaaaaa', false],
+    ['16 repeated characters', 'aaaaaaaaaaaaaaaa', false],
+    ['an ascending digit run', '12345678', false],
+    ['a wrapping 16-digit run', '1234567890123456', false],
+    ['a descending digit run', '87654321', false],
+    ['an alphabet run', 'abcdefgh', false],
+    ['a keyboard row run', 'qwertyui', false],
   ])(
-    'rates %s (%s) as weak and easy to guess; accepted by length: %s',
+    'rates %s (%s) as weak and easy to guess; accepted by policy: %s',
     (_name, password, accepted) => {
       const result = evaluatePasswordStrength(password)
 
@@ -238,16 +243,18 @@ describe('password strength feedback', () => {
     ).toBeInTheDocument()
   })
 
-  test('marks a lowercase-only password as meeting the requirement and lists hints separately', () => {
+  test('explains the required combination for lowercase-only passwords', () => {
     const rendered = render(
       <PasswordStrength id='password-strength-help' value='alllowercase' />
     )
 
     const feedback = rendered.container.querySelector('#password-strength-help')
-    expect(feedback).toHaveTextContent('Password requirements met')
+    expect(feedback).toHaveTextContent('Password requirements not met')
     expect(feedback).toHaveTextContent('For a stronger password')
     expect(feedback).toHaveTextContent('15 or more characters')
-    expect(feedback).toHaveTextContent('Uppercase and lowercase letters')
+    expect(feedback).toHaveTextContent(
+      'Use a letter and a digit, plus mixed case or a special character.'
+    )
   })
 
   test('announces strength once typing settles and keeps hints as suggestions', () => {
@@ -260,7 +267,7 @@ describe('password strength feedback', () => {
 
     const announcement = screen.getByText(/^Password strength: /)
     expect(announcement).toHaveAttribute('aria-live', 'polite')
-    expect(announcement).toHaveTextContent('Password requirements met')
+    expect(announcement).toHaveTextContent('Password requirements not met')
     expect(announcement).toHaveTextContent('Suggestions remaining:')
   })
 

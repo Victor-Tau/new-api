@@ -102,6 +102,21 @@ test('a complete response labels all five directed connections, including a real
   expect(figure.getByText('12,345')).toBeVisible()
   expect(figure.getByText('0')).toBeVisible()
   expect(figure.getByText('Business and profile databases')).toBeVisible()
+  const legend = figure
+    .getByText('Management and configuration')
+    .closest('figcaption')
+  expect(legend).toHaveClass('flex-wrap', 'justify-start')
+  expect(legend?.nextElementSibling).toHaveClass('service-map')
+  expect(figure.getByText('Relay operations')).toBeVisible()
+  for (const step of [
+    'Authorize and audit commands',
+    'Reserve and settle charges',
+    'Check contracts and member limits',
+    'Route requests to upstream providers',
+    'Local configuration and receipts',
+  ]) {
+    expect(figure.getByText(step)).toBeVisible()
+  }
   // Both grid orientations must anchor each label to the same connection.
   expect(
     figure.getByRole('img', { name: /Personal service to Shared/ })
@@ -140,6 +155,17 @@ test('refresh distinguishes an unreachable origin from a restricted edge and res
   await user.keyboard('{Enter}')
   expect(await screen.findByText('12,345')).toBeVisible()
   expect(screen.queryByText('Not available')).not.toBeInTheDocument()
+})
+
+test('missing verification enrollment gives the avatar path instead of a generic failure', async () => {
+  vi.spyOn(api, 'get').mockRejectedValue({
+    response: { status: 403, data: { code: 'SECURITY_ENROLLMENT_REQUIRED' } },
+  })
+  renderMap()
+  expect(
+    await screen.findByText(/Open Security & Access from your avatar/)
+  ).toBeVisible()
+  expect(screen.queryByRole('figure')).not.toBeInTheDocument()
 })
 
 test('a rejected query shows a retry action without inventing counts', async () => {
@@ -191,10 +217,9 @@ test('only enterprise log access opens the map without exposing retail analytics
   }
   useAuthStore.getState().auth.setUser(user)
   render(<DashboardLinks />)
-  expect(screen.getByRole('link', { name: 'Dashboard' })).toHaveAttribute(
-    'href',
-    '/dashboard/architecture'
-  )
+  expect(
+    screen.getByRole('link', { name: 'System architecture' })
+  ).toHaveAttribute('href', '/dashboard/architecture')
   expect(dashboardTabs(user)).toEqual(['architecture'])
   expect(dashboardTabs(admin)).toEqual([])
   expect(dashboardTabs({ ...admin, role: ROLE.SUPER_ADMIN })).toEqual([

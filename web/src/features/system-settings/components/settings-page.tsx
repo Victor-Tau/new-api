@@ -22,6 +22,13 @@ import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
+import {
+  Breadcrumb,
+  BreadcrumbList,
+  BreadcrumbItem,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from '@/components/ui/breadcrumb'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { splitPlatform } from '@/lib/site'
 
@@ -46,6 +53,7 @@ type SettingsPageProps<
   getSectionMeta: (sectionId: TSectionId) => {
     titleKey: string
   }
+  getGroupTitleKey?: (sectionId: TSectionId) => string
   extraArgs?: TExtraArgs
   loadingMessage?: string
   resolveSettings?: (
@@ -57,6 +65,7 @@ type SettingsPageProps<
 type SettingsPageFrameProps = {
   retail?: boolean
   title: ReactNode
+  breadcrumb?: ReactNode
   children: ReactNode
 }
 
@@ -73,6 +82,9 @@ function SettingsPageFrame(props: SettingsPageFrameProps) {
         titleStatusContainer={titleStatusContainer}
       >
         <SectionPageLayout>
+          <SectionPageLayout.Breadcrumb>
+            {props.breadcrumb}
+          </SectionPageLayout.Breadcrumb>
           <SectionPageLayout.Title>
             <span className='inline-flex max-w-full min-w-0 items-center gap-2 align-middle'>
               <span className='truncate'>{props.title}</span>
@@ -113,6 +125,7 @@ export function SettingsPage<
   defaultSection,
   getSectionContent,
   getSectionMeta,
+  getGroupTitleKey,
   extraArgs,
   loadingMessage = 'Loading settings...',
   resolveSettings,
@@ -130,6 +143,17 @@ export function SettingsPage<
     )
   const retail = scoped && personal
   const { data, isLoading, isError, refetch } = useSystemOptions(true, retail)
+  const breadcrumb = getGroupTitleKey && (
+    <Breadcrumb aria-label={t('Breadcrumb')}>
+      <BreadcrumbList>
+        <BreadcrumbItem>{t(getGroupTitleKey(activeSection))}</BreadcrumbItem>
+        <BreadcrumbSeparator />
+        <BreadcrumbItem>
+          <BreadcrumbPage>{t(sectionMeta.titleKey)}</BreadcrumbPage>
+        </BreadcrumbItem>
+      </BreadcrumbList>
+    </Breadcrumb>
+  )
   const title = (
     <>
       {t(sectionMeta.titleKey)}
@@ -160,9 +184,10 @@ export function SettingsPage<
   if (isLoading) {
     return (
       <SettingsPageFrame
-        key={retail ? 'retail' : 'platform'}
+        key={getGroupTitleKey ? activeSection : String(retail)}
         retail={retail}
         title={title}
+        breadcrumb={breadcrumb}
       >
         <div className='text-muted-foreground flex min-h-40 items-center justify-center text-sm'>
           {t(loadingMessage)}
@@ -174,9 +199,10 @@ export function SettingsPage<
   if (isError && !data) {
     return (
       <SettingsPageFrame
-        key={retail ? 'retail' : 'platform'}
+        key={getGroupTitleKey ? activeSection : String(retail)}
         retail={retail}
         title={title}
+        breadcrumb={breadcrumb}
       >
         <ErrorState
           title={t('Failed to load settings')}
@@ -194,9 +220,10 @@ export function SettingsPage<
 
   return (
     <SettingsPageFrame
-      key={retail ? 'retail' : 'platform'}
+      key={getGroupTitleKey ? activeSection : String(retail)}
       retail={retail}
       title={title}
+      breadcrumb={breadcrumb}
     >
       {sectionContent}
     </SettingsPageFrame>

@@ -32,7 +32,7 @@ import { saveModelPricing } from '@/features/model-pricing/api'
 import { useUpdateOption } from '@/features/system-settings/hooks/use-update-option'
 import { handleServerError } from '@/lib/handle-server-error'
 import { api } from '@/lib/http-client'
-import { createAppQueryClient } from '@/lib/query-client'
+import { createAppQueryClient, resetEnrollmentNotice } from '@/lib/query-client'
 import { AuthOperationError } from '@/lib/secure-verification'
 import {
   createServerError,
@@ -43,6 +43,7 @@ import { useAuthStore, type AuthBundle } from '@/stores/auth-store'
 const originalAdapter = api.defaults.adapter
 
 afterEach(() => {
+  resetEnrollmentNotice()
   api.defaults.adapter = originalAdapter
   vi.restoreAllMocks()
   useAuthStore.getState().auth.reset()
@@ -304,23 +305,23 @@ it.each([200, 401])(
       access_expires_at: 2_000_000_000,
     }
     const open = vi.spyOn(XMLHttpRequest.prototype, 'open')
-    vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(
-      function (this: XMLHttpRequest) {
-        Object.defineProperties(this, {
-          status: { value: refreshStatus, configurable: true },
-          statusText: { value: 'Refresh response', configurable: true },
-          responseText: {
-            value: JSON.stringify({
-              success: refreshStatus === 200,
-              data: fresh,
-            }),
-            configurable: true,
-          },
-          readyState: { value: 4, configurable: true },
-        })
-        this.onloadend?.(new ProgressEvent('loadend'))
-      }
-    )
+    vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(function (
+      this: XMLHttpRequest
+    ) {
+      Object.defineProperties(this, {
+        status: { value: refreshStatus, configurable: true },
+        statusText: { value: 'Refresh response', configurable: true },
+        responseText: {
+          value: JSON.stringify({
+            success: refreshStatus === 200,
+            data: fresh,
+          }),
+          configurable: true,
+        },
+        readyState: { value: 4, configurable: true },
+      })
+      this.onloadend?.(new ProgressEvent('loadend'))
+    })
     let requests = 0
     api.defaults.adapter = async (config) => {
       requests++
@@ -441,4 +442,29 @@ it('rejects an unsuccessful setting update so callers cannot proceed as if it sa
   expect(success).not.toHaveBeenCalled()
   unmount()
   client.clear()
+})
+
+it('reports missing admin enrollment once for independent dashboard queries but keeps unavailable errors distinct', async () => {
+  const notify = vi.spyOn(toast, 'error').mockReturnValue('error')
+  const client = createAppQueryClient()
+  const load = (query: string, code = 'SECURITY_ENROLLMENT_REQUIRED') =>
+    client
+      .fetchQuery({
+        queryKey: [query],
+        queryFn: () =>
+          Promise.reject({ response: { status: 403, data: { code } } }),
+      })
+      .catch((error) => handleServerError(error))
+  await Promise.all([load('data'), load('perf-metrics')])
+  expect(notify).toHaveBeenCalledTimes(1)
+  expect(notify).toHaveBeenCalledWith(
+    expect.stringContaining('Security & Access')
+  )
+  await load('unavailable', 'SECURITY_METHOD_UNAVAILABLE')
+  expect(notify).toHaveBeenLastCalledWith(
+    'This verification method is currently unavailable.'
+  )
+  resetEnrollmentNotice()
+  await load('data')
+  expect(notify).toHaveBeenCalledTimes(3)
 })

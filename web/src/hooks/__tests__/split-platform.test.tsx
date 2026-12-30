@@ -54,7 +54,11 @@ it('shows the personal directory only with its own read grant and hides customer
   )
   expect(links.map((item) => item.url)).not.toContain('/usage-logs/common')
   expect(links.map((item) => item.url)).not.toContain('/subscriptions')
-  expect(links.map((item) => item.url)).toContain('/security')
+  expect(links.map((item) => item.url)).not.toContain('/security')
+  expect(links.map((item) => item.url)).not.toContain('/administrators')
+  expect(links.map((item) => item.url)).not.toContain('/billing/vip')
+  expect(links.map((item) => item.url)).not.toContain('/billing/group-pricing')
+  expect(links.map((item) => item.url)).not.toContain('/billing/model-pricing')
 })
 it('does not infer permission to view personal users from the organization role', () => {
   useAuthStore.getState().auth.setUser({
@@ -114,4 +118,51 @@ it('shows billing management without a customer wallet or API keys', () => {
   expect(links).not.toContain('/wallet')
   expect(links).not.toContain('/keys')
   expect(links).not.toContain('/invoices')
+})
+
+it('groups all six super administrator sections in order with direct links to pricing, VIP and administrator access', () => {
+  useAuthStore.getState().auth.setUser({ id: 5, username: 'root', role: 100 })
+  const { navGroups } = renderHook(() => useSidebarData({ modelPricing: '3' }))
+    .result.current
+  expect(navGroups.map((group) => group.title)).toEqual([
+    'Data and logs',
+    'Organization management',
+    'Personal user management',
+    'Model services',
+    'Platform administration',
+    'System Settings',
+  ])
+  const links = navGroups.map((group) => group.items.map((item) => item.url))
+  expect(links[0]).toEqual([
+    '/dashboard/models',
+    '/dashboard/architecture',
+    '/usage-logs/common',
+    '/usage-logs/task',
+    '/usage-logs/audit',
+  ])
+  expect(links[1]).toEqual(
+    expect.arrayContaining([
+      '/dashboard/organizations',
+      '/dashboard/organization-users',
+    ])
+  )
+  expect(links[2]).toEqual(expect.arrayContaining(['/users', '/billing/vip']))
+  expect(links[3]).toEqual(
+    expect.arrayContaining([
+      '/channels',
+      '/models/metadata',
+      '/billing/group-pricing',
+      '/billing/model-pricing',
+      '/request-processing',
+    ])
+  )
+  expect(links[4]).toContain('/administrators')
+  expect(links[5]).toContain('/system-settings/site')
+  expect(links.flat()).not.toContain('/security')
+  expect(
+    navGroups
+      .flatMap((group) => group.items)
+      .filter((item) => item.badge)
+      .map((item) => item.url)
+  ).toEqual(['/billing/model-pricing'])
 })

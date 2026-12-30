@@ -19,7 +19,10 @@ For commercial licensing, please contact support@quantumnous.com
 import { Link, useSearch } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
-import { ActivateAccount } from '@/features/enterprise/activation'
+import {
+  ActivateAccount,
+  OrganizationSignup,
+} from '@/features/enterprise/activation'
 import { useStatus } from '@/hooks/use-status'
 import { siteKind } from '@/lib/site'
 
@@ -31,6 +34,10 @@ export function SignIn() {
   const { t } = useTranslation()
   const { redirect } = useSearch({ from: '/(auth)/sign-in' })
   const { status } = useStatus()
+  const encrypted = Boolean(
+    status?.password_login_encryption_enabled ??
+    status?.data?.password_login_encryption_enabled
+  )
 
   return (
     <AuthLayout>
@@ -58,12 +65,12 @@ export function SignIn() {
         <UserAuthForm redirectTo={redirect} />
 
         {siteKind === 'organization' && status && (
-          <ActivateAccount
-            encrypted={Boolean(
-              status.password_login_encryption_enabled ??
-              status.data?.password_login_encryption_enabled
+          <div className='space-y-3'>
+            <ActivateAccount encrypted={encrypted} />
+            {status.password_login_enabled !== false && (
+              <OrganizationSignup encrypted={encrypted} />
             )}
-          />
+          </div>
         )}
         {siteKind === 'retail' && (
           <TermsFooter

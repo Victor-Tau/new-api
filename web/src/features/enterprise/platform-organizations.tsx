@@ -48,6 +48,7 @@ import {
   handleServerError,
   markServerErrorHandled,
 } from '@/lib/handle-server-error'
+import { PASSWORD_REQUIREMENTS } from '@/lib/password-policy'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { splitPlatform } from '@/lib/site'
 import { statusQueryOptions } from '@/lib/status-query'
@@ -536,9 +537,7 @@ function AdministratorForm(props: {
                   />
                 )}
               </div>
-              <FormDescription>
-                {t('Use 15–128 characters or generate a strong password.')}
-              </FormDescription>
+              <FormDescription>{t(PASSWORD_REQUIREMENTS)}</FormDescription>
               <FormMessage />
             </FormItem>
           )}

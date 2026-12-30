@@ -50,13 +50,13 @@ type MemberDialogProps = {
   target: MemberTarget
   organizationID: number
   onClose: () => void
-  onSaved: (activation?: string) => void
+  onSaved: (activation?: string, multiple?: boolean) => void
 }
 
 function GrantFields(props: { form: ReturnType<typeof useForm<MemberForm>> }) {
   const { t } = useTranslation()
   const groups = useOrganizationData<MemberGroup[]>(
-    organizationBase + '/members/groups'
+    `${organizationBase}/members/groups`
   )
   const form = props.form
   return (
@@ -68,8 +68,9 @@ function GrantFields(props: { form: ReturnType<typeof useForm<MemberForm>> }) {
           className='w-full'
           {...form.register('limit_type', {
             onChange: (e) => {
-              if (e.target.value === 'unlimited')
+              if (e.target.value === 'unlimited') {
                 form.setValue('limit', '0', { shouldValidate: true })
+              }
             },
           })}
         >
@@ -109,7 +110,7 @@ function GrantFields(props: { form: ReturnType<typeof useForm<MemberForm>> }) {
                   id='member-groups'
                   options={options.map((group) => ({
                     value: String(group.id),
-                    label: group.name + ' (' + group.code + ')',
+                    label: `${group.name} (${group.code})`,
                   }))}
                   selected={field.value}
                   onChange={field.onChange}
@@ -139,6 +140,7 @@ export function MemberDialog(props: MemberDialogProps) {
       display_name: '',
       email: '',
       reason: '',
+      mode: 'single',
       limit_type: member?.limit_type ?? 'monthly',
       limit: String(member?.limit_quota ?? 0),
       groups: member?.group_ids.map(String) ?? [],
@@ -148,10 +150,14 @@ export function MemberDialog(props: MemberDialogProps) {
     gcTime: 0,
     retry: false,
     mutationFn: async (values: MemberForm) => {
-      const path =
-        organizationBase + '/members' + (member ? '/' + member.id : '')
+      const enrollment =
+        action === 'set_registration' || action === 'issue_code'
+      const memberPath = member ? `/${member.id}` : ''
+      const path = `${organizationBase}/members${
+        enrollment ? '/enrollment' : memberPath
+      }`
       const result = await write<{ activation_token?: string }>(
-        creating ? 'post' : 'patch',
+        creating || enrollment ? 'post' : 'patch',
         path,
         memberChange(props.target, values),
         {
@@ -160,8 +166,8 @@ export function MemberDialog(props: MemberDialogProps) {
           targetID: member?.id ?? 0,
         }
       )
-      // Do not put one-use activation codes into the mutation cache.
-      props.onSaved(result?.activation_token)
+      // Do not put activation codes into the mutation cache.
+      props.onSaved(result?.activation_token, values.mode === 'multiple')
     },
   })
   const submit = form.handleSubmit((values) => mutation.mutate(values))
@@ -188,6 +194,24 @@ export function MemberDialog(props: MemberDialogProps) {
   )
   if (action !== 'update_member' && !creating) {
     const actions = {
+      set_registration: [
+        props.target.enabled
+          ? t('Enable self-registration')
+          : t('Disable self-registration'),
+        props.target.enabled
+          ? t(
+              'Anyone with this site address can create an account. New members have no model groups and a zero limit.'
+            )
+          : t(
+              'New members will need an activation code. Existing accounts will keep working.'
+            ),
+      ],
+      issue_code: [
+        t('Create activation code'),
+        t(
+          'Each recipient chooses a new username. New members have no model groups and a zero limit. Codes expire in 15 minutes.'
+        ),
+      ],
       disable_key: [
         t('Disable key'),
         t('Key #{{id}} will stop working permanently.', {
@@ -215,13 +239,31 @@ export function MemberDialog(props: MemberDialogProps) {
         title={title}
         desc={
           <p>
-            {member?.username} · {description}
+            {member && `${member.username} · `}
+            {description}
           </p>
         }
         isLoading={mutation.isPending}
         destructive={action === 'disable_key' || action === 'disable_member'}
         handleConfirm={() => void submit()}
       >
+        {action === 'issue_code' && (
+          <Field>
+            <FieldLabel htmlFor='activation-mode'>{t('Code usage')}</FieldLabel>
+            <NativeSelect
+              id='activation-mode'
+              className='w-full'
+              {...form.register('mode')}
+            >
+              <NativeSelectOption value='single'>
+                {t('Single use')}
+              </NativeSelectOption>
+              <NativeSelectOption value='multiple'>
+                {t('Multiple uses')}
+              </NativeSelectOption>
+            </NativeSelect>
+          </Field>
+        )}
         {reason}
       </ConfirmDialog>
     )
@@ -268,11 +310,11 @@ export function MemberDialog(props: MemberDialogProps) {
             const error = form.formState.errors[name]
             return (
               <Field key={name} data-invalid={!!error}>
-                <FieldLabel htmlFor={'member-' + name}>
+                <FieldLabel htmlFor={`member-${name}`}>
                   {fields[name]}
                 </FieldLabel>
                 <Input
-                  id={'member-' + name}
+                  id={`member-${name}`}
                   {...form.register(name)}
                   autoComplete='off'
                   aria-invalid={!!error}

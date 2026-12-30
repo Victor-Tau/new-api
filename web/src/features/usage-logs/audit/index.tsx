@@ -83,7 +83,7 @@ export function AuditLogs() {
       ) {
         useAuthStore.getState().auth.setUser({
           ...latest,
-          role: profile.data.role,
+          role: profile.data.role ?? ROLE.USER,
           permissions: profile.data.permissions,
         })
       }

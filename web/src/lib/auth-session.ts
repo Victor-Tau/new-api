@@ -21,13 +21,13 @@ import axios from 'axios'
 import { t } from 'i18next'
 
 import { publishAuthSessionEvent } from '@/lib/auth-session-sync'
+import { ROLE } from '@/lib/roles'
 import { hasSessionHint } from '@/lib/session-hint'
-import { siteKey, siteRoot } from '@/lib/site'
+import { siteKey, siteKind, siteRoot } from '@/lib/site'
 import {
   useAuthStore,
   type AuthBootstrapState,
   type AuthBundle,
-  type AuthUser,
   type LoginSession,
 } from '@/stores/auth-store'
 
@@ -92,13 +92,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object'
 }
 
-function isAuthUser(value: unknown): value is AuthUser {
+function isAuthUser(value: unknown): value is AuthBundle['user'] {
   if (!isRecord(value)) return false
   return (
     Number.isInteger(value.id) &&
     Number(value.id) > 0 &&
     typeof value.username === 'string' &&
-    typeof value.role === 'number'
+    (siteKind === 'retail'
+      ? value.role === undefined || value.role === ROLE.USER
+      : typeof value.role === 'number')
   )
 }
 

@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createHash, webcrypto } from 'node:crypto'
 
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   cleanup,
   render,
@@ -28,15 +29,27 @@ import {
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
-import { ActivateAccount, ActivationDialog } from '../activation'
+import {
+  ActivateAccount,
+  ActivationDialog,
+  OrganizationSignup,
+} from '../activation'
 import { EnterpriseVerification, useEnterpriseWrite } from '../api'
 
-const http = vi.hoisted(() => ({ request: vi.fn(), post: vi.fn() }))
+const http = vi.hoisted(() => ({
+  get: vi.fn(),
+  request: vi.fn(),
+  post: vi.fn(),
+}))
+vi.mock('@/hooks/use-status', () => ({
+  useStatus: () => ({ status: { turnstile_check: false } }),
+}))
 vi.mock('@/lib/http-client', () => ({ api: http }))
 vi.mock('@/lib/auth-session', () => ({
   getFreshAuthHeaders: vi.fn().mockResolvedValue({}),
 }))
-vi.mock('@/lib/site', () => ({
+vi.mock(import('@/lib/site'), async (importOriginal) => ({
+  ...(await importOriginal()),
   siteID: 6,
   siteKey: (key: string) => key,
   siteRoot: '/acme/',
@@ -120,8 +133,8 @@ it('submits an encrypted password once without retrying authentication', async (
     screen.getByRole('button', { name: 'Activate organization account' })
   )
   await user.type(await screen.findByLabelText('Activation code'), 'test-code')
-  await user.type(screen.getByLabelText('New password'), 'secret-pass')
-  await user.type(screen.getByLabelText('Confirm password'), 'secret-pass')
+  await user.type(screen.getByLabelText('New password'), 'secret-pass1')
+  await user.type(screen.getByLabelText('Confirm password'), 'secret-pass1')
   await user.click(screen.getByRole('button', { name: 'Activate account' }))
   await waitFor(() =>
     expect(http.post).toHaveBeenCalledWith(
@@ -153,8 +166,8 @@ it('opens a password change after initial sign-in and keeps the challenge out of
   ).toBeVisible()
   expect(screen.queryByLabelText('Activation code')).toBeNull()
   expect(screen.queryByDisplayValue('private-challenge')).toBeNull()
-  await user.type(screen.getByLabelText('New password'), 'new passphrase')
-  await user.type(screen.getByLabelText('Confirm password'), 'new passphrase')
+  await user.type(screen.getByLabelText('New password'), 'New passphrase1')
+  await user.type(screen.getByLabelText('Confirm password'), 'New passphrase1')
   const submit = screen.getByRole('button', { name: 'Change password' })
   await user.click(submit)
   expect(await screen.findByRole('alert')).toBeVisible()
@@ -171,4 +184,81 @@ it('opens a password change after initial sign-in and keeps the challenge out of
   )
   await user.click(submit)
   await waitFor(() => expect(close).toHaveBeenCalledOnce())
+})
+
+it('asks for a new username only for an organization-wide activation code', async () => {
+  const user = userEvent.setup()
+  http.post.mockResolvedValue({ data: { success: true } })
+  render(<ActivateAccount encrypted />)
+  await user.click(
+    screen.getByRole('button', { name: 'Activate organization account' })
+  )
+  expect(screen.queryByLabelText('Username')).not.toBeInTheDocument()
+  await user.type(
+    await screen.findByLabelText('Activation code'),
+    'join.example'
+  )
+  await user.type(await screen.findByLabelText('Username'), 'new-hire')
+  await user.type(screen.getByLabelText('New password'), 'Member92!')
+  await user.type(screen.getByLabelText('Confirm password'), 'Member92!')
+  await user.click(screen.getByRole('button', { name: 'Activate account' }))
+  await waitFor(() =>
+    expect(http.post).toHaveBeenCalledWith(
+      '/api/organization/activate',
+      {
+        token: 'join.example',
+        username: 'new-hire',
+        password_encrypted: 'encrypted',
+        encryption_key_id: 'key',
+      },
+      expect.objectContaining({ skipAuthRefresh: true })
+    )
+  )
+})
+
+it('offers self-registration only when the organization allows it and sends no invitation or privileges', async () => {
+  const user = userEvent.setup()
+  const client = new QueryClient()
+  http.get.mockResolvedValue({
+    data: { success: true, data: { enabled: true } },
+  })
+  http.post.mockResolvedValue({ data: { success: true } })
+  render(
+    <QueryClientProvider client={client}>
+      <OrganizationSignup encrypted />
+    </QueryClientProvider>
+  )
+  await user.click(await screen.findByRole('button', { name: 'Sign up' }))
+  expect(http.get).toHaveBeenCalledWith(
+    '/api/organization/registration',
+    expect.anything()
+  )
+  expect(screen.queryByLabelText('Activation code')).not.toBeInTheDocument()
+  await user.type(await screen.findByLabelText('Username'), 'new-member')
+  await user.type(screen.getByLabelText('New password'), 'Member92!')
+  await user.type(screen.getByLabelText('Confirm password'), 'Member92!')
+  await user.click(screen.getByRole('button', { name: 'Sign up' }))
+  await waitFor(() =>
+    expect(http.post).toHaveBeenCalledWith(
+      '/api/organization/register',
+      {
+        username: 'new-member',
+        password_encrypted: 'encrypted',
+        encryption_key_id: 'key',
+      },
+      expect.objectContaining({ skipAuthRefresh: true })
+    )
+  )
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  )
+  http.get.mockResolvedValue({
+    data: { success: true, data: { enabled: false } },
+  })
+  await client.invalidateQueries()
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('button', { name: 'Sign up' })
+    ).not.toBeInTheDocument()
+  )
 })

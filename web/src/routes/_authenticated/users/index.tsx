@@ -33,10 +33,6 @@ const usersSearchSchema = z.object({
     .array(z.enum(['-1', '1', '2']))
     .optional()
     .catch([]),
-  role: z
-    .array(z.enum(['1', '10', '100']))
-    .optional()
-    .catch([]),
   group: z.array(z.string()).optional().catch([]),
 })
 

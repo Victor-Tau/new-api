@@ -128,7 +128,7 @@ export function MemberList(props: MemberListProps) {
           )}
           {(!props.platform || page > 1 || rows.length === pageSize) && (
             <OrganizationPage
-              label={props.platform ? t('User list') : undefined}
+              label={props.platform ? t('Organization members') : undefined}
               page={page}
               rows={rows.length}
               onChange={setPage}

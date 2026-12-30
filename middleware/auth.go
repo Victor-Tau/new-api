@@ -50,6 +50,22 @@ func validUserInfo(username string, role int) bool {
 	return true
 }
 
+// Setup grants a restricted session for enrollment. Only a successful check
+// against the current administrator may tell the user to enroll.
+func requirePlatformFactor(c *gin.Context, user *model.UserBase, identity service.AuthIdentity) bool {
+	state, err := model.GetUserVerificationState(user.Id)
+	if err != nil || state.UserID != identity.UserID || state.AuthVersion != identity.UserAuthVersion ||
+		state.Role != user.Role || state.Status != common.UserStatusEnabled || state.Role < common.RoleAdminUser {
+		abortWithWebMessage(c, http.StatusForbidden, "SECURITY_METHOD_UNAVAILABLE", common.NewMessage("This verification method is currently unavailable."))
+		return false
+	}
+	if !state.HasPasskey && !state.HasTwoFA {
+		abortWithWebMessage(c, http.StatusForbidden, "SECURITY_ENROLLMENT_REQUIRED", common.NewMessage("Enable two-factor authentication before using management features. Open Security & Access from your avatar in the upper-right corner."))
+		return false
+	}
+	return true
+}
+
 func authHelper(c *gin.Context, minRole int) {
 	if _, started := c.Get(accessTokenAuditContextKey); !started {
 		defer finishAccessTokenAudit(c)
@@ -63,15 +79,8 @@ func authHelper(c *gin.Context, minRole int) {
 		abortWithWebMessage(c, http.StatusUnauthorized, "AUTH_USER_DISABLED", common.NewMessage("User has been banned"))
 		return
 	}
-	if domain.Current() == domain.Platform && minRole >= common.RoleAdminUser {
-		// Setup grants a restricted session for enrollment. An administrator must
-		// have an active second factor before accessing any management endpoint.
-		state, err := model.GetUserVerificationState(user.Id)
-		if err != nil || state.AuthVersion != identity.UserAuthVersion || state.Role != user.Role ||
-			state.Status != common.UserStatusEnabled || !state.HasPasskey && !state.HasTwoFA {
-			abortWithWebMessage(c, http.StatusForbidden, "SECURITY_METHOD_UNAVAILABLE", common.NewMessage("This verification method is currently unavailable."))
-			return
-		}
+	if domain.Current() == domain.Platform && minRole >= common.RoleAdminUser && !requirePlatformFactor(c, user, identity) {
+		return
 	}
 	if user.Role < minRole {
 		abortWithWebMessage(c, http.StatusForbidden, "AUTH_INSUFFICIENT_PRIVILEGE", common.NewMessage("Unauthorized, insufficient privileges"))

@@ -42,7 +42,6 @@ const user: User = {
   request_count: 0,
   group: 'VIP0',
   growth_amount: 250.5,
-  role: 1,
   status: 1,
 }
 

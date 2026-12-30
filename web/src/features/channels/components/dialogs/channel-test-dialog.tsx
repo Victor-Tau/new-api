@@ -1387,9 +1387,7 @@ function FailureResultContent({
   const { t } = useTranslation()
   const errorText = result.error?.trim()
   const isModelPriceError = result.errorCode === MODEL_PRICE_ERROR_CODE
-  const modelPriceSummary = t(
-    'Model price is not configured. Please complete model pricing in settings.'
-  )
+  const modelPriceSummary = t('Model Price Not Configured')
   const { summary, details } = getFailureStatusDisplay({
     errorText,
     fallbackSummary: t('Test failed'),
@@ -1410,14 +1408,14 @@ function FailureResultContent({
             className='h-7 w-fit px-2 text-xs'
             onClick={() =>
               window.open(
-                sitePath('/system-settings/billing/model-pricing'),
+                sitePath('/billing/model-pricing'),
                 '_blank',
                 'noopener'
               )
             }
           >
             <Settings className='mr-1 h-3 w-3 shrink-0' />
-            {t('Go to Settings')}
+            {t('Model Pricing')}
           </Button>
         )}
         {details && (

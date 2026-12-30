@@ -38,7 +38,10 @@ import { Form } from '@/components/ui/form'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { handleServerError } from '@/lib/handle-server-error'
-import { accountPasswordSchema } from '@/lib/password-policy'
+import {
+  accountPasswordSchema,
+  PASSWORD_REQUIREMENTS,
+} from '@/lib/password-policy'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
@@ -227,9 +230,9 @@ export function SetupWizard() {
     if (!accountPasswordSchema.safeParse(password).success) {
       form.setError('password', {
         type: 'manual',
-        message: t('Password must contain between 8 and 128 characters.'),
+        message: t(PASSWORD_REQUIREMENTS),
       })
-      toast.error(t('Password must contain between 8 and 128 characters.'))
+      toast.error(t(PASSWORD_REQUIREMENTS))
       return false
     }
 
@@ -383,18 +386,20 @@ export function SetupWizard() {
             )}
           </CardContent>
 
-          {!isLoading && !isError && setupStatus?.database_type === 'postgres' && (
-            <CardFooter className='w-full justify-end border-t'>
-              <StepNavigation
-                currentStep={currentStep}
-                totalSteps={STEPS.length}
-                onBack={handlePreviousStep}
-                onNext={handleNextStep}
-                onSubmit={handleSubmit}
-                isSubmitting={mutation.isPending}
-              />
-            </CardFooter>
-          )}
+          {!isLoading &&
+            !isError &&
+            setupStatus?.database_type === 'postgres' && (
+              <CardFooter className='w-full justify-end border-t'>
+                <StepNavigation
+                  currentStep={currentStep}
+                  totalSteps={STEPS.length}
+                  onBack={handlePreviousStep}
+                  onNext={handleNextStep}
+                  onSubmit={handleSubmit}
+                  isSubmitting={mutation.isPending}
+                />
+              </CardFooter>
+            )}
         </Card>
       </div>
     </div>

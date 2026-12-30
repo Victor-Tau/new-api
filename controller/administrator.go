@@ -25,6 +25,23 @@ func Administrators(c *gin.Context) {
 	}
 	var rows []model.User
 	q := model.DB.WithContext(c.Request.Context()).Model(&model.User{}).Where("role = ?", common.RoleAdminUser)
+	if keyword := strings.TrimSpace(c.Query("keyword")); keyword != "" {
+		if len(keyword) > 128 || strings.ContainsRune(keyword, 0) {
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+		q = q.Where("strpos(lower(username), lower(?)) > 0", keyword)
+	}
+	switch c.Query("status") {
+	case "":
+	case "1":
+		q = q.Where("status = ?", common.UserStatusEnabled)
+	case "2":
+		q = q.Where("status = ?", common.UserStatusDisabled)
+	default:
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
 	var count int64
 	if err := q.Count(&count).Error; err != nil {
 		c.AbortWithStatus(http.StatusServiceUnavailable)
@@ -139,6 +156,12 @@ func ResetAdministratorPassword(c *gin.Context) {
 		return
 	}
 	password, err := (organizationAdminRequest{Password: req.Password, PasswordEncrypted: req.PasswordEncrypted, EncryptionKeyID: req.EncryptionKeyID}).initialPassword()
+	if err == nil {
+		if policy := common.ValidateNewAccountPassword(password); policy != nil {
+			writeSecurityOperationError(c, policy)
+			return
+		}
+	}
 	if err != nil || model.RedeemAdministratorRecovery(model.RequestSite(c.Request.Context()), req.Token, password) != nil {
 		common.ApiErrorT(c, "Password reset link is invalid or has expired")
 		return

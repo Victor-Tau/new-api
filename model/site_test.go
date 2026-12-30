@@ -191,7 +191,7 @@ func setupOrganizationProvisioning(t *testing.T) (*gorm.DB, Actor) {
 	return db, Actor{UserID: root.Id, SiteID: platform.ID, Reason: "onboarding", RequestID: "request-1"}
 }
 
-const testInitialPassword = "first login only 2026"
+const testInitialPassword = "First login only 2026"
 
 func testAdmin(input MemberInput) AdministratorInput {
 	return AdministratorInput{MemberInput: input, InitialPassword: testInitialPassword}
@@ -213,18 +213,18 @@ func TestOrganizationScopedLoginAndInitialPassword(t *testing.T) {
 	input := testAdmin(MemberInput{Username: "root", Email: "ROOT@example.com"})
 	first, err := ProvisionOrganization(actor, "First", "first", input, nil)
 	require.NoError(t, err)
-	input.InitialPassword = "separate password for second"
+	input.InitialPassword = "separate password for second1!"
 	second, err := ProvisionOrganization(actor, "Second", "second", input, nil)
 	require.NoError(t, err)
 	require.NotEqual(t, first.Member.UserID, second.Member.UserID)
 	personal, err := GetUniqueUserByEmail(input.Email)
 	require.NoError(t, err)
 	assert.Equal(t, actor.UserID, personal.Id)
-	require.NoError(t, ResetUserPasswordByEmail(input.Email, "personal only password"))
+	require.NoError(t, ResetUserPasswordByEmail(input.Email, "personal only password1!"))
 	for _, result := range []*ProvisionResult{first, second} {
 		var user User
 		require.NoError(t, db.First(&user, result.Member.UserID).Error)
-		assert.False(t, common.ValidatePasswordAndHash("personal only password", user.Password))
+		assert.False(t, common.ValidatePasswordAndHash("personal only password1!", user.Password))
 	}
 	for _, duplicate := range []MemberInput{{Username: "root"}, {Username: "new-user", Email: input.Email}, {Username: input.Email}} {
 		_, err = ChangeOrganization(actor, first.Organization.ID, "replace_admin", testAdmin(duplicate))
@@ -241,14 +241,14 @@ func TestOrganizationScopedLoginAndInitialPassword(t *testing.T) {
 	token, err := login(&first.Site, input.Email, testInitialPassword)
 	require.NoError(t, err)
 	require.NotEmpty(t, token)
-	require.Error(t, ActivateMember(&second.Site, token, "my new password"))
+	require.Error(t, ActivateMember(&second.Site, token, "my new password1!"))
 	require.ErrorIs(t, ActivateMember(&first.Site, token, testInitialPassword), common.ErrAccountPasswordSame)
-	require.NoError(t, ActivateMember(&first.Site, token, "my new password"))
-	require.ErrorIs(t, ActivateMember(&first.Site, token, "not accepted"), ErrAuthFlowConsumed)
+	require.NoError(t, ActivateMember(&first.Site, token, "my new password1!"))
+	require.ErrorIs(t, ActivateMember(&first.Site, token, "not accepted1!"), ErrAuthFlowConsumed)
 	_, err = login(&first.Site, "root", testInitialPassword)
 	require.ErrorIs(t, err, ErrInvalidCredentials)
 	for _, name := range []string{"root", input.Email} {
-		token, err = login(&first.Site, name, "my new password")
+		token, err = login(&first.Site, name, "my new password1!")
 		require.NoError(t, err)
 		assert.Empty(t, token)
 	}
@@ -266,7 +266,7 @@ func TestOrganizationScopedLoginAndInitialPassword(t *testing.T) {
 	require.NoError(t, db.Model(&User{}).Where("id = ?", second.Member.UserID).UpdateColumn("created_at", time.Now().Add(-25*time.Hour).Unix()).Error)
 	_, err = login(&second.Site, "root", input.InitialPassword)
 	require.ErrorIs(t, err, ErrInvalidCredentials)
-	require.Error(t, ActivateMember(&second.Site, oldToken, "new admin secret"))
+	require.Error(t, ActivateMember(&second.Site, oldToken, "new admin secret1!"))
 	_, err = ChangeOrganization(actor, second.Organization.ID, "replace_admin", testAdmin(MemberInput{Username: "new-owner"}))
 	require.NoError(t, err)
 	var previous User
@@ -364,7 +364,7 @@ func TestChangeOrganizationAdminAndSuspension(t *testing.T) {
 	require.ErrorIs(t, err, ErrSiteMismatch)
 	_, err = ChangeOrganization(actor, id, "replace_admin", testAdmin(MemberInput{Username: "first-user"}))
 	require.ErrorIs(t, err, ErrIdentityTaken)
-	require.NoError(t, ActivateMember(&one.Site, testAdminToken(t, one), "valid password"))
+	require.NoError(t, ActivateMember(&one.Site, testAdminToken(t, one), "valid password1!"))
 	_, err = ResolveSiteUser(db, &one.Site, one.Member.UserID)
 	require.NoError(t, err)
 	_, err = ResolveSiteUser(db, &two.Site, one.Member.UserID)
@@ -395,14 +395,14 @@ func TestChangeOrganizationAdminAndSuspension(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "suspended", paused.Organization.Status)
 	assert.Equal(t, "suspended", paused.Site.Status)
-	require.Error(t, ActivateMember(&paused.Site, token, "valid password"))
+	require.Error(t, ActivateMember(&paused.Site, token, "valid password1!"))
 	resumed, err := ChangeOrganization(actor, id, "resume", AdministratorInput{})
 	require.NoError(t, err)
 	assert.Equal(t, "active", resumed.Organization.Status)
 	assert.Equal(t, "active", resumed.Site.Status)
 	assert.Greater(t, resumed.Organization.PolicyVersion, paused.Organization.PolicyVersion)
 	assert.Equal(t, one.Site.ID, resumed.Site.ID)
-	require.NoError(t, ActivateMember(&resumed.Site, token, "valid password"))
+	require.NoError(t, ActivateMember(&resumed.Site, token, "valid password1!"))
 	var untouched Organization
 	require.NoError(t, db.First(&untouched, two.Organization.ID).Error)
 	assert.Equal(t, two.Organization, untouched)

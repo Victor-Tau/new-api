@@ -22,7 +22,11 @@ import i18next from 'i18next'
 
 export const safeServerErrorMessage = Symbol('safeServerErrorMessage')
 
+export const ENROLLMENT_REQUIRED_MESSAGE =
+  'Enable two-factor authentication before using management features. Open Security & Access from your avatar in the upper-right corner.'
+
 const serverErrorMessageKeys = {
+  SECURITY_ENROLLMENT_REQUIRED: ENROLLMENT_REQUIRED_MESSAGE,
   TELEGRAM_OAUTH_NOT_CONFIGURED:
     'Telegram OAuth is not configured or enabled. Please contact your administrator.',
   TELEGRAM_OAUTH_CONFLICT:

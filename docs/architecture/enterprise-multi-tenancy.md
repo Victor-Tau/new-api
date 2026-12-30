@@ -102,17 +102,25 @@ flowchart TD
 | 管理 API Key | 不提供员工明文 Key | 管理自己的 Key，可停用本企业员工 Key | 仅本人 |
 | 查询和导出消费记录 | 按平台读账权限选择企业 | 本企业汇总及员工明细 | 仅本人明细 |
 
-在[平台控制台](../../web/src/features/enterprise/platform.tsx)操作前，平台管理员须先在安全设置中启用 2FA 或 Passkey。企业权限按查看、开户与维护、合同读取与发布、充值、冲正、退款、读取账单、请求日志和对账分别授予。模型组维护另需渠道敏感设置权限。
+在[平台控制台](../../web/src/features/enterprise/platform.tsx)操作前，平台管理员须先从右上角头像菜单进入「安全与访问」，启用 2FA 或 Passkey。企业权限按查看、开户与维护、合同读取与发布、充值、冲正、退款、读取账单、请求日志和对账分别授予。模型组维护另需渠道敏感设置权限。
 
-1. **平台开通。** 配置[企业用户库](../deployment/deployment.md#企业用户库)并开启密码登录后，平台管理员从 `/platform/` 侧边栏的「企业管理」进入「企业列表」。填写企业名称、专属路径和企业管理员资料。初始密码可手动填写 15 至 128 个字符，或点击「生成强密码」生成 24 位随机密码。确认后，通过安全渠道将登录地址、用户名和初始密码交给本人。关闭交接窗口后无法再查看密码。
+1. **平台开通。** 配置[企业用户库](../deployment/deployment.md#企业用户库)并开启密码登录后，平台管理员从 `/platform/` 侧边栏的「B端管理」进入「企业列表」。填写企业名称、专属路径和企业管理员资料。初始密码可按[新密码要求](./authentication.md#新密码要求)手动填写 8 至 128 个字符，或点击「生成强密码」生成 24 位随机密码。确认后，通过安全渠道将登录地址、用户名和初始密码交给本人。关闭交接窗口后无法再查看密码。
 2. **首次登录。** 企业管理员在企业专属登录页输入用户名和初始密码，按提示设置不同的新密码，再用新密码登录并启用 2FA 或 Passkey。初始密码从开户起 24 小时内有效。若已过期或遗失，请联系平台管理员使用「更换管理员」创建新账号。更换时原账号立即停用。
 3. **授权和分配。** 开户时企业钱包余额为零。平台设置管理员消费上限，发布合同后在「管理员授权」中分配模型组，到「企业账务」登记充值。管理员本人也受合同、钱包和本人限额约束，不能自行提升额度。企业详情提供登录地址、站点根地址和 OpenAI 兼容 Base URL。
-4. **员工使用。** 企业管理员在本企业「成员」中创建员工，分配可用组和消费上限。新员工默认无可用组、上限为零。员工通过登录页的「激活企业账号」输入 15 分钟内有效的一次性激活码并设置密码。登录后可在模型广场查看可用价格，创建固定模型组或 Auto Key。企业管理界面仅显示 Key 名称、掩码、状态和用量。
+4. **员工加入。** 企业管理员在本企业「成员」中选择以下方式。加入后，管理员为员工分配模型组和消费上限。员工登录后可在模型广场查看可用价格，创建固定模型组或 Auto Key。企业管理界面仅显示 Key 名称、掩码、状态和用量。
 5. **停用与对账。** 停用员工后撤销其会话并停用其 Key，恢复账号不自动恢复已撤销的 Key。暂停企业或合同到期后拒绝新调用，保留授权管理员的只读对账入口。已发生的消费、退款和在途任务继续归原企业。
 
-有企业查看权限的平台管理员进入「企业管理 → 用户列表」，选择企业后可查看该企业的用户 ID、成员 ID、账号、角色、状态、上限和模型组。允许查看暂停服务的企业。切换企业会回到该企业的第一页。这个列表只读，日常人员管理仍由企业管理员在企业站办理。
+| 加入方式 | 企业管理员操作 | 员工操作 |
+| --- | --- | --- |
+| 预建账号 | 选择「添加成员」，指定用户名，可预先分配模型组和消费上限。将专属激活码私下交给本人 | 在企业登录页选择「激活企业账号」，输入专属码并设置密码 |
+| 发放激活码 | 选择「创建激活码」，选择「单次」或「多次」。单次码只允许一个新账号成功加入，多次码可发给多名员工 | 在「激活企业账号」中输入完整激活码，填写新用户名并设置密码 |
+| 自注册 | 默认关闭。选择「开启自注册」后，任何知道该企业登录地址的人都能注册。选择「关闭自注册」即停止无邀请码注册 | 在企业登录页选择「注册」，填写用户名并设置密码 |
 
-平台管理员、个人用户和企业成员分开管理。超级管理员在[管理员目录](../../router/admin.go)邀请和授权平台管理员。个人用户列表只展示个人账号，企业成员在所属企业的用户列表中查询。个人用户和不同企业的成员可以同名或使用相同邮箱。企业内用户名和非空邮箱须通过[本企业查重](../../model/organization.go)，邮箱可留空。
+激活码仅在本企业有效，15 分钟后失效。更换管理员后，原管理员发放的建号激活码失效。凭企业激活码新建的账号和自注册账号均为普通成员，初始无模型组，消费上限为零。管理员设置权限之前，成员可以登录但不能调用模型。自注册开关不影响已发激活码或其他站点。发码和调整自注册设置均需填写原因并完成二次验证。
+
+有企业查看权限的平台管理员进入「B端管理 → 企业成员」，选择企业后可查看该企业的用户 ID、成员 ID、账号、角色、状态、上限和模型组。允许查看暂停服务的企业。切换企业会回到该企业的第一页。这个列表只读，日常人员管理仍由企业管理员在企业站办理。
+
+平台管理员、个人用户和企业成员分开管理。超级管理员从「平台管理 → 平台管理员」进入[管理员目录](../../router/admin.go)，可按用户名和状态查找账号，通过「管理员授权」修改权限或恢复已停用的账号。邀请过期时，管理员本人可在平台登录页选择「忘记密码」重新获取邮件。个人用户列表只展示个人账号，企业成员在所属企业的用户列表中查询。个人用户和不同企业的成员可以同名或使用相同邮箱。企业内用户名和非空邮箱须通过[本企业查重](../../model/organization.go)，邮箱可留空。
 
 平台「请求日志」默认合并当前管理员获准查看的来源。`retail.logs` 授予个人站请求日志权限，`organization.logs` 授予所有企业的请求日志权限。企业查看、读账和对账权限不包含这项授权。要定位同名成员，请选择企业站并指定企业编号，再按用户名或请求编号筛选。不同服务的用户 ID 可以相同。定位一条日志须同时使用来源和站内日志编号。
 
@@ -264,13 +272,15 @@ Key 可用额度 = max(0, Key 限额 − Key 净消费 − Key 在途预留)
 | 操作入口 | 示例接口 | 关键行为 |
 | --- | --- | --- |
 | 平台 · 企业管理 | `GET`、`POST /platform/api/admin/organizations`，`PATCH /platform/api/admin/organizations/:id` | 开户和更换管理员须传 `admin.password`。开启密码加密时改传 `admin.password_encrypted` 和 `admin.encryption_key_id`。返回站点和 API 地址，不返回密码或激活码。另支持查询、授权、暂停和恢复 |
-| 平台 · 用户列表 | `GET /platform/api/admin/organizations/:id/members?p=1&page_size=20` | 需要平台登录会话及 `organization.read`，返回所选企业的成员数组，含 `user_id` 和 `admin`，不含邮箱、密码及密钥 |
+| 平台 · 企业成员 | `GET /platform/api/admin/organizations/:id/members?p=1&page_size=20` | 需要平台登录会话及 `organization.read`，返回所选企业的成员数组，含 `user_id` 和 `admin`，不含邮箱、密码及密钥 |
 | 平台 · 模型组 | `GET`、`POST /platform/api/admin/model-groups`，`PUT /platform/api/admin/model-groups/:id` | 设置基础倍率、对外模型和允许的渠道。更新须提交当前版本，保存草稿后还需发布配置 |
 | 平台 · 请求日志 | `GET /platform/api/log/`、`GET /platform/api/log/stat`、`GET /platform/api/log/export` | `source` 可选 `all`、`retail` 或 `enterprise`。指定 `organization_id` 时只查企业站。列表和统计可返回缺失来源，导出需核对末条成功记录。详见[管理请求日志](./overview.md#管理请求日志) |
 | 平台 · 合同定价 | `POST /platform/api/admin/organizations/:id/contracts/preview`、`POST /platform/api/admin/organizations/:id/contracts/publish` | 省略 `mode` 时按锁价处理。显式选择 `floating` 才跟随平台基准价。展示价格和权限差异，发布时校验预期版本 |
 | 平台 · 资金管理 | `POST /platform/api/admin/organizations/:id/credits`、`POST /platform/api/admin/organizations/:id/reversals`、`POST /platform/api/admin/organizations/:id/refunds` | 填写唯一业务单号、整数额度和原因。冲正引用原充值单号，消费退款需原结算单号及扣款单号 |
 | 平台 · 查询账单 | `GET /platform/api/admin/organizations/:id/usage`、`GET /platform/api/admin/organizations/:id/ledger`、`GET /platform/api/admin/organizations/:id/reconciliation` | 查看消费、资金流水和余额核对结果。读取账单与对账分开授权 |
 | 企业 · 成员管理 | `POST /{org}/api/organization/members`、`PATCH /{org}/api/organization/members/:id` | 创建、停用、调整上限及可用组。拒绝修改企业归属、平台角色和余额 |
+| 企业 · 发码与自注册设置 | `POST /{org}/api/organization/members/enrollment` | 仅本企业管理员。传 `reason`，发码用 `action=issue_code` 和 `mode=single` 或 `multiple`，调整自注册用 `action=set_registration` 和布尔值 `enabled` |
+| 企业 · 加入 | `GET /{org}/api/organization/registration`、`POST /{org}/api/organization/register`、`POST /{org}/api/organization/activate` | 查询自注册开关。自注册提交用户名与密码。激活提交 `token` 与密码，`join.` 开头的企业激活码还需新用户名。使用本站密码加密设置，成功后须重新登录 |
 | 企业 · 消费与账单 | `GET /{org}/api/organization/usage`、`GET /{org}/api/organization/ledger` | 按权限分页查询。路径追加 `/export` 可下载 CSV。管理员通过 `GET /{org}/api/organization/reconciliation` 对账 |
 | 个人和员工 · 账户与令牌 | `/{site}/api/user/self/groups`、`/{site}/api/token/`、`/{site}/api/usage/token/` | 仅处理当前站点的账号和 Key，禁止切换计费主体 |
 | 模型目录与调用 | `/{site}/v1/models`、`/{site}/v1/codex/models`、`/{site}/v1/responses`、`/{site}/v1/messages` | 按当前站点、身份和模型组校验，HTTP、SSE、WebSocket 规则一致 |
@@ -299,7 +309,7 @@ Key 可用额度 = max(0, Key 限额 − Key 净消费 − Key 在途预留)
 - **服务端确定范围。** 登录账号或 Key 对应的企业身份必须与有效成员记录一致。企业账号缺少成员、企业归属不符或无法确认授权时拒绝访问。企业管理员不取得平台 `Admin` 角色。企业管理接口首版仅接受获授权的浏览器会话，不向模型 Key 或现有个人访问令牌开放。
 - **查询和字段同时隔离。** 企业范围是数据访问的必填条件，详情、搜索、统计、批量写入、任务结果、文件下载和导出均须校验。越界的对象返回与不存在相同的结果，混入越界对象的批量写入整批拒绝。员工数据排除在个人公开排行榜、返利和邀请奖励之外。企业端不下发渠道密钥、上游成本、管理员诊断详情或其他企业价格。
 - **缓存和后台任务。** 企业授权和报价回源核对。模型组路由仅在核对组和渠道输入后复用缓存。后台任务从持久记录恢复企业和原计费主体。[导出](../../controller/organization_report.go)逐批复核会话、成员和授权，撤权后停止后续批次。
-- **开户与权限变更。** 管理员初始密码只能发起[首次改密](./authentication.md#管理操作)。员工使用绑定企业和目标账号的随机激活凭据设置密码。服务端原子地核销凭据，限制激活尝试与重发，不向未授权者披露账号是否存在。管理员启用多因素验证，更换管理员、充值、冲正、合同发布和批量授权等敏感操作须再次验证并将一次性验证凭据绑定到操作及目标。权限变更时轮换或撤销会话，停用时同步阻断旧凭据。使用 Cookie 的写操作保留 CSRF 防护。
+- **开户与权限变更。** 管理员初始密码只能发起[首次改密](./authentication.md#管理操作)。预建账号的随机激活凭据绑定企业和目标账号。企业激活码仅能新建成员，无法修改已有账号。服务端在同一事务中核销单次凭据并启用账号，限制激活尝试与重发，不向未授权者披露账号是否存在。管理员启用多因素验证，更换管理员、充值、冲正、合同发布和批量授权等敏感操作须再次验证并将一次性验证凭据绑定到操作及目标。权限变更时轮换或撤销会话，停用时同步阻断旧凭据。使用 Cookie 的写操作保留 CSRF 防护。
 - **审计。** 管理变更记录企业、操作者、目标、变更前后值、原因、时间和请求号。日志排除密码、可用 Key、激活码、会话凭据和恢复码。资金调整必须能够追溯到原始业务单据。
 
 沿用项目的[登录会话及二次验证机制](./authentication.md)。实施与验收参照 [OWASP ASVS 5.0.0](https://asvs.owasp.org/) 的账户激活（6.4.1）、会话轮换及停用（7.2.4、7.4.1–7.4.2）、操作与数据授权（8.2.1–8.2.3、8.3.1–8.3.2）、跨租户隔离（8.4.1），以及 [多租户安全](https://cheatsheetseries.owasp.org/cheatsheets/Multi_Tenant_Security_Cheat_Sheet.html)、[认证](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)、[会话管理](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)和 [CSRF 防护](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)指南。校验依据和测试入口见[站点与凭据边界](../../.agents/notes/implemented/architecture/2026-12-29-site-boundaries.md)。
@@ -331,7 +341,7 @@ Key 可用额度 = max(0, Key 限额 − Key 净消费 − Key 在途预留)
 | 请求 `/api/user/login`、`/v1/models`、未知站点或站内不存在的 API | 返回 `404`，不重定向，不返回控制台 HTML。格式非法或含歧义的前缀在路由前拒绝 |
 | 同一浏览器同时登录平台、个人站和两家企业，刷新或退出其中一家 | 各自只更新当前站点的 Cookie、会话、页面缓存和标签页状态，其他站点仍可正常使用 |
 | 甲管理员对乙员工执行查看、改上限、批量停用或导出 | 无乙方数据返回，无写入或资金变化。撤权后旧缓存、旧会话和旧导出链接失效 |
-| 激活凭据过期、重放或用于其他企业，员工调用平台管理接口 | 均拒绝，审计中无可用凭据。停用员工后旧 Key 和新 WebSocket 请求事件不能继续调用 |
+| 激活凭据过期、重放单次码或用于其他企业，员工调用平台管理接口 | 均拒绝，审计中无可用凭据。停用员工后旧 Key 和新 WebSocket 请求事件不能继续调用 |
 | 综合渠道提供 X、Y，两个组分别只允许 X、Y | 固定组 Key 只能列出、查询、调用组内模型。缓存开关、调试台和模型别名不改变结果 |
 | Auto 从低价组切到高价组，或目标组已撤权 | 仅在重新授权且补足预留后发送，最终按命中组计一次费用。无候选时拒绝 |
 | 两种合同同时遇到平台调价、续约或到期 | 第 1 节金额逐项相符。切换前已发送的请求按原快照结算，到期后无新合同则拒绝新调用 |

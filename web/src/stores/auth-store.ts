@@ -20,6 +20,7 @@ import { create } from 'zustand'
 
 import type { LoginChallenge } from '@/features/auth/secure-verification/types'
 import type { AdminCapabilities } from '@/lib/admin-permissions'
+import { ROLE } from '@/lib/roles'
 
 export type UserPermissions = {
   sidebar_settings?: boolean
@@ -72,7 +73,7 @@ export interface AuthBundle {
   access_token: string
   token_type: 'Bearer' | string
   access_expires_at: number
-  user: AuthUser
+  user: AuthUser | (Omit<AuthUser, 'role'> & { role?: never })
   session: LoginSession
 }
 
@@ -114,7 +115,10 @@ export const useAuthStore = create<AuthState>()((set) => ({
         ...state,
         auth: {
           ...state.auth,
-          user: bundle.user,
+          user:
+            bundle.user.role === undefined
+              ? { ...bundle.user, role: ROLE.USER }
+              : bundle.user,
           accessToken: bundle.access_token,
           accessExpiresAt: bundle.access_expires_at,
           session: bundle.session,

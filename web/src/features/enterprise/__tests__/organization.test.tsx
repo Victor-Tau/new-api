@@ -103,6 +103,8 @@ function showConsole(admin = false, status = 'active') {
             available: 500000,
           }),
         }
+      case '/api/organization/registration':
+        return { enabled: false }
       case '/api/organization/members':
         return [
           {
@@ -150,7 +152,7 @@ function showConsole(admin = false, status = 'active') {
           },
         ]
       default:
-        throw new Error('Unexpected request ' + path)
+        throw new Error(`Unexpected request ${path}`)
     }
   })
   render(
@@ -305,5 +307,53 @@ it('requires confirmation before deleting the signed-in employee’s own key', a
   await user.click(within(dialog).getByRole('button', { name: 'Continue' }))
   await waitFor(() =>
     expect(requests.write).toHaveBeenCalledWith('delete', '/api/token/4', {})
+  )
+})
+
+it('lets only an administrator create a single-use or reusable activation code', async () => {
+  const user = showConsole(true)
+  requests.write.mockResolvedValue({ activation_token: 'join.secret' })
+  await user.click(await screen.findByRole('tab', { name: 'Members' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Create activation code' })
+  )
+  const dialog = await screen.findByRole('alertdialog')
+  const mode = within(dialog).getByRole('combobox', { name: 'Code usage' })
+  expect(mode).toHaveValue('single')
+  await user.selectOptions(mode, 'multiple')
+  await user.type(within(dialog).getByLabelText('Reason'), 'Team onboarding')
+  await user.click(within(dialog).getByRole('button', { name: 'Continue' }))
+  await waitFor(() =>
+    expect(requests.write).toHaveBeenCalledWith(
+      'post',
+      '/api/organization/members/enrollment',
+      { action: 'issue_code', mode: 'multiple', reason: 'Team onboarding' },
+      { action: 'issue_code', organizationID: 17, targetID: 0 }
+    )
+  )
+  expect(await screen.findByDisplayValue('join.secret')).toHaveAttribute(
+    'type',
+    'password'
+  )
+  expect(screen.getByText(/multiple members/)).toBeVisible()
+})
+
+it('binds a self-registration change to its organization and the confirmed setting', async () => {
+  const user = showConsole(true)
+  requests.write.mockResolvedValue({})
+  await user.click(await screen.findByRole('tab', { name: 'Members' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Enable self-registration' })
+  )
+  const dialog = await screen.findByRole('alertdialog')
+  await user.type(within(dialog).getByLabelText('Reason'), 'Team signup')
+  await user.click(within(dialog).getByRole('button', { name: 'Continue' }))
+  await waitFor(() =>
+    expect(requests.write).toHaveBeenCalledWith(
+      'post',
+      '/api/organization/members/enrollment',
+      { action: 'set_registration', enabled: true, reason: 'Team signup' },
+      { action: 'set_registration', organizationID: 17, targetID: 0 }
+    )
   )
 })

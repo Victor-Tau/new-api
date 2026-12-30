@@ -8,34 +8,63 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
 )
 
 const (
-	MinAccountPasswordLength = 8
-	MaxAccountPasswordLength = 128
-	accountPasswordMemory    = 19 * 1024
-	accountPasswordTime      = 2
-	accountPasswordSaltBytes = 16
-	accountPasswordKeyBytes  = 32
+	AccountPasswordRequirements = "Use 8–128 characters with a letter and a digit, plus mixed case or a special character."
+	MinAccountPasswordLength    = 8
+	MaxAccountPasswordLength    = 128
+	accountPasswordMemory       = 19 * 1024
+	accountPasswordTime         = 2
+	accountPasswordSaltBytes    = 16
+	accountPasswordKeyBytes     = 32
 )
 
 var (
-	ErrAccountPasswordLength = errors.New("Password must contain between 8 and 128 characters.")
-	ErrAccountPasswordSame   = errors.New("New password must be different from current password")
-	ErrPasswordLegacyLimit   = errors.New("Long passwords are unavailable until the password storage upgrade is complete.")
+	ErrAccountPasswordComplexity = NewMessage("Use a letter and a digit, plus mixed case or a special character.")
+	ErrAccountPasswordLength     = NewMessage("Password must contain between 8 and 128 characters.")
+	ErrAccountPasswordSame       = errors.New("New password must be different from current password")
+	ErrPasswordLegacyLimit       = errors.New("Long passwords are unavailable until the password storage upgrade is complete.")
 )
 
 // ValidateNewAccountPassword applies only when a user chooses a new password.
 // Authentication must continue to accept historical passwords without applying
 // the new policy. Do not normalize passwords, including surrounding whitespace.
+// Note: .agents/notes/implemented/architecture/2026-12-30-account-password.md
 func ValidateNewAccountPassword(password string) error {
-	if !utf8.ValidString(password) || utf8.RuneCountInString(password) < MinAccountPasswordLength || utf8.RuneCountInString(password) > MaxAccountPasswordLength {
+	length := utf8.RuneCountInString(password)
+	if !utf8.ValidString(password) || length < MinAccountPasswordLength || length > MaxAccountPasswordLength {
 		return ErrAccountPasswordLength
 	}
+	var letter, lower, upper, digit, symbol bool
+	for _, r := range password {
+		letter = letter || unicode.IsLetter(r)
+		lower = lower || unicode.IsLower(r)
+		upper = upper || unicode.IsUpper(r)
+		digit = digit || unicode.IsDigit(r)
+		symbol = symbol || unicode.IsPunct(r) || unicode.IsSymbol(r)
+	}
+	if !letter || !digit || !(lower && upper || symbol) {
+		return ErrAccountPasswordComplexity
+	}
 	return nil
+}
+
+// GenerateAccountPassword samples uniformly from policy-compliant candidates.
+func GenerateAccountPassword() (string, error) {
+	for {
+		password, err := GenerateRandomKey(24)
+		if err != nil {
+			return "", err
+		}
+		if ValidateNewAccountPassword(password) == nil {
+			return password, nil
+		}
+	}
 }
 
 // HashAccountPassword is for account passwords, not MFA backup codes. The

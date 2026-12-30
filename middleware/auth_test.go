@@ -665,3 +665,43 @@ func TestApplyWebSocketSubprotocolAuthorizationReadsRepeatedHeaders(t *testing.T
 	assert.True(t, applyWebSocketSubprotocolAuthorization(header))
 	assert.Equal(t, "Bearer sk-later-field", header.Get("Authorization"))
 }
+
+func TestPlatformDashboardRequiresEnrollmentOnlyForVerifiedAccount(t *testing.T) {
+	setupDashboardAuthMiddlewareTest(t)
+	user := createMiddlewarePATUser(t, "dashboard-owner", "unused")
+	require.NoError(t, model.DB.Model(user).Update("role", common.RoleRootUser).Error)
+	base := &model.UserBase{Id: user.Id, Role: common.RoleRootUser}
+	identity := service.AuthIdentity{UserID: user.Id, UserAuthVersion: user.AuthVersion}
+	router := gin.New()
+	router.GET("/api/data/", func(c *gin.Context) {
+		if requirePlatformFactor(c, base, identity) {
+			c.Status(http.StatusNoContent)
+		}
+	})
+	request := func(status int, code string) {
+		t.Helper()
+		response := middlewareBearerRequest(router, "/api/data/", "unused")
+		require.Equal(t, status, response.Code)
+		if code != "" {
+			assert.Contains(t, response.Body.String(), code)
+		}
+	}
+	// The verification tables do not exist yet.
+	request(http.StatusForbidden, "SECURITY_METHOD_UNAVAILABLE")
+	require.NoError(t, model.DB.AutoMigrate(&model.TwoFA{}, &model.PasskeyCredential{}))
+	base.Role = common.RoleAdminUser
+	request(http.StatusForbidden, "SECURITY_METHOD_UNAVAILABLE")
+	base.Role = common.RoleRootUser
+	identity.UserAuthVersion++
+	request(http.StatusForbidden, "SECURITY_METHOD_UNAVAILABLE")
+	identity.UserAuthVersion--
+	identity.UserID++
+	request(http.StatusForbidden, "SECURITY_METHOD_UNAVAILABLE")
+	identity.UserID--
+	request(http.StatusForbidden, "SECURITY_ENROLLMENT_REQUIRED")
+	require.NoError(t, model.DB.Create(&model.TwoFA{UserId: user.Id, Secret: "test", IsEnabled: true}).Error)
+	request(http.StatusNoContent, "")
+	require.NoError(t, model.DB.Model(&model.TwoFA{}).Where("user_id = ?", user.Id).Update("is_enabled", false).Error)
+	require.NoError(t, model.DB.Create(&model.PasskeyCredential{UserID: user.Id}).Error)
+	request(http.StatusNoContent, "")
+}

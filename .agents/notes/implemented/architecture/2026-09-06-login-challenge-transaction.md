@@ -12,6 +12,8 @@ Status: implemented
 
 [CreateUserSessionFromLoginFlow](../../../../model/login_verification.go) 把写入会话放在 [ConsumeAuthFlowWithAction](../../../../model/auth_flow.go) 的事务内。服务端锁定用户行，复查账号状态、鉴权版本、挑战内容和所选方法，核对签发限额。若需迁移旧 GitHub 绑定，相关写入也在这里提交。事务失败时挑战消费随之回滚。
 
+[新密码校验](./2026-12-30-account-password.md)只约束新凭据。平台管理员首次登录后可用受限会话登记验证方式。[管理鉴权](../../../../middleware/auth.go)每次调用都核对管理员状态、角色及鉴权版本。只有核对通过且两步验证和 Passkey 均未登记，才返回 `403 SECURITY_ENROLLMENT_REQUIRED`。[查询失败提示](../../../../web/src/lib/query-client.ts)在同一次导航中只显示一次登记指引。状态查询失败或身份不一致仍返回 `403 SECURITY_METHOD_UNAVAILABLE`，避免引导已绑定的用户重设验证方式。两种拒绝均不放行管理请求。
+
 ## Alternatives considered
 
 - 只在密码入口判断 2FA，改动集中，能继续使用原有验证码流程。但这条路径无法约束其他首步登录方式，也无法表达只登记 Passkey 的账号。可对照 `6f2333990` 对 `controller/user.go` 的修改。
@@ -25,4 +27,4 @@ Status: implemented
 
 ## Verification
 
-[登录流程回归用例](../../../../controller/auth_flow_test.go)中，`TestSecurityLoginPasskeyConcurrentCompletionCreatesOneSession` 检查并发完成只产生一个会话，`TestSecurityLoginSessionFailureRollsBackChallengeConsumption` 检查插入失败时的回滚。另查 `TestSecurityLoginRejectsChangedOrExpiredAuthorization` 和 `TestSecurityLoginPasskeyCannotCompleteAnotherChallenge`，分别核对授权变化、过期和挑战不匹配时的拒绝行为。
+[登录流程回归用例](../../../../controller/auth_flow_test.go)中，`TestSecurityLoginPasskeyConcurrentCompletionCreatesOneSession` 检查并发完成只产生一个会话，`TestSecurityLoginSessionFailureRollsBackChallengeConsumption` 检查插入失败时的回滚。[管理鉴权用例](../../../../middleware/auth_test.go)覆盖登记前后的访问及状态异常。[查询提示用例](../../../../web/src/lib/__tests__/server-error-notifications.test.ts)核对并发请求和再次导航。另查 `TestSecurityLoginRejectsChangedOrExpiredAuthorization` 和 `TestSecurityLoginPasskeyCannotCompleteAnotherChallenge`，分别核对授权变化、过期和挑战不匹配时的拒绝行为。

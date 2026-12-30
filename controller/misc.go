@@ -378,6 +378,7 @@ type PasswordResetRequest struct {
 }
 
 func ResetPassword(c *gin.Context) {
+	setAuthNoStore(c)
 	if !requirePasswordLogin(c) {
 		return
 	}
@@ -392,11 +393,15 @@ func ResetPassword(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	password, err := common.GenerateAccountPassword()
+	if err != nil {
+		common.ApiErrorT(c, "Please try again later.")
+		return
+	}
 	if !common.ConsumeCodeWithKey(req.Email, req.Token, common.PasswordResetPurpose) {
 		common.ApiErrorT(c, "Password reset link is invalid or has expired")
 		return
 	}
-	password := common.GenerateVerificationCode(12)
 	err = model.ResetUserPasswordByEmail(req.Email, password)
 	if err != nil {
 		if errors.Is(err, model.ErrEmailNotFound) || errors.Is(err, model.ErrEmailAmbiguous) {

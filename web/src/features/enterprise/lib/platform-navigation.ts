@@ -29,7 +29,7 @@ const sections = {
     icon: Building2,
   },
   'organization-users': {
-    title: (t: TFunction) => t('User list'),
+    title: (t: TFunction) => t('Organization members'),
     icon: Users,
   },
   'model-groups': { title: (t: TFunction) => t('Model groups'), icon: Layers },

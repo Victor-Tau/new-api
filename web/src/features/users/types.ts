@@ -18,8 +18,6 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
-import type { AdminPermissionMatrix } from '@/lib/admin-permissions'
-
 // ============================================================================
 // User Schema & Types
 // ============================================================================
@@ -27,10 +25,6 @@ import type { AdminPermissionMatrix } from '@/lib/admin-permissions'
 /** User status: 1 = enabled, 2 = disabled, 3+ = other states */
 export const userStatusSchema = z.number()
 export type UserStatus = z.infer<typeof userStatusSchema>
-
-/** User role: 1 = common user, 10 = admin, 100 = root */
-export const userRoleSchema = z.number()
-export type UserRole = z.infer<typeof userRoleSchema>
 
 export const userSchema = z.object({
   version: z.number().int().positive().optional(),
@@ -55,15 +49,11 @@ export const userSchema = z.object({
   inviter_id: z.number().optional(),
   linux_do_id: z.string().optional(),
   status: userStatusSchema,
-  role: userRoleSchema,
   created_at: z.number().optional(),
   updated_at: z.number().optional(),
   last_login_at: z.number().optional(),
   DeletedAt: z.any().nullable().optional(),
   remark: z.string().optional(),
-  admin_permissions: z
-    .record(z.string(), z.record(z.string(), z.boolean()))
-    .optional(),
 })
 export type User = z.infer<typeof userSchema>
 
@@ -116,7 +106,6 @@ export interface GetUsersResponse {
 export interface SearchUsersParams {
   keyword?: string
   group?: string
-  role?: string
   status?: string
   p?: number
   page_size?: number
@@ -128,20 +117,12 @@ export interface UserFormData {
   username: string
   display_name: string
   password?: string
-  role?: number // Only used when creating user
   quota?: number // Only used when updating user
   group?: string // Only used when updating user
   remark?: string // Only used when updating user
-  admin_permissions?: AdminPermissionMatrix
 }
 
-export type ManageUserAction =
-  | 'promote'
-  | 'demote'
-  | 'enable'
-  | 'disable'
-  | 'delete'
-  | 'add_quota'
+export type ManageUserAction = 'enable' | 'disable' | 'delete' | 'add_quota'
 
 export type QuotaAdjustMode = 'add' | 'subtract' | 'override'
 

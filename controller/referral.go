@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -152,10 +153,12 @@ func UpdateAdminReferralPermissions(c *gin.Context) {
 		return
 	}
 
-	// Include the checked target role in the write to reject a concurrent
-	// role change. Map updates preserve off and clear-to-default values.
-	result := model.DB.WithContext(c.Request.Context()).Model(&model.User{}).
-		Where("id = ? AND role = ?", user.Id, user.Role).Updates(map[string]any{
+	target := model.DB.WithContext(c.Request.Context()).Model(&model.User{}).Where("id = ?", user.Id)
+	if domain.Current() != domain.Retail {
+		// Legacy mixed stores must still reject a concurrent role change.
+		target = target.Where("role = ?", user.Role)
+	}
+	result := target.Updates(map[string]any{
 		"invitation_disabled":     !*req.InvitationEnabled,
 		"referral_rebate_enabled": *req.RebateEnabled,
 		"referral_rebate_rate":    req.RateBPS,

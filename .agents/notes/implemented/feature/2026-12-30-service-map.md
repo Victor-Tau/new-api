@@ -14,7 +14,7 @@ Status: implemented
 
 [平台接口](../../../../controller/dashboard_architecture.go)只接受管理会话。按 `retail:logs` 和 `organization:logs` 并行读取有权查看的原站计数，须至少获准查看一站。平台到模型服务的计数还需 `channel:read`。原站只返回一个整数，权限被拒时请求失败。未授权字段省略，原站超时或异常时该站的 `to_relay` 为 null，平台本地计数仍可读。零表示实测无调用。
 
-[系统架构](../../../../web/src/features/dashboard/components/architecture/service-map.tsx)按容器宽度切换方向。虚线表示管理与配置，实线表示两站向模型服务发起的调用。每条线标出次数，辅助文本保留方向和完整数字。仅有企业日志权限时，侧栏直接打开本栏目。
+[系统架构](../../../../web/src/features/dashboard/components/architecture/service-map.tsx)按容器宽度切换方向。左上角图例随容器换行，灰色虚线表示管理与配置，蓝色实线表示两站向模型服务发起的调用。各节点列出服务职责和存储，内部步骤没有独立计数。五条跨服务连线标出次数，辅助文本保留方向和完整数字。仅有企业日志权限时，侧栏提供系统架构入口，隐藏个人分析看板。
 
 ## Alternatives considered
 

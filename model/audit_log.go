@@ -195,7 +195,7 @@ type UserAccessTokenStatus struct {
 // Deprecated: 旧版面板访问令牌，仅在升级后的过渡期内使用；删除 users.access_token 列时一并移除。
 func GetUserAccessTokenStatus(userId int) (*UserAccessTokenStatus, error) {
 	var user User
-	if err := DB.Select("id", "role", "access_token", "access_token_created_at").First(&user, userId).Error; err != nil {
+	if err := DB.Select("id", accountRoleColumn(), "access_token", "access_token_created_at").First(&user, userId).Error; err != nil {
 		return nil, err
 	}
 	status := &UserAccessTokenStatus{Exists: user.GetAccessToken() != ""}

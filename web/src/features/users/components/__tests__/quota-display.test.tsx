@@ -24,11 +24,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import {
-  flexRender,
-  getCoreRowModel,
-  useReactTable,
-} from '@tanstack/react-table'
+import { flexRender } from '@tanstack/react-table'
 import {
   act,
   cleanup,
@@ -42,6 +38,7 @@ import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { useDataTable } from '@/components/data-table'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
@@ -71,22 +68,21 @@ function QuotaTable(props: { remaining: number; used: number }) {
       column.id ?? ('accessorKey' in column ? String(column.accessorKey) : '')
     )
   )
-  const table = useReactTable({
+  const { table } = useDataTable<User>({
     columns,
     data: [
       {
         id: 1,
         username: 'test',
         display_name: '',
-        role: 1,
         status: 1,
         quota: props.remaining,
         used_quota: props.used,
         request_count: 0,
         group: 'default',
-      } as User,
+      },
     ],
-    getCoreRowModel: getCoreRowModel(),
+    withPaginationRowModel: false,
   })
   return (
     <table>
@@ -265,7 +261,6 @@ async function renderUsersList(emptyInvitation = false) {
             id: 2,
             username: 'long-user-name-for-table-layout',
             display_name: 'A display name',
-            role: 1,
             status: 1,
             quota: 1900,
             used_quota: 1100,

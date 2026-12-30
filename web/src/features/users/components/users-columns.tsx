@@ -37,12 +37,7 @@ import { getCurrencyDisplay } from '@/lib/currency'
 import { formatNumber, formatQuota } from '@/lib/format'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
-import {
-  USER_STATUS,
-  USER_STATUSES,
-  USER_ROLES,
-  isUserDeleted,
-} from '../constants'
+import { USER_STATUS, USER_STATUSES, isUserDeleted } from '../constants'
 import type { User } from '../types'
 import { DataTableRowActions } from './data-table-row-actions'
 import { UserQuotaCell } from './user-quota-cell'
@@ -216,26 +211,6 @@ export function useUsersColumns(): ColumnDef<User>[] {
         },
         size: 140,
         meta: { mobileOrder: 30 },
-      },
-      {
-        accessorKey: 'role',
-        header: t('Role'),
-        cell: ({ row }) => {
-          const roleValue = row.getValue('role') as number
-          const roleConfig = USER_ROLES[roleValue as keyof typeof USER_ROLES]
-
-          if (!roleConfig) {
-            return null
-          }
-
-          return <span className='text-sm'>{t(roleConfig.labelKey)}</span>
-        },
-        filterFn: (row, id, value) => {
-          return value.includes(String(row.getValue(id)))
-        },
-        enableSorting: false,
-        size: 120,
-        meta: { mobileOrder: 20 },
       },
       {
         id: 'invite_info',

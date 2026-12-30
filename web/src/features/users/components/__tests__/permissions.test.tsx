@@ -30,84 +30,37 @@ import { UsersProvider } from '../users-provider'
 
 const target: User = {
   id: 2,
-  username: 'managed-admin',
-  display_name: 'Managed admin',
-  role: 10,
+  username: 'customer',
+  display_name: 'Personal account',
   status: 1,
   quota: 0,
   used_quota: 0,
   request_count: 0,
   group: 'default',
 }
-const label = "View other accounts' audit logs"
-const description =
-  'View audit records from user and admin roles. Root records are always excluded.'
 
-function renderPermissions(viewerRole: number, allowed?: boolean) {
-  useAuthStore
-    .getState()
-    .auth.setUser({ id: 1, username: 'operator', role: viewerRole })
-  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/authz/catalog') {
-      return {
-        data: {
-          success: true,
-          data: {
-            resources: [
-              {
-                resource: 'audit',
-                label_key: 'Audit Logs',
-                actions: [
-                  {
-                    action: 'read',
-                    label_key: label,
-                    description_key: description,
-                  },
-                ],
-              },
-            ],
-            roles: [{ key: 'admin', grants: { audit: { read: false } } }],
-          },
-        },
-      }
-    }
-    if (url === '/api/group/') {
-      return { data: { success: true, data: ['default'] } }
-    }
-    if (url === '/api/verify/methods') {
-      return {
-        data: {
-          success: true,
-          data: {
-            scope: 'admin.user.update',
-            methods: [{ method: '2fa', available: true }],
-            oauth_providers: [],
-            password_encryption_enabled: false,
-          },
-        },
-      }
-    }
-    return {
-      data: {
-        success: true,
-        data: {
-          ...target,
-          admin_permissions:
-            allowed === undefined ? {} : { audit: { read: allowed } },
-        },
-      },
-    }
-  })
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
+function renderPersonalForm(row?: User) {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data:
+        url === '/api/group/'
+          ? ['default']
+          : {
+              ...target,
+              role: 10,
+              admin_permissions: { audit: { read: true } },
+            },
+    },
+  }))
   render(
-    <QueryClientProvider client={client}>
+    <QueryClientProvider client={new QueryClient()}>
       <UsersProvider>
         <UsersMutateDrawer
           open
           onOpenChange={() => undefined}
-          currentRow={target}
+          currentRow={row}
         />
       </UsersProvider>
     </QueryClientProvider>
@@ -121,77 +74,31 @@ afterEach(() => {
   useAuthStore.getState().auth.reset()
 })
 
-it.each([undefined, true])(
-  'root can save an audit grant or revocation after step-up verification (previous=%s)',
-  async (allowed) => {
-    const put = vi
-      .spyOn(api, 'put')
-      .mockResolvedValue({ data: { success: true } })
-    vi.spyOn(api, 'post').mockResolvedValue({
-      data: {
-        success: true,
-        data: {
-          proof_token: 'update-proof',
-          method: '2fa',
-          scope: 'admin.user.update',
-          expires_at: Math.floor(Date.now() / 1000) + 60,
-        },
-      },
-    })
-    renderPermissions(100, allowed)
-    await screen.findByDisplayValue('Managed admin')
-    const toggle = await screen.findByRole('button', { name: label })
-    await waitFor(() =>
-      expect(toggle).toHaveAttribute('aria-pressed', String(!!allowed))
-    )
-    expect(toggle).toHaveAccessibleDescription(description)
-    await userEvent.click(toggle)
-    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
-    // The permission matrix changed, so the save waits for verification.
-    expect(put).not.toHaveBeenCalled()
-    await userEvent.type(
-      await screen.findByLabelText('Authenticator code or backup code'),
-      '123456'
-    )
-    await userEvent.click(screen.getByRole('button', { name: 'Verify' }))
-    await waitFor(() =>
-      expect(put).toHaveBeenCalledWith(
-        '/api/user/',
-        expect.objectContaining({
-          id: 2,
-          admin_permissions: { audit: { read: !allowed } },
-        }),
-        expect.objectContaining({
-          headers: { 'X-Security-Proof': 'update-proof' },
-          singleUseAuthorization: true,
-        })
-      )
-    )
-  }
-)
+it('personal account creation has no role selector or administrator grants', async () => {
+  const get = renderPersonalForm()
+  expect(await screen.findByLabelText('Username')).toBeVisible()
+  expect(screen.queryByLabelText('Role')).not.toBeInTheDocument()
+  expect(screen.queryByText('Admin Permissions')).not.toBeInTheDocument()
+  expect(get).not.toHaveBeenCalledWith('/api/authz/catalog')
+})
 
-it('root saving an administrator without changing permissions or password does not verify', async () => {
+it('editing a legacy personal record never submits a role or administrator grants', async () => {
   const put = vi
     .spyOn(api, 'put')
     .mockResolvedValue({ data: { success: true } })
-  const get = renderPermissions(100, true)
-  const displayName = await screen.findByDisplayValue('Managed admin')
-  await userEvent.clear(displayName)
-  await userEvent.type(displayName, 'Renamed admin')
+  const get = renderPersonalForm(target)
+  const name = await screen.findByDisplayValue('Personal account')
+  await userEvent.clear(name)
+  await userEvent.type(name, 'Renamed')
   await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
   await waitFor(() =>
     expect(put).toHaveBeenCalledWith(
       '/api/user/',
-      expect.objectContaining({ id: 2, display_name: 'Renamed admin' }),
+      expect.objectContaining({ id: 2, display_name: 'Renamed' }),
       {}
     )
   )
+  expect(put.mock.calls[0][1]).not.toHaveProperty('role')
   expect(put.mock.calls[0][1]).not.toHaveProperty('admin_permissions')
-  expect(get).not.toHaveBeenCalledWith('/api/verify/methods', expect.anything())
-})
-
-it('admin cannot edit the audit permission even when the catalog is available', async () => {
-  renderPermissions(10)
-  await screen.findByDisplayValue('Managed admin')
-  expect(screen.queryByRole('button', { name: label })).not.toBeInTheDocument()
+  expect(get).not.toHaveBeenCalledWith('/api/authz/catalog')
 })

@@ -645,7 +645,11 @@ func TestPasswordResetBumpsAuthVersionAndRevokesSessions(t *testing.T) {
 	session := newTestUserSession("password-reset-session", user.Id, now)
 	require.NoError(t, CreateUserSession(session))
 
-	require.NoError(t, ResetUserPasswordByEmail(user.Email, "new-password"))
+	require.ErrorIs(t, ResetUserPasswordByEmail(user.Email, "new-password"), common.ErrAccountPasswordComplexity)
+	active, err := GetUserSessionBySID(session.SID)
+	require.NoError(t, err)
+	assert.Equal(t, UserSessionStatusActive, active.Status)
+	require.NoError(t, ResetUserPasswordByEmail(user.Email, "new-password1"))
 	var stored User
 	require.NoError(t, DB.First(&stored, user.Id).Error)
 	assert.Equal(t, int64(2), stored.AuthVersion)

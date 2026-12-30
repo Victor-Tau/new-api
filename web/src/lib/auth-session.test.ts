@@ -55,6 +55,14 @@ afterEach(() => {
 })
 
 describe('authentication session coordination', () => {
+  test('personal login and refresh accept a profile without a role', () => {
+    const user = { id: 42, username: 'test-user' }
+    expect(isAuthBundle({ ...bundle, user })).toBe(true)
+    expect(isAuthBundle({ ...bundle, user: { ...user, role: 100 } })).toBe(
+      false
+    )
+  })
+
   test('bootstrap distinguishes a completed anonymous check from an active session', async () => {
     useAuthStore.getState().auth.reset('complete')
     expect(await bootstrapAuthentication()).toEqual({ kind: 'anonymous' })

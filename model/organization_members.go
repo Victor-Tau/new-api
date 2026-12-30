@@ -28,6 +28,22 @@ type MemberView struct {
 	Version     int64  `json:"version"`
 }
 
+func lockMemberSite(tx *gorm.DB, site *Site) (*Organization, error) {
+	var org Organization
+	if err := lockForUpdate(tx).Where("id = ? AND status = ?", *site.OrganizationID, "active").Take(&org).Error; err != nil {
+		return nil, err
+	}
+	if org.AdminMemberID == nil {
+		return nil, gorm.ErrRecordNotFound
+	}
+	var current Site
+	if err := lockForUpdate(tx).Where("id = ? AND organization_id = ? AND kind = ? AND status = ?",
+		site.ID, org.ID, SiteOrganization, "active").Take(&current).Error; err != nil {
+		return nil, err
+	}
+	return &org, nil
+}
+
 // RequireMemberAdmin rechecks the current assignment under the organization
 // lock, so a concurrent handover cannot leave an outgoing administrator in charge.
 func RequireMemberAdmin(tx *gorm.DB, actor Actor, site *Site) error {
@@ -35,19 +51,11 @@ func RequireMemberAdmin(tx *gorm.DB, actor Actor, site *Site) error {
 		actor.UserID <= 0 || site.OrganizationID == nil || *site.OrganizationID <= 0 || site.Status != "active" {
 		return gorm.ErrRecordNotFound
 	}
-	var org Organization
-	if err := lockForUpdate(tx).Where("id = ? AND status = ?", *site.OrganizationID, "active").Take(&org).Error; err != nil {
+	org, err := lockMemberSite(tx, site)
+	if err != nil {
 		return err
 	}
-	if org.AdminMemberID == nil {
-		return gorm.ErrRecordNotFound
-	}
-	var current Site
-	if err := lockForUpdate(tx).Where("id = ? AND organization_id = ? AND kind = ? AND status = ?",
-		actor.SiteID, org.ID, SiteOrganization, "active").Take(&current).Error; err != nil {
-		return err
-	}
-	binding, err := ResolveSiteUser(tx, &current, actor.UserID)
+	binding, err := ResolveSiteUser(tx, site, actor.UserID)
 	if err != nil || binding.MemberID != *org.AdminMemberID {
 		return gorm.ErrRecordNotFound
 	}

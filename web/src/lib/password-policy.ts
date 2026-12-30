@@ -20,16 +20,42 @@ import { z } from 'zod'
 
 export const ACCOUNT_PASSWORD_MIN_LENGTH = 8
 export const ACCOUNT_PASSWORD_MAX_LENGTH = 128
+export const PASSWORD_REQUIREMENTS =
+  'Use 8–128 characters with a letter and a digit, plus mixed case or a special character.'
+export const PASSWORD_COMBINATION =
+  'Use a letter and a digit, plus mixed case or a special character.'
+
+// Match unicode.IsLetter, IsDigit, IsLower, IsUpper, IsPunct and IsSymbol.
+export function passwordComposition(password: string) {
+  const lower = /\p{Ll}/u.test(password)
+  const upper = /\p{Lu}/u.test(password)
+  const letter = /\p{L}/u.test(password)
+  const digit = /\p{Nd}/u.test(password)
+  const symbol = /[\p{P}\p{S}]/u.test(password)
+  return {
+    lower,
+    upper,
+    digit,
+    symbol,
+    valid: letter && digit && ((lower && upper) || symbol),
+  }
+}
 
 // Match the backend's Unicode character count without modifying the password.
 export function countPasswordCharacters(password: string): number {
   return [...password].length
 }
 
-export const accountPasswordSchema = z.string().refine((password) => {
-  const length = countPasswordCharacters(password)
-  return (
-    length >= ACCOUNT_PASSWORD_MIN_LENGTH &&
-    length <= ACCOUNT_PASSWORD_MAX_LENGTH
+export const accountPasswordSchema = z
+  .string()
+  .refine((password) => {
+    const length = countPasswordCharacters(password)
+    return (
+      length >= ACCOUNT_PASSWORD_MIN_LENGTH &&
+      length <= ACCOUNT_PASSWORD_MAX_LENGTH
+    )
+  }, 'Password must contain between 8 and 128 characters.')
+  .refine(
+    (password) => passwordComposition(password).valid,
+    PASSWORD_COMBINATION
   )
-}, 'Password must contain between 8 and 128 characters.')

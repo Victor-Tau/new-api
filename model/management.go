@@ -91,7 +91,7 @@ func SetRetailUserState(actor Actor, id int, expected int64, action string) (int
 	}
 	tx := actor.db()
 	var user User
-	if err := lockForUpdate(personalUsers(tx)).Select("id", "role", "status", "auth_version").First(&user, id).Error; err != nil {
+	if err := lockForUpdate(personalUsers(tx)).Select("id", "status", "auth_version").First(&user, id).Error; err != nil {
 		return 0, 0, err
 	}
 	status := common.UserStatusDisabled

@@ -32,7 +32,6 @@ const target: User = {
   id: 2,
   username: 'managed-user',
   display_name: 'Managed user',
-  role: 1,
   status: 1,
   quota: 0,
   used_quota: 0,

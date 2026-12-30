@@ -130,10 +130,19 @@ export function OrganizationMembers(props: { organizationID: number }) {
   const client = useQueryClient()
   const [target, setTarget] = useState<MemberTarget>()
   const [keys, setKeys] = useState<Member>()
-  const [activation, setActivation] = useState<string>()
-  function saved(token?: string) {
+  const registration = useOrganizationData<{ enabled: boolean }>(
+    `${organizationBase}/registration`
+  )
+  const [activation, setActivation] = useState<{
+    token: string
+    multiple: boolean
+  }>()
+  function saved(token?: string, multiple = false) {
     setTarget(undefined)
-    setActivation(token)
+    if (token) setActivation({ token, multiple })
+    if (target?.action === 'set_registration') {
+      void registration.refetch()
+    }
     void client.invalidateQueries({
       queryKey: [...scope, `${organizationBase}/members`],
     })
@@ -184,7 +193,27 @@ export function OrganizationMembers(props: { organizationID: number }) {
   }
   return (
     <div className='flex flex-col gap-4'>
-      <div className='flex justify-end'>
+      <div className='flex flex-wrap justify-end gap-2'>
+        <OrganizationData query={registration}>
+          {({ enabled }) => (
+            <Button
+              variant='outline'
+              onClick={() =>
+                setTarget({ action: 'set_registration', enabled: !enabled })
+              }
+            >
+              {enabled
+                ? t('Disable self-registration')
+                : t('Enable self-registration')}
+            </Button>
+          )}
+        </OrganizationData>
+        <Button
+          variant='outline'
+          onClick={() => setTarget({ action: 'issue_code' })}
+        >
+          {t('Create activation code')}
+        </Button>
         <Button onClick={() => setTarget({ action: 'create_member' })}>
           {t('Add member')}
         </Button>
@@ -210,7 +239,8 @@ export function OrganizationMembers(props: { organizationID: number }) {
       )}
       {activation && (
         <ActivationDialog
-          token={activation}
+          token={activation.token}
+          multiple={activation.multiple}
           onClose={() => setActivation(undefined)}
         />
       )}

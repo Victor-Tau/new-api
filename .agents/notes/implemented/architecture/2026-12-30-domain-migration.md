@@ -14,16 +14,24 @@ Status: implemented
 
 [部署脚本](../../../../scripts/domain-stack)给每个数据库生成不同的运行凭据。初始化凭据、签发证书的 CA 私钥和其他服务的私钥不进入业务容器。三个公开站点只监听宿主机回环映射，管理、发布和执行走独立双向 TLS 连接。
 
+[个人站账号](../../../../model/user.go)统一在站点边界取得普通身份。1.1.0 在空库初始化事务内移除个人库 `users.role`。运行时不写角色，读取旧行也只采用普通身份。1.0.0 个人库保留默认值为 1 的旧列及约束，供候选进程就绪前恢复。共享账号结构仍为平台保存管理员等级，企业成员归属由[企业账号](./2026-12-30-organization-accounts.md)单独决定。
+
 ## Alternatives considered
 
 - 迁入 v0.8.0 记录可以保留原登录和账务历史，但要求定义管理员历史资产、异步预留及旧授权的兼容规则。1.0.0 明确不接管这批数据。
 - 启动服务时自动建表可以省略安装命令，但运行角色随之需要建表权限。连接错误或恢复不完整时，缺表还可能触发新的空表创建。
 - 只检查当前 schema 能让多套数据共用一个库。旧版数据库切换搜索路径后仍能通过初始化检查，和独立数据库的约束冲突。
 
+- 在服务启动时删除已有角色列会要求运行账号具有 DDL 权限，还会让上一版无法重新查询用户。保留受约束的旧列，个人库新装与升级两种结构都要验证。
+
 ## Consequences
 
 运行账号只需使用本域数据，错误版本、错库或部分恢复会阻止进程上线。按[部署指南](../../../../docs/deployment/deployment.md#从旧版迁移)保留原环境处理旧订单。已有 1.0.0 实例重启时直接核对数据库归属，重复执行初始化会被拒绝。跨库提交中断可能留下部分初始化的辅助库。此时保留现场，重新准备全套空库，不得删除标识来强行接管。
 
+个人站的[登录与资料](../../../../controller/user.go)和[管理查询](../../../../internal/management/operations.go)不再交付或筛选角色。个人站前端在会话状态中填入普通身份以复用权限判断。旧客户前端要求登录结果含角色，内部管理命令也有版本差异，升级时要同步替换[两站静态包和四服务](../../../../docs/deployment/deployment.md#在线升级)。个人账号写入拒绝管理权限和高权限角色，管理员仍经独立目录操作。授权依据见 [ASVS 5.0.0](https://asvs.owasp.org/) 和 [OWASP 授权指南](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html)。
+
 ## Verification
+
+1.1.0 使用 [TestDomainDatabase](../../../../model/domain_database_test.go) 检查个人库无角色列、账号查询、身份验证及拒绝写入管理员。PostgreSQL 9.6.24 和 16.16 上分别从 v1.0.0 源码构建 `domain-init`，用独立日志库初始化，写入个人账号、配置和验证流程后由新版连续启动两次。核对新老账号、额度、认证版本、唯一索引、拒绝角色变更的约束和独立日志。在 PostgreSQL 16.16 上分别用当版及 v1.0.0 的初始化程序搭配新版四服务运行 `TestDomainProcesses`。合成样本只覆盖分域数据库。
 
 [数据库用例](../../../../model/domain_database_test.go)用 `internal/testdb` 隔离样本。PostgreSQL 9.6.24 和 16.16 执行 `TEST_DOMAIN_DATABASES=1 go test -v -count=1 -run '^TestDomainDatabase$' ./model` 通过，覆盖受限角色、独立日志、连续启动、旧库及不同 schema、版本不符、部分恢复和错误配对。[数据库矩阵](../../../../.github/workflows/ci.yml)中的旧表升级测试仅验证模块行为。按[本地多库步骤](../../../../docs/deployment/local-development.md#企业站验证)确认空库初始化、拒绝旧库和重启测试实际执行，结果与[远端验证](../process/2026-12-30-local-development.md)分别记录。[服务测试](../../../../internal/siteapp/process_test.go)使用实际命令与独立证书检查站点隔离、企业开户、配置发布和故障恢复。合成数据不能证明生产系统的恢复点、密钥托管或实际域名配置。

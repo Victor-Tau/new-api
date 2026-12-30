@@ -286,7 +286,7 @@ func reevaluateUserTier(userId int, maintenance bool) error {
 
 func lockUserForGrowth(tx *gorm.DB, userID int) (User, error) {
 	var user User
-	err := lockForUpdate(tx).Select("id", "username", "role", "group", "vip_level").First(&user, userID).Error
+	err := lockForUpdate(tx).Select("id", "username", accountRoleColumn(), "group", "vip_level").First(&user, userID).Error
 	return user, err
 }
 

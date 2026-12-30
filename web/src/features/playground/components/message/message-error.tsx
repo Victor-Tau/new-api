@@ -99,7 +99,7 @@ export function MessageError({
               }
             >
               <Settings className='mr-1 h-3.5 w-3.5' />
-              {t('Go to Settings')}
+              {t('Model Pricing')}
             </Button>
           )}
           {actions}

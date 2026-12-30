@@ -992,6 +992,25 @@ func TestOwnedManagement(t *testing.T) {
 		return meshtest.Call(t, mux, domain.Platform, domain.Retail, "/management/Retail."+action, body)
 	}
 	admin, root := common.RoleAdminUser, common.RoleRootUser
+	assert.NotContains(t, buildSelfUserData(&account), "role")
+	for _, tc := range []struct {
+		action string
+		id     int
+		body   string
+	}{
+		{"CreateUser", 0, `{"username":"other","password":"Long0pwd!","role":10}`},
+		{"UpdateUser", 8, `{"id":8,"username":"retail","role":100}`},
+		{"UpdateUser", 8, `{"id":8,"username":"retail","admin_permissions":{"audit":{"read":true}}}`},
+	} {
+		res := call(tc.action, authz.RetailAccounts, tc.id, common.NewRequestId(), root, gin.H{"Input": []byte(tc.body)})
+		assert.Equal(t, http.StatusBadRequest, res.Code, res.Body.String())
+	}
+	created := call("CreateUser", authz.RetailAccounts, 0, "ordinary", admin, gin.H{"Input": []byte(`{"username":"ordinary","password":"Long0pwd!"}`)})
+	require.Contains(t, created.Body.String(), `"success":true`)
+	var customer model.User
+	require.NoError(t, db.Where("username=?", "ordinary").First(&customer).Error)
+	assert.Equal(t, common.RoleCommonUser, customer.Role)
+	assert.False(t, model.IsAdmin(customer.Id))
 	require.NoError(t, db.AutoMigrate(&model.SystemTask{}))
 	require.NoError(t, db.Create(&model.SystemTask{TaskID: "retail-task", Type: model.SystemTaskTypeLogCleanup, Status: model.SystemTaskStatusRunning}).Error)
 	assert.Equal(t, http.StatusForbidden, call("Jobs", authz.RetailBillingRead, 0, "retail-jobs", admin, gin.H{}).Code)
@@ -1015,7 +1034,7 @@ func TestOwnedManagement(t *testing.T) {
 	require.NoError(t, model.LOG_DB.Where("action=?", "user.quota_add").First(&audit).Error)
 	assert.Equal(t, -8, audit.UserId)
 	assert.Equal(t, "platform#8", audit.Username)
-	password := gin.H{"Input": []byte(`{"id":8,"username":"retail","group":"VIP0","password":"a-test-only-credential"}`)}
+	password := gin.H{"Input": []byte(`{"id":8,"username":"retail","group":"VIP0","password":"a-test-only-credential1!"}`)}
 	assert.Equal(t, http.StatusBadRequest, call("UpdateUser", authz.RetailAccounts, 8, "no-step-up", admin, password).Code)
 	password["Verification"] = service.VerificationMethodTwoFA
 	updated := call("UpdateUser", authz.RetailAccounts, 8, "credential", admin, password)
@@ -1085,4 +1104,40 @@ func TestPlatformSystemTaskSource(t *testing.T) {
 		require.Equal(t, test.status, recorder.Code, test.filter)
 		assert.Equal(t, test.status == http.StatusOK, strings.Contains(recorder.Body.String(), "platform-task"))
 	}
+}
+
+func TestPlatformAdministratorDirectory(t *testing.T) {
+	if os.Getenv("TEST_PLATFORM_DIRECTORY") == "" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestPlatformAdministratorDirectory$")
+		cmd.Env = append(os.Environ(), "TEST_PLATFORM_DIRECTORY=1")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		return
+	}
+	domain.Set(domain.Platform)
+	db := setupManageUserTestDB(t)
+	for _, user := range []model.User{
+		{Username: "ops_a", Role: common.RoleAdminUser, Status: common.UserStatusEnabled},
+		{Username: "ops_b", Role: common.RoleAdminUser, Status: common.UserStatusDisabled},
+		{Username: "opsxb", Role: common.RoleAdminUser, Status: common.UserStatusDisabled},
+		{Username: "ops_root", Role: common.RoleRootUser, Status: common.UserStatusDisabled},
+	} {
+		user.AffCode = user.Username
+		require.NoError(t, db.Create(&user).Error)
+	}
+	list := func(role int, query string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/admin/administrators?"+query, nil)
+		c.Set("role", role)
+		Administrators(c)
+		return rec
+	}
+	assert.Equal(t, http.StatusForbidden, list(common.RoleAdminUser, "").Code)
+	assert.Equal(t, http.StatusBadRequest, list(common.RoleRootUser, "status=3").Code)
+	res := list(common.RoleRootUser, "keyword=OPS_&status=2&page_size=1")
+	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+	assert.Contains(t, res.Body.String(), `"username":"ops_b"`)
+	assert.Contains(t, res.Body.String(), `"total":1`)
+	assert.NotContains(t, res.Body.String(), "password")
 }

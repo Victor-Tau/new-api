@@ -270,7 +270,7 @@ func installChatPayer(t *testing.T, owner string) (string, model.Token) {
 	platform, err := model.SiteByPath(db, "platform")
 	require.NoError(t, err)
 	var result *model.ProvisionResult
-	const password = "initial-test-password"
+	const password = "initial-test-password1!"
 	hs := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		err := db.Transaction(func(tx *gorm.DB) error {
 			a, err := model.DelegatedActor(r.Context(), tx, model.Actor{SiteID: platform.ID, UserID: 8, RequestID: "create", Reason: "test"})
@@ -288,7 +288,7 @@ func installChatPayer(t *testing.T, owner string) (string, model.Token) {
 	login := model.User{Username: "customer", Password: password}
 	activation, err := login.ValidateSitePassword(&result.Site)
 	require.NoError(t, err)
-	require.NoError(t, model.ActivateMember(&result.Site, activation, "activated-test-password"))
+	require.NoError(t, model.ActivateMember(&result.Site, activation, "activated-test-password1!"))
 	key.Group, key.SiteID, key.UserId, key.OrganizationID, key.MemberID = "standard", result.Site.ID, result.Member.UserID, result.Organization.ID, result.Member.ID
 	now := time.Now().Unix()
 	contract := model.OrganizationContract{OrganizationID: key.OrganizationID, Version: 1, Mode: "floating", Status: "published", EffectiveAt: now - 60, ExpiresAt: now + 3600}

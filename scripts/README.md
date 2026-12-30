@@ -3,7 +3,7 @@
 | 任务 | 入口 | 注意事项 |
 | --- | --- | --- |
 | 核对需求和问题登记 | [`verify_issues.py`](./verify_issues.py) | 在仓库根目录用 Python 3 运行 `make verify-issues`。实施改动传入 `ISSUES="ISS-001 ISS-002"`，逐个核对 HEAD 中的登记。用 `make verify-issues ISSUE_BASE=origin/main ISSUE_HEAD=HEAD` 核对提交区间。检查合并提交需要支持 `--remerge-diff` 的 Git。运行 `python3 scripts/test_verify_issues.py` 在临时 Git 仓库测试 |
-| 安装 1.0.0 独立服务 | [`domain-stack`](./domain-stack) | 按[四服务 Docker 安装](../docs/deployment/deployment.md#四服务-docker-安装)在仓库根目录执行 `init`，目标为仓库外的新目录，需要调整端口时分为 `prepare` 和一次性 `bootstrap`。重启在安装目录使用 `docker compose up -d` |
+| 安装 1.1.0 独立服务 | [`domain-stack`](./domain-stack) | 按[四服务 Docker 安装](../docs/deployment/deployment.md#四服务-docker-安装)在仓库根目录执行 `init`，目标为仓库外的新目录，需要调整端口时分为 `prepare` 和一次性 `bootstrap`。重启在安装目录使用 `docker compose up -d` |
 | 检查版本并推送发布标签 | [`publish`](./publish) | 先执行 `scripts/publish --check <tag>`，再按[发布流程](../docs/deployment/deployment.md#维护者发布)操作 |
 | 截取个人日志及管理员列表、时间线和传输面板 | [`usage-log-screenshots.mjs`](./usage-log-screenshots.mjs) | 准备 `web/dist`、Chrome、中文字体和 `playwright-core` 后，从仓库根执行 `node scripts/usage-log-screenshots.mjs`。仅使用合成数据，桌面和移动端截图输出到 `screenshots/` |
 | 测量真实上游响应时间 | [`time_test.sh`](./time_test.sh) | `./scripts/time_test.sh <domain> <key> <count> [<model>]` 会真实调用上游并计费 |

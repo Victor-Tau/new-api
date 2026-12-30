@@ -56,7 +56,7 @@ func ResolveSiteUser(tx *gorm.DB, site *Site, userID int) (SiteBinding, error) {
 	if site.Kind == SiteOrganization {
 		accounts = organizationAccounts(tx)
 	}
-	if err := accounts.Select("id", "account_type", "organization_id", "role", "status").First(&user, userID).Error; err != nil {
+	if err := accounts.Select("id", "account_type", "organization_id", accountRoleColumn(), "status").First(&user, userID).Error; err != nil {
 		return SiteBinding{}, err
 	}
 	b := site.Binding()

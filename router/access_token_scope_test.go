@@ -223,7 +223,7 @@ func exerciseMonthlyUserConsumptionRanking(t *testing.T) {
 		return recorder.Body.String()
 	}
 	assert.NotContains(t, request(http.MethodGet, path, "", "", http.StatusUnauthorized), `"entries"`)
-	assert.Contains(t, request(http.MethodPost, "/api/user/register", "", `{"username":"林示例","password":"test-password","setting":"{\"pebble_default\":{\"trait\":0}}"}`, http.StatusOK), `"success":true`)
+	assert.Contains(t, request(http.MethodPost, "/api/user/register", "", `{"username":"林示例","password":"test-password1","setting":"{\"pebble_default\":{\"trait\":0}}"}`, http.StatusOK), `"success":true`)
 	var registered model.User
 	require.NoError(t, model.DB.Where("username = ?", "林示例").First(&registered).Error)
 	var stored struct {

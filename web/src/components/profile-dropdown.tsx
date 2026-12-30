@@ -61,6 +61,7 @@ export function ProfileDropdown() {
     <>
       <DropdownMenu modal={false}>
         <DropdownMenuTrigger
+          aria-label={t('Account menu')}
           render={<Button variant='ghost' className='relative size-6 p-0' />}
         >
           <Avatar className='size-6'>
@@ -87,12 +88,16 @@ export function ProfileDropdown() {
                 {displayName}
               </p>
               <div className='flex items-center gap-1.5'>
-                <span className='text-muted-foreground text-xs'>
-                  {roleLabel}
-                </span>
+                {siteKind !== 'retail' && (
+                  <span className='text-muted-foreground text-xs'>
+                    {roleLabel}
+                  </span>
+                )}
                 {user?.group && (
                   <>
-                    <span className='text-muted-foreground text-xs'>·</span>
+                    {siteKind !== 'retail' && (
+                      <span className='text-muted-foreground text-xs'>·</span>
+                    )}
                     <span className='text-muted-foreground truncate text-xs'>
                       {String(user.group)}
                     </span>
@@ -111,7 +116,7 @@ export function ProfileDropdown() {
             </DropdownMenuItem>
           )}
 
-          {isSecurityVisible && (
+          {(siteKind === 'platform' || isSecurityVisible) && (
             <DropdownMenuItem onClick={() => navigate({ to: '/security' })}>
               <ShieldCheck className='size-4' />
               {t('Security & Access')}

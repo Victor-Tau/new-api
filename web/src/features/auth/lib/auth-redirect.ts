@@ -17,11 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { siteRoot, stripSitePath } from '@/lib/site'
-import type { AuthUser } from '@/stores/auth-store'
+import type { AuthBundle } from '@/stores/auth-store'
 
 const allowedRedirectProtocols = new Set(['http:', 'https:'])
 
-export function getSavedLanguage(user: AuthUser): string | undefined {
+export function getSavedLanguage(user: AuthBundle['user']): string | undefined {
   if (typeof user.language === 'string') {
     return user.language
   }

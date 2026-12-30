@@ -430,7 +430,7 @@ func TestSecurityAccountPasswordRequiresCurrentPassword(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			user, identity := setupSecurityEnrollmentTest(t)
 			proof := issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: service.VerificationScopePasswordChange}, service.VerificationMethodPassword)
-			request, err := common.Marshal(map[string]string{"password": "password123", "original_password": test.original})
+			request, err := common.Marshal(map[string]string{"password": "Password123", "original_password": test.original})
 			require.NoError(t, err)
 			response := securityEnrollmentRequest(http.MethodPut, "/api/user/self", string(request), proof, identity, UpdateSelf)
 			var result securityEnrollmentResponse
@@ -439,7 +439,7 @@ func TestSecurityAccountPasswordRequiresCurrentPassword(t *testing.T) {
 			stored, err := model.GetUserById(user.Id, true)
 			require.NoError(t, err)
 			if test.success {
-				assert.True(t, common.ValidatePasswordAndHash("password123", stored.Password))
+				assert.True(t, common.ValidatePasswordAndHash("Password123", stored.Password))
 				assert.True(t, strings.HasPrefix(stored.Password, "$argon2id$"))
 			} else {
 				assert.Equal(t, "CURRENT_PASSWORD_INVALID", result.Code)
@@ -521,7 +521,7 @@ func TestSecurityAccountLongUnicodePasswordAndSessionRotation(t *testing.T) {
 	require.NoError(t, err)
 	otherIdentity, err := service.ParseAccessToken(other.AccessToken)
 	require.NoError(t, err)
-	password := strings.Repeat("安全🔒 ", 24)
+	password := "1" + strings.Repeat("安全🔒 ", 24)
 	proof := issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: service.VerificationScopePasswordChange}, service.VerificationMethodPassword)
 	body, err := common.Marshal(map[string]string{"password": password, "original_password": "enrollment-password"})
 	require.NoError(t, err)
@@ -554,11 +554,19 @@ func TestSecurityAccountPasswordPolicyAndHashCompatibility(t *testing.T) {
 		name, password string
 		valid          bool
 	}{
-		{"common password accepted", "password123", true},
-		{"short", "seven77", false},
-		{"too long", strings.Repeat("界", 129), false},
-		{"long Unicode", strings.Repeat("界🔒 ", 40), true},
-		{"whitespace preserved", "    phrase with whitespace    ", true},
+		{"mixed case", "Ab123456", true},
+		{"symbol", "ab!12345", true},
+		{"both", "Ab!12345", true},
+		{"missing letter", "12!34567", false},
+		{"missing digit", "abcdefG!", false},
+		{"one case", "password123", false},
+		{"uppercase alone", "PASSWORD123", false},
+		{"whitespace is not a symbol", "abc 1234", false},
+		{"Unicode digits and letters", "密码！１２３４５", true},
+		{"short", "Ab1!xyz", false},
+		{"too long", "A9a" + strings.Repeat("界", 126), false},
+		{"long Unicode", "1" + strings.Repeat("界🔒 ", 40), true},
+		{"whitespace preserved", "    Phrase with whitespace 1    ", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			hash, err := common.HashAccountPassword(test.password)
@@ -582,7 +590,7 @@ func TestSecurityAccountPasswordPolicyAndHashCompatibility(t *testing.T) {
 
 func TestSecurityAccountEncryptedLongPasswordLogin(t *testing.T) {
 	user, identity := setupSecurityEnrollmentTest(t)
-	password := strings.Repeat("🔒", 128)
+	password := "a1" + strings.Repeat("🔒", 126)
 	hash, err := common.HashAccountPassword(password)
 	require.NoError(t, err)
 	require.NoError(t, model.DB.Model(user).Update("password", hash).Error)

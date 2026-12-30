@@ -26,7 +26,7 @@ func setupChargeFixture(t *testing.T, balance int64) *chargeFixture {
 	require.NoError(t, db.AutoMigrate(&Channel{}, &Option{}, &OrganizationCharge{}, &OrganizationLedger{}, &MemberUsagePeriod{}))
 	tenant, err := ProvisionOrganization(actor, "Acme", "acme", testAdmin(MemberInput{Username: "acmeadmin"}), nil)
 	require.NoError(t, err)
-	require.NoError(t, ActivateMember(&tenant.Site, testAdminToken(t, tenant), "valid passphrase"))
+	require.NoError(t, ActivateMember(&tenant.Site, testAdminToken(t, tenant), "valid passphrase1!"))
 	f := &chargeFixture{db: db, platform: actor, site: tenant.Site, org: tenant.Organization.ID,
 		admin: Actor{UserID: tenant.Member.UserID, SiteID: tenant.Site.ID, Reason: "assign", RequestID: "member"}}
 	channel := Channel{Models: "X", Type: 1, Key: "never-copy-the-channel-key", Status: common.ChannelStatusEnabled}
@@ -59,7 +59,7 @@ func (f *chargeFixture) employee(t *testing.T, name, kind string, limit int64, k
 		MemberInput: MemberInput{Username: name, LimitType: kind, LimitQuota: limit}, GroupIDs: &f.groups,
 	})
 	require.NoError(t, err)
-	require.NoError(t, ActivateMember(&f.site, activation, "valid passphrase"))
+	require.NoError(t, ActivateMember(&f.site, activation, "valid passphrase1!"))
 	var user User
 	require.NoError(t, f.db.Where("username = ?", name).Take(&user).Error)
 	binding, err := ResolveSiteUser(f.db, &f.site, user.Id)

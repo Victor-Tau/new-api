@@ -10,7 +10,7 @@ x-db: &db
     timeout: 3s
 
 x-image: &image
-  image: ${NEW_API_IMAGE:?Choose a 1.0.0 image}
+  image: ${NEW_API_IMAGE:?Choose a 1.1.0 image}
   platform: linux/amd64
   entrypoint: ["/new-api"]
   working_dir: /data

@@ -321,7 +321,7 @@ func TestRegistrationEmailDomainWhitelist(t *testing.T) {
 	t.Cleanup(func() { common.DeleteKey(email, common.EmailVerificationPurpose) })
 	register := func(code string) string {
 		body, err := common.Marshal(model.User{
-			Username: "new-student", Email: email, Password: "test-password", VerificationCode: code,
+			Username: "new-student", Email: email, Password: "test-password-1", VerificationCode: code,
 		})
 		require.NoError(t, err)
 		response := httptest.NewRecorder()
@@ -438,7 +438,7 @@ func TestAuthEmailTemplatesThroughDelivery(t *testing.T) {
 
 	register := func(code string) string {
 		body, err := common.Marshal(model.User{
-			Username: "mail-test-account", Email: registrationEmail, Password: "test-password", VerificationCode: code,
+			Username: "mail-test-account", Email: registrationEmail, Password: "test-password-1", VerificationCode: code,
 		})
 		require.NoError(t, err)
 		response := httptest.NewRecorder()
@@ -612,7 +612,17 @@ func TestRegistrationEmailRequiresSuccessfulLookupAndSingleUseCode(t *testing.T)
 	require.NoError(t, WaitForAccountEmails(t.Context()))
 	require.JSONEq(t, accepted, rec.Body.String())
 	available := rec
-	body, err := common.Marshal(model.User{Username: "signup", Password: "Test-password-123", Email: email, VerificationCode: code})
+	request := model.User{Username: "signup", Password: "password123", Email: email, VerificationCode: code}
+	body, err := common.Marshal(request)
+	require.NoError(t, err)
+	rec = httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/user/register", strings.NewReader(string(body))))
+	require.Contains(t, rec.Body.String(), "PASSWORD_POLICY_REJECTED")
+	assert.NotContains(t, rec.Body.String(), request.Password)
+	require.True(t, common.VerifyCodeWithKey(email, code, common.EmailVerificationPurpose))
+
+	request.Password = "Ab123456"
+	body, err = common.Marshal(request)
 	require.NoError(t, err)
 	rec = httptest.NewRecorder()
 	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/user/register", strings.NewReader(string(body))))
@@ -763,7 +773,9 @@ func TestPasswordResetUsesStoredEmailAndSingleUseToken(t *testing.T) {
 	}
 	require.NoError(t, common.Unmarshal(resp.Body.Bytes(), &resetResp))
 	require.True(t, resetResp.Success)
-	require.NotEmpty(t, resetResp.Data)
+	require.NoError(t, common.ValidateNewAccountPassword(resetResp.Data))
+	assert.Len(t, resetResp.Data, 24)
+	assert.Contains(t, resp.Header().Get("Cache-Control"), "no-store")
 
 	var updated model.User
 	require.NoError(t, db.First(&updated, victim.Id).Error)

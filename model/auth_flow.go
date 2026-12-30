@@ -41,7 +41,9 @@ var (
 	ErrAuthFlowConsumed = errors.New("auth flow has already been consumed")
 )
 
-// AuthFlow stores one-time, short-lived state for authentication ceremonies.
+// AuthFlow stores short-lived authentication state. Flows are one-time
+// except for explicitly reusable organization codes, which can only create
+// new members and are rechecked under lock in claimOrganizationCode.
 // TokenHash is an HMAC of the opaque token; the token itself is never persisted.
 type AuthFlow struct {
 	SiteBinding
@@ -231,8 +233,9 @@ func ClaimExternalAuthAssertionWithTx(tx *gorm.DB, purpose, assertion string, ex
 	return nil
 }
 
-// GetAuthFlow validates a flow without consuming it. Callers must still use
-// ConsumeAuthFlow with all identity-bound fields before performing the action.
+// GetAuthFlow validates a flow without consuming it. Recheck every binding
+// under lock before acting. Use ConsumeAuthFlow for one-time ceremonies
+// and claimOrganizationCode for organization enrollment.
 func GetAuthFlow(token string, match AuthFlowMatch) (*AuthFlow, error) {
 	if token == "" || match.Purpose == "" {
 		return nil, ErrAuthFlowInvalid

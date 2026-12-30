@@ -23,7 +23,6 @@ import { hasPermission } from '@/lib/admin-permissions'
 import { splitPlatform } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { Administrators } from './components/administrators'
 import { UsersDeleteDialog } from './components/users-delete-dialog'
 import { UsersMutateDrawer } from './components/users-mutate-drawer'
 import { UsersPrimaryButtons } from './components/users-primary-buttons'
@@ -40,13 +39,8 @@ function UsersContent() {
   return (
     <>
       <SectionPageLayout fixedContent>
-        <SectionPageLayout.Title>
-          {splitPlatform
-            ? t('Personal users')
-            : t('Personal and platform users')}
-        </SectionPageLayout.Title>
+        <SectionPageLayout.Title>{t('Personal users')}</SectionPageLayout.Title>
         <SectionPageLayout.Actions>
-          {splitPlatform && <Administrators />}
           {(!splitPlatform || canCreate) && <UsersPrimaryButtons />}
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>

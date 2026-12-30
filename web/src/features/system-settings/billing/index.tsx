@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { SettingsPage } from '../components/settings-page'
 import type { BillingSettings } from '../types'
+import { businessRegistry } from './business-sections'
 import {
   BILLING_DEFAULT_SECTION,
   getBillingSectionContent,
@@ -128,6 +129,21 @@ export function BillingSettings() {
       defaultSection={BILLING_DEFAULT_SECTION}
       getSectionContent={getBillingSectionContent}
       getSectionMeta={getBillingSectionMeta}
+    />
+  )
+}
+
+export function BusinessBilling() {
+  return (
+    <SettingsPage
+      routePath='/_authenticated/billing/$section'
+      defaultSettings={defaultBillingSettings}
+      defaultSection={businessRegistry.defaultSection}
+      getSectionContent={businessRegistry.getSectionContent}
+      getSectionMeta={businessRegistry.getSectionMeta}
+      getGroupTitleKey={(id) =>
+        id === 'vip' ? 'Personal user management' : 'Model services'
+      }
     />
   )
 }

@@ -20,6 +20,11 @@ import {
   Activity,
   Box,
   ClipboardList,
+  Crown,
+  Coins,
+  Tags,
+  UserCog,
+  Waypoints,
   CreditCard,
   FileText,
   FlaskConical,
@@ -67,8 +72,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
 
   const user = useAuthStore((state) => state.auth.user)
   const platform = siteKind === 'platform'
-  const architectureOnly =
-    canViewArchitecture(user) && !hasPermission(user, 'retail', 'logs')
+  const root = user?.role === ROLE.SUPER_ADMIN
   const chat: NavGroup = {
     id: 'chat',
     title: t('Chat'),
@@ -85,47 +89,39 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
       },
     ],
   }
+  const dashboard = {
+    title: t('Dashboard'),
+    url: '/dashboard/models',
+    icon: LayoutDashboard,
+    activeUrls: ['/dashboard/flow', '/dashboard/users'],
+  }
+  const requests = {
+    title: platform ? t('Request logs') : t('Usage Logs'),
+    url: '/usage-logs/common',
+    icon: FileText,
+  }
+  const audit = {
+    title: t('Audit Logs'),
+    url: '/usage-logs/audit',
+    icon: ClipboardList,
+  }
+  const tasks = {
+    title: t('Task Logs'),
+    url: '/usage-logs/task',
+    activeUrls: ['/usage-logs/drawing'],
+    configUrls: ['/usage-logs/drawing', '/usage-logs/task'],
+    icon: ListTodo,
+  }
   const general: NavGroup = {
     id: 'general',
     title: t('General'),
     items: [
-      {
-        title: t('Overview'),
-        url: '/dashboard/overview',
-        icon: Activity,
-      },
-      {
-        title: t('Dashboard'),
-        url: architectureOnly ? '/dashboard/architecture' : '/dashboard/models',
-        activeUrls: [
-          '/dashboard/flow',
-          '/dashboard/users',
-          '/dashboard/architecture',
-        ],
-        icon: LayoutDashboard,
-      },
-      {
-        title: t('API Keys'),
-        url: '/keys',
-        icon: Key,
-      },
-      {
-        title: platform ? t('Request logs') : t('Usage Logs'),
-        url: '/usage-logs/common',
-        icon: FileText,
-      },
-      {
-        title: t('Audit Logs'),
-        url: '/usage-logs/audit',
-        icon: ClipboardList,
-      },
-      {
-        title: t('Task Logs'),
-        url: '/usage-logs/task',
-        activeUrls: ['/usage-logs/drawing'],
-        configUrls: ['/usage-logs/drawing', '/usage-logs/task'],
-        icon: ListTodo,
-      },
+      { title: t('Overview'), url: '/dashboard/overview', icon: Activity },
+      dashboard,
+      { title: t('API Keys'), url: '/keys', icon: Key },
+      requests,
+      audit,
+      tasks,
     ],
   }
   const personal: NavGroup = {
@@ -155,128 +151,171 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
       },
     ],
   }
-  const admin: NavGroup = {
-    id: 'admin',
-    title: t('Admin'),
-    items: [
-      {
-        title: t('Channels'),
-        url: '/channels',
-        icon: Radio,
-      },
-      {
-        title: t('Models'),
-        url: '/models/metadata',
-        icon: Box,
-      },
-      {
-        title: platform ? t('Personal and platform users') : t('Users'),
-        url: '/users',
-        icon: Users,
-      },
-      {
-        title: t('Risk audit'),
-        url: '/risk-audit',
-        icon: ShieldAlert,
-        requiredRole: ROLE.SUPER_ADMIN,
-      },
-      {
-        title: t('Redemption Codes'),
-        url: '/redemption-codes',
-        icon: Ticket,
-      },
-      {
-        title: t('Invoice management'),
-        url: '/invoice-management',
-        icon: FileCheck,
-        requiredRole: ROLE.ADMIN,
-        badge: badges.invoiceManagement,
-      },
-      {
-        title: t('Subscriptions'),
-        url: '/subscriptions',
-        icon: CreditCard,
-      },
-      {
-        title: t('System Info'),
-        url: '/system-info',
-        icon: ServerCog,
-        requiredRole: ROLE.SUPER_ADMIN,
-      },
-      {
-        title: t('Rust gateways'),
-        url: '/cpr-gateways',
-        icon: Network,
-        requiredRole: ROLE.SUPER_ADMIN,
-      },
-      {
-        title: t('Plugins'),
-        url: '/task-plugins',
-        icon: PlugZap,
-        requiredRole: ROLE.SUPER_ADMIN,
-      },
-      {
-        title: t('Request processing'),
-        url: '/request-processing',
-        icon: Workflow,
-        requiredRole: ROLE.SUPER_ADMIN,
-      },
-      {
-        title: t('System Settings'),
-        url: '/system-settings/site',
-        activeUrls: ['/system-settings'],
-        icon: Settings,
-        requiredRole: ROLE.SUPER_ADMIN,
-        // Model pricing lives in System Settings.
-        badge: badges.modelPricing,
-      },
-    ],
+  const channels = { title: t('Channels'), url: '/channels', icon: Radio }
+  const models = { title: t('Models'), url: '/models/metadata', icon: Box }
+  const users = {
+    title: platform ? t('Personal users') : t('Users'),
+    url: '/users',
+    icon: Users,
   }
-  if (!platform) return { navGroups: [chat, general, personal, admin] }
+  const commerce = [
+    { title: t('Redemption Codes'), url: '/redemption-codes', icon: Ticket },
+    {
+      title: t('Invoice management'),
+      url: '/invoice-management',
+      icon: FileCheck,
+      requiredRole: ROLE.ADMIN,
+      badge: badges.invoiceManagement,
+    },
+    { title: t('Subscriptions'), url: '/subscriptions', icon: CreditCard },
+  ]
+  const vip = {
+    title: t('VIP Management'),
+    url: '/billing/vip',
+    icon: Crown,
+    requiredRole: ROLE.SUPER_ADMIN,
+  }
+  const pricing = [
+    {
+      title: t('Group Pricing'),
+      url: '/billing/group-pricing',
+      icon: Tags,
+      requiredRole: ROLE.SUPER_ADMIN,
+    },
+    {
+      title: t('Model Pricing'),
+      url: '/billing/model-pricing',
+      icon: Coins,
+      requiredRole: ROLE.SUPER_ADMIN,
+      badge: badges.modelPricing,
+    },
+  ]
+  const risk = {
+    title: t('Risk audit'),
+    url: '/risk-audit',
+    icon: ShieldAlert,
+    requiredRole: ROLE.SUPER_ADMIN,
+  }
+  const services = [
+    {
+      title: t('Rust gateways'),
+      url: '/cpr-gateways',
+      icon: Network,
+      requiredRole: ROLE.SUPER_ADMIN,
+    },
+    {
+      title: t('Plugins'),
+      url: '/task-plugins',
+      icon: PlugZap,
+      requiredRole: ROLE.SUPER_ADMIN,
+    },
+    {
+      title: t('Request processing'),
+      url: '/request-processing',
+      icon: Workflow,
+      requiredRole: ROLE.SUPER_ADMIN,
+    },
+  ]
+  const systemInfo = {
+    title: t('System Info'),
+    url: '/system-info',
+    icon: ServerCog,
+    requiredRole: ROLE.SUPER_ADMIN,
+  }
+  const systemSettings = {
+    title: t('System Settings'),
+    url: '/system-settings/site',
+    activeUrls: ['/system-settings'],
+    icon: Settings,
+    requiredRole: ROLE.SUPER_ADMIN,
+  }
+  if (!platform) {
+    const admin: NavGroup = {
+      id: 'admin',
+      title: t('Admin'),
+      items: [
+        channels,
+        models,
+        users,
+        risk,
+        ...commerce,
+        systemInfo,
+        ...services,
+        vip,
+        ...pricing,
+        systemSettings,
+      ],
+    }
+    return { navGroups: [chat, general, personal, admin] }
+  }
+  if (!user || user.role < ROLE.ADMIN) return { navGroups: [] }
 
-  if (splitPlatform) {
-    general.items = general.items.filter(
-      (item) =>
-        item.url === '/dashboard/architecture' ||
-        item.url === '/usage-logs/audit' ||
-        hasPermission(user, 'retail', 'logs') ||
-        (item.url === '/usage-logs/common' &&
-          hasPermission(user, 'organization', 'logs'))
-    )
-    admin.items = admin.items.filter((item) => {
-      switch (item.url) {
-        case '/users':
-          return hasPermission(user, 'retail', 'read')
-        case '/channels':
-          return hasPermission(user, 'channel', 'read')
-        case '/invoice-management':
-        case '/subscriptions':
-        case '/redemption-codes':
-          return hasPermission(user, 'retail', 'billing_read')
-        default:
-          return (
-            !item.requiredRole ||
-            (user?.role ?? ROLE.GUEST) >= item.requiredRole
-          )
-      }
+  const retailLogs = !splitPlatform || hasPermission(user, 'retail', 'logs')
+  const allLogs = retailLogs || hasPermission(user, 'organization', 'logs')
+  const logs: NavGroup = {
+    id: 'data',
+    title: t('Data and logs'),
+    items: [],
+  }
+  if (retailLogs) logs.items.push(dashboard)
+  if (canViewArchitecture(user)) {
+    logs.items.push({
+      title: t('System architecture'),
+      url: '/dashboard/architecture',
+      icon: Waypoints,
     })
-    for (const item of admin.items) {
-      if (item.url === '/users') item.title = t('Personal users')
-    }
   }
-
-  general.items = general.items.filter((item) => {
-    if (item.url === '/keys' || item.url === '/dashboard/overview') return false
-    if (item.url === '/usage-logs/audit') {
-      return hasPermission(user, 'audit', 'read')
-    }
-    return true
-  })
+  if (allLogs) logs.items.push(requests)
+  if (retailLogs) logs.items.push(tasks)
+  if (hasPermission(user, 'audit', 'read')) logs.items.push(audit)
   const enterprise: NavGroup = {
     id: 'enterprise',
-    title: t('Organizations'),
+    title: t('Organization management'),
     items: getPlatformSections(t, user),
   }
-  personal.items = personal.items.filter((item) => item.url === '/security')
-  return { navGroups: [general, enterprise, admin, personal] }
+  const retail: NavGroup = {
+    id: 'retail',
+    title: t('Personal user management'),
+    items: [],
+  }
+  if (!splitPlatform || hasPermission(user, 'retail', 'read')) {
+    retail.items.push(users)
+  }
+  if (root) retail.items.push(vip)
+  if (!splitPlatform || hasPermission(user, 'retail', 'billing_read')) {
+    retail.items.push(...commerce)
+  }
+  const modelServices: NavGroup = {
+    id: 'model-services',
+    title: t('Model services'),
+    items: [],
+  }
+  if (!splitPlatform || hasPermission(user, 'channel', 'read')) {
+    modelServices.items.push(channels)
+  }
+  modelServices.items.push(models)
+  if (root) modelServices.items.push(...pricing, ...services, risk)
+  const navGroups = [logs, enterprise, retail, modelServices]
+  if (root && splitPlatform) {
+    navGroups.push({
+      id: 'platform',
+      title: t('Platform administration'),
+      items: [
+        {
+          title: t('Platform administrators'),
+          url: '/administrators',
+          icon: UserCog,
+          requiredRole: ROLE.SUPER_ADMIN,
+        },
+      ],
+    })
+  }
+  if (root) {
+    navGroups.push({
+      id: 'settings',
+      title: t('System Settings'),
+      items: [systemInfo, systemSettings],
+    })
+  }
+  return { navGroups: navGroups.filter((group) => group.items.length > 0) }
 }

@@ -231,29 +231,49 @@ func dashboardBearer(header string) (string, bool) {
 	return parts[1], true
 }
 
+type organizationPassword struct {
+	Password          string `json:"password"`
+	PasswordEncrypted string `json:"password_encrypted"`
+	EncryptionKeyID   string `json:"encryption_key_id"`
+}
+
+func (p *organizationPassword) decode() bool {
+	if !common.PasswordLoginEncryptionEnabled {
+		return p.Password != "" && p.PasswordEncrypted == "" && p.EncryptionKeyID == ""
+	}
+	password, err := common.DecryptPassword(p.PasswordEncrypted, p.EncryptionKeyID)
+	if err != nil || p.Password != "" {
+		return false
+	}
+	p.Password = password
+	return true
+}
+
 // ActivateOrganizationMember returns the same error for malformed, unknown,
 // expired and already consumed credentials. Activation never signs a user in.
 func ActivateOrganizationMember(c *gin.Context) {
 	setAuthNoStore(c)
 	var request struct {
-		Token             string `json:"token"`
-		Password          string `json:"password"`
-		PasswordEncrypted string `json:"password_encrypted"`
-		EncryptionKeyID   string `json:"encryption_key_id"`
+		Token    string `json:"token"`
+		Username string `json:"username"`
+		organizationPassword
 	}
-	if common.DecodeJson(c.Request.Body, &request) != nil || request.Token == "" || len(request.Token) > 128 {
+	if common.DecodeStrictJSON(c.Request.Body, &request) != nil || request.Token == "" || len(request.Token) > 128 || !request.decode() {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if common.PasswordLoginEncryptionEnabled {
-		password, err := common.DecryptPassword(request.PasswordEncrypted, request.EncryptionKeyID)
-		if err != nil || request.Password != "" {
-			common.ApiErrorT(c, "Invalid parameters")
-			return
-		}
-		request.Password = password
+	if err := common.ValidateNewAccountPassword(request.Password); err != nil {
+		writeSecurityOperationError(c, err)
+		return
 	}
-	if model.ActivateMember(model.RequestSite(c.Request.Context()), request.Token, request.Password) != nil {
+	site := model.RequestSite(c.Request.Context())
+	var err error
+	if request.Username != "" {
+		err = model.RegisterOrganizationMember(site, request.Username, request.Password, request.Token, c.GetString(common.RequestIdKey))
+	} else {
+		err = model.ActivateMember(site, request.Token, request.Password)
+	}
+	if err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}

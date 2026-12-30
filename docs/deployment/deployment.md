@@ -1,14 +1,14 @@
 # 部署指南
 
-1.0.0 使用[四服务 Docker 安装](#四服务-docker-安装)。运行参数见[环境变量](./environment-variables.md)。服务端发布目标为 Linux amd64。
+1.1.0 使用[四服务 Docker 安装](#四服务-docker-安装)。运行参数见[环境变量](./environment-variables.md)。服务端发布目标为 Linux amd64。
 
 ## 四服务 Docker 安装
 
-1.0.0 只支持全新数据库。保留原版数据与配置的独立备份，禁止把旧数据卷、旧连接或整份旧环境文件交给新进程。安装需要 Linux amd64、Docker Compose v2（支持 `up --wait`）、Bash 和支持 Ed25519 的 OpenSSL。准备三个独立 HTTPS 域名和仓库外尚不存在的安装目录。安装目录包含私钥，须放在网站根目录之外。每个服务只运行一个实例。
+新安装只使用空库。已有 v1.0.0 实例请按[升级步骤](#在线升级)保留数据。保留原版数据与配置的独立备份，禁止把旧数据卷、旧连接或整份旧环境文件交给新进程。安装需要 Linux amd64、Docker Compose v2（支持 `up --wait`）、Bash 和支持 Ed25519 的 OpenSSL。准备三个独立 HTTPS 域名和仓库外尚不存在的安装目录。安装目录包含私钥，须放在网站根目录之外。每个服务只运行一个实例。
 
 ### 使用发布包
 
-从[本仓库 Releases](https://github.com/Victor-Tau/new-api/releases)下载同一版本的 `install.sh` 和 `new-api-customer-v1.0.0.tar.gz`，核对资产摘要。仓库中的 [install.sh](../../deploy/install.sh) 是发布模板，正式安装器由工作流写入版本、校验值和初始化脚本。安装器还需要 `curl`、`sha256sum` 和 `base64`。
+从[本仓库 Releases](https://github.com/Victor-Tau/new-api/releases)下载同一版本的 `install.sh` 和 `new-api-customer-v1.1.0.tar.gz`，核对资产摘要。仓库中的 [install.sh](../../deploy/install.sh) 是发布模板，正式安装器由工作流写入版本、校验值和初始化脚本。安装器还需要 `curl`、`sha256sum` 和 `base64`。
 
 ```sh
 sh install.sh /srv/new-api-1 https://admin.example.com https://user.example.com https://biz.example.com
@@ -18,20 +18,20 @@ sh install.sh /srv/new-api-1 https://admin.example.com https://user.example.com 
 
 ### Docker
 
-需要手动预载镜像时，从同一 Release 下载 Docker 镜像包和同名 `.sha256` 文件，在下载目录执行以下命令。再将导入的镜像名 `ghcr.io/victor-tau/new-api:v1.0.0` 作为[仓库脚本](#使用仓库脚本)的镜像参数。数据库镜像也须提前准备。
+需要手动预载镜像时，从同一 Release 下载 Docker 镜像包和同名 `.sha256` 文件，在下载目录执行以下命令。再将导入的镜像名 `ghcr.io/victor-tau/new-api:v1.1.0` 作为[仓库脚本](#使用仓库脚本)的镜像参数。数据库镜像也须提前准备。
 
 ```sh
-tag=v1.0.0
+tag=v1.1.0
 archive="new-api-docker-$tag-linux-amd64.tar.gz"
 sha256sum -c "$archive.sha256" && docker load -i "$archive"
 ```
 
 ### 使用仓库脚本
 
-准备已核实的 1.0.0 镜像，在仓库根目录运行[安装脚本](../../scripts/domain-stack)。下例使用本地镜像名 `new-api:1.0.0`，也可以传入完整镜像摘要。两种安装方式最后三个参数依次为平台、个人、企业的独立 HTTPS 来源，用小写域名，不含路径或尾斜杠。
+准备已核实的 1.1.0 镜像，在仓库根目录运行[安装脚本](../../scripts/domain-stack)。下例使用本地镜像名 `new-api:1.1.0`，也可以传入完整镜像摘要。两种安装方式最后三个参数依次为平台、个人、企业的独立 HTTPS 来源，用小写域名，不含路径或尾斜杠。
 
 ```bash
-scripts/domain-stack init /srv/new-api-1 new-api:1.0.0 \
+scripts/domain-stack init /srv/new-api-1 new-api:1.1.0 \
   https://admin.example.com https://user.example.com https://biz.example.com
 ```
 
@@ -146,9 +146,15 @@ curl -fsS http://127.0.0.1:3001/retail/api/site/bootstrap
 
 ## 在线升级
 
-1.0.0 的默认 Compose 直接运行 `/new-api`，未启动[在线更新管理进程](../../internal/update/runtime.go)。默认安装不支持在平台弹窗内替换容器中的程序。管理员可在平台「系统维护」查看构建和版本。显示「未知版本」时，先检查代理是否允许已登录管理员访问 `GET /platform/api/system-update/status`。该接口的 `managed` 和 `enabled` 表明当前进程能否在线更新，健康探针不返回版本。
+1.x 的默认 Compose 直接运行 `/new-api`，未启动[在线更新管理进程](../../internal/update/runtime.go)。默认安装不支持在平台弹窗内替换容器中的程序。管理员可在平台「系统维护」查看构建和版本。显示「未知版本」时，先检查代理是否允许已登录管理员访问 `GET /platform/api/system-update/status`。该接口的 `managed` 和 `enabled` 表明当前进程能否在线更新，健康探针不返回版本。
 
-后续版本只有在发布说明明确支持沿用当前数据时，才可按对应步骤更换四个服务镜像和客户前端。先停写、备份并核对变更，再恢复流量。发布包中的 `compose.yaml` 固定了镜像摘要（离线导入后为版本标签），修改 `.env` 的 `NEW_API_IMAGE` 只对保留变量引用的仓库模板生效。已有安装不要再次执行 `install.sh` 或 `domain-init`。
+从 v1.0.0 升级到 v1.1.0 可沿用已初始化的分域数据库。个人站登录、刷新和资料接口不再返回 `role`，须同步更新客户前端和自建客户端。安排维护窗口，按以下顺序操作。
+
+1. 核对同版 Release 的签名、镜像摘要和客户静态包校验和。暂停外部流量，等待在途请求完成，在原安装目录执行 `docker compose stop platform retail enterprise relay`，备份各库、`.env`、证书、配置、`compose.yaml` 和 `state/`。
+2. 在原 Compose 配置中只换用新版四服务镜像摘要，保留站点、挂载、数据库和运行账号配置。先替换两站客户静态包并刷新静态资源缓存。平台与个人站管理命令格式已变更，四服务须使用同一版本。在原目录运行 `docker compose up -d platform retail enterprise relay`。
+3. 按[分域切换验收](#分域切换验收)检查服务、登录、配置版本和测试调用，确认后恢复流量。手动回退默认关闭。
+
+发布包中的 `compose.yaml` 固定了镜像摘要（离线导入后为版本标签），修改 `.env` 的 `NEW_API_IMAGE` 只对保留变量引用的仓库模板生效。已有安装不要再次执行 `install.sh` 或 `domain-init`。
 
 若自行启用更新管理进程，更新只影响当前进程及其内嵌资源，需单独持久化 `/updates` 并保证目录可执行。候选进程在就绪前退出或三分钟内未就绪时，启动进程会尝试恢复旧应用。就绪后手动回退需要当前版本签名清单授权，且限同一主版本、符合最低版本的上一运行版本。两种恢复方式都不会还原数据库或同步其他站点。
 

@@ -27,7 +27,6 @@ type UserQuery struct {
 	Sort    model.UserSortOptions
 	Keyword string
 	Group   string
-	Role    *int
 	Status  *int
 }
 
@@ -190,13 +189,13 @@ func execute(ctx context.Context, tx *gorm.DB, actor model.Actor, action string,
 func customer(u *model.User) gin.H {
 	return gin.H{"id": u.Id, "username": u.Username, "display_name": u.DisplayName, "status": u.Status,
 		"aff_count": u.AffCount, "aff_history_quota": u.AffHistoryQuota, "inviter_id": u.InviterId, "vip_level": u.VIPLevel,
-		"role": u.Role, "group": u.Group, "quota": u.Quota, "used_quota": u.UsedQuota, "request_count": u.RequestCount,
+		"group": u.Group, "quota": u.Quota, "used_quota": u.UsedQuota, "request_count": u.RequestCount,
 		"version": u.AuthVersion, "created_at": u.CreatedAt, "last_login_at": u.LastLoginAt, "DeletedAt": u.DeletedAt}
 }
 
 func users(tx *gorm.DB, q UserQuery) (*common.PageInfo, error) {
 	page := &common.PageInfo{Page: q.Page, PageSize: q.Size}
-	users, total, err := model.SearchRetailUsers(tx, q.Keyword, q.Group, q.Role, q.Status, page.GetStartIdx(), q.Size, q.Sort)
+	users, total, err := model.SearchRetailUsers(tx, q.Keyword, q.Group, q.Status, page.GetStartIdx(), q.Size, q.Sort)
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +242,7 @@ func exportUsers(tx *gorm.DB, q UserQuery) ([]ExportUser, error) {
 	if q.Before > 0 {
 		tx = tx.Where("id < ?", q.Before)
 	}
-	users, _, err := model.SearchRetailUsers(tx, q.Keyword, q.Group, q.Role, q.Status, 0, ExportBatchSize, model.NewUserSortOptions("id", "desc"))
+	users, _, err := model.SearchRetailUsers(tx, q.Keyword, q.Group, q.Status, 0, ExportBatchSize, model.NewUserSortOptions("id", "desc"))
 	if err != nil {
 		return nil, err
 	}

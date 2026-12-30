@@ -462,8 +462,8 @@ it('allows a common new password after verifying the current password once', asy
     expect.stringContaining('8–128 characters')
   )
   await user.type(screen.getByLabelText('Current Password'), 'current-password')
-  await user.type(screen.getByLabelText('New Password'), 'password123')
-  await user.type(screen.getByLabelText('Confirm New Password'), 'password123')
+  await user.type(screen.getByLabelText('New Password'), 'Password123')
+  await user.type(screen.getByLabelText('Confirm New Password'), 'Password123')
   expect(screen.getByText('Easy to guess')).toBeVisible()
   expect(screen.getByRole('status')).toHaveTextContent('Passwords match')
   await user.click(screen.getByRole('button', { name: 'Change Password' }))
@@ -485,7 +485,7 @@ it('allows a common new password after verifying the current password once', asy
     '/api/user/self',
     expect.objectContaining({
       original_password: 'current-password',
-      password: 'password123',
+      password: 'Password123',
     }),
     expect.objectContaining({
       headers: { 'X-Security-Proof': 'password-proof' },

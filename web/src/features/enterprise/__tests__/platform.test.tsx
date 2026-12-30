@@ -28,6 +28,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import * as encryption from '@/features/auth/lib/password-encryption'
+import { accountPasswordSchema } from '@/lib/password-policy'
 import { ROLE } from '@/lib/roles'
 import * as selectedSite from '@/lib/site'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
@@ -348,6 +349,7 @@ test('creating an organization checks the path and shows the generated sign-in d
   expect(password).toHaveAttribute('type', 'password')
   const generated = password.value
   expect(generated).toHaveLength(24)
+  expect(accountPasswordSchema.safeParse(generated).success).toBe(true)
   await user.click(dialog.getByRole('button', { name: 'Show password' }))
   expect(password).toHaveAttribute('type', 'text')
   await user.click(
@@ -440,7 +442,7 @@ test('replacing an administrator rejects invalid initial passwords and sends onl
     expect(write).not.toHaveBeenCalled()
     expect(encrypt).not.toHaveBeenCalled()
   }
-  const value = ' personal passphrase '
+  const value = ' Abc123 '
   fireEvent.change(password, { target: { value } })
   await user.click(submit)
   await screen.findByRole('dialog', { name: 'Administrator sign-in details' })
@@ -463,7 +465,7 @@ test('a failed password generator preserves the manual value and encryption fail
   )
   const dialog = within(await screen.findByRole('dialog'))
   const password = dialog.getByLabelText('Initial password')
-  const value = 'a manual passphrase'
+  const value = 'a manual passphrase!9'
   await user.type(dialog.getByLabelText('Administrator username'), 'alice')
   await user.type(dialog.getByLabelText('Reason'), 'Handover')
   await user.type(password, value)
@@ -495,7 +497,7 @@ test.each([
     email: '',
     field: 'Initial password',
     message:
-      'Enter a password of 15–128 characters that is not all whitespace.',
+      'Use a letter and a digit, plus mixed case or a special character.',
   },
   {
     code: 'ORGANIZATION_SITE_PATH_CONFLICT',
@@ -523,7 +525,7 @@ test.each([
     const action = replace ? 'Replace administrator' : 'Create organization'
     const { user, write, client } = page({ empty: !replace })
     const status = code === 'ORGANIZATION_INITIAL_PASSWORD_INVALID' ? 400 : 409
-    const password = 'private passphrase'
+    const password = 'private passphrase!9'
     write.mockRejectedValueOnce({
       isAxiosError: true,
       config: { data: { admin: { password } } },

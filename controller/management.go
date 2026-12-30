@@ -213,7 +213,7 @@ func checkAccountCommand(name string) func(gin.Params, []byte) (int, *service.Ve
 		switch name {
 		case "CreateUser", "UpdateUser":
 			var user model.User
-			if common.Unmarshal(body, &user) != nil || user.AdminPermissions != nil || user.Role != common.RoleCommonUser && (name == "CreateUser" || user.Role != 0) {
+			if common.Unmarshal(body, &user) != nil || user.AdminPermissions != nil || user.Role != 0 && user.Role != common.RoleCommonUser {
 				return 0, nil, model.ErrSiteMismatch
 			}
 			if name == "CreateUser" {

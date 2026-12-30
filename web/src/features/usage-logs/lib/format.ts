@@ -604,7 +604,7 @@ const AUDIT_TEMPLATES: Record<string, string> = {
 
   login: 'Logged in successfully via {{method}}',
   // User management
-  'user.create': 'Created user {{username}} (role {{role}})',
+  'user.create': 'Created user {{username}}',
   'user.referral_update':
     'Updated referral permissions for {{username}} (ID: {{id}})',
   'user.growth_adjust':

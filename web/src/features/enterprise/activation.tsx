@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -26,26 +26,36 @@ import { z } from 'zod'
 import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
 import { PasswordInput } from '@/components/password-input'
+import { Turnstile } from '@/components/turnstile'
 import { Button } from '@/components/ui/button'
 import {
   Form,
   FormControl,
+  FormDescription,
   FormField,
   FormItem,
   FormLabel,
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { useTurnstile } from '@/features/auth/hooks/use-turnstile'
 import { encryptPassword } from '@/features/auth/lib/password-encryption'
 import { api } from '@/lib/http-client'
-import { accountPasswordSchema } from '@/lib/password-policy'
+import {
+  accountPasswordSchema,
+  PASSWORD_REQUIREMENTS,
+} from '@/lib/password-policy'
 import { requireServerSuccess } from '@/lib/server-error-message'
+
+import { organizationBase, useOrganizationData } from './lib/organization'
 
 export function ActivationDialog({
   token,
+  multiple,
   onClose,
 }: {
   token: string
+  multiple?: boolean
   onClose: () => void
 }) {
   const { t } = useTranslation()
@@ -56,9 +66,15 @@ export function ActivationDialog({
         if (!open) onClose()
       }}
       title={t('Member activation code')}
-      description={t(
-        'Send this code privately to the account owner. It expires in 15 minutes and can be used once.'
-      )}
+      description={
+        multiple
+          ? t(
+              'Share privately with multiple members. Each can create one new account per username within 15 minutes.'
+            )
+          : t(
+              'Send this code privately to the account owner. It expires in 15 minutes and can be used once.'
+            )
+      }
       contentClassName='sm:max-w-lg'
     >
       <div className='bg-muted/40 flex items-center gap-3 rounded-lg border p-3'>
@@ -79,7 +95,19 @@ export function ActivationDialog({
   )
 }
 
+export function OrganizationSignup(props: { encrypted: boolean }) {
+  const policy = useOrganizationData<{ enabled: boolean }>(
+    `${organizationBase}/registration`
+  )
+  const verification = useTurnstile()
+  if (!policy.isSuccess || policy.data.enabled !== true) return null
+  return (
+    <ActivateAccount encrypted={props.encrypted} registration={verification} />
+  )
+}
+
 export function ActivateAccount(props: {
+  registration?: ReturnType<typeof useTurnstile>
   encrypted: boolean
   passwordChange?: { token: string; close: () => void; administrator?: boolean }
 }) {
@@ -88,10 +116,22 @@ export function ActivateAccount(props: {
   const [open, setOpen] = useState(Boolean(props.passwordChange))
   const schema = z
     .object({
-      token: z.string().trim().min(1, t('Enter the activation code')).max(128),
+      token: props.registration
+        ? z.literal('')
+        : z.string().trim().min(1, t('Enter the activation code')).max(128),
+      username: z.string().trim().max(20, t('Use at most 20 characters')),
       password: accountPasswordSchema,
       confirm: z.string(),
     })
+    .refine(
+      (values) =>
+        (!props.registration && !values.token.startsWith('join.')) ||
+        !!values.username,
+      {
+        message: t('Enter a username'),
+        path: ['username'],
+      }
+    )
     .refine((values) => values.password === values.confirm, {
       message: t('Passwords do not match'),
       path: ['confirm'],
@@ -100,6 +140,7 @@ export function ActivateAccount(props: {
     resolver: zodResolver(schema),
     defaultValues: {
       token: props.passwordChange?.token ?? '',
+      username: '',
       password: '',
       confirm: '',
     },
@@ -109,17 +150,31 @@ export function ActivateAccount(props: {
     form.reset()
     props.passwordChange?.close()
   }
-  const submit = form.handleSubmit(async ({ token, password }) => {
+  const join = useWatch({ control: form.control, name: 'token' })
+    .trim()
+    .startsWith('join.')
+  const submit = form.handleSubmit(async ({ token, username, password }) => {
+    const turnstile = props.registration?.consumeTurnstileToken()
+    if (turnstile === null) return
     try {
       const credentials = props.encrypted
         ? await encryptPassword(password)
         : { password }
+      const path = operator
+        ? '/api/admin/administrators/recovery'
+        : '/api/organization/activate'
       const response = await api.post(
-        operator
-          ? '/api/admin/administrators/recovery'
-          : '/api/organization/activate',
-        { token, ...credentials },
-        { skipAuthRefresh: true, skipErrorHandler: true }
+        props.registration ? '/api/organization/register' : path,
+        {
+          ...credentials,
+          ...(!props.registration && { token }),
+          ...((join || props.registration) && { username }),
+        },
+        {
+          skipAuthRefresh: true,
+          skipErrorHandler: true,
+          params: turnstile ? { turnstile } : undefined,
+        }
       )
       if (requireServerSuccess(response.data)?.success !== true) {
         throw new Error()
@@ -127,6 +182,14 @@ export function ActivateAccount(props: {
       close()
       toast.success(t('Account activated. Sign in with your new password.'))
     } catch {
+      if (props.registration) {
+        form.setError('root', {
+          message: t(
+            'Registration failed. Check your username or contact the organization administrator.'
+          ),
+        })
+        return
+      }
       if (operator) {
         form.setError('root', {
           message: t('Password reset link is invalid or has expired'),
@@ -144,6 +207,13 @@ export function ActivateAccount(props: {
       })
     }
   })
+  const title = props.registration
+    ? t('Sign up')
+    : t('Activate organization account')
+  const description = props.registration
+    ? t('Choose a username and password for this organization.')
+    : t('Enter the code from your administrator and choose a password.')
+  const submitTitle = props.registration ? t('Sign up') : t('Activate account')
   const changeTitle = operator
     ? t('Reset password')
     : t('Change initial password')
@@ -156,7 +226,7 @@ export function ActivateAccount(props: {
           className='w-full'
           onClick={() => setOpen(true)}
         >
-          {t('Activate organization account')}
+          {title}
         </Button>
       )}
       <Dialog
@@ -164,21 +234,17 @@ export function ActivateAccount(props: {
         onOpenChange={(value) => {
           if (!value) close()
         }}
-        title={
-          props.passwordChange
-            ? changeTitle
-            : t('Activate organization account')
-        }
+        title={props.passwordChange ? changeTitle : title}
         contentClassName='sm:max-w-md'
         description={
           props.passwordChange
             ? t('Set a password only you know, then sign in with it.')
-            : t('Enter the code from your administrator and choose a password.')
+            : description
         }
       >
         <Form {...form}>
           <form onSubmit={submit} className='space-y-4'>
-            {!props.passwordChange && (
+            {!props.passwordChange && !props.registration && (
               <FormField
                 control={form.control}
                 name='token'
@@ -188,6 +254,26 @@ export function ActivateAccount(props: {
                     <FormControl>
                       <Input
                         autoComplete='one-time-code'
+                        autoCapitalize='none'
+                        spellCheck={false}
+                        {...field}
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            )}
+            {(join || props.registration) && (
+              <FormField
+                control={form.control}
+                name='username'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Username')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        autoComplete='username'
                         autoCapitalize='none'
                         spellCheck={false}
                         {...field}
@@ -213,11 +299,22 @@ export function ActivateAccount(props: {
                     <FormControl>
                       <PasswordInput autoComplete='new-password' {...field} />
                     </FormControl>
+                    {name === 'password' && (
+                      <FormDescription>
+                        {t(PASSWORD_REQUIREMENTS)}
+                      </FormDescription>
+                    )}
                     <FormMessage />
                   </FormItem>
                 )}
               />
             ))}
+            {props.registration?.isTurnstileEnabled && (
+              <Turnstile
+                key={props.registration.turnstileWidgetKey}
+                {...props.registration.turnstileProps}
+              />
+            )}
             {form.formState.errors.root && (
               <p role='alert' className='text-destructive text-sm'>
                 {form.formState.errors.root.message}
@@ -225,12 +322,13 @@ export function ActivateAccount(props: {
             )}
             <Button
               type='submit'
-              disabled={form.formState.isSubmitting}
+              disabled={
+                form.formState.isSubmitting ||
+                props.registration?.turnstileReady === false
+              }
               className='w-full'
             >
-              {props.passwordChange
-                ? t('Change password')
-                : t('Activate account')}
+              {props.passwordChange ? t('Change password') : submitTitle}
             </Button>
           </form>
         </Form>

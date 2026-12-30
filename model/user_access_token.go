@@ -127,7 +127,7 @@ func CreateUserAccessToken(userID int, token *UserAccessToken, limit int) error 
 		if domain.Current() != "" && domain.Current() != domain.Retail {
 			return ErrSiteMismatch
 		}
-		if err := lockForUpdate(tx).Select("id", "role", "status").First(&user, userID).Error; err != nil {
+		if err := lockForUpdate(tx).Select("id", accountRoleColumn(), "status").First(&user, userID).Error; err != nil {
 			return err
 		}
 		if domain.Current() == domain.Retail && (user.Role != common.RoleCommonUser || user.Status != common.UserStatusEnabled) {

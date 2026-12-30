@@ -34,6 +34,7 @@ import type {
 } from '@/features/dashboard/types'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatCompactNumber, formatNumber, formatQuota } from '@/lib/format'
+import { reportEnrollmentError } from '@/lib/query-client'
 import { computeTimeRange } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
@@ -96,8 +97,9 @@ export function LogStatCards(props: LogStatCardsProps) {
         setStats(calculateDashboardStats(data))
         onDataUpdate?.(data, false)
       })
-      .catch(() => {
+      .catch((cause) => {
         if (abortController.signal.aborted) return
+        reportEnrollmentError(cause)
         setStats(null)
         setError(true)
         onDataUpdate?.([], false)

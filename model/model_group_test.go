@@ -88,7 +88,7 @@ func TestOrganizationCandidates(t *testing.T) {
 	require.NoError(t, err)
 	two, err := ProvisionOrganization(actor, "Second", "second", testAdmin(MemberInput{Username: "u2"}), nil)
 	require.NoError(t, err)
-	require.NoError(t, ActivateMember(&one.Site, testAdminToken(t, one), "valid passphrase"))
+	require.NoError(t, ActivateMember(&one.Site, testAdminToken(t, one), "valid passphrase1!"))
 	userID, memberID, orgID := one.Member.UserID, one.Member.ID, one.Organization.ID
 	now := time.Now().Unix()
 	contract := OrganizationContract{OrganizationID: orgID, Version: 1, Status: "published", Mode: "floating", EffectiveAt: now - 60, ExpiresAt: now + 3600}
@@ -192,7 +192,7 @@ func TestContractExpressionAndLegacySnapshots(t *testing.T) {
 	require.NoError(t, db.AutoMigrate(&Channel{}, &Option{}))
 	account, err := ProvisionOrganization(actor, "Pricing", "pricing-test", testAdmin(MemberInput{Username: "pricing-test", LimitQuota: 1000}), nil)
 	require.NoError(t, err)
-	require.NoError(t, ActivateMember(&account.Site, testAdminToken(t, account), "test pricing access"))
+	require.NoError(t, ActivateMember(&account.Site, testAdminToken(t, account), "test pricing access1!"))
 	channel := Channel{Type: 1, Key: "unused", Models: "tier,flat", Status: common.ChannelStatusEnabled}
 	require.NoError(t, db.Create(&channel).Error)
 	group, err := SaveModelGroup(actor, ModelGroupSpec{

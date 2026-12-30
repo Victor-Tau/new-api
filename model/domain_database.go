@@ -80,7 +80,12 @@ func createDomainSchema(tx *gorm.DB, owner domainOwner) error {
 			return err
 		}
 	case domain.Retail:
-		guard = "role=1"
+		// Only ever reached by domain-init on empty databases. v1.0.0
+		// stores retain their constrained default column for startup recovery.
+		if err = tx.Exec("ALTER TABLE users DROP COLUMN role").Error; err != nil {
+			return err
+		}
+		guard = "true"
 	case domain.Enterprise:
 		guard = "false"
 		for _, sql := range []string{

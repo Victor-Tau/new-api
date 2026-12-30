@@ -18,10 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
-import {
-  ACCOUNT_PASSWORD_MAX_LENGTH,
-  countPasswordCharacters,
-} from '@/lib/password-policy'
+import { accountPasswordSchema } from '@/lib/password-policy'
 import { retailRoot } from '@/lib/site'
 
 export const organizationsPath = '/api/admin/organizations'
@@ -110,14 +107,7 @@ export function adminSchema(create: boolean) {
     .object({
       ...limitFields,
       username: required.max(20, 'Use up to 20 characters.'),
-      password: z.string().refine((value) => {
-        const length = countPasswordCharacters(value)
-        return (
-          length >= 15 &&
-          length <= ACCOUNT_PASSWORD_MAX_LENGTH &&
-          value.trim() !== ''
-        )
-      }, 'Enter a password of 15–128 characters that is not all whitespace.'),
+      password: accountPasswordSchema,
       display_name: z.string().trim().max(20, 'Use up to 20 characters.'),
       email: z
         .string()
@@ -138,9 +128,13 @@ export function adminSchema(create: boolean) {
 
 export function generateInitialPassword() {
   // 18 random bytes encode to 24 characters without Base64 padding.
-  return btoa(
-    String.fromCharCode(...crypto.getRandomValues(new Uint8Array(18)))
-  )
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const password = btoa(
+      String.fromCharCode(...crypto.getRandomValues(new Uint8Array(18)))
+    )
+    if (accountPasswordSchema.safeParse(password).success) return password
+  }
+  throw new Error('Could not generate a strong password.')
 }
 
 export const grantsSchema = z

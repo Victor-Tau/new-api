@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -48,9 +49,10 @@ func TestMemberActivationAndRevocation(t *testing.T) {
 	require.NotEmpty(t, first)
 	_, err = issue()
 	require.ErrorIs(t, err, ErrActivationRateLimited)
-	const password = "valid new password"
+	const password = "valid new password1!"
 	require.Error(t, ActivateMember(other, first, password))
 	require.ErrorIs(t, ActivateMember(site, first, "short"), common.ErrAccountPasswordLength)
+	require.ErrorIs(t, ActivateMember(site, first, "password123"), common.ErrAccountPasswordComplexity)
 	var flow AuthFlow
 	require.NoError(t, db.Where("user_id = ?", user.Id).Take(&flow).Error)
 	assert.Nil(t, flow.ConsumedAt)
@@ -246,7 +248,7 @@ func TestOrganizationAdminGrantRequiresCurrentTarget(t *testing.T) {
 	require.ErrorIs(t, grant(orgActor, o.Member.ID, []int{}), ErrSiteMismatch)
 	require.ErrorIs(t, grant(actor, o.Member.ID, []int{7}), ErrOrganizationInput)
 	require.NoError(t, grant(actor, o.Member.ID, []int{}))
-	require.NoError(t, ActivateMember(&o.Site, testAdminToken(t, o), "valid owner password"))
+	require.NoError(t, ActivateMember(&o.Site, testAdminToken(t, o), "valid owner password1!"))
 	var user User
 	require.NoError(t, db.First(&user, o.Member.UserID).Error)
 	require.NoError(t, grant(actor, o.Member.ID, []int{}))
@@ -259,4 +261,108 @@ func TestOrganizationAdminGrantRequiresCurrentTarget(t *testing.T) {
 	var count int64
 	require.NoError(t, db.Model(&OrganizationAudit{}).Where("organization_id = ? AND action = ?", o.Organization.ID, "organization.admin_grants").Count(&count).Error)
 	assert.EqualValues(t, 2, count)
+}
+
+func TestOrganizationEnrollment(t *testing.T) {
+	db, owner := setupOrganizationProvisioning(t)
+	require.NoError(t, db.AutoMigrate(&Option{}))
+	// Use separate stores for the member and the immutable password profile.
+	directory := testdb.Open(t)
+	require.NoError(t, bindOrganizationDirectory(db, directory))
+	require.NoError(t, configureOrganizationSequence())
+	previousDirectory, previousDisabled := organizationDB, organizationDisabled
+	organizationDB, organizationDisabled = directory, false
+	t.Cleanup(func() { organizationDB, organizationDisabled = previousDirectory, previousDisabled })
+	previous := common.PasswordLoginEnabled
+	common.PasswordLoginEnabled = true
+	t.Cleanup(func() { common.PasswordLoginEnabled = previous })
+	const password = "Member92!"
+	a, err := ProvisionOrganization(owner, "First", "first", testAdmin(MemberInput{Username: "admin"}), nil)
+	require.NoError(t, err)
+	b, err := ProvisionOrganization(owner, "Second", "second", testAdmin(MemberInput{Username: "admin"}), nil)
+	require.NoError(t, err)
+	initial := User{Username: "admin", Password: testInitialPassword}
+	change, err := initial.ValidateSitePassword(&a.Site)
+	require.NoError(t, err)
+	require.NoError(t, ActivateMember(&a.Site, change, password))
+	admin := Actor{SiteID: a.Site.ID, UserID: a.Member.UserID, RequestID: "manage", Reason: "hiring"}
+	register := func(site *Site, username, code string) error {
+		return RegisterOrganizationMember(site, username, password, code, "join")
+	}
+
+	// Registration is disabled unless the current administrator opens it.
+	require.Error(t, register(&a.Site, "alice", ""))
+	require.Error(t, SetOrganizationRegistration(admin, &b.Site, true))
+	require.NoError(t, SetOrganizationRegistration(admin, &a.Site, true))
+	require.NoError(t, register(&a.Site, "alice", ""))
+	require.Error(t, register(&a.Site, "alice", ""))
+	require.Error(t, register(&b.Site, "bob", ""))
+	require.Error(t, register(&Site{Kind: SiteRetail}, "mallory", ""))
+	login := User{Username: "alice", Password: password}
+	flow, err := login.ValidateSitePassword(&a.Site)
+	require.NoError(t, err)
+	assert.Empty(t, flow)
+	employee := admin
+	employee.UserID = login.Id
+	require.Error(t, SetOrganizationRegistration(employee, &a.Site, false))
+	_, err = IssueOrganizationCode(employee, &a.Site, "multiple")
+	require.Error(t, err)
+	require.NoError(t, SetOrganizationRegistration(admin, &a.Site, false))
+	require.Error(t, register(&a.Site, "bob", ""))
+
+	_, err = IssueOrganizationCode(admin, &a.Site, "unknown")
+	require.Error(t, err)
+	single, err := IssueOrganizationCode(admin, &a.Site, "single")
+	require.NoError(t, err)
+	require.NotEmpty(t, single)
+	require.Error(t, register(&b.Site, "bob", single))
+	require.Error(t, register(&a.Site, "alice", single))
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, name := range []string{"bob", "charlie"} {
+		go func() {
+			<-start
+			results <- register(&a.Site, name, single)
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if first != nil {
+		first, second = second, first
+	}
+	require.NoError(t, first)
+	require.Error(t, second)
+	require.Error(t, register(&a.Site, "delta", single))
+
+	multiple, err := IssueOrganizationCode(admin, &a.Site, "multiple")
+	require.NoError(t, err)
+	require.Error(t, register(&b.Site, "delta", multiple))
+	require.NoError(t, register(&a.Site, "delta", multiple))
+	require.NoError(t, register(&a.Site, "echo", multiple))
+	require.Error(t, register(&a.Site, "echo", multiple))
+	require.Error(t, ActivateMember(&a.Site, multiple, password))
+	views, err := ListMembers(admin, &a.Site, 0, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, views, 5)
+	for _, member := range views[1:] {
+		assert.Equal(t, MemberActive, member.Status)
+		assert.False(t, member.Admin)
+		assert.Zero(t, member.LimitQuota)
+		assert.Empty(t, member.GroupIDs)
+	}
+	var audits []OrganizationAudit
+	require.NoError(t, db.Find(&audits).Error)
+	raw, err := common.Marshal(audits)
+	require.NoError(t, err)
+	for _, secret := range []string{single, multiple, password} {
+		assert.NotContains(t, string(raw), secret)
+	}
+	require.NoError(t, db.Model(&AuthFlow{}).Where("purpose = ?", organizationJoinPurpose).Update("expires_at", time.Now().Add(-time.Minute)).Error)
+	require.Error(t, register(&a.Site, "expired", multiple))
+	oldCode, err := IssueOrganizationCode(admin, &a.Site, "multiple")
+	require.NoError(t, err)
+	_, err = ChangeOrganization(owner, a.Organization.ID, "replace_admin", testAdmin(MemberInput{Username: "new-admin"}))
+	require.NoError(t, err)
+	require.Error(t, register(&a.Site, "late", oldCode))
+	require.NoError(t, verifyDirectoryProfiles(db, directory))
 }

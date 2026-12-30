@@ -22,8 +22,6 @@ import {
   Trash2,
   Power,
   PowerOff,
-  ArrowUp,
-  ArrowDown,
   KeyRound,
   ShieldAlert,
   Link2,
@@ -56,12 +54,7 @@ import { splitPlatform } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { manageUser, resetUserPasskey, resetUserTwoFA } from '../api'
-import {
-  USER_STATUS,
-  USER_ROLE,
-  ERROR_MESSAGES,
-  isUserDeleted,
-} from '../constants'
+import { USER_STATUS, ERROR_MESSAGES, isUserDeleted } from '../constants'
 import { getUserActionMessage } from '../lib'
 import type { User } from '../types'
 import { UserBindingDialog } from './dialogs/user-binding-dialog'
@@ -72,8 +65,6 @@ import { useUsers } from './users-provider'
 const MANAGE_ACTION_TITLES: Record<AdminUserManageAction, string> = {
   disable: 'Verify to disable user',
   enable: 'Verify to enable user',
-  promote: 'Verify to promote user',
-  demote: 'Verify to demote user',
 }
 
 interface DataTableRowActionsProps {
@@ -200,9 +191,6 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   }
 
   const isDisabled = user.status === USER_STATUS.DISABLED
-  const isAdmin = user.role >= USER_ROLE.ADMIN
-  const isRoot = user.role === USER_ROLE.ROOT
-
   if (isUserDeleted(user)) {
     return null
   }
@@ -246,34 +234,13 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
               </DropdownMenuShortcut>
             </DropdownMenuItem>
           ) : (
-            <DropdownMenuItem
-              onClick={() => handleManage('disable')}
-              disabled={isRoot}
-            >
+            <DropdownMenuItem onClick={() => handleManage('disable')}>
               {t('Disable')}
               <DropdownMenuShortcut>
                 <PowerOff size={16} />
               </DropdownMenuShortcut>
             </DropdownMenuItem>
           ))}
-
-        {!independent && isAdmin && !isRoot && (
-          <DropdownMenuItem onClick={() => handleManage('demote')}>
-            {t('Demote')}
-            <DropdownMenuShortcut>
-              <ArrowDown size={16} />
-            </DropdownMenuShortcut>
-          </DropdownMenuItem>
-        )}
-
-        {!independent && !isAdmin && (
-          <DropdownMenuItem onClick={() => handleManage('promote')}>
-            {t('Promote')}
-            <DropdownMenuShortcut>
-              <ArrowUp size={16} />
-            </DropdownMenuShortcut>
-          </DropdownMenuItem>
-        )}
 
         {accounts && (
           <DropdownMenuItem
@@ -326,7 +293,6 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
                 event.preventDefault()
                 setResetPasskeyOpen(true)
               }}
-              disabled={isRoot}
             >
               {t('Reset Passkey')}
               <DropdownMenuShortcut>
@@ -339,7 +305,6 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
                 event.preventDefault()
                 setResetTwoFAOpen(true)
               }}
-              disabled={isRoot}
             >
               {t('Reset 2FA')}
               <DropdownMenuShortcut>
@@ -352,7 +317,6 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
             <DropdownMenuItem
               onClick={handleDelete}
               className='text-destructive focus:text-destructive'
-              disabled={isRoot}
             >
               {t('Delete')}
               <DropdownMenuShortcut>

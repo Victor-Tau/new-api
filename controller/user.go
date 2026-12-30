@@ -266,7 +266,11 @@ func Register(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if err := common.Validate.Struct(&user); err != nil {
+	if err := common.ValidateNewAccountPassword(user.Password); err != nil {
+		writeSecurityOperationError(c, err)
+		return
+	}
+	if err := common.Validate.StructExcept(&user, "Password"); err != nil {
 		common.ApiErrorT(c, "Invalid input {{error}}", map[string]any{"error": err.Error()})
 		return
 	}
@@ -413,12 +417,6 @@ func GetAllUsers(c *gin.Context) {
 func SearchUsers(c *gin.Context) {
 	keyword := c.Query("keyword")
 	group := c.Query("group")
-	var role *int
-	if roleStr := c.Query("role"); roleStr != "" {
-		if parsed, err := strconv.Atoi(roleStr); err == nil {
-			role = &parsed
-		}
-	}
 	var status *int
 	if statusStr := c.Query("status"); statusStr != "" {
 		if parsed, err := strconv.Atoi(statusStr); err == nil {
@@ -428,10 +426,10 @@ func SearchUsers(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
 	sortOptions := model.NewUserSortOptions(c.Query("sort_by"), c.Query("sort_order"))
 	if domain.Current() == domain.Platform {
-		listManagedUsers(c, management.UserQuery{Page: pageInfo.Page, Size: pageInfo.PageSize, Sort: sortOptions, Keyword: keyword, Group: group, Role: role, Status: status})
+		listManagedUsers(c, management.UserQuery{Page: pageInfo.Page, Size: pageInfo.PageSize, Sort: sortOptions, Keyword: keyword, Group: group, Status: status})
 		return
 	}
-	users, total, err := model.SearchUsers(keyword, group, role, status, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), sortOptions)
+	users, total, err := model.SearchUsers(keyword, group, status, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), sortOptions)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -583,12 +581,11 @@ func buildSelfUserData(user *model.User) map[string]any {
 			"setting": common.GetJsonString(settingsJSON), "permissions": permissions, "sidebar_modules": userSetting.SidebarModules,
 		}
 	}
-	return map[string]any{
+	data := map[string]any{
 		"id":                user.Id,
 		"username":          user.Username,
 		"display_name":      user.DisplayName,
 		"has_password":      user.HasPassword,
-		"role":              user.Role,
 		"status":            user.Status,
 		"email":             user.Email,
 		"github_id":         user.GitHubId,
@@ -613,6 +610,10 @@ func buildSelfUserData(user *model.User) map[string]any {
 		"sidebar_modules":   userSetting.SidebarModules, // 正确提取sidebar_modules字段
 		"permissions":       permissions,
 	}
+	if domain.Current() != domain.Retail {
+		data["role"] = user.Role
+	}
+	return data
 }
 
 // 计算用户权限的辅助函数
@@ -775,7 +776,7 @@ func UpdateUser(c *gin.Context) {
 	if originUser == nil {
 		return
 	}
-	if updatedUser.Role != common.RoleGuestUser && updatedUser.Role != originUser.Role {
+	if (domain.Current() == domain.Retail && updatedUser.AdminPermissions != nil) || (updatedUser.Role != common.RoleGuestUser && updatedUser.Role != originUser.Role) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
@@ -1106,9 +1107,20 @@ func CreateUser(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if err := common.Validate.Struct(&user); err != nil {
+	if err := common.ValidateNewAccountPassword(user.Password); err != nil {
+		writeSecurityOperationError(c, err)
+		return
+	}
+	if err := common.Validate.StructExcept(&user, "Password"); err != nil {
 		common.ApiErrorT(c, "Invalid input {{error}}", map[string]any{"error": err.Error()})
 		return
+	}
+	if domain.Current() == domain.Retail {
+		if user.AdminPermissions != nil || user.Role != 0 && user.Role != common.RoleCommonUser {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		user.Role = common.RoleCommonUser
 	}
 	if !common.IsValidateRole(user.Role) {
 		common.ApiErrorT(c, "Invalid parameters")
@@ -1122,7 +1134,10 @@ func CreateUser(c *gin.Context) {
 		common.ApiErrorT(c, "Cannot create users with permission level equal to or higher than yourself")
 		return
 	}
-	auditParams := map[string]any{"role": user.Role}
+	auditParams := map[string]any{}
+	if domain.Current() != domain.Retail {
+		auditParams["role"] = user.Role
+	}
 	// Creating an administrator grants privilege just like promoting one.
 	if user.Role >= common.RoleAdminUser {
 		authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserCreate, service.AdminUserCreateContext{Role: user.Role})
@@ -1136,7 +1151,7 @@ func CreateUser(c *gin.Context) {
 		Username:    user.Username,
 		Password:    user.Password,
 		DisplayName: user.DisplayName,
-		Role:        user.Role, // 保持管理员设置的角色
+		Role:        user.Role,
 	}
 	authzTouched := false
 	if err := model.DB.Transaction(func(tx *gorm.DB) error {
@@ -1226,6 +1241,10 @@ func ManageUser(c *gin.Context) {
 	err := common.DecodeJson(c.Request.Body, &req)
 
 	if err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if domain.Current() == domain.Retail && (req.Action == "promote" || req.Action == "demote") {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}

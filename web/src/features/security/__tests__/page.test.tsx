@@ -45,7 +45,6 @@ const profile: UserProfile = {
   id: 1,
   username: 'alice',
   display_name: 'Alice',
-  role: 1,
   group: 'default',
   quota: 1000000,
   used_quota: 0,
@@ -68,9 +67,11 @@ beforeEach(() => {
     removeItem: () => undefined,
   })
   vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined)
-  useAuthStore
-    .getState()
-    .auth.setUser({ ...profile, permissions: { sidebar_settings: false } })
+  useAuthStore.getState().auth.setUser({
+    ...profile,
+    role: 1,
+    permissions: { sidebar_settings: false },
+  })
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/user/access_tokens') {
       return { data: { success: true, data: { items: [], legacy: null } } }

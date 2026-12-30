@@ -86,7 +86,7 @@ type User struct {
 	HasPassword           bool                       `json:"-" gorm:"-:all"`
 	OriginalPassword      string                     `json:"original_password" gorm:"-:all"` // this field is only for Password change verification, don't save it to database!
 	DisplayName           string                     `json:"display_name" gorm:"index" validate:"max=20"`
-	Role                  int                        `json:"role" gorm:"type:int;default:1"`   // admin, common
+	Role                  int                        `json:"role" gorm:"type:int;default:1"`   // Persisted only for platform and legacy stores.
 	Status                int                        `json:"status" gorm:"type:int;default:1"` // enabled, disabled
 	Email                 string                     `json:"email" gorm:"index" validate:"max=50"`
 	GitHubId              string                     `json:"github_id" gorm:"column:github_id;index"`
@@ -123,7 +123,46 @@ type User struct {
 	inviterReward *InvitationReward
 }
 
+// Note: .agents/notes/implemented/architecture/2026-12-30-domain-migration.md
+// Shared authentication code uses a principal class. Retail derives it
+// from the service boundary and never reads or writes a user-selected role.
+func (user *User) BeforeSave(tx *gorm.DB) error {
+	if domain.Current() == domain.Retail {
+		if user.Role != 0 && user.Role != common.RoleCommonUser {
+			return ErrSiteMismatch
+		}
+		tx.Statement.Omits = append(tx.Statement.Omits, "Role")
+	}
+	return nil
+}
+
+func (user *User) AfterFind(_ *gorm.DB) error {
+	if domain.Current() == domain.Retail {
+		user.Role = common.RoleCommonUser
+	}
+	return nil
+}
+
+// Omit makes GORM enumerate every other model column, including the
+// platform-only role. Exclude it explicitly on both retail schema versions.
+func privateUserColumns() []string {
+	if domain.Current() == domain.Retail {
+		return []string{"password", "access_token", "role"}
+	}
+	return []string{"password", "access_token"}
+}
+
+func accountRoleColumn() string {
+	if domain.Current() == domain.Retail {
+		return strconv.Itoa(common.RoleCommonUser) + " AS role"
+	}
+	return "role"
+}
+
 func (user *User) BeforeCreate(_ *gorm.DB) error {
+	if domain.Current() == domain.Retail {
+		user.Role = common.RoleCommonUser
+	}
 	if user.Group == "" {
 		user.Group = common.BaseVIPGroup
 	}
@@ -413,8 +452,6 @@ func GetMaxUserId() int {
 
 func personalUsers(tx *gorm.DB) *gorm.DB {
 	switch domain.Current() {
-	case domain.Retail:
-		tx = tx.Where("role = ?", common.RoleCommonUser)
 	case domain.Platform:
 		tx = tx.Where("role IN ?", []int{common.RoleAdminUser, common.RoleRootUser})
 	case domain.Enterprise, domain.Relay:
@@ -444,7 +481,7 @@ func GetAllUsers(pageInfo *common.PageInfo, sortOptions ...UserSortOptions) (use
 
 	// Get paginated users within same transaction
 	order := resolveUserSortOptions(sortOptions)
-	err = order.Apply(personalUsers(tx.Unscoped())).Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Omit("password", "access_token").Find(&users).Error
+	err = order.Apply(personalUsers(tx.Unscoped())).Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Omit(privateUserColumns()...).Find(&users).Error
 	if err != nil {
 		tx.Rollback()
 		return nil, 0, err
@@ -458,22 +495,22 @@ func GetAllUsers(pageInfo *common.PageInfo, sortOptions ...UserSortOptions) (use
 	return users, total, nil
 }
 
-func SearchUsers(keyword string, group string, role *int, status *int, startIdx int, num int, sortOptions ...UserSortOptions) (users []*User, total int64, err error) {
+func SearchUsers(keyword string, group string, status *int, startIdx int, num int, sortOptions ...UserSortOptions) (users []*User, total int64, err error) {
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		users, total, err = searchUsers(tx, keyword, group, role, status, startIdx, num, resolveUserSortOptions(sortOptions))
+		users, total, err = searchUsers(tx, keyword, group, status, startIdx, num, resolveUserSortOptions(sortOptions))
 		return err
 	})
 	return users, total, err
 }
 
-func SearchRetailUsers(tx *gorm.DB, keyword, group string, role, status *int, startIdx, num int, order UserSortOptions) ([]*User, int64, error) {
+func SearchRetailUsers(tx *gorm.DB, keyword, group string, status *int, startIdx, num int, order UserSortOptions) ([]*User, int64, error) {
 	if domain.Current() != domain.Retail || startIdx < 0 || num < 1 || num > 100 {
 		return nil, 0, ErrSiteMismatch
 	}
-	return searchUsers(tx, keyword, group, role, status, startIdx, num, order)
+	return searchUsers(tx, keyword, group, status, startIdx, num, order)
 }
 
-func searchUsers(tx *gorm.DB, keyword, group string, role, status *int, startIdx, num int, order UserSortOptions) ([]*User, int64, error) {
+func searchUsers(tx *gorm.DB, keyword, group string, status *int, startIdx, num int, order UserSortOptions) ([]*User, int64, error) {
 	var users []*User
 	var total int64
 	// 构建基础查询
@@ -495,9 +532,6 @@ func searchUsers(tx *gorm.DB, keyword, group string, role, status *int, startIdx
 	if group != "" {
 		query = query.Where(commonGroupCol+" = ?", group)
 	}
-	if role != nil {
-		query = query.Where("role = ?", *role)
-	}
 	if status != nil {
 		if *status == -1 {
 			query = query.Where("deleted_at IS NOT NULL")
@@ -513,7 +547,7 @@ func searchUsers(tx *gorm.DB, keyword, group string, role, status *int, startIdx
 	}
 
 	// 获取分页数据
-	err = order.Apply(query.Omit("password", "access_token")).Limit(num).Offset(startIdx).Find(&users).Error
+	err = order.Apply(query.Omit(privateUserColumns()...)).Limit(num).Offset(startIdx).Find(&users).Error
 	if err != nil {
 		return nil, 0, err
 	}
@@ -532,7 +566,7 @@ func GetPersonalUserByIDWithDB(tx *gorm.DB, id int) (*User, error) {
 		return nil, gorm.ErrRecordNotFound
 	}
 	var user User
-	err := personalUsers(tx).Omit("password", "access_token").First(&user, id).Error
+	err := personalUsers(tx).Omit(privateUserColumns()...).First(&user, id).Error
 	return &user, err
 }
 
@@ -548,7 +582,7 @@ func GetUserById(id int, selectAll bool) (*User, error) {
 	if selectAll {
 		err = DB.First(&user, "id = ?", id).Error
 	} else {
-		err = DB.Omit("password", "access_token").First(&user, "id = ?", id).Error
+		err = DB.Omit(privateUserColumns()...).First(&user, "id = ?", id).Error
 	}
 	return &user, err
 }
@@ -567,7 +601,7 @@ func GetSelfUserById(id int) (*User, error) {
 		HasPassword bool `gorm:"column:has_password"`
 	}
 	err := DB.Model(&User{}).Select([]string{
-		"id", "username", "display_name", "role", "status", "email",
+		"id", "username", "display_name", accountRoleColumn(), "status", "email",
 		"github_id", "discord_id", "oidc_id", "wechat_id", "telegram_id",
 		"group", "vip_level", "quota", "used_quota", "request_count", "aff_code", "aff_count",
 		"aff_quota", "aff_history", "inviter_id", "invitation_disabled", "linux_do_id", "setting",
@@ -1023,7 +1057,7 @@ func (user *User) delete(identity *AuthSessionIdentity) (int64, error) {
 				return err
 			}
 			var role int
-			if err := tx.Model(&User{}).Where("id = ?", user.Id).Select("role").Scan(&role).Error; err != nil {
+			if err := tx.Model(&User{}).Where("id = ?", user.Id).Select(accountRoleColumn()).Scan(&role).Error; err != nil {
 				return err
 			}
 			if role == common.RoleRootUser {
@@ -1329,7 +1363,7 @@ func ResetUserPasswordByEmail(email string, password string) error {
 }
 
 func IsAdmin(userId int) bool {
-	if userId == 0 {
+	if domain.Current() == domain.Retail || userId == 0 {
 		return false
 	}
 	var user User
@@ -1657,6 +1691,9 @@ func (user *User) FillUserByLinuxDOId() error {
 }
 
 func RootUserExists() bool {
+	if domain.Current() == domain.Retail {
+		return false
+	}
 	var user User
 	err := DB.Where("role = ?", common.RoleRootUser).First(&user).Error
 	if err != nil {

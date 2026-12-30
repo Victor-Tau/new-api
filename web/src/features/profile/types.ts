@@ -43,8 +43,8 @@ export interface UserProfile {
   username: string
   /** Display name */
   display_name: string
-  /** User role (1=普通用户, 10=管理员, 100=超级管理员) */
-  role: number
+  /** Only platform and organization profiles carry a principal class. */
+  role?: number
   /** Email address */
   email?: string
   /** User group */

@@ -78,6 +78,8 @@ export type Member = {
 }
 export type MemberGroup = { id: number; code: string; name: string }
 export type MemberAction =
+  | 'set_registration'
+  | 'issue_code'
   | 'create_member'
   | 'update_member'
   | 'disable_member'
@@ -88,6 +90,7 @@ export type MemberTarget = {
   action: MemberAction
   member?: Member
   keyID?: number
+  enabled?: boolean
 }
 
 export function memberSchema(t: TFunction, action: MemberAction) {
@@ -98,6 +101,7 @@ export function memberSchema(t: TFunction, action: MemberAction) {
     .max(512, t('Reason is too long'))
   return z
     .object({
+      mode: z.enum(['single', 'multiple']),
       username: z.string().trim().max(20, t('Use at most 20 characters')),
       display_name: z.string().trim().max(20, t('Use at most 20 characters')),
       email: z.union([
@@ -114,12 +118,13 @@ export function memberSchema(t: TFunction, action: MemberAction) {
       groups: z.array(z.string()),
     })
     .superRefine((v, ctx) => {
-      if (action === 'create_member' && !v.username)
+      if (action === 'create_member' && !v.username) {
         ctx.addIssue({
           code: 'custom',
           path: ['username'],
           message: t('Enter a username'),
         })
+      }
     })
 }
 
@@ -133,6 +138,10 @@ export function memberChange(target: MemberTarget, values: MemberForm) {
     group_ids: values.groups.map(Number),
   }
   switch (target.action) {
+    case 'issue_code':
+      return { ...common, mode: values.mode }
+    case 'set_registration':
+      return { ...common, enabled: target.enabled }
     case 'create_member':
       return {
         ...common,
@@ -198,12 +207,13 @@ export function keySchema(t: TFunction, groups: string[], max: number) {
         v.order.length > max ||
         new Set(v.order).size !== v.order.length ||
         v.order.some((g) => !groups.includes(g))
-      )
+      ) {
         ctx.addIssue({
           code: 'custom',
           path: ['order'],
           message: t('Select one to {{max}} available groups', { max }),
         })
+      }
     })
 }
 

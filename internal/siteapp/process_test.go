@@ -181,7 +181,7 @@ func TestDomainProcesses(t *testing.T) {
 	}
 	site, err := model.SiteByPath(platformDB, "platform")
 	require.NoError(t, err)
-	op := management.OrganizationUpdate{Action: "create", Name: "Acme", Path: "acme", Admin: model.MemberInput{Username: "customer"}, InitialPassword: uuid.NewString()}
+	op := management.OrganizationUpdate{Action: "create", Name: "Acme", Path: "acme", Admin: model.MemberInput{Username: "customer"}, InitialPassword: "Ab1" + uuid.NewString()}
 	body, err := common.Marshal(map[string]any{"AdminID": 1, "SiteID": site.ID, "Permission": authz.OrganizationWrite, "RequestID": "create", "OperationID": "create-once", "Reason": "setup", "Payload": op})
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
@@ -416,7 +416,7 @@ func midjourneyFixture(t *testing.T, platform *gorm.DB, relay, retail *process, 
 		require.NoError(t, err)
 		const funds = 5000000
 		user := model.User{Username: "mj-customer", Role: common.RoleCommonUser, Quota: funds, Group: "VIP0"}
-		require.NoError(t, db.Omit("AffCode").Create(&user).Error)
+		require.NoError(t, db.Omit("AffCode", "Role").Create(&user).Error)
 		token := model.Token{UserId: user.Id, SiteID: site.ID, Key: "mjretailfixture", RemainQuota: funds, ModelLimitsEnabled: true, ModelLimits: "mj_imagine"}
 		require.NoError(t, db.Create(&token).Error)
 		other := model.Token{UserId: user.Id, SiteID: site.ID, Key: "mjsecondfixture", RemainQuota: funds}

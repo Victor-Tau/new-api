@@ -20,6 +20,7 @@ import {
   ACCOUNT_PASSWORD_MAX_LENGTH,
   ACCOUNT_PASSWORD_MIN_LENGTH,
   countPasswordCharacters,
+  passwordComposition,
 } from '@/lib/password-policy'
 
 // A password is only guessable as a whole: one of these, ignoring case, with
@@ -50,13 +51,6 @@ const STRAIGHT_RUNS = [
   'asdfghjkl',
   'zxcvbnm',
 ]
-const LOWERCASE_PATTERN = /\p{Ll}/u
-const UPPERCASE_PATTERN = /\p{Lu}/u
-const DIGIT_PATTERN = /\p{N}/u
-const SYMBOL_PATTERN = /[\p{P}\p{S}]/u
-
-// Only the account length policy decides whether a password is accepted.
-// The other rules are strength hints and never block a password.
 export const PASSWORD_RECOMMENDED_LENGTH = 15
 const PASSWORD_GOOD_LENGTH = 12
 const PASSPHRASE_LENGTH = 20
@@ -65,7 +59,7 @@ export type PasswordStrengthRuleId =
   | 'length'
   | 'long'
   | 'case'
-  | 'digit'
+  | 'composition'
   | 'symbol'
 export type PasswordStrengthScore = 0 | 1 | 2 | 3 | 4
 export type PasswordStrengthLabel =
@@ -160,14 +154,9 @@ export function evaluatePasswordStrength(
   } else if (characterCount > ACCOUNT_PASSWORD_MAX_LENGTH) {
     lengthState = 'too-long'
   }
-  const meetsRequirements = lengthState === 'valid'
-  const hasLowercase = LOWERCASE_PATTERN.test(password)
-  const hasUppercase = UPPERCASE_PATTERN.test(password)
-  const hasDigit = DIGIT_PATTERN.test(password)
-  const hasSymbol = SYMBOL_PATTERN.test(password)
-  const variety = [hasLowercase, hasUppercase, hasDigit, hasSymbol].filter(
-    Boolean
-  ).length
+  const { lower, upper, digit, symbol, valid } = passwordComposition(password)
+  const meetsRequirements = lengthState === 'valid' && valid
+  const variety = [lower, upper, digit, symbol].filter(Boolean).length
   const guessable = isGuessablePassword(password)
   const score = getPasswordScore(
     characterCount,
@@ -183,11 +172,11 @@ export function evaluatePasswordStrength(
     characterCount,
     lengthState,
     rules: [
-      { id: 'length', met: meetsRequirements },
+      { id: 'length', met: lengthState === 'valid' },
+      { id: 'composition', met: valid },
       { id: 'long', met: characterCount >= PASSWORD_RECOMMENDED_LENGTH },
-      { id: 'case', met: hasLowercase && hasUppercase },
-      { id: 'digit', met: hasDigit },
-      { id: 'symbol', met: hasSymbol },
+      { id: 'case', met: lower && upper },
+      { id: 'symbol', met: symbol },
     ],
   }
 }

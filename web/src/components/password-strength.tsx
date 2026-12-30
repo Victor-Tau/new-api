@@ -25,6 +25,7 @@ import { MOTION_TRANSITION } from '@/lib/motion'
 import {
   ACCOUNT_PASSWORD_MAX_LENGTH,
   ACCOUNT_PASSWORD_MIN_LENGTH,
+  PASSWORD_COMBINATION,
 } from '@/lib/password-policy'
 import { cn } from '@/lib/utils'
 
@@ -41,7 +42,7 @@ const RULE_LABELS: Record<PasswordStrengthRuleId, string> = {
   length: '8–128 characters',
   long: '15 or more characters',
   case: 'Uppercase and lowercase letters',
-  digit: 'A number',
+  composition: PASSWORD_COMBINATION,
   symbol: 'A symbol',
 }
 
@@ -130,9 +131,14 @@ export function PasswordStrength(props: PasswordStrengthProps) {
   const [settledAnnouncement, setSettledAnnouncement] = useState('')
   const tone = METER_TONES[strength.score]
   const isEmpty = strength.lengthState === 'empty'
-  const requirementRule = strength.rules.find((rule) => rule.id === 'length')
+  const requirements = strength.rules.filter(
+    (rule) => rule.id === 'length' || rule.id === 'composition'
+  )
   const suggestionRules = useMemo(
-    () => strength.rules.filter((rule) => rule.id !== 'length'),
+    () =>
+      strength.rules.filter(
+        (rule) => rule.id !== 'length' && rule.id !== 'composition'
+      ),
     [strength.rules]
   )
   const unmetSuggestionLabels = useMemo(
@@ -199,14 +205,12 @@ export function PasswordStrength(props: PasswordStrengthProps) {
   ])
 
   useEffect(() => {
-    if (!announcement) {
-      setSettledAnnouncement('')
-      return
-    }
-
-    const timeoutId = window.setTimeout(() => {
-      setSettledAnnouncement(announcement)
-    }, 700)
+    const timeoutId = window.setTimeout(
+      () => {
+        setSettledAnnouncement(announcement)
+      },
+      announcement ? 700 : 0
+    )
 
     return () => window.clearTimeout(timeoutId)
   }, [announcement])
@@ -265,13 +269,18 @@ export function PasswordStrength(props: PasswordStrengthProps) {
           {t('Password requirement')}
         </p>
         <ul>
-          {requirementRule && (
+          {requirements.map((rule) => (
             <PasswordRuleItem
-              rule={requirementRule}
-              label={requirementLabel}
+              key={rule.id}
+              rule={rule}
+              label={
+                rule.id === 'length'
+                  ? requirementLabel
+                  : t(RULE_LABELS[rule.id])
+              }
               shouldReduceMotion={shouldReduceMotion}
             />
-          )}
+          ))}
         </ul>
       </div>
 
@@ -292,7 +301,7 @@ export function PasswordStrength(props: PasswordStrengthProps) {
       </div>
 
       <p aria-live='polite' className='sr-only'>
-        {settledAnnouncement}
+        {announcement && settledAnnouncement}
       </p>
     </div>
   )

@@ -36,7 +36,6 @@ const target: User = {
   id: 2,
   username: 'managed-user',
   display_name: 'Managed user',
-  role: 1,
   status: 1,
   quota: 0,
   used_quota: 0,
@@ -294,9 +293,9 @@ it('keeps platform invitations separate from customer creation and exposes a per
   })
   const post = vi.spyOn(api, 'post')
   renderInProvider(<Administrators />)
-  await userEvent.click(
-    screen.getByRole('button', { name: 'Platform administrators' })
-  )
+  expect(
+    await screen.findByRole('heading', { name: 'Platform administrators' })
+  ).toBeVisible()
   await userEvent.click(
     await screen.findByRole('button', { name: 'Invite administrator' })
   )
@@ -309,8 +308,59 @@ it('keeps platform invitations separate from customer creation and exposes a per
 
 it('does not expose the platform administrator directory to a non-root user', () => {
   useAuthStore.getState().auth.setUser({ id: 2, username: 'reader', role: 10 })
+  const get = vi.spyOn(api, 'get')
   renderInProvider(<Administrators />)
+  expect(get).not.toHaveBeenCalled()
   expect(
-    screen.queryByRole('button', { name: 'Platform administrators' })
+    screen.queryByRole('heading', { name: 'Platform administrators' })
   ).not.toBeInTheDocument()
+})
+
+it('filters administrators independently and opens account status and permission controls for the matching operator', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
+    if (url === '/api/authz/catalog') {
+      return { data: { success: true, data: { roles: [], resources: [] } } }
+    }
+    if (url !== '/api/admin/administrators') throw new Error('Unexpected route')
+    const params = config?.params as Record<string, string> | undefined
+    const match = params?.keyword === 'ops' && params?.status === '2'
+    return {
+      data: {
+        success: true,
+        data: {
+          items: match
+            ? [
+                {
+                  id: 3,
+                  username: 'ops-alice',
+                  version: 1,
+                  status: 2,
+                  admin_permissions: {},
+                },
+              ]
+            : [],
+          total: match ? 1 : 0,
+        },
+      },
+    }
+  })
+  renderInProvider(<Administrators />)
+  await userEvent.type(
+    await screen.findByRole('searchbox', { name: 'Administrator username' }),
+    'ops{Enter}'
+  )
+  await userEvent.selectOptions(
+    screen.getByRole('combobox', { name: 'Status' }),
+    '2'
+  )
+  expect(await screen.findByText('ops-alice')).toBeVisible()
+  expect(get.mock.calls.every(([url]) => !url.startsWith('/api/user'))).toBe(
+    true
+  )
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Administrator access' })
+  )
+  expect(await screen.findByRole('dialog', { name: 'ops-alice' })).toBeVisible()
+  expect(screen.getByRole('option', { name: 'Enabled' })).toBeInTheDocument()
 })

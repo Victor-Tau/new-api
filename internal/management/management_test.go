@@ -98,7 +98,7 @@ func testRetail(t *testing.T, mux *http.ServeMux, site *model.Site) {
 	pat := "private-token"
 	users := []model.User{
 		{Id: 7, Username: "customer", DisplayName: "Customer", Password: "private-password", Email: "private@invalid.test", AccessToken: &pat, AuthVersion: 9, Role: common.RoleCommonUser, Status: common.UserStatusEnabled},
-		{Id: 42, Username: "operator", Password: "private-hash", Role: common.RoleRootUser, Status: common.UserStatusEnabled},
+		{Id: 42, Username: "operator", Password: "private-hash", AccountType: model.AccountOrganization, OrganizationID: 12, Status: common.UserStatusEnabled},
 	}
 	require.NoError(t, db.Omit("AffCode").Create(&users).Error)
 	require.NoError(t, db.Create(&model.TwoFA{UserId: 42, IsEnabled: true}).Error)
@@ -112,6 +112,10 @@ func testRetail(t *testing.T, mux *http.ServeMux, site *model.Site) {
 	require.Equal(t, http.StatusOK, res.Code)
 	assert.Contains(t, res.Body.String(), `"total":1`)
 	assert.Contains(t, res.Body.String(), `"version":9`)
+	assert.NotContains(t, res.Body.String(), `"role"`)
+	detail := send(t, mux, GetAccount, 7, "customer", nil)
+	require.Equal(t, http.StatusOK, detail.Code)
+	assert.NotContains(t, detail.Body.String(), `"role"`)
 	assert.NotContains(t, res.Body.String(), "operator")
 	assert.NotContains(t, res.Body.String(), "private")
 	export := send(t, mux, ExportUsers, 0, "export", UserQuery{})
@@ -201,13 +205,14 @@ func testAdministratorRecovery(t *testing.T, site *model.Site) {
 	require.NoError(t, err)
 	second, err := model.CreateAdministratorRecovery(operator)
 	require.NoError(t, err)
-	password := "My generated fixture password 16284"
+	password := "Ab123456"
 	foreign := *site
 	foreign.ID++
 	require.Error(t, model.RedeemAdministratorRecovery(&foreign, first, password))
+	require.ErrorIs(t, model.RedeemAdministratorRecovery(site, first, "password123"), common.ErrAccountPasswordComplexity)
 	require.NoError(t, model.RedeemAdministratorRecovery(site, first, password))
 	require.Error(t, model.RedeemAdministratorRecovery(site, first, password))
-	require.Error(t, model.RedeemAdministratorRecovery(site, second, "replacement fixture password"))
+	require.Error(t, model.RedeemAdministratorRecovery(site, second, "replacement fixture password!1"))
 	require.NoError(t, db.First(operator, operator.Id).Error)
 	assert.True(t, common.ValidatePasswordAndHash(password, operator.Password))
 	assert.EqualValues(t, 2, operator.AuthVersion)
@@ -219,5 +224,5 @@ func testAdministratorRecovery(t *testing.T, site *model.Site) {
 	require.NoError(t, err)
 	require.ErrorIs(t, model.UpdateAdministrator(db, operator.Id, 1, common.UserStatusDisabled), model.ErrOrganizationConflict)
 	require.NoError(t, model.UpdateAdministrator(db, operator.Id, operator.AuthVersion, common.UserStatusDisabled))
-	require.Error(t, model.RedeemAdministratorRecovery(site, suspended, "new fixture password"))
+	require.Error(t, model.RedeemAdministratorRecovery(site, suspended, "new fixture password!1"))
 }

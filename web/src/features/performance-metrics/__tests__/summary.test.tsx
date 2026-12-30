@@ -18,13 +18,17 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, waitFor } from '@testing-library/react'
+import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { LogStatCards } from '@/features/dashboard/components/models/log-stat-cards'
 import { PerformanceOverview } from '@/features/dashboard/components/models/performance-overview'
 import { PerformanceHealthPanel } from '@/features/dashboard/components/overview/performance-health-panel'
 import { ModelDetailsPerformance } from '@/features/pricing/components/model-details-performance'
 import { UptimeSparkline } from '@/features/pricing/components/model-details-uptime-sparkline'
 import { api } from '@/lib/api'
+import { createAppQueryClient, resetEnrollmentNotice } from '@/lib/query-client'
+import { useAuthStore } from '@/stores/auth-store'
 
 const chart = vi.hoisted(() =>
   vi.fn(
@@ -122,6 +126,40 @@ function renderModelDetails() {
 }
 
 describe('server performance summaries', () => {
+  it('shows the enrollment notice for a blocked usage request only once even when metrics also fail', async () => {
+    client = createAppQueryClient()
+    const notify = vi.spyOn(toast, 'error').mockReturnValue('notice')
+    const request = vi.spyOn(api, 'get').mockImplementation(async () => {
+      throw Object.assign(new Error('Forbidden'), {
+        response: {
+          status: 403,
+          data: { code: 'SECURITY_ENROLLMENT_REQUIRED' },
+        },
+      })
+    })
+    useAuthStore.getState().auth.setUser({ id: 1, role: 100, username: 'root' })
+    try {
+      render(<LogStatCards />)
+      await waitFor(() => expect(notify).toHaveBeenCalledTimes(1))
+      expect(request).toHaveBeenCalledWith('/api/data/', expect.anything())
+      render(
+        <QueryClientProvider client={client}>
+          <PerformanceOverview />
+        </QueryClientProvider>
+      )
+      await screen.findByText('No performance data available')
+      expect(request).toHaveBeenCalledWith('/api/data/perf-metrics/summary', {
+        params: { hours: 24 },
+      })
+      expect(notify).toHaveBeenCalledTimes(1)
+    } finally {
+      resetEnrollmentNotice()
+      useAuthStore.getState().auth.reset()
+      notify.mockRestore()
+      request.mockRestore()
+    }
+  })
+
   it.each([PerformanceHealthPanel, PerformanceOverview])(
     'shows the site-wide weighted summary on the administrator dashboard',
     async (Component) => {

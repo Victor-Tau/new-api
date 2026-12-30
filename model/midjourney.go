@@ -292,7 +292,7 @@ func ReserveMidjourney(site *Site, task *Midjourney) error {
 	}
 	return DB.Transaction(func(tx *gorm.DB) error {
 		var user User
-		if err := lockForUpdate(tx).Select("id", "quota", "role", "account_type", "organization_id", "status").First(&user, task.UserId).Error; err != nil {
+		if err := lockForUpdate(tx).Select("id", "quota", accountRoleColumn(), "account_type", "organization_id", "status").First(&user, task.UserId).Error; err != nil {
 			return err
 		}
 		if user.Status != common.UserStatusEnabled || user.Role != common.RoleCommonUser || user.AccountType != AccountPersonal || user.OrganizationID != 0 || user.Quota < task.Quota {

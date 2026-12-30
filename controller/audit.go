@@ -18,7 +18,7 @@ import (
 // action 的 params 填充。本地化展示文案在前端 i18n 模板中维护，本表是语言中立的
 // 英文基线——调用方因此无需在每个埋点处手写句子（避免与 params 重复书写同一份值）。
 var auditContentTemplates = map[string]string{
-	"user.create":               "Created user ${username} (role ${role})",
+	"user.create":               "Created user ${username}",
 	"user.referral_update":      "Updated referral permissions for ${username} (ID: ${id})",
 	"user.growth_adjust":        "Adjusted VIP growth points for ${username} (ID: ${id}) from ${from} to ${to}",
 	"user.update":               "Updated user ${username} (ID: ${id})",

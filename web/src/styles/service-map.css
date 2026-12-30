@@ -21,8 +21,8 @@ For commercial licensing, please contact support@quantumnous.com
    when the dashboard has room for the two outer bends. */
 .service-map {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 5rem minmax(0, 1fr);
-  grid-template-rows: auto 4.25rem auto 4.25rem auto;
+  grid-template-columns: minmax(0, 1fr) clamp(4.25rem, 20%, 6rem) minmax(0, 1fr);
+  grid-template-rows: auto minmax(4.75rem, auto) auto minmax(4.75rem, auto) auto;
   grid-template-areas:
     'platform platform platform'
     'manageRetail configure manageEnterprise'
@@ -45,6 +45,7 @@ For commercial licensing, please contact support@quantumnous.com
   display: grid;
   place-items: center;
   min-width: 0;
+  padding-block: 0.75rem;
 }
 
 .service-link:not(.service-control),
@@ -71,12 +72,16 @@ For commercial licensing, please contact support@quantumnous.com
 
 @container (min-width: 43rem) {
   .service-map {
-    grid-template-columns: 1fr 0.85fr 1.1fr 0.85fr 1fr;
+    grid-template-columns: minmax(0, 1fr) 16% minmax(0, 1fr) 16% minmax(0, 1fr);
     grid-template-rows: auto minmax(9rem, auto) auto;
     grid-template-areas:
       'startTop manageRetail retail retailRelay endTop'
       'platform configure configure configure relay'
       'startBottom manageEnterprise enterprise enterpriseRelay endBottom';
+  }
+
+  .service-link {
+    padding: 0 0.75rem;
   }
 
   .service-link::before {

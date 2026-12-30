@@ -33,7 +33,6 @@ import {
 } from '@/components/drawer-layout'
 import { PasswordInput } from '@/components/password-input'
 import { PasswordStrength } from '@/components/password-strength'
-import { PermissionMatrix } from '@/components/permission-matrix'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import {
@@ -48,14 +47,6 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import {
   Sheet,
   SheetClose,
   SheetContent,
@@ -66,31 +57,20 @@ import {
 } from '@/components/ui/sheet'
 import { Textarea } from '@/components/ui/textarea'
 import { toIntlLocale } from '@/i18n/languages'
-import {
-  ADMIN_PERMISSION_ACTIONS,
-  ADMIN_PERMISSION_RESOURCES,
-  EMPTY_PERMISSION_CATALOG,
-  hasPermission,
-  normalizeAdminPermissions,
-  type AdminPermissionMatrix,
-} from '@/lib/admin-permissions'
+import { hasPermission } from '@/lib/admin-permissions'
 import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
 import { formatNumber, formatQuota, parseQuotaFromDollars } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
-import { accountPasswordSchema } from '@/lib/password-policy'
-import { ROLE } from '@/lib/roles'
+import {
+  accountPasswordSchema,
+  PASSWORD_REQUIREMENTS,
+} from '@/lib/password-policy'
 import { AuthOperationError } from '@/lib/secure-verification'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { splitPlatform } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
-import {
-  createUser,
-  updateUser,
-  getUser,
-  getGroups,
-  getPermissionCatalog,
-} from '../api'
+import { createUser, updateUser, getUser, getGroups } from '../api'
 import { BINDING_FIELDS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
 import {
   userFormSchema,
@@ -123,11 +103,6 @@ export function UsersMutateDrawer({
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [quotaDialogOpen, setQuotaDialogOpen] = useState(false)
   const [loadedUserId, setLoadedUserId] = useState<number>()
-  // Matrix as loaded from the server; an unchanged matrix is not resubmitted so
-  // routine edits of an administrator do not require step-up verification.
-  const [loadedPermissions, setLoadedPermissions] =
-    useState<AdminPermissionMatrix>()
-
   // Fetch groups
   const { data: groupsData } = useQuery({
     queryKey: ['groups'],
@@ -136,13 +111,6 @@ export function UsersMutateDrawer({
   })
 
   const groups = groupsData?.data || []
-
-  // Permission catalog is owned by the backend; fetched once and reused.
-  const { data: permissionCatalog = EMPTY_PERMISSION_CATALOG } = useQuery({
-    queryKey: ['admin-permission-catalog'],
-    queryFn: async () => requireServerSuccess(await getPermissionCatalog()),
-    staleTime: 5 * 60 * 1000,
-  })
 
   const form = useForm<UserFormValues>({
     resolver: zodResolver(userFormSchema),
@@ -158,7 +126,6 @@ export function UsersMutateDrawer({
         .then((result) => {
           if (!active) return
           if (result.success && result.data) {
-            setLoadedPermissions(result.data.admin_permissions)
             form.reset(transformUserToFormDefaults(result.data))
             setLoadedUserId(result.data.id)
           } else {
@@ -183,12 +150,8 @@ export function UsersMutateDrawer({
 
   const currentQuotaRaw =
     useWatch({ control: form.control, name: 'quota_dollars' }) || 0
-  const selectedRole = useWatch({ control: form.control, name: 'role' })
-  const canEditAdminPermissions =
-    !splitPlatform && currentUser?.role === ROLE.SUPER_ADMIN
   const canAdjust =
     !splitPlatform || hasPermission(currentUser, 'retail', 'billing_write')
-  const targetIsAdmin = (selectedRole ?? currentRow?.role ?? 0) >= ROLE.ADMIN
   const growthLoaded = currentRow?.id === loadedUserId
 
   const onSubmit = async (data: UserFormValues) => {
@@ -196,7 +159,7 @@ export function UsersMutateDrawer({
       if (!accountPasswordSchema.safeParse(data.password ?? '').success) {
         form.setError('password', {
           type: 'manual',
-          message: t('Password must contain between 8 and 128 characters.'),
+          message: t(PASSWORD_REQUIREMENTS),
         })
         return
       }
@@ -204,45 +167,16 @@ export function UsersMutateDrawer({
 
     setIsSubmitting(true)
     try {
-      const payload = transformFormDataToPayload(
-        data,
-        currentRow?.id,
-        permissionCatalog
-      )
-      if (
-        isUpdate &&
-        payload.admin_permissions &&
-        JSON.stringify(payload.admin_permissions) ===
-          JSON.stringify(
-            normalizeAdminPermissions(loadedPermissions, permissionCatalog)
-          )
-      ) {
-        delete payload.admin_permissions
-      }
-      // Resetting a password, rewriting admin permissions, or creating an
-      // administrator changes who can sign in or what they may do.
+      const payload = transformFormDataToPayload(data, currentRow?.id)
       let proofToken: string | undefined
-      if (isUpdate && currentRow) {
-        if (payload.password || payload.admin_permissions) {
-          const proof = await requestVerification({
-            scope: 'admin.user.update',
-            context: { user_id: currentRow.id },
-            title: t('Verify to update user credentials'),
-            description: t(
-              'Confirm your identity before changing the account {{username}}.',
-              { username: currentRow.username }
-            ),
-          })
-          if (!proof) return
-          proofToken = proof.proof_token
-        }
-      } else if ((payload.role ?? 0) >= ROLE.ADMIN) {
+      if (currentRow && payload.password) {
         const proof = await requestVerification({
-          scope: 'admin.user.create',
-          context: { role: payload.role ?? ROLE.ADMIN },
-          title: t('Verify to create administrator'),
+          scope: 'admin.user.update',
+          context: { user_id: currentRow.id },
+          title: t('Verify to update user credentials'),
           description: t(
-            'Confirm your identity before creating an administrator account.'
+            'Confirm your identity before changing the account {{username}}.',
+            { username: currentRow.username }
           ),
         })
         if (!proof) return
@@ -253,7 +187,7 @@ export function UsersMutateDrawer({
             payload as typeof payload & { id: number },
             proofToken
           )
-        : await createUser(payload, proofToken)
+        : await createUser(payload)
 
       if (result.success) {
         toast.success(
@@ -282,7 +216,6 @@ export function UsersMutateDrawer({
     try {
       const result = requireServerSuccess(await getUser(currentRow.id))
       if (result.success && result.data) {
-        setLoadedPermissions(result.data.admin_permissions)
         form.reset(transformUserToFormDefaults(result.data))
       }
       triggerRefresh()
@@ -345,47 +278,6 @@ export function UsersMutateDrawer({
                     </FormItem>
                   )}
                 />
-
-                {!splitPlatform && !isUpdate && (
-                  <FormField
-                    control={form.control}
-                    name='role'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Role')}</FormLabel>
-                        <Select
-                          items={[
-                            { value: '1', label: t('Common User') },
-                            { value: '10', label: t('Admin') },
-                          ]}
-                          onValueChange={(value) =>
-                            value !== null &&
-                            field.onChange(Number.parseInt(value))
-                          }
-                          value={String(field.value)}
-                        >
-                          <FormControl>
-                            <SelectTrigger>
-                              <SelectValue placeholder={t('Select a role')} />
-                            </SelectTrigger>
-                          </FormControl>
-                          <SelectContent alignItemWithTrigger={false}>
-                            <SelectGroup>
-                              <SelectItem value='1'>
-                                {t('Common User')}
-                              </SelectItem>
-                              <SelectItem value='10'>{t('Admin')}</SelectItem>
-                            </SelectGroup>
-                          </SelectContent>
-                        </Select>
-                        <FormDescription>
-                          {t("Set the user's role (cannot be Root)")}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                )}
 
                 <FormField
                   control={form.control}
@@ -571,56 +463,6 @@ export function UsersMutateDrawer({
                   />
                 </SideDrawerSection>
               )}
-
-              {canEditAdminPermissions &&
-                targetIsAdmin &&
-                permissionCatalog.resources.length > 0 && (
-                  <SideDrawerSection>
-                    <h3 className='text-sm font-medium'>
-                      {t('Admin Permissions')}
-                    </h3>
-                    <p className='text-muted-foreground text-xs'>
-                      {t(
-                        'Default administrator permissions can be overridden for this user.'
-                      )}
-                    </p>
-                    <FormField
-                      control={form.control}
-                      name='admin_permissions'
-                      render={({ field }) => {
-                        const selected = normalizeAdminPermissions(
-                          field.value,
-                          permissionCatalog
-                        )
-                        return (
-                          <FormItem>
-                            <PermissionMatrix
-                              resources={permissionCatalog.resources}
-                              value={selected}
-                              onChange={field.onChange}
-                            />
-                            <FormMessage />
-                          </FormItem>
-                        )
-                      }}
-                    />
-                    {currentUser && (
-                      <p className='text-muted-foreground text-xs'>
-                        {hasPermission(
-                          currentUser,
-                          ADMIN_PERMISSION_RESOURCES.CHANNEL,
-                          ADMIN_PERMISSION_ACTIONS.SENSITIVE_WRITE
-                        )
-                          ? t(
-                              'Your account can edit sensitive channel settings.'
-                            )
-                          : t(
-                              'Your account cannot edit sensitive channel settings.'
-                            )}
-                      </p>
-                    )}
-                  </SideDrawerSection>
-                )}
 
               {/* Binding Information (Read-only) */}
               {isUpdate && (

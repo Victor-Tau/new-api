@@ -28,7 +28,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import useDialogState from '@/hooks/use-dialog'
 import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
 import { useUserDisplay } from '@/hooks/use-user-display'
-import { sitePath } from '@/lib/site'
+import { siteKind, sitePath } from '@/lib/site'
 import type { AuthUser } from '@/stores/auth-store'
 
 import { MOBILE_DRAWER_ANIMATION, MOBILE_DRAWER_CONFIG } from '../constants'
@@ -105,10 +105,16 @@ function MobileUserProfile({ user, onNavigate }: MobileUserProfileProps) {
               {displayName}
             </p>
             <div className='flex items-center gap-1.5'>
-              <span className='text-muted-foreground text-xs'>{roleLabel}</span>
+              {siteKind !== 'retail' && (
+                <span className='text-muted-foreground text-xs'>
+                  {roleLabel}
+                </span>
+              )}
               {user.group && (
                 <>
-                  <span className='text-muted-foreground text-xs'>·</span>
+                  {siteKind !== 'retail' && (
+                    <span className='text-muted-foreground text-xs'>·</span>
+                  )}
                   <span className='text-muted-foreground text-xs'>
                     {String(user.group)}
                   </span>

@@ -77,7 +77,6 @@ export async function searchUsers(
   const {
     keyword = '',
     group = '',
-    role = '',
     status = '',
     p = 1,
     page_size = 10,
@@ -87,7 +86,6 @@ export async function searchUsers(
   const queryParams = new URLSearchParams()
   queryParams.set('keyword', keyword)
   queryParams.set('group', group)
-  if (role) queryParams.set('role', role)
   if (status) queryParams.set('status', status)
   queryParams.set('p', String(p))
   queryParams.set('page_size', String(page_size))
@@ -115,26 +113,14 @@ export async function adjustUserGrowth(
   return requireServerSuccess(response.data).data
 }
 
-/**
- * Create a new user. Creating an administrator requires an
- * `admin.user.create` proof.
- */
 export async function createUser(
-  data: UserFormData,
-  proofToken?: string
+  data: UserFormData
 ): Promise<ApiResponse<User>> {
-  const res = await api.post(
-    '/api/user/',
-    data,
-    securityProofConfig(proofToken)
-  )
+  const res = await api.post('/api/user/', data)
   return res.data
 }
 
-/**
- * Update an existing user. Changing the password or the admin permission
- * matrix requires an `admin.user.update` proof.
- */
+/** Changing the password requires an admin.user.update proof. */
 export async function updateUser(
   data: UserFormData & { id: number },
   proofToken?: string
@@ -158,7 +144,7 @@ export async function deleteUser(
 }
 
 /**
- * Manage user (promote, demote, enable, disable, delete); requires an
+ * Manage user (enable, disable, delete); requires an
  * `admin.user.manage` proof (`admin.user.delete` for deletion)
  */
 export async function manageUser(

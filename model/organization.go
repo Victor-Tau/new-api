@@ -151,11 +151,8 @@ func createPendingMember(tx *gorm.DB, site *Site, input MemberInput, passwordHas
 }
 
 func createAdministrator(tx *gorm.DB, site *Site, admin AdministratorInput) (*OrganizationMember, error) {
-	if strings.TrimSpace(admin.InitialPassword) == "" || utf8.RuneCountInString(admin.InitialPassword) < 15 {
-		return nil, ErrInitialPassword
-	}
 	hash, err := common.HashAccountPassword(admin.InitialPassword)
-	if errors.Is(err, common.ErrAccountPasswordLength) {
+	if errors.Is(err, common.ErrAccountPasswordLength) || errors.Is(err, common.ErrAccountPasswordComplexity) {
 		return nil, ErrInitialPassword
 	}
 	if err != nil {

@@ -25,7 +25,7 @@ import { installBuildMetadata } from '@/lib/build-metadata'
 import { applyFaviconToDom } from '@/lib/dom-utils'
 import '@/lib/dayjs'
 import { initializeFrontendCache } from '@/lib/frontend-cache'
-import { createAppQueryClient } from '@/lib/query-client'
+import { createAppQueryClient, resetEnrollmentNotice } from '@/lib/query-client'
 import { siteRoot } from '@/lib/site'
 import { readCachedStatus, statusQueryOptions } from '@/lib/status-query'
 
@@ -56,6 +56,8 @@ const router = createRouter({
   defaultPreload: 'intent',
   defaultPreloadStaleTime: 0,
 })
+
+router.subscribe('onBeforeNavigate', resetEnrollmentNotice)
 
 // Register the router instance for type safety
 declare module '@tanstack/react-router' {

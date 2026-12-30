@@ -71,13 +71,13 @@ it('requires a new password before the first administrator session can start', a
   ).toBeVisible()
   expect(password).toHaveValue('')
   expect(finishLogin).not.toHaveBeenCalled()
-  await user.type(screen.getByLabelText('New password'), 'own password')
-  await user.type(screen.getByLabelText('Confirm password'), 'own password')
+  await user.type(screen.getByLabelText('New password'), 'Own passphrase1')
+  await user.type(screen.getByLabelText('Confirm password'), 'Own passphrase1')
   await user.click(screen.getByRole('button', { name: 'Change password' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   expect(post).toHaveBeenLastCalledWith(
     '/api/organization/activate',
-    { token: 'one-time', password: 'own password' },
+    { token: 'one-time', password: 'Own passphrase1' },
     expect.objectContaining({ skipAuthRefresh: true })
   )
   expect(post).toHaveBeenCalledTimes(2)

@@ -67,7 +67,6 @@ async function renderUsers(initialEntry = '/users/') {
               id: 2,
               username: 'premium-user',
               display_name: '',
-              role: 1,
               status: 1,
               quota: 0,
               used_quota: 0,
@@ -109,6 +108,12 @@ async function renderUsers(initialEntry = '/users/') {
     </QueryClientProvider>
   )
   await screen.findByText('premium-user')
+  expect(
+    screen.queryByRole('button', { name: /^Role/ })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('columnheader', { name: 'Role' })
+  ).not.toBeInTheDocument()
   return { get, router }
 }
 

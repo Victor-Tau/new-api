@@ -63,7 +63,10 @@ async function openPlatform(role: number) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  client.setQueryData(STATUS_QUERY_KEY, { system_name: 'New API' })
+  client.setQueryData(STATUS_QUERY_KEY, {
+    system_name: 'New API',
+    SidebarModulesAdmin: JSON.stringify({ personal: { enabled: false } }),
+  })
   useAuthStore.getState().auth.setUser({
     id: 1,
     username: 'operator',
@@ -93,7 +96,7 @@ async function openPlatform(role: number) {
       </DirectionProvider>
     </QueryClientProvider>
   )
-  return { get, user: userEvent.setup() }
+  return { get, user: userEvent.setup(), router }
 }
 
 test('platform admins can open request logs and permitted organizations from the same sidebar', async () => {
@@ -118,10 +121,11 @@ test('platform admins can open request logs and permitted organizations from the
     '/platform/usage-logs/task'
   )
   expect(screen.getByRole('link', { name: 'Channels' })).toBeVisible()
-  expect(
-    screen.getByRole('link', { name: 'Personal and platform users' })
-  ).toHaveAttribute('href', '/platform/users')
-  expect(screen.getByRole('link', { name: 'Security & Access' })).toBeVisible()
+  expect(screen.getByRole('link', { name: 'Personal users' })).toHaveAttribute(
+    'href',
+    '/platform/users'
+  )
+  expect(screen.queryByRole('link', { name: 'Security & Access' })).toBeNull()
   expect(
     screen.queryByRole('link', {
       name: /Wallet|Playground|API Keys|Invoices|Profile|Audit Logs|Model groups|Pricing matrix|Organization billing|System Settings/,
@@ -136,7 +140,7 @@ test('platform admins can open request logs and permitted organizations from the
   await user.click(list)
   await waitFor(() => expect(list).toHaveAttribute('aria-current', 'page'))
   expect(logs).not.toHaveAttribute('aria-current')
-  const users = screen.getByRole('link', { name: 'User list' })
+  const users = screen.getByRole('link', { name: 'Organization members' })
   expect(users).toHaveAttribute(
     'href',
     '/platform/dashboard/organization-users'
@@ -192,4 +196,13 @@ test('on a narrow screen the sidebar opens on demand and closes after choosing a
   await waitFor(() =>
     expect(screen.queryByRole('dialog', { name: 'Sidebar' })).toBeNull()
   )
+})
+
+test('platform security stays in the account menu even when personal navigation is hidden', async () => {
+  const { user, router } = await openPlatform(ROLE.ADMIN)
+  await user.click(await screen.findByRole('button', { name: 'Account menu' }))
+  await user.click(
+    await screen.findByRole('menuitem', { name: 'Security & Access' })
+  )
+  await waitFor(() => expect(router.state.location.pathname).toBe('/security'))
 })

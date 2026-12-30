@@ -24,12 +24,21 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { z } from 'zod'
 
+import { StaticDataTable } from '@/components/data-table'
 import { Dialog } from '@/components/dialog'
+import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
+import { SectionPageLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
 import { PermissionMatrix } from '@/components/permission-matrix'
 import { Button } from '@/components/ui/button'
 import { Form, FormField } from '@/components/ui/form'
+import { Input } from '@/components/ui/input'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import {
   EnterpriseVerification,
   getEnterprise,
@@ -47,7 +56,6 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getPermissionCatalog } from '../api'
-import { useUsers } from './users-provider'
 
 const path = '/api/admin/administrators'
 type Administrator = {
@@ -59,35 +67,27 @@ type Administrator = {
 }
 
 export function Administrators() {
-  const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
   const viewer = useAuthStore((s) => s.auth.user)
-  const { requestVerification } = useUsers()
   if (viewer?.role !== ROLE.SUPER_ADMIN) return null
-  return (
-    <>
-      <Button size='sm' onClick={() => setOpen(true)}>
-        {t('Platform administrators')}
-      </Button>
-      {open && (
-        <EnterpriseVerification value={requestVerification}>
-          <Directory onClose={() => setOpen(false)} />
-        </EnterpriseVerification>
-      )}
-    </>
-  )
+  return <Directory />
 }
 
-function Directory(props: { onClose: () => void }) {
+function Directory() {
   const { t } = useTranslation()
+  const verification = useSecureVerification()
   const [page, setPage] = useState(1)
+  const [search, setSearch] = useState('')
+  const [keyword, setKeyword] = useState('')
+  const [status, setStatus] = useState('')
   const [editing, setEditing] = useState<Administrator | 'invite'>()
   const list = useQuery({
-    queryKey: ['administrators', page],
+    queryKey: ['administrators', page, keyword, status],
     queryFn: () =>
       getEnterprise<{ items: Administrator[]; total: number }>(path, {
         p: page,
         page_size: pageSize,
+        keyword,
+        status,
       }),
     gcTime: 0,
   })
@@ -95,79 +95,138 @@ function Directory(props: { onClose: () => void }) {
     queryKey: ['administrator-permissions'],
     queryFn: getPermissionCatalog,
   })
-  if (editing && catalog.data) {
-    return (
-      <AdministratorEditor
-        operator={editing === 'invite' ? undefined : editing}
-        catalog={catalog.data}
-        close={() => setEditing(undefined)}
-        onSaved={() => {
-          setEditing(undefined)
-          void list.refetch()
-        }}
-      />
-    )
-  }
   return (
-    <Dialog
-      open
-      title={t('Platform administrators')}
-      onOpenChange={(open) => {
-        if (!open) props.onClose()
-      }}
-    >
-      {list.isPending || catalog.isPending ? <LoadingState /> : null}
-      {(list.isError || catalog.isError) && (
-        <ErrorState
-          onRetry={() => {
-            void list.refetch()
-            void catalog.refetch()
-          }}
-        />
-      )}
-      {list.data && catalog.data && (
+    <SectionPageLayout stackActionsOnMobile>
+      <SectionPageLayout.Title>
+        {t('Platform administrators')}
+      </SectionPageLayout.Title>
+      <SectionPageLayout.Actions>
+        <Button onClick={() => setEditing('invite')} disabled={!catalog.data}>
+          {t('Invite administrator')}
+        </Button>
+      </SectionPageLayout.Actions>
+      <SectionPageLayout.Content>
         <div className='space-y-3'>
-          <Button onClick={() => setEditing('invite')}>
-            {t('Invite administrator')}
-          </Button>
-          {list.data.items.map((item) => (
-            <div
-              key={item.id}
-              className='flex items-center justify-between gap-2'
+          <form
+            className='flex flex-wrap items-center gap-2'
+            onSubmit={(event) => {
+              event.preventDefault()
+              setKeyword(search.trim())
+              setPage(1)
+            }}
+          >
+            <Input
+              className='max-w-sm min-w-32 flex-1'
+              type='search'
+              value={search}
+              maxLength={20}
+              placeholder={t('Administrator username')}
+              aria-label={t('Administrator username')}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+            <Button type='submit' variant='outline'>
+              {t('Search')}
+            </Button>
+            <NativeSelect
+              value={status}
+              aria-label={t('Status')}
+              onChange={(event) => {
+                setStatus(event.target.value)
+                setPage(1)
+              }}
             >
-              <span className='truncate'>{item.username}</span>
-              <span className='text-muted-foreground text-sm'>
-                {item.status === 1 ? t('Enabled') : t('Disabled')}
-              </span>
-              <Button
-                size='sm'
-                variant='outline'
-                onClick={() => setEditing(item)}
-              >
-                {t('Edit')}
-              </Button>
-            </div>
-          ))}
-          <OrganizationPage
-            page={page}
-            total={list.data.total}
-            rows={list.data.items.length}
-            onChange={setPage}
-          />
+              <NativeSelectOption value=''>
+                {t('All statuses')}
+              </NativeSelectOption>
+              <NativeSelectOption value='1'>{t('Enabled')}</NativeSelectOption>
+              <NativeSelectOption value='2'>{t('Disabled')}</NativeSelectOption>
+            </NativeSelect>
+          </form>
+          {(list.isPending || catalog.isPending) && <LoadingState />}
+          {(list.isError || catalog.isError) && (
+            <ErrorState
+              onRetry={() => {
+                void list.refetch()
+                void catalog.refetch()
+              }}
+            />
+          )}
+          {list.data && catalog.data && (
+            <>
+              <StaticDataTable
+                data={list.data.items}
+                getRowKey={(item) => item.id}
+                emptyContent={<EmptyState title={t('No results found.')} />}
+                columns={[
+                  {
+                    id: 'username',
+                    header: t('Username'),
+                    cell: (item) => item.username,
+                  },
+                  {
+                    id: 'status',
+                    header: t('Status'),
+                    cell: (item) =>
+                      item.status === 1 ? t('Enabled') : t('Disabled'),
+                  },
+                  {
+                    id: 'actions',
+                    header: t('Actions'),
+                    className: 'text-end',
+                    cell: (item) => (
+                      <Button
+                        size='sm'
+                        variant='outline'
+                        onClick={() => setEditing(item)}
+                      >
+                        {t('Administrator access')}
+                      </Button>
+                    ),
+                  },
+                ]}
+              />
+              <OrganizationPage
+                page={page}
+                total={list.data.total}
+                rows={list.data.items.length}
+                onChange={setPage}
+              />
+            </>
+          )}
+          <p className='text-muted-foreground text-sm'>
+            {t(
+              'Administrators can recover access or renew an expired invitation with Forgot password on the platform sign-in page.'
+            )}
+          </p>
         </div>
-      )}
-    </Dialog>
+        {editing && catalog.data && (
+          <EnterpriseVerification value={verification.requestVerification}>
+            <AdministratorEditor
+              operator={editing === 'invite' ? undefined : editing}
+              catalog={catalog.data}
+              verificationActive={verification.isActive}
+              close={() => setEditing(undefined)}
+              onSaved={() => {
+                setEditing(undefined)
+                void list.refetch()
+              }}
+            />
+          </EnterpriseVerification>
+        )}
+        <SecureVerificationDialog {...verification.dialogProps} />
+      </SectionPageLayout.Content>
+    </SectionPageLayout>
   )
 }
 
 function AdministratorEditor(props: {
+  verificationActive: boolean
   operator?: Administrator
   catalog: PermissionCatalog
   close: () => void
   onSaved: () => void
 }) {
   const { t } = useTranslation()
-  const { verificationActive } = useUsers()
   const write = useEnterpriseWrite()
   const existing = props.operator
   const schema = z.object({
@@ -232,7 +291,7 @@ function AdministratorEditor(props: {
   })
   return (
     <Dialog
-      open={!verificationActive}
+      open={!props.verificationActive}
       title={existing?.username ?? t('Invite administrator')}
       description={
         existing

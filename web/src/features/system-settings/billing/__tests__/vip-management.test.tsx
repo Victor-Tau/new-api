@@ -37,8 +37,8 @@ import { VipManagementSection } from '../vip-management-section'
 
 const tiers = Array.from({ length: 6 }, (_, level) => ({
   level,
-  key: 'VIP' + level,
-  name: 'Tier ' + level,
+  key: `VIP${level}`,
+  name: `Tier ${level}`,
   min_amount: level * 100,
 }))
 
@@ -62,8 +62,8 @@ function Fixture() {
   )
 }
 
-it('links to VIP management and saves tier and email rule changes together', async () => {
-  expect(getBillingSectionNavItems(i18next.t)).toEqual(
+it('keeps VIP out of system settings and saves tier and email rule changes together', async () => {
+  expect(getBillingSectionNavItems(i18next.t)).not.toEqual(
     expect.arrayContaining([
       expect.objectContaining({ title: 'VIP Management' }),
     ])

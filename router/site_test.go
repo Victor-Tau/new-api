@@ -56,6 +56,9 @@ func TestSiteDispatch(t *testing.T) {
 	engine.GET("/api/status", echo)
 	engine.POST("/api/user/login", echo)
 	engine.POST("/api/user/register", echo)
+	engine.POST("/api/organization/register", echo)
+	engine.GET("/api/organization/registration", echo)
+	engine.POST("/api/organization/members/enrollment", echo)
 	engine.GET("/api/setup", echo)
 	engine.GET("/api/user/:id", echo)
 	engine.GET("/api/user/self", echo)
@@ -80,8 +83,11 @@ func TestSiteDispatch(t *testing.T) {
 		assert.Equal(t, 200, rec.Code, path)
 		assert.Equal(t, "console", rec.Body.String(), path)
 	}
-	for _, section := range []string{"organizations", "organization-users", "model-groups", "pricing", "billing", "architecture"} {
-		path := "/dashboard/" + section
+	for _, path := range []string{
+		"/dashboard/organizations", "/dashboard/organization-users", "/dashboard/model-groups",
+		"/dashboard/pricing", "/dashboard/billing", "/dashboard/architecture", "/administrators",
+		"/billing/vip", "/billing/model-pricing", "/billing/group-pricing",
+	} {
 		assert.Equal(t, "console", request("GET", "/platform"+path).Body.String(), path)
 		for _, site := range []string{"/retail", "/acme"} {
 			assert.Equal(t, http.StatusNotFound, request("GET", site+path).Code, site+path)
@@ -105,6 +111,12 @@ func TestSiteDispatch(t *testing.T) {
 	assert.Equal(t, 400, rec.Code)
 	assert.JSONEq(t, `{"success":true}`, request("GET", "/platform/api/status").Body.String())
 	assert.Equal(t, "retail /v1/models /v1/models?q=a%2Fb", request("GET", "/retail/v1/models?q=a%2Fb").Body.String())
+	for path, method := range map[string]string{"/api/organization/register": "POST", "/api/organization/members/enrollment": "POST", "/api/organization/registration": "GET"} {
+		assert.Equal(t, http.StatusOK, request(method, "/acme"+path).Code)
+		for _, prefix := range []string{"/retail", "/platform"} {
+			assert.Equal(t, http.StatusNotFound, request(method, prefix+path).Code)
+		}
+	}
 	assert.Equal(t, "retail /api/user/login /api/user/login", request("POST", "/retail/api/user/login").Body.String())
 	assert.Equal(t, 200, request("GET", "/platform/api/setup").Code)
 	assert.Equal(t, 200, request("GET", "/platform/api/user/2").Code)

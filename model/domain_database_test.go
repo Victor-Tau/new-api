@@ -3,6 +3,7 @@ package model
 import (
 	"net/url"
 	"os"
+	"os/exec"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -59,6 +60,18 @@ func TestDomainDatabase(t *testing.T) {
 	}
 	for _, name := range []string{domain.Platform, domain.Retail, domain.Enterprise} {
 		t.Run(name, func(t *testing.T) {
+			// A process selects its service once. Exercise real retail hooks
+			// without changing the owner of other tests in this process.
+			if name == domain.Retail {
+				if os.Getenv("TEST_RETAIL_PROCESS") != "1" {
+					cmd := exec.Command(os.Args[0], "-test.run=^TestDomainDatabase$/^retail$")
+					cmd.Env = append(os.Environ(), "TEST_RETAIL_PROCESS=1")
+					out, err := cmd.CombinedOutput()
+					require.NoError(t, err, "%s", out)
+					return
+				}
+				domain.Set(domain.Retail)
+			}
 			t.Setenv("SQL_DSN", schema(t, name))
 			t.Setenv("LOG_SQL_DSN", schema(t, "organization_logs"))
 			if name == domain.Enterprise {
@@ -89,7 +102,29 @@ func TestDomainDatabase(t *testing.T) {
 				assert.Error(t, DB.Omit("AffCode").Create(&User{Username: "wrong", Role: common.RoleAdminUser, Quota: 10}).Error)
 				assert.Error(t, DB.Create(&Channel{Key: "upstream"}).Error)
 				if name == domain.Retail {
+					assert.False(t, DB.Migrator().HasColumn(&User{}, "role"))
 					checkRetailMJ(t, boot)
+					var customer User
+					require.NoError(t, DB.First(&customer).Error)
+					assert.Equal(t, common.RoleCommonUser, customer.Role)
+					profile, err := GetSelfUserById(customer.Id)
+					require.NoError(t, err)
+					assert.Equal(t, common.RoleCommonUser, profile.Role)
+					state, err := GetUserVerificationState(customer.Id)
+					require.NoError(t, err)
+					assert.Equal(t, common.RoleCommonUser, state.Role)
+					assert.False(t, IsAdmin(customer.Id))
+					byID, err := GetUserById(customer.Id, false)
+					require.NoError(t, err)
+					assert.Equal(t, common.RoleCommonUser, byID.Role)
+					managed, err := GetPersonalUserByID(customer.Id)
+					require.NoError(t, err)
+					assert.Equal(t, customer.Id, managed.Id)
+					page, total, err := SearchRetailUsers(DB, customer.Username, "", nil, 0, 5, NewUserSortOptions("id", "asc"))
+					require.NoError(t, err)
+					require.Len(t, page, 1)
+					assert.EqualValues(t, 1, total)
+					assert.Equal(t, customer.Id, page[0].Id)
 				}
 				if boot == 0 {
 					require.NoError(t, LOG_DB.Create(&Log{RequestId: "initial"}).Error)

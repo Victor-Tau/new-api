@@ -237,7 +237,7 @@ func TestOrganizationProvisioningHTTP(t *testing.T) {
 			handler(c)
 		})
 	}
-	const initial = "first sign-in secret"
+	const initial = "Ab123456"
 	provisionWith := func(path, password string) *httptest.ResponseRecorder {
 		raw := `{"name":"Example","path_key":"` + path + `","admin":{"username":"employee1","password":"` + password + `"},"reason":"test"}`
 		op, err := service.OrganizationOperation(site.ID, 0, 0, "create", []byte(raw))
@@ -253,7 +253,7 @@ func TestOrganizationProvisioningHTTP(t *testing.T) {
 	common.PasswordLoginEncryptionEnabled = true
 	require.Equal(t, http.StatusBadRequest, provision("unencrypted").Code)
 	common.PasswordLoginEncryptionEnabled = false
-	for _, password := range []string{"", "short", "                  "} {
+	for _, password := range []string{"", "short", "                  ", "password123"} {
 		failed := provisionWith("invalid", password)
 		require.Equal(t, http.StatusBadRequest, failed.Code)
 		assert.Equal(t, "ORGANIZATION_INITIAL_PASSWORD_INVALID", gjson.GetBytes(failed.Body.Bytes(), "code").String())
@@ -281,7 +281,7 @@ func TestOrganizationProvisioningHTTP(t *testing.T) {
 	assert.NotContains(t, response.Body.String(), initial)
 	assert.NotContains(t, response.Body.String(), "password")
 	checkConflict("企业1", "ORGANIZATION_SITE_PATH_CONFLICT", pathMessage)
-	require.Equal(t, http.StatusOK, provisionWith("企业2", "another enterprise pass").Code)
+	require.Equal(t, http.StatusOK, provisionWith("企业2", "another enterprise pass1!").Code)
 	second, err := model.SiteByPath(db, "企业2")
 	require.NoError(t, err)
 	other, err := model.SiteByPath(db, "企业1")
@@ -369,7 +369,7 @@ func TestOrganizationProvisioningHTTP(t *testing.T) {
 	assert.EqualValues(t, group.ID, item.Get("admin_group_ids.0").Int())
 	assert.False(t, item.Get("activation_token").Exists())
 
-	duplicate := `{"action":"replace_admin","admin":{"username":"employee1","password":"new initial password"},"reason":"test"}`
+	duplicate := `{"action":"replace_admin","admin":{"username":"employee1","password":"new initial password1!"},"reason":"test"}`
 	op, err = service.OrganizationOperation(site.ID, orgID, 0, "replace_admin", []byte(duplicate))
 	require.NoError(t, err)
 	conflict := grant(duplicate, issueSecurityEnrollmentProof(t, identity, op, service.VerificationMethodTwoFA), "", identity)
@@ -390,10 +390,10 @@ func TestOrganizationProvisioningHTTP(t *testing.T) {
 	assert.NotContains(t, challenge.Body.String(), initial)
 	assert.Contains(t, challenge.Header().Get("Cache-Control"), "no-store")
 	activate := func() bool {
-		result := request(`{"token":"`+token+`","password":"activation test passphrase"}`, other, service.AuthIdentity{}, ActivateOrganizationMember, "")
+		result := request(`{"token":"`+token+`","password":"activation test passphrase1!"}`, other, service.AuthIdentity{}, ActivateOrganizationMember, "")
 		require.Equal(t, http.StatusOK, result.Code)
 		assert.NotContains(t, result.Body.String(), token)
-		assert.NotContains(t, result.Body.String(), "activation test passphrase")
+		assert.NotContains(t, result.Body.String(), "activation test passphrase1!")
 		return gjson.GetBytes(result.Body.Bytes(), "success").Bool()
 	}
 	common.PasswordLoginEncryptionEnabled = true
@@ -402,7 +402,7 @@ func TestOrganizationProvisioningHTTP(t *testing.T) {
 	require.True(t, activate())
 	assert.False(t, activate())
 	assert.False(t, gjson.GetBytes(login(other, initial).Body.Bytes(), "success").Bool())
-	assert.NotEmpty(t, gjson.GetBytes(login(other, "activation test passphrase").Body.Bytes(), "data.access_token").String())
+	assert.NotEmpty(t, gjson.GetBytes(login(other, "activation test passphrase1!").Body.Bytes(), "data.access_token").String())
 }
 
 func TestOrganizationFinancialHTTPAndExport(t *testing.T) {
@@ -614,6 +614,51 @@ func TestOrganizationMemberViewsHTTP(t *testing.T) {
 	assert.EqualValues(t, key.Id, data.Get("0.id").Int())
 	assert.EqualValues(t, key.UsedQuota, data.Get("0.used_quota").Int())
 	assert.EqualValues(t, key.ReservedQuota, data.Get("0.reserved_quota").Int())
+	t.Run("organization enrollment", func(t *testing.T) {
+		require.NoError(t, db.AutoMigrate(&model.Option{}, &model.OrganizationAudit{}))
+		require.NoError(t, db.Create(&model.TwoFA{UserId: manager.UserID, IsEnabled: true, Secret: "JBSWY3DPEHPK3PXP"}).Error)
+		previous, encrypted := common.PasswordLoginEnabled, common.PasswordLoginEncryptionEnabled
+		common.PasswordLoginEnabled, common.PasswordLoginEncryptionEnabled = true, false
+		t.Cleanup(func() { common.PasswordLoginEnabled, common.PasswordLoginEncryptionEnabled = previous, encrypted })
+		post := func(handler gin.HandlerFunc, raw, proof string) *httptest.ResponseRecorder {
+			return securityEnrollmentRequest(http.MethodPost, "/api/organization", raw, proof, manager, func(c *gin.Context) {
+				c.Set(common.RequestIdKey, "org-join")
+				c.Request = c.Request.WithContext(model.WithSite(c.Request.Context(), &site))
+				handler(c)
+			})
+		}
+		approve := func(action, raw string) string {
+			op, err := service.OrganizationOperation(site.ID, org.ID, 0, action, []byte(raw))
+			require.NoError(t, err)
+			return issueSecurityEnrollmentProof(t, manager, op, service.VerificationMethodTwoFA)
+		}
+		success := func(handler gin.HandlerFunc, raw string) bool {
+			response := post(handler, raw, "")
+			assert.Empty(t, response.Result().Cookies())
+			assert.NotContains(t, response.Body.String(), "access_token")
+			return gjson.GetBytes(response.Body.Bytes(), "success").Bool()
+		}
+		const signUp = `{"username":"recruit","password":"Member92!"}`
+		const open = `{"action":"set_registration","enabled":true,"reason":"staffing"}`
+		const issue = `{"action":"issue_code","mode":"single","reason":"onboarding"}`
+		assert.False(t, success(RegisterOrganizationMember, signUp))
+		assert.Equal(t, http.StatusForbidden, post(ManageOrganizationEnrollment, open, "").Code)
+		proof := approve("set_registration", open)
+		assert.Equal(t, http.StatusForbidden, post(ManageOrganizationEnrollment, issue, proof).Code)
+		require.Equal(t, http.StatusOK, post(ManageOrganizationEnrollment, open, proof).Code)
+		require.Equal(t, http.StatusForbidden, post(ManageOrganizationEnrollment, open, proof).Code)
+		assert.False(t, success(RegisterOrganizationMember, `{"username":"recruit","password":"Member92!","role":100}`))
+		common.PasswordLoginEncryptionEnabled = true
+		assert.False(t, success(RegisterOrganizationMember, signUp))
+		common.PasswordLoginEncryptionEnabled = false
+		assert.True(t, success(RegisterOrganizationMember, signUp))
+		issued := post(ManageOrganizationEnrollment, issue, approve("issue_code", issue))
+		token := gjson.GetBytes(issued.Body.Bytes(), "data.activation_token").String()
+		require.NotEmpty(t, token)
+		raw := `{"username":"colleague","password":"Member92!","token":"` + token + `"}`
+		assert.True(t, success(ActivateOrganizationMember, raw))
+		assert.False(t, success(ActivateOrganizationMember, strings.ReplaceAll(raw, "colleague", "another")))
+	})
 	require.NoError(t, db.Model(&org).Update("admin_member_id", staff.ID).Error)
 	assert.Equal(t, 404, request(manager, staff.ID).Code)
 	assert.Equal(t, 404, request(manager, 0).Code)

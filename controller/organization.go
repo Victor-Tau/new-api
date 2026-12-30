@@ -43,7 +43,7 @@ func organizationFailure(c *gin.Context, err error) {
 			common.NewMessage("Configure ORG_SQL_DSN before creating an organization."),
 			gin.H{"code": "ORGANIZATION_DATABASE_REQUIRED"})
 	case errors.Is(err, model.ErrInitialPassword), errors.Is(err, common.ErrPasswordLegacyLimit):
-		message := "Enter a password of 15–128 characters that is not all whitespace."
+		message := common.AccountPasswordRequirements
 		if errors.Is(err, common.ErrPasswordLegacyLimit) {
 			message = common.ErrPasswordLegacyLimit.Error()
 		}
@@ -219,6 +219,9 @@ func WriteOrganization(c *gin.Context) {
 	admin := model.AdministratorInput{MemberInput: request.Admin.MemberInput}
 	if provision {
 		admin.InitialPassword, err = request.Admin.initialPassword()
+		if err == nil && common.ValidateNewAccountPassword(admin.InitialPassword) != nil {
+			err = model.ErrInitialPassword
+		}
 		if err != nil {
 			organizationFailure(c, err)
 			return

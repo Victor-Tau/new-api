@@ -36,7 +36,12 @@ import {
 } from '@/features/dashboard/api'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatCompactNumber, formatNumber } from '@/lib/format'
-import { requireServerSuccess } from '@/lib/server-error-message'
+import {
+  ENROLLMENT_REQUIRED_MESSAGE,
+  getServerErrorMessage,
+  getServerErrorMessageKey,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -50,15 +55,13 @@ function ServiceNode(props: {
   tone: IconBadgeTone
   name: string
   detail: string
-  wide?: boolean
+  steps: string[]
 }) {
   return (
     <div
       className={cn(
         'bg-card flex min-w-0 flex-col items-center justify-center gap-1 rounded-2xl border px-1.5 py-3 text-center shadow-xs [overflow-wrap:anywhere] @min-[43rem]:py-4',
-        props.area,
-        props.wide &&
-          '@max-[43rem]:flex-row @max-[43rem]:gap-3 @max-[43rem]:text-start'
+        props.area
       )}
     >
       <IconBadge tone={props.tone} size='lg' className='[&>svg]:size-5'>
@@ -68,7 +71,19 @@ function ServiceNode(props: {
         <strong className='text-sm font-semibold tracking-tight @max-xs:text-[13px]'>
           {props.name}
         </strong>
-        <span className='text-muted-foreground text-xs'>{props.detail}</span>
+        <ol className='my-1 grid gap-1 text-xs'>
+          {props.steps.map((step) => (
+            <li
+              key={step}
+              className='bg-muted/60 rounded-md px-1.5 py-1 @max-xs:px-0.5'
+            >
+              {step}
+            </li>
+          ))}
+        </ol>
+        <span className='text-muted-foreground border-t pt-2 text-xs'>
+          {props.detail}
+        </span>
       </div>
     </div>
   )
@@ -106,7 +121,7 @@ function Connection(props: {
     >
       <span
         className={cn(
-          'bg-card text-foreground z-10 max-w-full rounded-full border px-2 py-1 text-center text-sm font-semibold tabular-nums shadow-xs [overflow-wrap:anywhere]',
+          'bg-card text-foreground z-10 max-w-full rounded-full border px-2 py-1 text-center text-sm font-semibold tabular-nums @max-xs:px-1 @max-xs:text-xs shadow-xs [overflow-wrap:anywhere]',
           props.count == null && 'text-muted-foreground text-xs font-medium'
         )}
       >
@@ -125,14 +140,36 @@ function Diagram(props: { calls: ArchitectureCalls }) {
   const relay = t('Shared model service')
 
   return (
-    <figure aria-label={t('System architecture')} className='@container'>
-      <div className='service-map mx-auto max-w-5xl'>
+    <figure
+      aria-label={t('System architecture')}
+      className='@container mx-auto max-w-6xl'
+    >
+      <figcaption className='text-muted-foreground mb-5 flex flex-wrap justify-start gap-x-5 gap-y-2 text-xs'>
+        <span className='flex items-center gap-2'>
+          <span
+            aria-hidden='true'
+            className='w-6 shrink-0 border-t-2 border-dashed border-current'
+          />
+          {t('Management and configuration')}
+        </span>
+        <span className='flex items-center gap-2'>
+          <span
+            aria-hidden='true'
+            className='border-info w-6 shrink-0 border-t-2'
+          />
+          {t('Relay operations')}
+        </span>
+      </figcaption>
+      <div className='service-map'>
         <ServiceNode
           area='[grid-area:platform]'
-          wide
           icon={DashboardSquare01Icon}
           tone='info'
           name={platform}
+          steps={[
+            t('Authorize and audit commands'),
+            t('Publish model and channel settings'),
+          ]}
           detail={t('Platform database')}
         />
         <Connection
@@ -161,6 +198,10 @@ function Diagram(props: { calls: ArchitectureCalls }) {
           icon={UserIcon}
           tone='chart-4'
           name={retail}
+          steps={[
+            t('Verify API keys and subscriptions'),
+            t('Reserve and settle charges'),
+          ]}
           detail={t('Personal database')}
         />
         <ServiceNode
@@ -168,6 +209,10 @@ function Diagram(props: { calls: ArchitectureCalls }) {
           icon={Building04Icon}
           tone='chart-5'
           name={enterprise}
+          steps={[
+            t('Check contracts and member limits'),
+            t('Settle against the enterprise wallet'),
+          ]}
           detail={t('Business and profile databases')}
         />
         <Connection
@@ -184,11 +229,14 @@ function Diagram(props: { calls: ArchitectureCalls }) {
         />
         <ServiceNode
           area='[grid-area:relay]'
-          wide
           icon={AiNetworkIcon}
           tone='success'
           name={relay}
-          detail={t('Upstream adapters')}
+          steps={[
+            t('Route requests to upstream providers'),
+            t('Record execution receipts'),
+          ]}
+          detail={t('Local configuration and receipts')}
         />
         <div
           aria-hidden='true'
@@ -204,19 +252,6 @@ function Diagram(props: { calls: ArchitectureCalls }) {
           className='service-turn service-bottom [grid-area:endBottom]'
         />
       </div>
-      <figcaption className='text-muted-foreground mt-5 flex flex-wrap justify-center gap-x-5 gap-y-2 text-xs'>
-        <span className='flex items-center gap-2'>
-          <span
-            aria-hidden='true'
-            className='w-6 border-t-2 border-dashed border-current'
-          />
-          {t('Management and configuration')}
-        </span>
-        <span className='flex items-center gap-2'>
-          <span aria-hidden='true' className='border-info w-6 border-t-2' />
-          {t('Relay operations')}
-        </span>
-      </figcaption>
     </figure>
   )
 }
@@ -240,7 +275,14 @@ export function ServiceMap() {
   const refresh = () => void query.refetch()
   if (query.isError) {
     return (
-      <ErrorState title={t('Could not load service calls')} onRetry={refresh} />
+      <ErrorState
+        title={
+          getServerErrorMessageKey(query.error) === ENROLLMENT_REQUIRED_MESSAGE
+            ? getServerErrorMessage(query.error)
+            : t('Could not load service calls')
+        }
+        onRetry={refresh}
+      />
     )
   }
   return (
