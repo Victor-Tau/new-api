@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.8.0...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v1.0.0...main)
+
+## [v1.0.0](https://github.com/Victor-Tau/new-api/compare/v0.8.0...v1.0.0) - 2026-12-30
 
 - **1.0.0 需要全新安装**。[四服务安装程序](./docs/deployment/deployment.md#四服务-docker-安装)分别初始化平台、个人、企业业务、企业资料四个 PostgreSQL 库。已有安装请保留原版环境和备份。新版拒绝接管旧库。
 - 平台「数据看板」新增[系统架构图](./docs/architecture/overview.md#系统架构图)，在五条连线上显示各服务启动以来的内部调用次数。
