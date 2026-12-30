@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v1.1.0...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v1.1.1...main)
+
+## [v1.1.1](https://github.com/Victor-Tau/new-api/compare/v1.1.0...v1.1.1) - 2026-12-30
 
 - 开发、测试和正式部署的主库与日志库统一使用 PostgreSQL，移除其他数据库驱动和兼容分支。测试前请按[本机验证步骤](./docs/deployment/local-development.md#go)准备隔离库。
 - 发布时并行构建平台和客户前端，复用 Go 包缓存，保留同一提交的组件校验和镜像签名。维护者可留空发布工作流的标签和恢复摘要，单独演练编译。
