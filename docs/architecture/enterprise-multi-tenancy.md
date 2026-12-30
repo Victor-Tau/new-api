@@ -14,7 +14,7 @@
 | 一家企业有自己的管理员和员工账号 | 管理员可创建和停用员工、分配消费上限、查看本企业消费记录。员工账号只属于一家企业，和个人账号分开 |
 | 企业共享预付余额 | 设置上限不划款，员工实际使用才产生企业支出。员工离职无需退回预算 |
 | 员工上限允许最后一笔超出预估 | 已发生的费用全额入账，超限后停止新请求。多个已放行请求可能陆续结算 |
-| 合同支持浮动价和锁定价 | 企业可按模型组约定不同倍率。平台调价时，只有浮动价合同的新请求跟随变价 |
+| 合同支持浮动价和锁定价 | 首次签约默认锁价，续约表单沿用上一版的价格方式。企业可按模型组约定不同倍率。平台调价时，只有浮动价合同的新请求跟随变价 |
 | 企业从零开通 | 原账号、API Key、余额和历史记录保留个人业务行为。首版不做跨实例导入、存量账号转企业或旧域名迁移 |
 
 首版暂不引入部门、多企业身份切换、授信月结、企业自建渠道和独立域名。
@@ -104,11 +104,13 @@ flowchart TD
 
 在[平台控制台](../../web/src/features/enterprise/platform.tsx)操作前，平台管理员须先在安全设置中启用 2FA 或 Passkey。企业权限按查看、开户与维护、合同读取与发布、充值、冲正、退款、读取账单和对账分别授予。模型组维护另需渠道敏感设置权限。
 
-1. **平台开通。** 开启密码登录后，平台管理员从 `/platform/` 侧边栏的「企业管理」进入「企业列表」。填写企业名称、专属路径和企业管理员资料。初始密码可手动填写 15 至 128 个字符，或点击「生成强密码」生成 24 位随机密码。确认后，通过安全渠道将登录地址、用户名和初始密码交给本人。关闭交接窗口后无法再查看密码。
+1. **平台开通。** 配置[企业用户库](../deployment/deployment.md#企业用户库)并开启密码登录后，平台管理员从 `/platform/` 侧边栏的「企业管理」进入「企业列表」。填写企业名称、专属路径和企业管理员资料。初始密码可手动填写 15 至 128 个字符，或点击「生成强密码」生成 24 位随机密码。确认后，通过安全渠道将登录地址、用户名和初始密码交给本人。关闭交接窗口后无法再查看密码。
 2. **首次登录。** 企业管理员在企业专属登录页输入用户名和初始密码，按提示设置不同的新密码，再用新密码登录并启用 2FA 或 Passkey。初始密码从开户起 24 小时内有效。若已过期或遗失，请联系平台管理员使用「更换管理员」创建新账号。更换时原账号立即停用。
 3. **授权和分配。** 开户时企业钱包余额为零。平台设置管理员消费上限，发布合同后在「管理员授权」中分配模型组，到「企业账务」登记充值。管理员本人也受合同、钱包和本人限额约束，不能自行提升额度。企业详情提供登录地址、站点根地址和 OpenAI 兼容 Base URL。
 4. **员工使用。** 企业管理员在本企业「成员」中创建员工，分配可用组和消费上限。新员工默认无可用组、上限为零。员工通过登录页的「激活企业账号」输入 15 分钟内有效的一次性激活码并设置密码。登录后可在模型广场查看可用价格，创建固定模型组或 Auto Key。企业管理界面仅显示 Key 名称、掩码、状态和用量。
 5. **停用与对账。** 停用员工后撤销其会话并停用其 Key，恢复账号不自动恢复已撤销的 Key。暂停企业或合同到期后拒绝新调用，保留授权管理员的只读对账入口。已发生的消费、退款和在途任务继续归原企业。
+
+有企业查看权限的平台管理员进入「企业管理 → 用户列表」，选择企业后可查看该企业的用户 ID、成员 ID、账号、角色、状态、上限和模型组。允许查看暂停服务的企业。切换企业会回到该企业的第一页。这个列表只读，日常人员管理仍由企业管理员在企业站办理。
 
 平台「个人与平台用户」只列出个人和平台账号。企业管理员和员工只出现在所属企业的成员列表。个人和不同企业可以使用相同的用户名和邮箱，账号、密码、权限和余额互相独立。企业内用户名和非空邮箱须通过[本企业查重](../../model/organization.go)，邮箱可留空。路径已占用或本企业账号重复时，按表单提示修改后重新确认。平台全站请求日志仍然可见，同名账号按用户 ID 区分。
 
@@ -221,7 +223,9 @@ Key 可用额度 = max(0, Key 限额 − Key 净消费 − Key 在途预留)
 | 对象 | 关键字段或约束 |
 | --- | --- |
 | `sites` | 站点 ID、类型（平台、个人、企业）、规范路径段 `path_key`、企业 ID、状态和版本。全表路径唯一，每家企业只关联一个站点。平台、个人站各一条固定记录，无企业 ID |
-| `users`、`organizations` | 用户按 `account_type` 和 `organization_id` 区分，个人和平台账号的企业 ID 为 0。用户名和企业 ID 联合唯一。企业保存名称、状态、管理员成员 ID、账单时区、限流配置和策略版本 |
+| 主库 `users`、`organizations` | 个人和平台账号的企业 ID 为 0。企业保存名称、状态、管理员成员 ID、账单时区、限流配置和策略版本 |
+| 主库 `organization_principals` | 全局用户 ID、企业 ID、有效资料版本、角色、状态及鉴权版本，和成员、会话在同一事务中更新 |
+| 企业用户库 `organization_users` | 按企业隔离用户名、邮箱、姓名、密码哈希和个人设置。查询同时核对企业 ID、用户 ID 和有效版本，未提交的版本不可登录 |
 | `organization_members` | 企业 ID、用户 ID、成员状态、上限类型、上限值。用户 ID 全局唯一，企业归属不可修改。管理员由企业的管理员成员 ID 确定，必须属于本企业 |
 | `organization_member_groups` | 成员允许的模型组，按企业、成员和模型组唯一。授权不得超出企业合同 |
 | `model_groups`、`model_group_models`、`model_group_channels` | 组编码唯一，组与模型、组与渠道分别多对多。模型采用规范化的对外名称，关联去重 |
@@ -235,7 +239,7 @@ Key 可用额度 = max(0, Key 限额 − Key 净消费 − Key 在途预留)
 | `organization_log_deliveries`、`logs` | 按流水 ID 和接收端记录投递进度，消费日志包含站点、企业、成员和事件标识 |
 | `organization_audits` | 记录企业、站点、操作者、目标、变更摘要、原因和请求号。导出直接按当前权限分批返回，不生成长期可用的文件链接 |
 
-服务端的[主库与 SQL 日志库](../../model/main.go)使用 PostgreSQL。企业表和事务的兼容性验证范围包括 SQLite、MySQL 5.7.8+、PostgreSQL 9.6+。关系和过滤字段使用普通列，复杂快照存为带版本的文本。设置 `ORGANIZATION_CLICKHOUSE_URL` 可额外投递企业消费事件，读取去重视图 `organization_consume_logs`。主库和日志库之间无需跨库事务或关联查询。
+服务端的[主库与 SQL 日志库](../../model/main.go)及[企业用户库](../../model/organization_user_migration.go)均使用 PostgreSQL。渠道、模型、各企业的独立合同和账务保存在主库。开通企业和改密时，先在专库写入新资料，主库提交后生效。关系和过滤字段使用普通列，复杂快照存为带版本的文本。设置 `ORGANIZATION_CLICKHOUSE_URL` 可额外投递企业消费事件，读取去重视图 `organization_consume_logs`。主库和日志库之间无需跨库事务或关联查询。
 
 ### 7.2 站点路径的分配与生命周期
 
@@ -252,8 +256,9 @@ Key 可用额度 = max(0, Key 限额 − Key 净消费 − Key 在途预留)
 | 操作入口 | 示例接口 | 关键行为 |
 | --- | --- | --- |
 | 平台 · 企业管理 | `GET`、`POST /platform/api/admin/organizations`，`PATCH /platform/api/admin/organizations/:id` | 开户和更换管理员须传 `admin.password`。开启密码加密时改传 `admin.password_encrypted` 和 `admin.encryption_key_id`。返回站点和 API 地址，不返回密码或激活码。另支持查询、授权、暂停和恢复 |
+| 平台 · 用户列表 | `GET /platform/api/admin/organizations/:id/members?p=1&page_size=20` | 需要平台登录会话及 `organization.read`，返回所选企业的成员数组，含 `user_id` 和 `admin`，不含邮箱、密码及密钥 |
 | 平台 · 模型组 | `GET`、`POST /platform/api/admin/model-groups`，`PUT /platform/api/admin/model-groups/:id` | 设置基础倍率、对外模型和允许的渠道。更新须提交当前版本 |
-| 平台 · 合同定价 | `POST /platform/api/admin/organizations/:id/contracts/preview`、`POST /platform/api/admin/organizations/:id/contracts/publish` | 展示价格和权限差异，发布时校验预期版本 |
+| 平台 · 合同定价 | `POST /platform/api/admin/organizations/:id/contracts/preview`、`POST /platform/api/admin/organizations/:id/contracts/publish` | 省略 `mode` 时按锁价处理。显式选择 `floating` 才跟随平台基准价。展示价格和权限差异，发布时校验预期版本 |
 | 平台 · 资金管理 | `POST /platform/api/admin/organizations/:id/credits`、`POST /platform/api/admin/organizations/:id/reversals`、`POST /platform/api/admin/organizations/:id/refunds` | 填写唯一业务单号、整数额度和原因。冲正引用原充值单号，消费退款需原结算单号及扣款单号 |
 | 平台 · 查询账单 | `GET /platform/api/admin/organizations/:id/usage`、`GET /platform/api/admin/organizations/:id/ledger`、`GET /platform/api/admin/organizations/:id/reconciliation` | 查看消费、资金流水和余额核对结果。读取账单与对账分开授权 |
 | 企业 · 成员管理 | `POST /{org}/api/organization/members`、`PATCH /{org}/api/organization/members/:id` | 创建、停用、调整上限及可用组。拒绝修改企业归属、平台角色和余额 |
@@ -303,7 +308,7 @@ Key 可用额度 = max(0, Key 限额 − Key 净消费 − Key 在途预留)
 
 ### 地址切换与回退
 
-1. **准备。** 只做本实例增量升级。先备份主库、独立日志库、配置和应用，确定个人站路径，通知所有个人客户端更换网关地址。同步更新接入文档、OpenAPI 示例、开发代理、桌面端、反向代理和部署探针。[Compose](../../docker-compose.yml) 健康检查请求 `GET /platform/api/status`，只检查最小健康响应。
+1. **准备。** 只做本实例增量升级。先备份主库、企业用户库、独立日志库、配置和应用，确定个人站路径，通知所有个人客户端更换网关地址。同步更新接入文档、OpenAPI 示例、开发代理、桌面端、反向代理和部署探针。[Compose](../../docker-compose.yml) 健康检查请求 `GET /platform/api/status`，只检查最小健康响应。
 2. **切换。** 平台入口在首次初始化前可达，安装引导仅经 `/platform/api/setup` 开放。升级时保留平台管理员权限，原个人模型 Key 归个人站，保留空组、Auto 和跨组重试规则。首次迁移会撤销没有站点归属的旧会话，结束旧验证流程。请清理旧路径 Cookie，从对应站点重新登录。关闭无前缀入口前排空依赖旧回调的在途订单和授权流程，核对新回调登记。切换后不保留旧 API 别名或自动转发。
 3. **异常处置。** 可单独停止企业新请求，保留结算、退款与核对能力，个人站继续服务。候选版本就绪前启动失败，由启动进程尝试恢复旧应用。就绪后，只有当前版本的签名清单允许且旧程序通过校验时才能手动回退。两者都不恢复数据库。企业开户后禁止直接切回无法识别企业凭据和在途扣款的程序。详见[在线升级回退策略](../../.agents/notes/implemented/architecture/2026-12-28-update-rollback-policy.md)。
 

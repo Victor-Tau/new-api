@@ -73,7 +73,7 @@ export function PricingMatrix(props: {
       for (const org of props.organizations) {
         if (signal.aborted) break
         const data = await getEnterprise<Versions>(
-          organizationsPath + '/' + org.id + '/contracts'
+          `${organizationsPath}/${org.id}/contracts`
         )
         rows.push({ org, ...data })
       }
@@ -104,14 +104,14 @@ export function PricingMatrix(props: {
                     <code>/{row.org.path_key}/</code>
                     <span className='text-muted-foreground'>
                       {row.current.contract.version
-                        ? 'v' + row.current.contract.version
+                        ? `v${row.current.contract.version}`
                         : t('No active contract')}
                     </span>
                   </div>
                 ),
               },
               ...props.groups.map((group, index) => ({
-                id: group.code + '-' + group.id,
+                id: `${group.code}-${group.id}`,
                 header: (
                   <span>
                     {group.name} · #{group.id}
@@ -148,11 +148,11 @@ export function PricingMatrix(props: {
 
 function PricingField(props: { path: string; name: string; hint?: string }) {
   const { t } = useTranslation()
-  const mode = useWatch({ name: props.path + '.mode' })
+  const mode = useWatch({ name: `${props.path}.mode` })
   return (
     <div className='grid items-start gap-3 sm:grid-cols-2'>
       <PlatformField
-        name={props.path + '.mode'}
+        name={`${props.path}.mode`}
         label={props.name}
         hint={props.hint}
         options={[
@@ -163,7 +163,7 @@ function PricingField(props: { path: string; name: string; hint?: string }) {
       />
       {mode === 'custom' && (
         <PlatformField
-          name={props.path + '.ratio'}
+          name={`${props.path}.ratio`}
           label={t('Ratio for {{name}}', { name: props.name })}
           input={{ inputMode: 'decimal' }}
         />
@@ -174,21 +174,22 @@ function PricingField(props: { path: string; name: string; hint?: string }) {
 
 function Terms(props: { group: ModelGroup; index: number }) {
   const { t } = useTranslation()
-  const path = 'groups.' + props.index
-  const mode = useWatch({ name: path + '.mode' })
-  if (!props.group.enabled)
+  const path = `groups.${props.index}`
+  const mode = useWatch({ name: `${path}.mode` })
+  if (!props.group.enabled) {
     return <Badge variant='warning'>{t('Model group disabled')}</Badge>
+  }
   return (
     <>
       <PricingField
         name={t('Group access')}
         path={path}
-        hint={t('Base ratio') + ' · ' + props.group.base_ratio + '×'}
+        hint={`${t('Base ratio')} · ${props.group.base_ratio}×`}
       />
       {mode !== 'disabled' && (
         <>
           <PlatformField
-            name={path + '.position'}
+            name={`${path}.position`}
             label={t('Auto order')}
             input={{ inputMode: 'numeric' }}
           />
@@ -204,7 +205,7 @@ function Terms(props: { group: ModelGroup; index: number }) {
                 <PricingField
                   key={model}
                   name={model}
-                  path={path + '.exceptions.' + j}
+                  path={`${path}.exceptions.${j}`}
                 />
               ))}
             </div>
@@ -235,16 +236,16 @@ function ContractEditor(props: {
     resolver: zodResolver(contractSchema),
     defaultValues: contractDefaults(props.groups, row.latest),
   })
-  const path = organizationsPath + '/' + row.org.id + '/contracts/'
+  const path = `${organizationsPath}/${row.org.id}/contracts/`
   const preview = useMutation({
     mutationFn: (body: Draft) =>
-      write<ContractView>('post', path + 'preview', body),
+      write<ContractView>('post', `${path}preview`, body),
     retry: false,
     onSuccess: (view, body) => setApproval({ body, view }),
   })
   const publish = useMutation({
     mutationFn: (body: Draft & { preview_hash: string }) =>
-      write('post', path + 'publish', body, {
+      write('post', `${path}publish`, body, {
         organizationID: row.org.id,
         action: 'publish_contract',
       }),
@@ -284,7 +285,7 @@ function ContractEditor(props: {
   return (
     <Dialog
       open
-      title={row.org.name + ' · /' + row.org.path_key + '/'}
+      title={`${row.org.name} · /${row.org.path_key}/`}
       contentClassName='sm:max-w-4xl'
       description={t('New contract based on version {{version}}', {
         version: row.latest.contract.version,
@@ -305,8 +306,8 @@ function ContractEditor(props: {
                 name='mode'
                 label={t('Pricing mode')}
                 options={[
-                  ['floating', t('Floating price')],
                   ['locked', t('Locked price')],
+                  ['floating', t('Floating price')],
                 ]}
               />
               <PlatformField

@@ -23,11 +23,8 @@ import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import type { z } from 'zod'
 
-import { EmptyState } from '@/components/empty-state'
 import { Button } from '@/components/ui/button'
-import { Field, FieldLabel } from '@/components/ui/field'
 import { Form } from '@/components/ui/form'
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 
 import { useEnterpriseWrite } from './api'
@@ -47,42 +44,7 @@ import {
 } from './platform-form'
 import { Reconciliation } from './reconciliation'
 
-export function Billing(props: { organizations: Organization[] }) {
-  const { t } = useTranslation()
-  const [id, setID] = useState(props.organizations[0]?.id)
-  const org = props.organizations.find((row) => row.id === id)
-  if (!props.organizations.length)
-    return <EmptyState title={t('No organizations on this page')} />
-  return (
-    <div className='grid min-w-0 gap-4'>
-      <Field className='max-w-md'>
-        <FieldLabel htmlFor='billing-organization'>
-          {t('Organization')}
-        </FieldLabel>
-        <NativeSelect
-          className='w-full'
-          id='billing-organization'
-          value={org?.id ?? ''}
-          onChange={(e) => setID(Number(e.target.value))}
-        >
-          {!org && (
-            <NativeSelectOption value=''>
-              {t('Select organization')}
-            </NativeSelectOption>
-          )}
-          {props.organizations.map((row) => (
-            <NativeSelectOption key={row.id} value={row.id}>
-              {row.name} · /{row.path_key}/
-            </NativeSelectOption>
-          ))}
-        </NativeSelect>
-      </Field>
-      {org && <OrganizationBilling key={org.id} org={org} />}
-    </div>
-  )
-}
-
-function OrganizationBilling(props: { org: Organization }) {
+export function OrganizationBilling(props: { org: Organization }) {
   const { t } = useTranslation()
   const { can } = usePlatform()
   const [action, setAction] = useState<Adjustment>()
@@ -91,7 +53,7 @@ function OrganizationBilling(props: { org: Organization }) {
     reverse: t('Reverse credit'),
     refund: t('Refund usage'),
   }
-  const path = organizationsPath + '/' + props.org.id
+  const path = `${organizationsPath}/${props.org.id}`
   const reconcile = can('reconcile')
   const reports = can('billing_read')
   return (
@@ -193,7 +155,7 @@ function AdjustmentForm(props: {
     mutationFn: (v: z.infer<typeof schema>) =>
       write(
         'post',
-        props.path + '/' + endpoints[action],
+        `${props.path}/${endpoints[action]}`,
         {
           amount: Number(v.amount),
           operation_id: v.operation_id,
@@ -213,7 +175,7 @@ function AdjustmentForm(props: {
     <Form {...form}>
       <WriteDialog
         title={props.label}
-        description={props.org.name + ' · /' + props.org.path_key + '/'}
+        description={`${props.org.name} · /${props.org.path_key}/`}
         submit={props.label}
         pending={submit.isPending}
         close={props.close}

@@ -20,9 +20,12 @@ import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout/components/section-page-layout'
 import { LoadingState } from '@/components/loading-state'
+import { Field, FieldLabel } from '@/components/ui/field'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -38,8 +41,9 @@ import {
   getPlatformSections,
   type PlatformSection,
 } from './lib/platform-navigation'
+import { MemberList } from './member-list'
 import { OrganizationPage } from './organization-ui'
-import { Billing } from './platform-billing'
+import { OrganizationBilling } from './platform-billing'
 import { PricingMatrix } from './platform-contracts'
 import { usePlatform } from './platform-form'
 import { ModelGroups } from './platform-model-groups'
@@ -73,6 +77,7 @@ export function PlatformConsole(props: { section: PlatformSection }) {
 }
 
 function PlatformContent({ section }: { section: PlatformSection }) {
+  const { t } = useTranslation()
   const platform = usePlatform()
   const [page, setPage] = useState(1)
   const needSites = section !== 'model-groups'
@@ -107,6 +112,31 @@ function PlatformContent({ section }: { section: PlatformSection }) {
   if ((needSites && sites.isPending) || (needGroups && groups.isPending)) {
     return <LoadingState />
   }
+  const pagination = needSites &&
+    sites.data &&
+    (page > 1 || sites.data.length === pageSize) && (
+      <OrganizationPage
+        label={t('Organization list')}
+        page={page}
+        rows={sites.data.length}
+        onChange={setPage}
+      />
+    )
+  if (
+    (section === 'billing' || section === 'organization-users') &&
+    sites.data
+  ) {
+    return (
+      <div className='grid min-w-0 gap-4'>
+        {pagination}
+        <SelectedOrganization
+          key={page}
+          organizations={sites.data}
+          section={section}
+        />
+      </div>
+    )
+  }
   return (
     <div className='flex min-w-0 flex-col gap-4'>
       {section === 'organizations' && sites.data && (
@@ -118,18 +148,51 @@ function PlatformContent({ section }: { section: PlatformSection }) {
       {section === 'pricing' && sites.data && groups.data && (
         <PricingMatrix organizations={sites.data} groups={groups.data} />
       )}
-      {section === 'billing' && sites.data && (
-        <Billing key={page} organizations={sites.data} />
-      )}
-      {needSites &&
-        sites.data &&
-        (page > 1 || sites.data.length === pageSize) && (
-          <OrganizationPage
-            page={page}
-            rows={sites.data.length}
-            onChange={setPage}
-          />
-        )}
+      {pagination}
     </div>
+  )
+}
+
+function SelectedOrganization(props: {
+  organizations: Organization[]
+  section: 'billing' | 'organization-users'
+}) {
+  const { t } = useTranslation()
+  const [id, setID] = useState(props.organizations[0]?.id)
+  const org = props.organizations.find((row) => row.id === id)
+  if (!props.organizations.length) {
+    return <EmptyState title={t('No organizations on this page')} />
+  }
+  return (
+    <>
+      <Field className='max-w-md'>
+        <FieldLabel htmlFor='platform-organization'>
+          {t('Organization')}
+        </FieldLabel>
+        <NativeSelect
+          className='w-full'
+          id='platform-organization'
+          value={org?.id ?? ''}
+          onChange={(e) => setID(Number(e.target.value))}
+        >
+          {!org && (
+            <NativeSelectOption value=''>
+              {t('Select organization')}
+            </NativeSelectOption>
+          )}
+          {props.organizations.map((row) => (
+            <NativeSelectOption key={row.id} value={row.id}>
+              {row.name} · /{row.path_key}/
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+      </Field>
+      {org && props.section === 'billing' && (
+        <OrganizationBilling key={org.id} org={org} />
+      )}
+      {org && props.section === 'organization-users' && (
+        <MemberList key={org.id} platform organizationID={org.id} />
+      )}
+    </>
   )
 }

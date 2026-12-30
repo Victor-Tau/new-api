@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
-import { Building2, Layers, TableProperties, Wallet } from 'lucide-react'
+import { Building2, Layers, TableProperties, Users, Wallet } from 'lucide-react'
 
 import { hasPermission } from '@/lib/admin-permissions'
 import { ROLE } from '@/lib/roles'
@@ -27,6 +27,10 @@ const sections = {
   organizations: {
     title: (t: TFunction) => t('Organization list'),
     icon: Building2,
+  },
+  'organization-users': {
+    title: (t: TFunction) => t('User list'),
+    icon: Users,
   },
   'model-groups': { title: (t: TFunction) => t('Model groups'), icon: Layers },
   pricing: {
@@ -50,6 +54,7 @@ export function getPlatformSections(t: TFunction, user: AuthUser | null) {
   const channels = hasPermission(user, 'channel', 'read')
   const visible: Record<PlatformSection, boolean> = {
     organizations: read,
+    'organization-users': read,
     'model-groups': channels,
     pricing: read && channels && can('contract_read'),
     billing:

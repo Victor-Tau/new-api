@@ -162,7 +162,7 @@ func migrateSites(db *gorm.DB, retailPath string) error {
 			return err
 		}
 	}
-	if err := db.AutoMigrate(&Site{}, &Organization{}, &OrganizationMember{}, &OrganizationMemberGroup{}, &OrganizationAudit{}, &OrganizationWallet{}, &ModelGroup{}, &ModelGroupModel{}, &ModelGroupChannel{}, &OrganizationContract{}, &ContractGroup{}, &ContractModelOverride{}, &ContractPriceItem{}, &PriceRevision{}, &MemberUsagePeriod{}, &OrganizationCharge{}, &OrganizationLedger{}, &OrganizationLogDelivery{}); err != nil {
+	if err := db.AutoMigrate(&Site{}, &Organization{}, &OrganizationMember{}, &organizationPrincipal{}, &OrganizationMemberGroup{}, &OrganizationAudit{}, &OrganizationWallet{}, &ModelGroup{}, &ModelGroupModel{}, &ModelGroupChannel{}, &OrganizationContract{}, &ContractGroup{}, &ContractModelOverride{}, &ContractPriceItem{}, &PriceRevision{}, &MemberUsagePeriod{}, &OrganizationCharge{}, &OrganizationLedger{}, &OrganizationLogDelivery{}); err != nil {
 		return err
 	}
 	err = db.Transaction(func(tx *gorm.DB) error {

@@ -86,6 +86,9 @@ function page(
     empty?: boolean
     encrypted?: boolean
     section?: PlatformSection
+    organizationRead?: boolean
+    firstContract?: boolean
+    members?: (path: string, page: number) => unknown
   } = {}
 ) {
   const client = new QueryClient({
@@ -96,7 +99,7 @@ function page(
   })
   const read = vi
     .spyOn(api, 'getEnterprise')
-    .mockImplementation(async (url) => {
+    .mockImplementation(async (url, params) => {
       if (url === path) {
         return options.empty
           ? []
@@ -110,6 +113,9 @@ function page(
                 status: 'suspended',
               },
             ]
+      }
+      if (url.endsWith('/members') && options.members) {
+        return options.members(url, Number(params?.p))
       }
       if (url === '/api/admin/model-groups') return [group]
       if (url.endsWith('/reconciliation')) {
@@ -126,7 +132,16 @@ function page(
           reserved_delta: 0,
         }
       }
-      if (url.endsWith('/contracts')) return { current: terms, latest: terms }
+      if (url.endsWith('/contracts')) {
+        const contract = options.firstContract
+          ? {
+              ...terms,
+              contract: { version: 0, mode: '', expires_at: 0 },
+              groups: [],
+            }
+          : terms
+        return { current: contract, latest: contract }
+      }
       throw new Error('Unexpected request')
     })
   const write = vi.fn().mockResolvedValue({})
@@ -135,7 +150,11 @@ function page(
     id: 1,
     username: 'staff',
     role: options.readonly ? ROLE.ADMIN : ROLE.SUPER_ADMIN,
-    permissions: { admin_permissions: { organization: { read: true } } },
+    permissions: {
+      admin_permissions: {
+        organization: { read: options.organizationRead ?? true },
+      },
+    },
   })
   render(
     <QueryClientProvider client={client}>
@@ -156,6 +175,140 @@ test('a read-only operator can copy the login address without loading contracts 
   await user.click(dialog.getByRole('button', { name: 'Copy login URL' }))
   expect(await navigator.clipboard.readText()).toBe(org.login_url)
   expect(read.mock.calls.every(([url]) => url === path)).toBe(true)
+})
+
+const owner = {
+  id: 12,
+  user_id: 301,
+  username: 'acme-admin',
+  display_name: 'Acme Admin',
+  status: 'pending',
+  admin: true,
+  group_ids: [4],
+  limit_type: 'unlimited',
+  limit_quota: 0,
+}
+
+test('the user list is read-only, pages within one organization and resets on selection', async () => {
+  const { user, read } = page({
+    readonly: true,
+    section: 'organization-users',
+    members: (url, p) => {
+      if (url === `${path}/8/members` && p === 1) {
+        return [
+          {
+            ...owner,
+            user_id: 888,
+            display_name: 'North Admin',
+            username: 'north-admin',
+          },
+        ]
+      }
+      if (url !== `${path}/7/members`) return []
+      if (p === 2) {
+        return [
+          {
+            ...owner,
+            id: 50,
+            user_id: 350,
+            display_name: 'Last employee',
+            username: 'last',
+            admin: false,
+            status: 'disabled',
+          },
+        ]
+      }
+      return [
+        owner,
+        ...Array.from({ length: 19 }, (_, index) => ({
+          ...owner,
+          id: 20 + index,
+          user_id: 310 + index,
+          username: `staff-${index}`,
+          display_name: '',
+          admin: false,
+          status: 'active',
+        })),
+      ]
+    },
+  })
+  const admin = within(await screen.findByRole('row', { name: /Acme Admin/ }))
+  expect(admin.getByText('301')).toBeVisible()
+  expect(admin.getByText('Administrator')).toBeVisible()
+  expect(admin.getByText('Pending activation')).toBeVisible()
+  expect(screen.queryByRole('columnheader', { name: 'Actions' })).toBeNull()
+  expect(
+    screen.queryByRole('button', { name: /Add member|Member keys/ })
+  ).toBeNull()
+  expect(screen.getByRole('button', { name: 'Previous' })).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Next' }))
+  const employee = within(
+    await screen.findByRole('row', { name: /Last employee/ })
+  )
+  expect(employee.getByText('Disabled')).toBeVisible()
+  expect(read).toHaveBeenCalledWith(`${path}/7/members`, {
+    p: 2,
+    page_size: 20,
+  })
+  expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled()
+  await user.selectOptions(
+    screen.getByRole('combobox', { name: 'Organization' }),
+    '8'
+  )
+  expect(await screen.findByText('North Admin')).toBeVisible()
+  expect(screen.queryByText('Last employee')).toBeNull()
+  expect(read).toHaveBeenCalledWith(`${path}/8/members`, {
+    p: 1,
+    page_size: 20,
+  })
+  expect(
+    read.mock.calls.every(([url]) => url === path || url.endsWith('/members'))
+  ).toBe(true)
+})
+
+test('a failed user list request clears the previous organization and retries only the selected one', async () => {
+  let failed = false
+  const { user, read } = page({
+    section: 'organization-users',
+    members: (url) => {
+      if (url === `${path}/7/members`) return [owner]
+      if (!failed) {
+        failed = true
+        throw new Error('Unavailable')
+      }
+      return []
+    },
+  })
+  await screen.findByText('Acme Admin')
+  await user.selectOptions(screen.getByLabelText('Organization'), '8')
+  await screen.findByRole('alert')
+  expect(screen.queryByText('Acme Admin')).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(await screen.findByText('No members on this page')).toBeVisible()
+  expect(read).toHaveBeenLastCalledWith(`${path}/8/members`, {
+    p: 1,
+    page_size: 20,
+  })
+})
+
+test('an empty organization list never loads users', async () => {
+  const { read } = page({ section: 'organization-users', empty: true })
+  expect(await screen.findByText('No organizations on this page')).toBeVisible()
+  expect(read.mock.calls.every(([url]) => url === path)).toBe(true)
+})
+
+test('entering the user list without organization read access makes no requests', async () => {
+  const { read } = page({
+    readonly: true,
+    section: 'organization-users',
+    organizationRead: false,
+  })
+  expect(
+    await screen.findByText(
+      'You do not have permission to perform this action.'
+    )
+  ).toBeVisible()
+  expect(read).not.toHaveBeenCalled()
 })
 
 test('opening pricing without contract access does not load any enterprise data', async () => {
@@ -421,6 +574,19 @@ test.each([
   }
 )
 
+test('a first enterprise contract starts locked and allows explicit floating prices', async () => {
+  const { user } = page({ section: 'pricing', firstContract: true })
+  await user.click(
+    await screen.findByRole('button', { name: 'Acme · Chat · Disabled' })
+  )
+  const mode = within(await screen.findByRole('dialog')).getByLabelText(
+    'Pricing mode'
+  )
+  expect(mode).toHaveValue('locked')
+  await user.selectOptions(mode, 'floating')
+  expect(mode).toHaveValue('floating')
+})
+
 test('a zero ratio stays free and editing a model exception invalidates the preview before independent publication', async () => {
   const { user, write } = page({ section: 'pricing' })
   await user.click(
@@ -444,6 +610,7 @@ test('a zero ratio stays free and editing a model exception invalidates the prev
     `${path}/7/contracts/preview`,
     expect.objectContaining({
       expected_version: 2,
+      mode: 'floating',
       groups: [{ model_group_id: 4, enabled: true, ratio: 0, position: 0 }],
     })
   )

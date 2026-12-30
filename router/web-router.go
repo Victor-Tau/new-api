@@ -114,7 +114,7 @@ func isConsolePage(site *model.Site, path string) bool {
 		}
 
 		switch path {
-		case "/dashboard/organizations", "/dashboard/model-groups", "/dashboard/pricing", "/dashboard/billing",
+		case "/dashboard/organizations", "/dashboard/organization-users", "/dashboard/model-groups", "/dashboard/pricing", "/dashboard/billing",
 			"/setup", "/dashboard/users", "/invoice-management", "/channels", "/request-processing", "/system-settings",
 			"/cpr-gateways", "/models", "/redemption-codes", "/subscriptions", "/task-plugins", "/system-info", "/risk-audit", "/users":
 			return true

@@ -35,7 +35,11 @@ func ResolveSiteUser(tx *gorm.DB, site *Site, userID int) (SiteBinding, error) {
 		return SiteBinding{}, ErrSiteMismatch
 	}
 	var user User
-	if err := tx.Select("id", "account_type", "organization_id", "role", "status").First(&user, userID).Error; err != nil {
+	accounts := tx.Model(&User{})
+	if site.Kind == SiteOrganization {
+		accounts = organizationAccounts(tx)
+	}
+	if err := accounts.Select("id", "account_type", "organization_id", "role", "status").First(&user, userID).Error; err != nil {
 		return SiteBinding{}, err
 	}
 	b := site.Binding()
@@ -164,8 +168,13 @@ func migrateOrganizationAccounts(tx *gorm.DB) error {
 	) OR EXISTS (
 		SELECT 1 FROM organization_members m
 		LEFT JOIN users u ON u.id = m.user_id LEFT JOIN organizations o ON o.id = m.organization_id
-		WHERE u.id IS NULL OR o.id IS NULL
-	)`, AccountOrganization, AccountPersonal, AccountOrganization, AccountPersonal).Row().Scan(&invalid); err != nil {
+		LEFT JOIN organization_principals p ON p.id = m.user_id
+		WHERE (u.id IS NULL AND p.id IS NULL) OR (u.id IS NOT NULL AND p.id IS NOT NULL) OR o.id IS NULL
+	) OR EXISTS (
+		SELECT 1 FROM organization_principals p LEFT JOIN organization_members m ON m.user_id = p.id
+		WHERE m.id IS NULL OR p.organization_id <> m.organization_id OR p.organization_id <= 0
+		   OR p.account_type <> ? OR p.role <> ? OR p.auth_version <= 0
+	)`, AccountOrganization, AccountPersonal, AccountOrganization, AccountPersonal, AccountOrganization, common.RoleCommonUser).Row().Scan(&invalid); err != nil {
 		return err
 	}
 	if invalid {

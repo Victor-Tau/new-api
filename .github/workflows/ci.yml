@@ -220,12 +220,21 @@ jobs:
       - name: Verify scoped HTTP routes, price snapshots and task settlement
         run: |
           go test -p 1 -parallel 2 -count=1 -run '^Test(Organization|Site|SecurityProof)' ./controller ./router ./service
+      - name: Verify independent PostgreSQL organization users and logs
+        if: matrix.database == 'postgres96' || matrix.database == 'postgres16'
+        env:
+          TEST_ORGANIZATION_DATABASES: '1'
+        run: |
+          psql "$TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE organization_users_test'
+          psql "$TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE organization_logs_test'
+          go test -v -p 1 -parallel 2 -count=1 -run '^TestOrganizationUserDatabase$' ./model | tee "$RUNNER_TEMP/organization-users.log"
+          grep -F -- '--- PASS: TestOrganizationUserDatabase ' "$RUNNER_TEMP/organization-users.log"
       - name: Verify ClickHouse replay deduplication
         if: matrix.database == 'sqlite'
         run: |
           go test -v -p 1 -parallel 2 -count=1 -run '^TestOrganizationLogClickHouseLive$' ./model | tee "$RUNNER_TEMP/mirror.log"
           grep -F -- '--- PASS: TestOrganizationLogClickHouseLive ' "$RUNNER_TEMP/mirror.log"
-      - name: Upgrade v0.5.5 and v0.6.1 schemas and check recovery before readiness
+      - name: Upgrade v0.5.5, v0.6.1 and v0.7.1 schemas and check recovery before readiness
         if: matrix.database == 'postgres16'
         run: |
           verify_site_release_upgrade() {
@@ -246,6 +255,9 @@ jobs:
           }
           verify_site_release_upgrade v0.5.5 36836af9197dfe7166291aa60b786d9db5eda3d9 site_upgrade_test
           verify_site_release_upgrade v0.6.1 7ec48c2b1ec7bebf48fc6c0b4866544acd69d67b site_account_upgrade_test
+          psql "$TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE site_org_users_test'
+          psql "$TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE site_org_logs_test'
+          verify_site_release_upgrade v0.7.1 3c83ca9cd794c0879ab88efad723637a3cf5b4de site_org_upgrade_test
 
   transport:
     name: Isolated transport verification

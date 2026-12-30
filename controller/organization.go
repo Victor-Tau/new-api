@@ -35,6 +35,11 @@ func organizationFailure(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, model.ErrInvalidSitePath), errors.Is(err, model.ErrOrganizationInput):
 		c.AbortWithStatus(http.StatusBadRequest)
+	case errors.Is(err, model.ErrOrganizationDatabase):
+		c.Abort()
+		common.ApiErrorStatus(c, http.StatusServiceUnavailable,
+			common.NewMessage("Configure ORG_SQL_DSN before creating an organization."),
+			gin.H{"code": "ORGANIZATION_DATABASE_REQUIRED"})
 	case errors.Is(err, model.ErrInitialPassword), errors.Is(err, common.ErrPasswordLegacyLimit):
 		message := "Enter a password of 15–128 characters that is not all whitespace."
 		if errors.Is(err, common.ErrPasswordLegacyLimit) {
@@ -301,6 +306,24 @@ func WriteOrganization(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, organizationView(result.Organization, result.Site))
+}
+
+func PlatformOrganizationMembers(c *gin.Context) {
+	actor, _, ok := organizationActor(c, model.SitePlatform)
+	if !ok {
+		return
+	}
+	orgID, ok := organizationID(c)
+	if !ok {
+		return
+	}
+	page := common.GetPageQuery(c)
+	members, err := model.ListPlatformMembers(c.Request.Context(), actor, orgID, page.GetStartIdx(), page.GetPageSize())
+	if err != nil {
+		organizationFailure(c, err)
+		return
+	}
+	common.ApiSuccess(c, members)
 }
 
 func OrganizationMembers(c *gin.Context) {

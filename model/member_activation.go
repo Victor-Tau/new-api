@@ -38,6 +38,14 @@ func lockActivationTarget(tx *gorm.DB, binding SiteBinding) (*Organization, *Org
 	if err := lockForUpdate(tx).Where("id = ? AND organization_id = ?", binding.MemberID, org.ID).Take(&member).Error; err != nil {
 		return nil, nil, nil, err
 	}
+	if organizationDB != nil {
+		var p organizationPrincipal
+		if err := lockForUpdate(tx).Where("id = ? AND organization_id = ?", member.UserID, org.ID).Take(&p).Error; err != nil {
+			return nil, nil, nil, err
+		}
+		user, err := p.load(tx, true)
+		return &org, &member, user, err
+	}
 	var user User
 	if err := lockForUpdate(tx).Select("id", "status", "password", "created_at").
 		Where("id = ? AND account_type = ? AND organization_id = ? AND role = ?", member.UserID, AccountOrganization, org.ID, common.RoleCommonUser).
@@ -165,7 +173,7 @@ func ActivateMember(site *Site, token, password string) error {
 		if _, err := IncrementUserAuthVersionWithTx(tx, user.Id); err != nil {
 			return err
 		}
-		if err := tx.Model(user).Updates(map[string]any{"password": hash, "status": common.UserStatusEnabled}).Error; err != nil {
+		if err := updateMemberAccount(tx, user, common.UserStatusEnabled, &hash); err != nil {
 			return err
 		}
 		if err := updateMemberStatus(tx, member, MemberActive); err != nil {
@@ -226,13 +234,13 @@ func SetMemberEnabled(tx *gorm.DB, binding SiteBinding, enabled bool) error {
 	if _, err := IncrementUserAuthVersionWithTx(tx, user.Id); err != nil {
 		return err
 	}
-	updates := map[string]any{"status": status}
+	var password *string
 	// A retired pending administrator may later be restored as an employee.
 	// The initial credential must never become a regular employee password.
 	if !enabled && member.Status == MemberPending {
-		updates["password"] = ""
+		password = new(string)
 	}
-	if err := tx.Model(user).Updates(updates).Error; err != nil {
+	if err := updateMemberAccount(tx, user, status, password); err != nil {
 		return err
 	}
 	if enabled {

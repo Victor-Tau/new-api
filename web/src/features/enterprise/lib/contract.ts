@@ -82,25 +82,28 @@ export const contractSchema = z
   .superRefine((v, ctx) => {
     const start = parseTimestampFromInput(v.effective_at)
     const end = parseTimestampFromInput(v.expires_at)
-    if (!Number.isSafeInteger(start) || start < 0)
+    if (!Number.isSafeInteger(start) || start < 0) {
       ctx.addIssue({
         code: 'custom',
         path: ['effective_at'],
         message: 'Choose a start time.',
       })
-    if (!Number.isSafeInteger(end) || end <= start)
+    }
+    if (!Number.isSafeInteger(end) || end <= start) {
       ctx.addIssue({
         code: 'custom',
         path: ['expires_at'],
         message: 'End time must be after start time',
       })
+    }
     function checkRatio(item: z.infer<typeof term>, path: (number | string)[]) {
-      if (item.mode === 'custom' && !validRatio(item.ratio))
+      if (item.mode === 'custom' && !validRatio(item.ratio)) {
         ctx.addIssue({
           code: 'custom',
           path: [...path, 'ratio'],
           message: 'Enter a non-negative ratio.',
         })
+      }
     }
     v.groups.forEach((item, i) => {
       if (item.mode === 'disabled') return
@@ -108,12 +111,13 @@ export const contractSchema = z
       if (
         !/^\d+$/.test(item.position) ||
         !Number.isSafeInteger(Number(item.position))
-      )
+      ) {
         ctx.addIssue({
           code: 'custom',
           path: ['groups', i, 'position'],
           message: 'Enter a non-negative whole number.',
         })
+      }
       item.exceptions.forEach((entry, j) =>
         checkRatio(entry, ['groups', i, 'exceptions', j])
       )
@@ -141,7 +145,7 @@ export function contractDefaults(
     latest.contract.expires_at
   )
   return {
-    mode: latest.contract.mode || 'floating',
+    mode: latest.contract.mode || 'locked',
     effective_at: formatTimestamp(start).replace(' ', 'T'),
     expires_at: '',
     reason: '',

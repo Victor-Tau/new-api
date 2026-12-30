@@ -135,11 +135,15 @@ func OpenPrimaryDatabase() error {
 	if err != nil {
 		return err
 	}
+	configurePrimaryPool(sqlDB)
+	DB = db
+	return nil
+}
+
+func configurePrimaryPool(sqlDB *sql.DB) {
 	sqlDB.SetMaxIdleConns(common.GetEnvOrDefault("SQL_MAX_IDLE_CONNS", 100))
 	sqlDB.SetMaxOpenConns(common.GetEnvOrDefault("SQL_MAX_OPEN_CONNS", 1000))
 	sqlDB.SetConnMaxLifetime(time.Second * time.Duration(common.GetEnvOrDefault("SQL_MAX_LIFETIME", 60)))
-	DB = db
-	return nil
 }
 
 // Only a separate log DSN owns a pool. Unspecified limits inherit each
@@ -387,6 +391,14 @@ func closeDB(db *gorm.DB) error {
 }
 
 func CloseDB() error {
+	if organizationDB != nil {
+		err := closeDB(organizationDB)
+		organizationDB, stagedOrganizationUsers = nil, nil
+		if err != nil {
+			return err
+		}
+	}
+	organizationDisabled = false
 	if LOG_DB != DB {
 		err := closeDB(LOG_DB)
 		if err != nil {

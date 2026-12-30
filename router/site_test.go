@@ -80,7 +80,7 @@ func TestSiteDispatch(t *testing.T) {
 		assert.Equal(t, 200, rec.Code, path)
 		assert.Equal(t, "console", rec.Body.String(), path)
 	}
-	for _, section := range []string{"organizations", "model-groups", "pricing", "billing"} {
+	for _, section := range []string{"organizations", "organization-users", "model-groups", "pricing", "billing"} {
 		path := "/dashboard/" + section
 		assert.Equal(t, "console", request("GET", "/platform"+path).Body.String(), path)
 		for _, site := range []string{"/retail", "/acme"} {
@@ -392,4 +392,94 @@ func TestRetailLegacyKeyPriceAndRelay(t *testing.T) {
 		assert.Len(t, h.upstream.captured(), i+1)
 		verify([]int{1000, 2200}[i], i+1)
 	}
+}
+
+func TestOrganizationPlatformMembers(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, i18n.Init())
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.UserSession{}, &model.Site{}, &model.Organization{}, &model.OrganizationMember{}, &model.OrganizationMemberGroup{}))
+	platform := model.Site{Kind: model.SitePlatform, PathKey: []byte("platform"), SystemKey: new(model.SitePlatform), Status: "active"}
+	require.NoError(t, db.Create(&platform).Error)
+	org := model.Organization{Name: "Acme", Status: "active"}
+	other := model.Organization{Name: "Beta", Status: "active"}
+	require.NoError(t, db.Create(&org).Error)
+	require.NoError(t, db.Create(&other).Error)
+	site := model.Site{Kind: model.SiteOrganization, PathKey: []byte("acme"), OrganizationID: &org.ID, Status: "active"}
+	require.NoError(t, db.Create(&site).Error)
+	addMember := func(orgID int, name, status string) model.OrganizationMember {
+		t.Helper()
+		account := model.User{AccountType: model.AccountOrganization, OrganizationID: orgID, Username: name,
+			Password: "private", Email: "private@example.com", Status: common.UserStatusEnabled, Role: common.RoleCommonUser}
+		if status != model.MemberActive {
+			account.Status = common.UserStatusDisabled
+		}
+		require.NoError(t, db.Omit("AffCode", "VIPLevel").Create(&account).Error)
+		member := model.OrganizationMember{OrganizationID: orgID, UserID: account.Id, Status: status}
+		require.NoError(t, db.Create(&member).Error)
+		return member
+	}
+	login := func(binding model.SiteBinding, userID int) string {
+		t.Helper()
+		bundle, err := service.CreateSiteLoginSession(binding, userID, 0, "password", "127.0.0.1", "member-list")
+		require.NoError(t, err)
+		return bundle.AccessToken
+	}
+	operator := func(name string, role int) string {
+		t.Helper()
+		account := model.User{Username: name, AffCode: name, Status: common.UserStatusEnabled, Role: role}
+		require.NoError(t, db.Create(&account).Error)
+		return login(platform.Binding(), account.Id)
+	}
+	root := operator("manager", common.RoleRootUser)
+	restricted := operator("restricted", common.RoleAdminUser)
+	admin := addMember(org.ID, "manager", model.MemberActive)
+	require.NoError(t, db.Model(&org).Update("admin_member_id", admin.ID).Error)
+	addMember(other.ID, "manager", model.MemberActive)
+	staff := addMember(org.ID, "new-staff", model.MemberPending)
+	require.NoError(t, db.Create(&model.OrganizationMemberGroup{OrganizationID: org.ID, MemberID: staff.ID, ModelGroupID: 17}).Error)
+	binding := site.Binding()
+	binding.MemberID = admin.ID
+	manager := login(binding, admin.UserID)
+	engine := gin.New()
+	engine.Use(siteRoute)
+	registerOrganizationRoutes(engine.Group("/api"))
+	handler := DispatchSite(engine)
+	get := func(path, session string, status int) gjson.Result {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.Header.Set("Authorization", "Bearer "+session)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, r)
+		require.Equal(t, status, rec.Code, path)
+		assert.NotContains(t, rec.Body.String(), "private")
+		return gjson.GetBytes(rec.Body.Bytes(), "data")
+	}
+
+	path := fmt.Sprintf("/platform/api/admin/organizations/%d/members", org.ID)
+	get(path, restricted, http.StatusForbidden)
+	get(path, manager, http.StatusForbidden)
+	get("/platform/api/admin/organizations/0/members", root, http.StatusNotFound)
+	get("/platform/api/admin/organizations/99999/members", root, http.StatusNotFound)
+	get(path+"?page_size=-1", root, http.StatusBadRequest)
+	tenant := get("/acme/api/organization/members", manager, http.StatusOK)
+	require.Len(t, tenant.Array(), 2)
+	assert.False(t, tenant.Get("0.user_id").Exists())
+	assert.True(t, tenant.Get("0.admin").Bool())
+
+	require.NoError(t, db.Model(&org).Update("status", "suspended").Error)
+	require.NoError(t, db.Model(&site).Update("status", "suspended").Error)
+	first := get(path+"?p=1&page_size=1", root, http.StatusOK)
+	require.Len(t, first.Array(), 1)
+	assert.EqualValues(t, admin.ID, first.Get("0.id").Int())
+	assert.EqualValues(t, admin.UserID, first.Get("0.user_id").Int())
+	assert.True(t, first.Get("0.admin").Bool())
+	second := get(path+"?p=2&page_size=1", root, http.StatusOK)
+	require.Len(t, second.Array(), 1)
+	assert.EqualValues(t, staff.UserID, second.Get("0.user_id").Int())
+	assert.Equal(t, "new-staff", second.Get("0.username").String())
+	assert.Equal(t, model.MemberPending, second.Get("0.status").String())
+	assert.False(t, second.Get("0.admin").Bool())
+	assert.Equal(t, "[17]", second.Get("0.group_ids").Raw)
+	assert.Equal(t, "[]", get(path+"?p=3&page_size=1", root, http.StatusOK).Raw)
 }

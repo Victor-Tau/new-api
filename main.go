@@ -226,13 +226,15 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	var markReady func() error
 	if update.Managed {
 		if err = model.PingDB(); err != nil {
 			log.Fatal(err)
 		}
-		if err = update.Ready(); err != nil {
-			log.Fatal(err)
-		}
+		markReady = update.Ready
+	}
+	if err = model.ActivateOrganizationUsers(markReady); err != nil {
+		log.Fatal(err)
 	}
 	// A failed candidate must not claim work or write new settings before
 	// the supervisor commits the switch. Start writers before serving traffic.
@@ -497,6 +499,10 @@ func InitResources() error {
 	err = model.InitLogDB()
 	if err != nil {
 		return err
+	}
+
+	if err = model.PrepareOrganizationUsers(); err != nil {
+		return fmt.Errorf("initialize enterprise user database: %w", err)
 	}
 
 	// Initialize Redis

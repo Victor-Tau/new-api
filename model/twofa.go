@@ -177,7 +177,7 @@ func replaceBackupCodesWithAuthVersion(userId int, codes []string, identity *Aut
 			if err := ValidateAuthSessionWithTx(tx, *identity); err != nil {
 				return err
 			}
-		} else if err := lockForUpdate(tx).Select("id").First(&User{}, userId).Error; err != nil {
+		} else if err := lockForUpdate(authAccount(tx, userId)).Select("id").First(&User{}, userId).Error; err != nil {
 			return err
 		}
 		var enabled TwoFA
@@ -254,7 +254,7 @@ func disableTwoFAWithAuthVersion(userId int, identity *AuthSessionIdentity) erro
 			if err := ValidateAuthSessionWithTx(tx, *identity); err != nil {
 				return err
 			}
-		} else if err := lockForUpdate(tx).Select("id").First(&User{}, userId).Error; err != nil {
+		} else if err := lockForUpdate(authAccount(tx, userId)).Select("id").First(&User{}, userId).Error; err != nil {
 			return err
 		}
 		var twoFA TwoFA

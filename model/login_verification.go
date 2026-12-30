@@ -29,8 +29,13 @@ func getUserVerificationState(tx *gorm.DB, userID int, forUpdate bool) (*UserVer
 		return nil, ErrUserSessionInvalid
 	}
 	var state UserVerificationState
-	query := tx.Model(&User{}).Select(
-		"id AS user_id, status, role, auth_version, CASE WHEN password <> '' THEN 1 ELSE 0 END AS has_password, "+
+	accounts := authAccount(tx, userID)
+	password := "CASE WHEN password <> '' THEN 1 ELSE 0 END"
+	if _, enterprise := accounts.Statement.Model.(*organizationPrincipal); enterprise {
+		password = "has_password"
+	}
+	query := accounts.Select(
+		"id AS user_id, status, role, auth_version, "+password+" AS has_password, "+
 			"EXISTS (?) AS has_two_fa, EXISTS (?) AS two_fa_locked, EXISTS (?) AS has_passkey",
 		tx.Model(&TwoFA{}).Select("1").Where("user_id = ? AND is_enabled = ?", userID, true),
 		tx.Model(&TwoFA{}).Select("1").Where("user_id = ? AND is_enabled = ? AND locked_until > ?", userID, true, time.Now()),

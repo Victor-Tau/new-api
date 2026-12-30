@@ -190,7 +190,7 @@ func IncrementUserAuthVersionWithTx(tx *gorm.DB, userId int) (int64, error) {
 	}
 	for range 3 {
 		var user User
-		if err := lockForUpdate(tx.Unscoped()).Select("id", "auth_version").Where("id = ?", userId).First(&user).Error; err != nil {
+		if err := lockForUpdate(authAccount(tx, userId).Unscoped()).Select("id", "auth_version").Where("id = ?", userId).First(&user).Error; err != nil {
 			return 0, err
 		}
 		current := max(user.AuthVersion, 1)
@@ -198,7 +198,7 @@ func IncrementUserAuthVersionWithTx(tx *gorm.DB, userId int) (int64, error) {
 		if err := SetUserAuthVersionFence(userId, next); err != nil {
 			return 0, err
 		}
-		result := tx.Unscoped().Model(&User{}).
+		result := authAccount(tx, userId).Unscoped().
 			Where("id = ? AND auth_version = ?", userId, user.AuthVersion).
 			Update("auth_version", next)
 		if result.Error != nil {

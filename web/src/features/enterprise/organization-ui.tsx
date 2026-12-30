@@ -42,16 +42,18 @@ export function OrganizationData<T>(props: {
   children: (data: T) => ReactNode
 }) {
   if (props.query.isPending) return <LoadingState />
-  if (props.query.isError)
+  if (props.query.isError) {
     return (
       <div role='alert'>
         <ErrorState onRetry={() => void props.query.refetch()} />
       </div>
     )
+  }
   return <>{props.children(props.query.data)}</>
 }
 
 export function OrganizationPage(props: {
+  label?: string
   page: number
   total?: number
   rows: number
@@ -71,11 +73,18 @@ export function OrganizationPage(props: {
       ),
   })
   if (props.page === 1 && (props.total ?? Infinity) <= pageSize) return null
-  if (props.total !== undefined)
+  if (props.total !== undefined) {
     return <DataTablePagination table={table} compact />
+  }
   // The members endpoint returns just one page, with no total count.
   return (
-    <nav className='flex items-center justify-end gap-3' aria-label={t('Page')}>
+    <nav
+      className='flex flex-wrap items-center justify-end gap-3'
+      aria-label={props.label ?? t('Page')}
+    >
+      {props.label && (
+        <span className='text-muted-foreground text-sm'>{props.label}</span>
+      )}
       <Button
         variant='outline'
         disabled={props.page <= 1}

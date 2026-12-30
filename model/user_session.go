@@ -430,7 +430,7 @@ func ListActiveUserSessions(userID int, currentSID string, now int64, sites ...*
 		now = time.Now().Unix()
 	}
 	var authVersion int64
-	if err := DB.Model(&User{}).Where("id = ?", userID).Select("auth_version").Find(&authVersion).Error; err != nil {
+	if err := authAccount(DB, userID).Where("id = ?", userID).Select("auth_version").Find(&authVersion).Error; err != nil {
 		return nil, err
 	}
 	if authVersion <= 0 {

@@ -65,7 +65,7 @@ func organizationAccess(db *gorm.DB, site *Site, userID int) (SiteBinding, Organ
 		site.OrganizationID == nil || *site.OrganizationID <= 0 || userID <= 0 {
 		return binding, contract, nil, ErrSiteMismatch
 	}
-	err := db.Model(&User{}).Select("s.id AS site_id, o.id AS organization_id, m.id AS member_id").
+	err := organizationAccounts(db).Select("s.id AS site_id, o.id AS organization_id, m.id AS member_id").
 		Joins("JOIN organization_members m ON m.user_id = users.id AND m.organization_id = users.organization_id").
 		Joins("JOIN organizations o ON o.id = m.organization_id").
 		Joins("JOIN sites s ON s.organization_id = o.id").

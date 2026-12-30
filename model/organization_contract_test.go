@@ -59,10 +59,11 @@ func TestContractFloatingAndLocked(t *testing.T) {
 	assert.Nil(t, unavailable.Prices[0].SampleQuota)
 	assert.Nil(t, unavailable.Prices[1].SampleQuota)
 	locked := draft
-	locked.Mode = "locked"
+	locked.Mode = "" // Omitted modes must not opt into future platform price changes.
 	locked.Groups = []ContractGroup{{ModelGroupID: x.ID, Enabled: true, Ratio: new(0.75)}, {ModelGroupID: y.ID, Enabled: false}}
 	locked.Overrides = []ContractModelOverride{{ModelGroupID: y.ID, Model: "Y", Enabled: true, Ratio: new(0.1)}}
 	second := publish(b.Organization.ID, locked)
+	require.Equal(t, "locked", second.Contract.Mode)
 	require.Len(t, second.Prices, 1)
 	var stored PriceRevision
 	require.NoError(t, db.First(&stored).Error)

@@ -533,6 +533,9 @@ func GetUserById(id int, selectAll bool) (*User, error) {
 	if id == 0 {
 		return nil, common.NewMessage("ID is empty!")
 	}
+	if u, err := organizationUserByID(id, selectAll); err != nil || u != nil {
+		return u, err
+	}
 	user := User{Id: id}
 	var err error = nil
 	if selectAll {
@@ -548,6 +551,9 @@ func GetUserById(id int, selectAll bool) (*User, error) {
 func GetSelfUserById(id int) (*User, error) {
 	if id == 0 {
 		return nil, common.NewMessage("ID is empty!")
+	}
+	if u, err := organizationUserByID(id, false); err != nil || u != nil {
+		return u, err
 	}
 	var profile struct {
 		User
@@ -1120,25 +1126,7 @@ func (user *User) ValidateSitePassword(site *Site) (string, error) {
 	if username == "" || password == "" {
 		return "", ErrUserEmptyCredentials
 	}
-	query := personalUsers(DB)
-	if site != nil && site.Kind == SiteOrganization {
-		if site.OrganizationID == nil || *site.OrganizationID <= 0 || site.ID <= 0 {
-			return "", ErrInvalidCredentials
-		}
-		query = DB.Where("account_type = ? AND organization_id = ?", AccountOrganization, *site.OrganizationID)
-	} else if site != nil && (site.OrganizationID != nil || site.Kind != SitePlatform && site.Kind != SiteRetail) {
-		return "", ErrInvalidCredentials
-	}
-	// Keep username precedence, including when the username is an address.
-	var matched User
-	err := query.Session(&gorm.Session{}).Where("username = ?", username).First(&matched).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) && strings.Contains(username, "@") {
-		var byEmail *User
-		byEmail, err = uniqueUserByEmail(query, username)
-		if err == nil {
-			matched = *byEmail
-		}
-	}
+	matched, err := loginAccount(site, username)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, ErrEmailNotFound) || errors.Is(err, ErrEmailAmbiguous) {
 			return "", ErrInvalidCredentials
@@ -1149,20 +1137,46 @@ func (user *User) ValidateSitePassword(site *Site) (string, error) {
 		return "", ErrInvalidCredentials
 	}
 	if matched.Status == common.UserStatusDisabled && matched.AccountType == AccountOrganization {
-		return startAdministratorPasswordChange(site, &matched)
+		return startAdministratorPasswordChange(site, matched)
 	}
 	if matched.Status != common.UserStatusEnabled {
 		return "", ErrInvalidCredentials
 	}
-	*user = matched
+	*user = *matched
 	return "", nil
+}
+
+func loginAccount(site *Site, username string) (*User, error) {
+	query := personalUsers(DB)
+	if site != nil && site.Kind == SiteOrganization {
+		if site.OrganizationID == nil || *site.OrganizationID <= 0 || site.ID <= 0 || organizationDisabled {
+			return nil, gorm.ErrRecordNotFound
+		}
+		if organizationDB != nil {
+			return organizationLogin(*site.OrganizationID, username)
+		}
+		query = DB.Where("account_type = ? AND organization_id = ?", AccountOrganization, *site.OrganizationID)
+	} else if site != nil && (site.OrganizationID != nil || site.Kind != SitePlatform && site.Kind != SiteRetail) {
+		return nil, gorm.ErrRecordNotFound
+	}
+	// Keep username precedence, including when the username is an address.
+	var matched User
+	err := query.Session(&gorm.Session{}).Where("username = ?", username).First(&matched).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) && strings.Contains(username, "@") {
+		return uniqueUserByEmail(query, username)
+	}
+	return &matched, err
 }
 
 func (user *User) FillUserById() error {
 	if user.Id == 0 {
 		return common.NewMessage("ID is empty!")
 	}
-	DB.Where(User{Id: user.Id}).First(user)
+	loaded, err := GetUserById(user.Id, false)
+	if err != nil {
+		return err
+	}
+	*user = *loaded
 	return nil
 }
 
@@ -1359,6 +1373,11 @@ func GetUserUsedQuota(id int) (quota int, err error) {
 }
 
 func GetUserEmail(id int) (email string, err error) {
+	if u, lookupErr := organizationUserByID(id, false); lookupErr != nil {
+		return "", lookupErr
+	} else if u != nil {
+		return u.Email, nil
+	}
 	err = DB.Model(&User{}).Where("id = ?", id).Select("email").Find(&email).Error
 	return email, err
 }
@@ -1383,6 +1402,11 @@ func GetUserGroup(id int, fromDB bool) (group string, err error) {
 		// Don't return error - fall through to DB
 	}
 	fromDB = true
+	if u, lookupErr := organizationUserByID(id, false); lookupErr != nil {
+		return "", lookupErr
+	} else if u != nil {
+		return u.Group, nil
+	}
 	err = DB.Model(&User{}).Where("id = ?", id).Select(commonGroupCol).Find(&group).Error
 	if err != nil {
 		return "", err
@@ -1414,6 +1438,11 @@ func GetUserSetting(id int, fromDB bool) (settingMap dto.UserSetting, err error)
 	fromDB = true
 	// can be nil setting
 	var safeSetting sql.NullString
+	if u, lookupErr := organizationUserByID(id, false); lookupErr != nil {
+		return settingMap, lookupErr
+	} else if u != nil {
+		return u.GetSetting(), nil
+	}
 	err = DB.Model(&User{}).Where("id = ?", id).Select("setting").Find(&safeSetting).Error
 	if err != nil {
 		return settingMap, err
@@ -1519,7 +1548,7 @@ func DeltaUpdateUserQuota(id int, delta int) (err error) {
 //}
 
 func UpdateUserLastLoginAt(id int) {
-	if err := DB.Model(&User{}).Where("id = ?", id).Update("last_login_at", common.GetTimestamp()).Error; err != nil {
+	if err := authAccount(DB, id).Where("id = ?", id).Update("last_login_at", common.GetTimestamp()).Error; err != nil {
 		common.SysLog(common.LogText("failed to update user last_login_at: %s", err.Error()))
 	}
 }
@@ -1590,6 +1619,11 @@ func GetUsernameById(id int, fromDB bool) (username string, err error) {
 		// Don't return error - fall through to DB
 	}
 	fromDB = true
+	if u, lookupErr := organizationUserByID(id, false); lookupErr != nil {
+		return "", lookupErr
+	} else if u != nil {
+		return u.Username, nil
+	}
 	err = DB.Model(&User{}).Where("id = ?", id).Select("username").Find(&username).Error
 	if err != nil {
 		return "", err

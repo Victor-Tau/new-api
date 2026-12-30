@@ -89,12 +89,25 @@ func createPendingUser(tx *gorm.DB, orgID int, input MemberInput, passwordHash s
 
 	// The caller owns the new organization or holds its row lock. Keep all
 	// aliases, including soft-deleted accounts, inside that organization.
-	identity := tx.Where("username = ?", user.Username)
+	if organizationDisabled {
+		return nil, ErrOrganizationDatabase
+	}
+	store := tx
+	if organizationDB != nil {
+		store = organizationDB
+	}
+	identity := store.Where("username = ?", user.Username)
 	if strings.Contains(user.Username, "@") {
 		identity = identity.Or("LOWER(email) = ?", NormalizeEmail(user.Username))
 	}
 	if user.Email != "" {
 		identity = identity.Or("LOWER(email) = ? OR LOWER(username) = ?", user.Email, user.Email)
+	}
+	if organizationDB != nil {
+		if err := insertOrganizationUser(tx, &user, identity); err != nil {
+			return nil, err
+		}
+		return &user, nil
 	}
 	query := tx.Unscoped().Model(&User{}).Select("id").Where("organization_id = ?", orgID).Where(identity)
 	var existing User

@@ -23,7 +23,6 @@ import { toast } from 'sonner'
 
 import { StaticDataTable } from '@/components/data-table'
 import { Dialog } from '@/components/dialog'
-import { EmptyState } from '@/components/empty-state'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { API_KEY_STATUS } from '@/features/keys/constants'
@@ -33,17 +32,13 @@ import {
   type Member,
   type MemberTarget,
   organizationBase,
-  pageSize,
   useOrganizationAmounts,
   useOrganizationData,
   useOrganizationScope,
 } from './lib/organization'
+import { MemberList } from './member-list'
 import { MemberDialog } from './organization-member-dialog'
-import {
-  KeyStatus,
-  OrganizationData,
-  OrganizationPage,
-} from './organization-ui'
+import { KeyStatus, OrganizationData } from './organization-ui'
 
 type MaskedKey = {
   id: number
@@ -63,7 +58,7 @@ function MemberKeys(props: {
   const { t } = useTranslation()
   const { quota } = useOrganizationAmounts()
   const keys = useOrganizationData<MaskedKey[]>(
-    organizationBase + '/members/' + props.member.id + '/keys'
+    `${organizationBase}/members/${props.member.id}/keys`
   )
   return (
     <Dialog
@@ -88,7 +83,7 @@ function MemberKeys(props: {
                 header: t('API key'),
                 cell: (key) => (
                   <code>
-                    {key.key.includes('*') ? 'sk-' + key.key : '••••••'}
+                    {key.key.includes('*') ? `sk-${key.key}` : '••••••'}
                   </code>
                 ),
               },
@@ -131,38 +126,23 @@ function MemberKeys(props: {
 
 export function OrganizationMembers(props: { organizationID: number }) {
   const { t } = useTranslation()
-  const { quota } = useOrganizationAmounts()
   const scope = useOrganizationScope()
   const client = useQueryClient()
-  const [page, setPage] = useState(1)
   const [target, setTarget] = useState<MemberTarget>()
   const [keys, setKeys] = useState<Member>()
   const [activation, setActivation] = useState<string>()
-  const members = useOrganizationData<Member[]>(organizationBase + '/members', {
-    p: page,
-    page_size: pageSize,
-  })
-  const statuses = {
-    pending: t('Pending activation'),
-    active: t('Active'),
-    disabled: t('Disabled'),
-  }
-  const periods = {
-    monthly: t('Monthly'),
-    cumulative: t('Cumulative'),
-    unlimited: t('Unlimited'),
-  }
   function saved(token?: string) {
     setTarget(undefined)
     setActivation(token)
     void client.invalidateQueries({
-      queryKey: [...scope, organizationBase + '/members'],
+      queryKey: [...scope, `${organizationBase}/members`],
     })
     if (!token) toast.success(t('Changes saved'))
   }
   function actions(member: Member) {
-    if (member.admin)
+    if (member.admin) {
       return <StatusBadge copyable={false} label={t('Administrator')} />
+    }
     const disabled = member.status === 'disabled'
     return (
       <div className='flex flex-wrap gap-1'>
@@ -209,66 +189,7 @@ export function OrganizationMembers(props: { organizationID: number }) {
           {t('Add member')}
         </Button>
       </div>
-      <OrganizationData query={members}>
-        {(rows) => (
-          <>
-            {rows.length === 0 ? (
-              <EmptyState title={t('No members on this page')} />
-            ) : (
-              <StaticDataTable
-                data={rows}
-                getRowKey={(member) => member.id}
-                columns={[
-                  { id: 'id', header: t('Member ID'), cell: (m) => m.id },
-                  {
-                    id: 'name',
-                    header: t('Member'),
-                    cell: (m) => (
-                      <div className='flex flex-col gap-1'>
-                        <strong>{m.display_name}</strong>
-                        <span className='text-muted-foreground'>
-                          {m.username}
-                        </span>
-                      </div>
-                    ),
-                  },
-                  {
-                    id: 'status',
-                    header: t('Status'),
-                    cell: (m) => (
-                      <StatusBadge
-                        variant={m.status === 'active' ? 'success' : 'neutral'}
-                        label={statuses[m.status]}
-                        copyable={false}
-                      />
-                    ),
-                  },
-                  {
-                    id: 'limit',
-                    header: t('Spending limit'),
-                    cell: (m) =>
-                      m.limit_type === 'unlimited'
-                        ? t('Unlimited')
-                        : periods[m.limit_type] + ' · ' + quota(m.limit_quota),
-                  },
-                  {
-                    id: 'groups',
-                    header: t('Model group IDs'),
-                    cell: (m) => m.group_ids.join(', ') || '—',
-                    cellClassName: 'max-w-48',
-                  },
-                  { id: 'actions', header: t('Actions'), cell: actions },
-                ]}
-              />
-            )}
-            <OrganizationPage
-              page={page}
-              rows={rows.length}
-              onChange={setPage}
-            />
-          </>
-        )}
-      </OrganizationData>
+      <MemberList platform={false} actions={actions} />
       {target && (
         <MemberDialog
           organizationID={props.organizationID}

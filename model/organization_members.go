@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"slices"
 
 	"github.com/QuantumNous/new-api/common"
@@ -53,51 +54,101 @@ func RequireMemberAdmin(tx *gorm.DB, actor Actor, site *Site) error {
 	return nil
 }
 
-func ListMembers(actor Actor, site *Site, memberID, offset, limit int) ([]MemberView, error) {
-	if memberID < 0 || offset < 0 || limit <= 0 || limit > 100 {
+type PlatformMemberView struct {
+	MemberView
+	UserID   int    `json:"user_id"`
+	Revision string `json:"-"`
+}
+
+func ListPlatformMembers(ctx context.Context, actor Actor, orgID, offset, limit int) ([]PlatformMemberView, error) {
+	if orgID <= 0 {
 		return nil, ErrOrganizationInput
 	}
-	views := []MemberView{}
+	var views []PlatformMemberView
+	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := requirePlatformActor(tx, actor); err != nil {
+			return err
+		}
+		var org Organization
+		if err := lockForUpdate(tx).Select("id").Where("id = ? AND status IN ?", orgID, []string{"active", "suspended"}).Take(&org).Error; err != nil {
+			return err
+		}
+		var err error
+		views, err = listMemberPage(tx, org.ID, 0, offset, limit)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return views, nil
+}
+
+func ListMembers(actor Actor, site *Site, memberID, offset, limit int) ([]MemberView, error) {
+	var page []PlatformMemberView
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		if err := RequireMemberAdmin(tx, actor, site); err != nil {
 			return err
 		}
-		orgID := *site.OrganizationID
-		query := tx.Model(&User{}).
-			Select("m.id, users.username, users.display_name, m.status, m.limit_type, m.limit_quota, m.version, (users.id = ?) AS admin", actor.UserID).
-			Joins("JOIN organization_members m ON m.user_id = users.id AND m.organization_id = users.organization_id").
-			Where("m.organization_id = ? AND users.account_type = ? AND users.role = ?", orgID, AccountOrganization, common.RoleCommonUser)
-		if memberID != 0 {
-			query = query.Where("m.id = ?", memberID)
-		}
-		if err := query.Order("m.id").Offset(offset).Limit(limit).Scan(&views).Error; err != nil {
-			return err
-		}
-		if len(views) == 0 {
-			if memberID != 0 {
-				return gorm.ErrRecordNotFound
-			}
-			return nil
-		}
-		ids := make([]int, len(views))
-		byID := make(map[int]*MemberView, len(views))
-		for i := range views {
-			views[i].GroupIDs = []int{}
-			ids[i] = views[i].ID
-			byID[ids[i]] = &views[i]
-		}
-		var grants []OrganizationMemberGroup
-		if err := tx.Where("organization_id = ? AND member_id IN ?", orgID, ids).Order("model_group_id").Find(&grants).Error; err != nil {
-			return err
-		}
-		for _, grant := range grants {
-			view := byID[grant.MemberID]
-			view.GroupIDs = append(view.GroupIDs, grant.ModelGroupID)
-		}
-		return nil
+		var err error
+		page, err = listMemberPage(tx, *site.OrganizationID, memberID, offset, limit)
+		return err
 	})
 	if err != nil {
 		return nil, err
+	}
+	// The organization console identifies employees only by member ID.
+	views := make([]MemberView, len(page))
+	for i := range page {
+		views[i] = page[i].MemberView
+	}
+	return views, nil
+}
+
+// Both callers authorize and lock the selected organization before reading
+// its administrator assignment, members and grants.
+func listMemberPage(tx *gorm.DB, orgID, memberID, offset, limit int) ([]PlatformMemberView, error) {
+	if orgID <= 0 || memberID < 0 || offset < 0 || limit <= 0 || limit > 100 {
+		return nil, ErrOrganizationInput
+	}
+	views := []PlatformMemberView{}
+	names := "users.username, users.display_name"
+	if organizationDB != nil {
+		names = "users.revision"
+	}
+	query := organizationAccounts(tx).
+		Select("m.id, m.user_id, "+names+", m.status, m.limit_type, m.limit_quota, m.version, (m.id = COALESCE(o.admin_member_id, 0)) AS admin").
+		Joins("JOIN organization_members m ON m.user_id = users.id AND m.organization_id = users.organization_id").
+		Joins("JOIN organizations o ON o.id = m.organization_id").
+		Where("m.organization_id = ? AND users.account_type = ? AND users.role = ?", orgID, AccountOrganization, common.RoleCommonUser)
+	if memberID != 0 {
+		query = query.Where("m.id = ?", memberID)
+	}
+	if err := query.Order("m.id").Offset(offset).Limit(limit).Scan(&views).Error; err != nil {
+		return nil, err
+	}
+	if len(views) == 0 {
+		if memberID != 0 {
+			return nil, gorm.ErrRecordNotFound
+		}
+		return views, nil
+	}
+	if err := loadMemberNames(tx, orgID, views); err != nil {
+		return nil, err
+	}
+	ids := make([]int, len(views))
+	byID := make(map[int]*PlatformMemberView, len(views))
+	for i := range views {
+		views[i].GroupIDs = []int{}
+		ids[i] = views[i].ID
+		byID[ids[i]] = &views[i]
+	}
+	var grants []OrganizationMemberGroup
+	if err := tx.Where("organization_id = ? AND member_id IN ?", orgID, ids).Order("model_group_id").Find(&grants).Error; err != nil {
+		return nil, err
+	}
+	for _, grant := range grants {
+		view := byID[grant.MemberID]
+		view.GroupIDs = append(view.GroupIDs, grant.ModelGroupID)
 	}
 	return views, nil
 }
@@ -418,7 +469,7 @@ func ListMemberKeys(actor Actor, site *Site, memberID int) ([]MemberKeyView, err
 }
 
 func employeeAccounts(tx *gorm.DB, actor Actor, orgID int) *gorm.DB {
-	return tx.Model(&User{}).Select("id").Where("account_type = ? AND organization_id = ? AND role = ? AND id <> ?",
+	return organizationAccounts(tx).Select("id").Where("account_type = ? AND organization_id = ? AND role = ? AND id <> ?",
 		AccountOrganization, orgID, common.RoleCommonUser, actor.UserID)
 }
 

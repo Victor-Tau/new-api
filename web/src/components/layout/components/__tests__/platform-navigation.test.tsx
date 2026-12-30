@@ -136,6 +136,14 @@ test('platform admins can open request logs and permitted organizations from the
   await user.click(list)
   await waitFor(() => expect(list).toHaveAttribute('aria-current', 'page'))
   expect(logs).not.toHaveAttribute('aria-current')
+  const users = screen.getByRole('link', { name: 'User list' })
+  expect(users).toHaveAttribute(
+    'href',
+    '/platform/dashboard/organization-users'
+  )
+  await user.click(users)
+  await waitFor(() => expect(users).toHaveAttribute('aria-current', 'page'))
+  expect(list).not.toHaveAttribute('aria-current')
 })
 
 test('the dashboard sidebar link loads the registered all-user analytics endpoint', async () => {

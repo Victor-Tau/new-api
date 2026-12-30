@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"net/url"
 	"os"
 	"strconv"
@@ -9,11 +10,17 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
+// Only the candidate test suite registers the two new startup operations.
+// Released source trees compile this file without the candidate's APIs.
+var prepareReleaseOrganizationUsers func() error
+var activateReleaseOrganizationUsers func(func() error) error
+
 // Note: .agents/notes/implemented/architecture/2026-12-29-site-cutover.md
-// CI copies this file to both release trees. Only startup APIs and SQL are
+// CI copies this file to the release trees. Only startup APIs and SQL are
 // shared so each release creates and reopens its own schema.
 func TestSiteReleaseUpgradePostgres(t *testing.T) {
 	phase := os.Getenv("TEST_SITE_RELEASE_PHASE")
@@ -26,7 +33,7 @@ func TestSiteReleaseUpgradePostgres(t *testing.T) {
 	u, err := url.Parse(dsn)
 	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") ||
 		(u.Hostname() != "127.0.0.1" && u.Hostname() != "::1") ||
-		(u.Path != "/site_upgrade_test" && u.Path != "/site_account_upgrade_test") ||
+		(u.Path != "/site_upgrade_test" && u.Path != "/site_account_upgrade_test" && u.Path != "/site_org_upgrade_test") ||
 		u.Fragment != "" || (u.RawQuery != "" && u.RawQuery != "sslmode=disable") {
 		t.Fatal("TEST_SITE_RELEASE_DSN must select a dedicated loopback site upgrade database")
 	}
@@ -37,6 +44,14 @@ func TestSiteReleaseUpgradePostgres(t *testing.T) {
 
 	t.Setenv("SQL_DSN", dsn)
 	t.Setenv("LOG_SQL_DSN", "")
+	t.Setenv("ORG_SQL_DSN", "")
+	if u.Path == "/site_org_upgrade_test" {
+		other := *u
+		other.Path = "/site_org_logs_test"
+		t.Setenv("LOG_SQL_DSN", other.String())
+		other.Path = "/site_org_users_test"
+		t.Setenv("ORG_SQL_DSN", other.String())
+	}
 	t.Setenv("REDIS_CONN_STRING", "")
 	t.Setenv("RETAIL_SITE_PATH", "retail")
 	t.Setenv("SKIP_64BIT_QUOTA_SCHEMA_CHECK", "false")
@@ -59,9 +74,12 @@ func TestSiteReleaseUpgradePostgres(t *testing.T) {
 				require.NoError(t, DB.Raw("SELECT current_database(), version()").Row().Scan(&database, &version))
 				require.Equal(t, u.Path, "/"+database)
 				t.Logf("%s %s startup %d on %s", database, phase, boot+1, version)
-				if database == "site_account_upgrade_test" {
+				switch database {
+				case "site_org_upgrade_test":
+					checkOrganizationReleaseRows(t, phase, boot)
+				case "site_account_upgrade_test":
 					checkAccountReleaseRows(t, phase, boot)
-				} else {
+				default:
 					if phase == "seed" {
 						require.False(t, DB.Migrator().HasTable("sites"))
 						require.False(t, DB.Migrator().HasColumn("users", "account_type"))
@@ -88,6 +106,125 @@ func TestSiteReleaseUpgradePostgres(t *testing.T) {
 			}()
 		}
 	})
+}
+
+func seedOrganizationReleaseRows(t *testing.T) {
+	t.Helper()
+	var orgID, userID, memberID, siteID int
+	require.NoError(t, DB.Raw("INSERT INTO organizations(name,status) VALUES ('Existing','active') RETURNING id").Row().Scan(&orgID))
+	require.NoError(t, DB.Raw(`INSERT INTO sites(kind,path_key,organization_id,status)
+		VALUES ('organization',?,?,'active') RETURNING id`, []byte("existing"), orgID).Row().Scan(&siteID))
+	require.NoError(t, DB.Exec("INSERT INTO organization_wallets(organization_id,balance) VALUES (?,350)", orgID).Error)
+	require.NoError(t, DB.Exec(`INSERT INTO users(username,password,email,quota)
+		VALUES ('owner','','personal@example.com',120)`).Error)
+	hash, err := common.Password2Hash("release owner before recovery")
+	require.NoError(t, err)
+	require.NoError(t, DB.Raw(`INSERT INTO users(username,password,account_type,organization_id,display_name,email,status,auth_version)
+		VALUES ('owner',?,'organization',?,'Owner','owner@example.com',?,3) RETURNING id`,
+		hash, orgID, common.UserStatusEnabled).Row().Scan(&userID))
+	require.NoError(t, DB.Raw(`INSERT INTO organization_members(organization_id,user_id,status)
+		VALUES (?,?,'active') RETURNING id`, orgID, userID).Row().Scan(&memberID))
+	require.NoError(t, DB.Exec("UPDATE organizations SET admin_member_id=? WHERE id=?", memberID, orgID).Error)
+	require.NoError(t, DB.Exec(`INSERT INTO tokens(site_id,organization_id,member_id,user_id,"key",remain_quota)
+		VALUES (?,?,?,?,'site-org-key',99)`, siteID, orgID, memberID, userID).Error)
+	require.NoError(t, DB.Exec(`INSERT INTO tasks(site_id,organization_id,member_id,user_id,task_id,status)
+		VALUES (?,?,?,?,'site-org-task','SUCCESS')`, siteID, orgID, memberID, userID).Error)
+	require.NoError(t, LOG_DB.Exec(`INSERT INTO logs(site_id,organization_id,member_id,user_id,request_id,type,quota)
+		VALUES (?,?,?,?,'site-org-request',2,17)`, siteID, orgID, memberID, userID).Error)
+}
+
+// v0.7.1 shares users across all sites. Until readiness, its recovery process
+// must still be able to use and change the credentials staged by the candidate.
+func checkOrganizationReleaseRows(t *testing.T, phase string, boot int) {
+	t.Helper()
+	if phase == "seed" && boot == 0 {
+		seedOrganizationReleaseRows(t)
+	}
+	if phase == "upgrade" || phase == "retry" {
+		require.NotNil(t, prepareReleaseOrganizationUsers)
+		require.NoError(t, prepareReleaseOrganizationUsers())
+		require.NotNil(t, activateReleaseOrganizationUsers)
+		if phase == "retry" {
+			require.NoError(t, activateReleaseOrganizationUsers(nil))
+		} else {
+			rejected := errors.New("readiness rejected")
+			require.ErrorIs(t, activateReleaseOrganizationUsers(func() error { return rejected }), rejected)
+		}
+	}
+	var orgID, memberID, siteID, ownerID int
+	require.NoError(t, DB.Raw(`SELECT o.id,m.id,s.id,m.user_id FROM organizations o
+		JOIN organization_members m ON m.organization_id=o.id AND m.id=o.admin_member_id
+		JOIN sites s ON s.organization_id=o.id
+		JOIN tokens k ON k.site_id=s.id AND k.organization_id=o.id AND k.member_id=m.id AND k.user_id=m.user_id
+		JOIN tasks j ON j.site_id=s.id AND j.organization_id=o.id AND j.member_id=m.id AND j.user_id=m.user_id
+		JOIN organization_wallets w ON w.organization_id=o.id
+		WHERE o.name='Existing' AND m.status='active' AND k."key"='site-org-key' AND k.remain_quota=99
+		AND j.task_id='site-org-task' AND j.status='SUCCESS' AND w.balance=350`).
+		Row().Scan(&orgID, &memberID, &siteID, &ownerID))
+	var count int
+	require.NoError(t, DB.Raw(`SELECT count(*) FROM users WHERE username='owner' AND account_type='personal'
+		AND organization_id=0 AND email='personal@example.com' AND quota=120 AND id<>?`, ownerID).Row().Scan(&count))
+	assert.Equal(t, 1, count)
+	require.NoError(t, LOG_DB.Raw(`SELECT count(*) FROM logs WHERE current_database()='site_org_logs_test'
+		AND site_id=? AND organization_id=? AND member_id=? AND user_id=? AND request_id='site-org-request' AND quota=17`,
+		siteID, orgID, memberID, ownerID).Row().Scan(&count))
+	assert.Equal(t, 1, count)
+	assert.False(t, LOG_DB.Migrator().HasTable("organization_users"))
+	assert.False(t, DB.Migrator().HasTable("organization_users"))
+
+	var hash string
+	if phase != "retry" {
+		require.NoError(t, DB.Raw(`SELECT password FROM users WHERE id=? AND organization_id=?
+			AND account_type='organization' AND username='owner' AND status=?`, ownerID, orgID, common.UserStatusEnabled).Row().Scan(&hash))
+		if phase != "recover" || boot == 0 {
+			require.True(t, common.ValidatePasswordAndHash("release owner before recovery", hash))
+		}
+		if phase == "recover" && boot == 0 {
+			newHash, err := common.Password2Hash("release owner after recovery")
+			require.NoError(t, err)
+			require.NoError(t, DB.Exec("UPDATE users SET password=?,auth_version=auth_version+1 WHERE id=?", newHash, ownerID).Error)
+			require.NoError(t, DB.Exec(`WITH added AS (
+				INSERT INTO users(username,password,account_type,organization_id,status)
+				VALUES ('new-employee','','organization',?,?) RETURNING id)
+				INSERT INTO organization_members(organization_id,user_id,status) SELECT ?,id,'pending' FROM added`,
+				orgID, common.UserStatusDisabled, orgID).Error)
+		}
+		if phase == "recover" && boot == 1 {
+			require.True(t, common.ValidatePasswordAndHash("release owner after recovery", hash))
+		}
+		return
+	}
+
+	require.NoError(t, DB.Raw("SELECT count(*) FROM users WHERE account_type='organization' OR organization_id<>0").Row().Scan(&count))
+	assert.Zero(t, count)
+	users, err := openPostgres("ORG_SQL_DSN")
+	require.NoError(t, err)
+	defer func() { require.NoError(t, closeDB(users)) }()
+	assert.False(t, users.Migrator().HasTable("users"))
+	assert.False(t, users.Migrator().HasTable("logs"))
+	require.NoError(t, users.Raw(`SELECT count(DISTINCT pg_get_indexdef(indexrelid,2,true)) FROM pg_index WHERE indrelid='organization_users'::regclass
+		AND indisvalid AND indnatts=2 AND pg_get_indexdef(indexrelid,1,true)='organization_id'
+		AND pg_get_indexdef(indexrelid,2,true) IN ('username','email')`).Row().Scan(&count))
+	assert.Equal(t, 2, count)
+	require.NoError(t, DB.Raw(`SELECT count(*) FROM pg_index WHERE indrelid='organization_principals'::regclass
+		AND indisvalid AND indisunique AND indnatts=1 AND pg_get_indexdef(indexrelid,1,true)='revision'`).Row().Scan(&count))
+	assert.Equal(t, 1, count)
+	var ownerRevision, employeeRevision string
+	require.NoError(t, DB.Raw(`SELECT revision FROM organization_principals
+		WHERE id=? AND organization_id=? AND status=? AND auth_version=4 AND has_password`, ownerID, orgID, common.UserStatusEnabled).
+		Row().Scan(&ownerRevision))
+	require.NoError(t, users.Raw(`SELECT password FROM organization_users WHERE current_database()='site_org_users_test'
+		AND revision=? AND organization_id=? AND user_id=? AND username='owner' AND display_name='Owner' AND email='owner@example.com'`,
+		ownerRevision, orgID, ownerID).Row().Scan(&hash))
+	assert.True(t, common.ValidatePasswordAndHash("release owner after recovery", hash))
+	var employeeID int
+	require.NoError(t, DB.Raw(`SELECT p.id,p.revision FROM organization_principals p
+		JOIN organization_members m ON m.user_id=p.id AND m.organization_id=p.organization_id
+		WHERE p.organization_id=? AND p.status=? AND NOT p.has_password AND m.status='pending'`, orgID, common.UserStatusDisabled).
+		Row().Scan(&employeeID, &employeeRevision))
+	require.NoError(t, users.Raw(`SELECT count(*) FROM organization_users WHERE revision=? AND organization_id=?
+		AND user_id=? AND username='new-employee' AND password=''`, employeeRevision, orgID, employeeID).Row().Scan(&count))
+	assert.Equal(t, 1, count)
 }
 
 func checkAccountReleaseRows(t *testing.T, phase string, boot int) {

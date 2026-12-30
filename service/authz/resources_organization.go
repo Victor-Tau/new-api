@@ -29,7 +29,7 @@ func init() {
 	RegisterResource(ResourceDefinition{
 		Resource: ResourceOrganization, LabelKey: "Organizations",
 		Actions: []ActionDefinition{
-			{Action: ActionRead, LabelKey: "View", DescriptionKey: "View organization sites and service status."},
+			{Action: ActionRead, LabelKey: "View", DescriptionKey: "View organization sites, users, and service status."},
 			{Action: ActionWrite, LabelKey: "Edit", DescriptionKey: "Open organizations, appoint administrators, and suspend or resume service."},
 			{Action: ActionContractRead, LabelKey: "View contracts", DescriptionKey: "View and preview organization contract prices."},
 			{Action: ActionContractPublish, LabelKey: "Publish contracts", DescriptionKey: "Publish organization contracts and price changes."},

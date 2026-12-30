@@ -54,11 +54,12 @@ cp deploy/.env.example .env
 
 ## 数据库
 
-主库和日志库仅支持 PostgreSQL 9.6 及以上版本。连接地址须以 `postgres://` 或 `postgresql://` 开头，例如 `postgresql://user:password@db:5432/new-api`。用户名和密码中的 URL 特殊字符需要百分号编码。启动前先创建目标数据库，并为网关账号授予建表及迁移权限。主库地址缺失或任一已配置的地址无效时，网关无法启动。
+主库、企业用户库和日志库仅支持 PostgreSQL 9.6 及以上版本。连接地址须以 `postgres://` 或 `postgresql://` 开头，例如 `postgresql://user:password@db:5432/new-api`。用户名和密码中的 URL 特殊字符需要百分号编码。启动前先创建目标数据库，并为网关账号授予建表及迁移权限。主库地址缺失或任一已配置的地址无效时，网关无法启动。
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `SQL_DSN` | 必填 | PostgreSQL 主库连接地址 |
+| `ORG_SQL_DSN` | 空 | [企业用户专库](./deployment.md#企业用户库)的 PostgreSQL 地址。开通或升级企业必填。库名必须与主库、日志库不同。独立连接池沿用三个 `SQL_MAX_*` 设置 |
 | `LOG_SQL_DSN` | 空 | 独立 PostgreSQL 日志库连接地址。为空时与主库共用连接池 |
 | `ORGANIZATION_CLICKHOUSE_URL` | 空 | 可选的企业消费日志镜像。填写独立 ClickHouse HTTP 接口地址，不含查询串或片段。建议使用 HTTPS 和专用 Basic Auth 凭据。 |
 | `SQL_MAX_IDLE_CONNS` | `100` | 最大空闲连接数 |
