@@ -21,28 +21,61 @@ concurrency:
 # queued runs start, and a base branch can advance after the merge event.
 jobs:
   backend:
-    name: Backend vet, build, and test
+    name: Backend vet and build
+    outputs:
+      shards: ${{ steps.binaries.outputs.shards }}
+      other: ${{ steps.binaries.outputs.other }}
+    defaults:
+      run:
+        shell: bash
     if: github.event.action != 'closed' || github.event.pull_request.merged == true
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
       GOWORK: 'off'
 
     steps:
-      - name: Checkout
+      - &checkout
+        name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           ref: ${{ github.sha }}
 
-      - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+      - &go-compiler
+        if: env.BINARIES_ONLY != 'true'
+        name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
           go-version-file: go.mod
-          cache-dependency-path: |
-            go.sum
-            relaykit/go.sum
-            tokenkit/go.sum
-            pluginkit/go.sum
+          cache: false
+      - &go-paths
+        if: env.BINARIES_ONLY != 'true'
+        name: Locate Go caches
+        id: paths
+        run: |
+          echo "modules=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "image=$ImageOS" >> "$GITHUB_OUTPUT"
+          version=$(go env GOVERSION)
+          # An exact fallback match can outrank a more recent CI prefix.
+          deps="${{ hashFiles('go.sum', 'relaykit/go.sum', 'tokenkit/go.sum', 'pluginkit/go.sum') }}"
+          echo "fallback=setup-go-Linux-x64-$ImageOS-go-${version#go}-${deps:0:24}" >> "$GITHUB_OUTPUT"
+      # Only the vet/build job primes a new revision. It finishes before
+      # the matrix restores it. Go verifies build inputs again on every hit.
+      - &go-cache
+        if: env.BINARIES_ONLY != 'true'
+        name: Cache Go dependencies and build output
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ${{ steps.paths.outputs.modules }}
+            ${{ steps.paths.outputs.build }}
+          key: ci-go-v1-${{ steps.paths.outputs.image }}-${{ hashFiles('**/go.mod', '**/go.sum') }}-${{ hashFiles('**/*.go') }}
+          restore-keys: |
+            ci-go-v1-${{ steps.paths.outputs.image }}-${{ hashFiles('**/go.mod', '**/go.sum') }}-
+            ci-go-v1-${{ steps.paths.outputs.image }}-
+            ci-go-v1-
+            ${{ steps.paths.outputs.fallback }}
 
       - &frontend-placeholder
         name: Create frontend embed placeholder
@@ -76,6 +109,52 @@ jobs:
         working-directory: tokenkit
         run: go build ./...
 
+      - name: Build pluginkit independently
+        working-directory: pluginkit
+        run: go build ./...
+
+      - name: Link shared Go test binaries once
+        id: binaries
+        run: |
+          matrix=$(python3 scripts/test-go-shard.py matrix)
+          echo "shards=$(jq -c 'map(select(.package != "other"))' <<< "$matrix")" >> "$GITHUB_OUTPUT"
+          echo "other=$(jq -c 'map(select(.package == "other"))' <<< "$matrix")" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/tests"
+          python3 scripts/test-go-shard.py build "$RUNNER_TEMP/tests"
+          tar -C "$RUNNER_TEMP/tests" -I 'zstd -1 -T0' -cf "$RUNNER_TEMP/tests.tar.zst" .
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: go-tests-${{ github.sha }}
+          path: ${{ runner.temp }}/tests.tar.zst
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+
+  backend-modules:
+    name: Independent Go modules and Rust comparison
+    if: github.event.action != 'closed' || github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      GOWORK: 'off'
+    steps:
+      - *checkout
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            relaykit/go.sum
+            tokenkit/go.sum
+            pluginkit/go.sum
+
+      - name: Test independent modules
+        run: |
+          for module in relaykit tokenkit pluginkit; do
+            (cd "$module" && go test -count=1 ./...)
+          done
       - name: Test Rust token counting against the Go implementation
         env:
           CGO_ENABLED: '1'
@@ -84,15 +163,67 @@ jobs:
           cd tokenkit
           go test -tags tokenkit_rust,netgo,osusergo -ldflags '-extldflags=-static' -count=1 ./...
 
-      - name: Build pluginkit independently
-        working-directory: pluginkit
-        run: go build ./...
+  # Give packages that still link on the runner a head start. The other
+  # shards only need a small download, and can use the freed Vitest runners.
+  backend-other:
+    needs: backend
+    name: Go tests (${{ matrix.package }} ${{ matrix.index }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.backend.outputs.other) }}
+    env:
+      GOWORK: 'off'
+    steps:
+      - *checkout
+      - *go-compiler
+      - *go-paths
+      - *go-cache
+      - *frontend-placeholder
+      - &test-shard
+        name: Test root packages with isolated PostgreSQL
+        env:
+          PACKAGE: ${{ matrix.package }}
+          INDEX: ${{ matrix.index }}
+        run: bash scripts/with-test-postgres.sh --native python3 scripts/test-go-shard.py "$PACKAGE" "$INDEX" "$RUNNER_TEMP/tests"
 
-      - name: Test root, relaykit, tokenkit, and pluginkit modules
-        run: bash scripts/with-test-postgres.sh make test
+  backend-test:
+    needs: [backend, frontend-test]
+    defaults:
+      run:
+        shell: bash
+    name: Go tests (${{ matrix.package }} ${{ matrix.index }})
+    if: ${{ !cancelled() && needs.backend.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.backend.outputs.shards) }}
+    steps:
+      - *checkout
+      - *frontend-placeholder
+      - &download-tests
+        name: Download test programs from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: go-tests-${{ github.sha }}
+          path: ${{ runner.temp }}
+          digest-mismatch: error
+      - &extract-tests
+        name: Extract test programs
+        run: |
+          mkdir -p "$RUNNER_TEMP/tests"
+          tar -C "$RUNNER_TEMP/tests" --zstd -xf "$RUNNER_TEMP/tests.tar.zst"
+      - *test-shard
 
   frontend:
-    name: Frontend typecheck and test
+    name: Frontend checks and builds
     if: github.event.action != 'closed' || github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     timeout-minutes: 18
@@ -101,17 +232,15 @@ jobs:
         working-directory: web
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          ref: ${{ github.sha }}
-
-      - name: Set up Bun
+      - *checkout
+      - &setup-bun
+        name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: '1.4.4'
 
-      - name: Install dependencies
+      - &install-web
+        name: Install dependencies
         run: bun install --frozen-lockfile
 
       - name: Lint changed frontend files
@@ -130,18 +259,39 @@ jobs:
       - name: Typecheck
         run: bun check -b
 
-      - name: Test
-        run: bun run test
-
       - name: Build the embedded multi-site console
         run: bun run build
       - name: Build external customer frontend
         run: bun run build:customer
 
-  tenant-databases:
-    name: Tenant migration and isolation (${{ matrix.database }})
+  frontend-test:
+    name: Vitest (${{ matrix.shard }})
     if: github.event.action != 'closed' || github.event.pull_request.merged == true
     runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+    defaults:
+      run:
+        working-directory: web
+        shell: bash
+    steps:
+      - *checkout
+      - *setup-bun
+      - *install-web
+      - name: Test
+        run: bun run test --maxWorkers=3 --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+  tenant-databases:
+    needs: backend
+    defaults:
+      run:
+        shell: bash
+    name: Tenant migration and isolation (${{ matrix.database }})
+    if: github.event.action != 'closed' || github.event.pull_request.merged == true
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     strategy:
       fail-fast: false
@@ -169,7 +319,7 @@ jobs:
             probe: pg_isready -U postgres -d newapi_test
     env:
       GOWORK: 'off'
-      GOMAXPROCS: '2'
+      BINARIES_ONLY: ${{ matrix.database != 'postgres16' }}
     services:
       store:
         image: ${{ matrix.image }}
@@ -191,13 +341,13 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: go.sum
+      - *go-compiler
+      - *go-paths
+      - *go-cache
       - *frontend-placeholder
+      - *download-tests
+      - *extract-tests
       - name: Select isolated test database
         env:
           PORT: ${{ job.services.store.ports[matrix.port] }}
@@ -216,13 +366,19 @@ jobs:
       - name: Fresh install and upgrade of tenant tables, independent logs, locks and isolation
         run: |
           suites='TestSiteSchemaMatrix|TestSiteMigrationAndOwnership|TestSiteBindingUpgrade|TestOrganizationScopedLoginAndInitialPassword|TestSiteSQLDialects|TestProvisionOrganizationConcurrentPathAndRollback|TestChangeOrganizationAdminAndSuspension|TestMemberActivationAndRevocation|TestManageMembersRejectsForeignTargetsAndSelfEscalation|TestOrganizationCandidates|TestContractFloatingAndLocked|TestOrganizationChargeCompetingReservations|TestOrganizationChargeStreamOverrun|TestOrganizationChargeOriginalBillingPeriod|TestOrganizationReportsAndReconciliation|TestOrganizationLogReplay|TestOrganizationChargeRollbackAndLostReceipt|TestOrganizationChargeCreditAndReverse|TestOrganizationChargeRetryAndSegments|TestContractExpressionAndLegacySnapshots|TestExplicitModelGroupRouting'
-          go test -v -p 1 -parallel 2 -count=1 -run "^($suites)$" ./model | tee "$RUNNER_TEMP/matrix.log"
+          (cd model && "$RUNNER_TEMP/tests/model.test" -test.v -test.parallel=2 -test.timeout=10m -test.run "^($suites)$") | tee "$RUNNER_TEMP/matrix.log"
           for suite in ${suites//|/ } TestSiteSchemaMatrix/fresh TestSiteSchemaMatrix/upgrade; do
             grep -F -- "--- PASS: $suite " "$RUNNER_TEMP/matrix.log"
           done
       - name: Verify scoped HTTP routes, price snapshots and task settlement
         run: |
-          go test -p 1 -parallel 2 -count=1 -run '^Test(Organization|Site|SecurityProof)' ./controller ./router ./service
+          for pkg in controller router service; do
+            (cd "$pkg" && "$RUNNER_TEMP/tests/$pkg.test" -test.parallel=2 -test.timeout=10m -test.run '^Test(Organization|Site|SecurityProof)') &
+            pids+=("$!")
+          done
+          status=0
+          for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+          exit "$status"
       - name: Verify independent PostgreSQL organization users and logs
         if: matrix.database == 'postgres96' || matrix.database == 'postgres16'
         env:
@@ -230,7 +386,7 @@ jobs:
         run: |
           psql "$TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE organization_users_test'
           psql "$TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE organization_logs_test'
-          go test -v -p 1 -parallel 2 -count=1 -run '^TestOrganizationUserDatabase$' ./model | tee "$RUNNER_TEMP/organization-users.log"
+          (cd model && "$RUNNER_TEMP/tests/model.test" -test.v -test.parallel=2 -test.timeout=10m -test.run '^TestOrganizationUserDatabase$') | tee "$RUNNER_TEMP/organization-users.log"
           grep -F -- '--- PASS: TestOrganizationUserDatabase ' "$RUNNER_TEMP/organization-users.log"
       - name: Verify fresh domain databases, rejection of legacy stores and restart
         if: matrix.database == 'postgres96' || matrix.database == 'postgres16'
@@ -240,9 +396,9 @@ jobs:
           psql "$TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE platform_test'
           psql "$TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE retail_test'
           psql "$TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE enterprise_test'
-          go test -v -p 1 -count=1 -run '^TestDomainDatabase$' ./model | tee "$RUNNER_TEMP/domain-database.log"
+          (cd model && "$RUNNER_TEMP/tests/model.test" -test.v -test.parallel=2 -test.timeout=10m -test.run '^TestDomainDatabase$') | tee "$RUNNER_TEMP/domain-database.log"
           grep -F -- '--- PASS: TestDomainDatabase ' "$RUNNER_TEMP/domain-database.log"
-          go test -v -p 1 -count=1 -run '^TestShared(RelaySite|Socket|Task)Cutover$' ./router | tee "$RUNNER_TEMP/shared-relay.log"
+          (cd router && "$RUNNER_TEMP/tests/router.test" -test.v -test.parallel=2 -test.timeout=10m -test.run '^TestShared(RelaySite|Socket|Task)Cutover$') | tee "$RUNNER_TEMP/shared-relay.log"
           grep -F -- '--- PASS: TestSharedRelaySiteCutover ' "$RUNNER_TEMP/shared-relay.log"
           grep -F -- '--- PASS: TestSharedSocketCutover ' "$RUNNER_TEMP/shared-relay.log"
           grep -F -- '--- PASS: TestSharedTaskCutover ' "$RUNNER_TEMP/shared-relay.log"
@@ -251,17 +407,48 @@ jobs:
         run: |
           printf '<html><head></head></html>' > web/dist/index.html
           export TEST_DOMAIN_BIN_DIR="$RUNNER_TEMP/domain-commands"
-          go build -o "$TEST_DOMAIN_BIN_DIR/" ./cmd/...
+          go build -ldflags="-s -w" -o "$TEST_DOMAIN_BIN_DIR/" ./cmd/...
           go test -v -count=1 -run '^TestDomainProcesses$' ./internal/siteapp | tee "$RUNNER_TEMP/domain-processes.log"
           grep -F -- '--- PASS: TestDomainProcesses ' "$RUNNER_TEMP/domain-processes.log"
       - name: Verify ClickHouse replay deduplication
         if: matrix.database == 'sqlite'
         run: |
-          go test -v -p 1 -parallel 2 -count=1 -run '^TestOrganizationLogClickHouseLive$' ./model | tee "$RUNNER_TEMP/mirror.log"
+          (cd model && "$RUNNER_TEMP/tests/model.test" -test.v -test.parallel=2 -test.timeout=10m -test.run '^TestOrganizationLogClickHouseLive$') | tee "$RUNNER_TEMP/mirror.log"
           grep -F -- '--- PASS: TestOrganizationLogClickHouseLive ' "$RUNNER_TEMP/mirror.log"
 
+  gateway:
+    name: Standalone CPR gateway
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - *checkout
+      - name: Identify Rust toolchain
+        id: rust
+        run: echo "id=$(rustc -Vv | sha256sum | cut -c1-16)-$ImageOS-$(cc -dumpfullversion)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            cpr-transfer/target
+          key: cpr-test-${{ steps.rust.outputs.id }}-${{ hashFiles('cpr-transfer/Cargo.*') }}
+      - name: Verify standalone CPR gateway limits
+        working-directory: cpr-transfer
+        run: |
+          cargo fmt --check
+          cargo clean --locked -p cpr-transfer
+          cargo test --locked
+
   transport:
-    name: Isolated transport verification
+    name: Isolated transport verification (${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [contracts, race]
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -279,18 +466,13 @@ jobs:
         with:
           go-version-file: go.mod
       - *frontend-placeholder
-      - name: Verify standalone CPR gateway limits
-        working-directory: cpr-transfer
-        env:
-          CARGO_BUILD_JOBS: '2'
-        run: |
-          cargo fmt --check
-          cargo test --locked
       - name: Verify settings round trips on PostgreSQL
+        if: matrix.suite == 'contracts'
         run: |
           bash scripts/with-test-postgres.sh go test -v -count=1 -run '^TestInferencePresetSettingsAndDatabaseRoundTrip$' ./model | tee "$RUNNER_TEMP/roundtrip"
           grep -F -- "--- PASS: TestInferencePresetSettingsAndDatabaseRoundTrip/postgres/CPR65 " "$RUNNER_TEMP/roundtrip"
       - name: Verify HTTPS proxy and relay contracts
+        if: matrix.suite == 'contracts'
         run: |
           if ! command -v nginx; then
             sudo apt-get update
@@ -298,7 +480,8 @@ jobs:
           fi
           nginx -v
           TEST_NGINX_BIN="$(command -v nginx)" go test -count=1 -v ./internal/transportlab
-          bash scripts/with-test-postgres.sh go test -count=1 -p 1 -v -run 'TestCPR|TestStreamCancelBeforeHeaders|TestChatBusyRetryRefundsReservation|TestOaiResponsesStreamHandlerCompletionLifecycle|TestResponsesCancelDuringUpload|TestRelayLogKeepsAttempt|TestUpstreamGetBody|TestResponsesStreamOutcomesPreserveAccounting' ./relay/channel ./relay/channel/openai ./relay/channel/advancedcustom ./relay/helper ./router ./controller
+          bash scripts/with-test-postgres.sh go test -count=1 -p 3 -v -run 'TestCPR|TestStreamCancelBeforeHeaders|TestChatBusyRetryRefundsReservation|TestOaiResponsesStreamHandlerCompletionLifecycle|TestResponsesCancelDuringUpload|TestRelayLogKeepsAttempt|TestUpstreamGetBody|TestResponsesStreamOutcomesPreserveAccounting' ./relay/channel ./relay/channel/openai ./relay/channel/advancedcustom ./relay/helper ./router ./controller
       - name: Race check cancellation, delivery and terminal handling
+        if: matrix.suite == 'race'
         run: |
-          bash scripts/with-test-postgres.sh go test -race -count=1 -p 1 -v -run 'TestCPR|TestRelayLogKeepsAttempt|TestRelayWebSocketEventTiming|TestRelayOutputTiming|TestOaiResponsesStreamHandler(CompletionLifecycle|UpstreamTiming)|TestResponsesCancelDuringUpload' ./relay/helper ./relay/channel ./relay/channel/openai ./relay ./controller
+          bash scripts/with-test-postgres.sh go test -race -count=1 -p 3 -v -run 'TestCPR|TestRelayLogKeepsAttempt|TestRelayWebSocketEventTiming|TestRelayOutputTiming|TestOaiResponsesStreamHandler(CompletionLifecycle|UpstreamTiming)|TestResponsesCancelDuringUpload' ./relay/helper ./relay/channel ./relay/channel/openai ./relay ./controller

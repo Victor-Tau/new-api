@@ -3,6 +3,31 @@
 # for the duration of one command, never on a Docker host interface.
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true ]]
+# Unit shards run on Ubuntu 24.04, which ships PostgreSQL 16. Create a
+# separate cluster, never start the machine's default database service.
+if [[ ${1:-} == --native ]]; then
+  shift
+  export PATH="/usr/lib/postgresql/16/bin:$PATH"
+  postgres --version | grep -E 'PostgreSQL.* 16\.'
+  data=$(mktemp -d /dev/shm/newapi-postgres.XXXXXXXX)
+  cleanup_cluster() {
+    if [[ -f "$data/postmaster.pid" ]]; then
+      pg_ctl -D "$data" -m fast -w stop || return 1
+    fi
+    rm -rf -- "$data"
+  }
+  trap cleanup_cluster EXIT
+  initdb -D "$data" -U postgres -A trust -E UTF8 --no-sync > "$RUNNER_TEMP/initdb.log"
+  pg_ctl -D "$data" -l "$RUNNER_TEMP/postgres.log" -w start \
+    -o "-h 127.0.0.1 -p 54321 -k $data -c jit=off"
+  createdb -h "$data" -p 54321 -U postgres transport_test
+  createdb -h "$data" -p 54321 -U postgres cpr_rollback
+  export TEST_POSTGRES_DSN='postgres://postgres@127.0.0.1:54321/transport_test?sslmode=disable'
+  export CPR_ROLLBACK_POSTGRES='postgres://postgres@127.0.0.1:54321/cpr_rollback?sslmode=disable'
+  "$@"
+  exit 0
+fi
+
 grep -Ex 'Cpus_allowed_list:[[:space:]]*0-1' /proc/self/status
 proxy=/usr/lib/systemd/systemd-socket-proxyd
 test -x "$proxy"
