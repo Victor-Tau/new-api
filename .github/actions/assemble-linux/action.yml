@@ -15,6 +15,7 @@ runs:
           **/go.mod
           makefile
           **/*.go
+          !**/*_test.go
     - id: source
       shell: bash
       run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
