@@ -75,7 +75,7 @@ body:
         - **Relay / API:** request endpoint and method, channel type, model, conversion format, pass-through status, evidence of upstream native support, and a comparison of equivalent redacted requests sent directly upstream and through new-api, including status codes, response bodies, and server logs.
         - **Billing:** request endpoint and model, response `usage`, relevant ratio or pricing configuration, consumption log, expected charge, and calculation basis.
         - **Frontend:** page path, browser and version, active theme, and relevant browser Console / Network errors.
-        - **Deployment / upgrade:** deployment method, operating system and architecture, database type, versions before and after the upgrade, and startup or migration logs.
+        - **Deployment / upgrade:** deployment method, operating system and architecture, PostgreSQL version, versions before and after the upgrade, and startup or migration logs.
 
   - type: textarea
     id: issue-description
