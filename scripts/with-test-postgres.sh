@@ -3,18 +3,31 @@
 # for the duration of one command, never on a Docker host interface.
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true ]]
-cpus=0,1
-storage=()
-if [[ ${1:-} == --tmpfs ]]; then
-  shift
-  storage=(--tmpfs /var/lib/postgresql/data:rw,size=2g)
-  cpus=$(awk '/^Cpus_allowed_list:/ {print $2}' /proc/self/status)
-else
-  grep -Ex 'Cpus_allowed_list:[[:space:]]*0-1' /proc/self/status
-fi
 proxy=/usr/lib/systemd/systemd-socket-proxyd
 test -x "$proxy"
-network=$(docker network create --internal "test-db-$GITHUB_RUN_ID-$RANDOM")
+
+start_database() {
+  docker run --rm --name "$container" --cpuset-cpus="$cpus" --network "$network" -d \
+    -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=transport_test \
+    "$@" "postgres:${TEST_POSTGRES_VERSION:-16}"
+}
+
+# Shards can start the server during artifact/cache downloads. No socket
+# is exposed until the foreground invocation has checked the container.
+cpus=$(awk '/^Cpus_allowed_list:/ {print $2}' /proc/self/status)
+mode=${1:-}
+if [[ "$mode" == --prepared ]]; then
+  shift
+  network=${CI_POSTGRES_NETWORK:?}
+  container=${CI_POSTGRES_CONTAINER:?}
+else
+  if [[ "$mode" != --prepare ]]; then
+    [[ "$cpus" == 0-1 ]]
+    cpus=0,1
+  fi
+  container="test-db-$GITHUB_RUN_ID-$RANDOM"
+  network=$(docker network create --internal "$container")
+fi
 cleanup() {
   if [[ -n ${pid:-} ]]; then
     kill "$pid" || true
@@ -24,11 +37,23 @@ cleanup() {
   docker network rm "$network"
   echo "Removed PostgreSQL test container and internal network"
 }
+if [[ "$mode" == --prepare ]]; then
+  echo "CI_POSTGRES_NETWORK=$network" >> "$GITHUB_ENV"
+  echo "CI_POSTGRES_CONTAINER=$container" >> "$GITHUB_ENV"
+  start_database --tmpfs /var/lib/postgresql/data:rw,size=2g \
+    < /dev/null > "$RUNNER_TEMP/postgres-start.log" 2>&1 &
+  exit 0
+fi
+
 trap cleanup EXIT
-container=$(docker run --rm --cpuset-cpus="$cpus" --network "$network" "${storage[@]}" -d \
-  -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=transport_test "postgres:${TEST_POSTGRES_VERSION:-16}")
+if [[ "$mode" != --prepared ]]; then
+  start_database
+fi
+if ! timeout 120 bash -c 'until docker exec "$1" pg_isready -h127.0.0.1 -U postgres >/dev/null 2>&1; do sleep 1; done' _ "$container"; then
+  if [[ -f "$RUNNER_TEMP/postgres-start.log" ]]; then cat "$RUNNER_TEMP/postgres-start.log"; fi
+  exit 1
+fi
 docker inspect -f '{{.HostConfig.CpusetCpus}}' "$container" | grep -Fx "$cpus"
-timeout 120 bash -c 'until docker exec "$1" pg_isready -h127.0.0.1 -U postgres; do sleep 1; done' _ "$container"
 docker exec "$container" postgres --version
 docker exec "$container" createdb -U postgres cpr_rollback
 ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$container")

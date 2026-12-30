@@ -11,7 +11,7 @@ from pathlib import Path
 # Large packages share mutable globals. Split them across test processes,
 # keeping every subtest of a top-level test in the same process.
 LARGE = {"controller": 5, "model": 3, "router": 2, "service": 1}
-OTHER = 3
+OTHER = 4
 
 
 def select(items, index, count):
@@ -89,8 +89,16 @@ def main():
     package, index = sys.argv[1], int(sys.argv[2]) - 1
     if package == "other":
         module = subprocess.check_output(["go", "list", "-m"], text=True).strip()
-        packages = subprocess.check_output(["go", "list", "./..."], text=True).splitlines()
-        others = sorted(set(packages) - {module + "/" + name for name in LARGE})
+        # Group packages with test binaries together before striping them
+        # across runners. Packages without tests still participate in go test.
+        listing = subprocess.check_output([
+            "go", "list", "-f",
+            "{{if or .TestGoFiles .XTestGoFiles}}1{{else}}0{{end}} {{.ImportPath}}",
+            "./...",
+        ], text=True)
+        large = {module + "/" + name for name in LARGE}
+        packages = [line.split()[1] for line in sorted(listing.splitlines())]
+        others = [name for name in packages if name not in large]
         subprocess.run([
             "go", "test", "-vet=off", "-count=1", "-ldflags=-s -w",
             *select(others, index, OTHER),

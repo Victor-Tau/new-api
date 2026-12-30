@@ -54,7 +54,10 @@ jobs:
         run: |
           echo "modules=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
           echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
-          echo "prefix=setup-go-Linux-x64-$ImageOS-$(go env GOVERSION | sed 's/^go/go-/')" >> "$GITHUB_OUTPUT"
+          version=$(go env GOVERSION)
+          # An exact fallback match can outrank a more recent CI prefix.
+          deps="${{ hashFiles('go.sum', 'relaykit/go.sum', 'tokenkit/go.sum', 'pluginkit/go.sum') }}"
+          echo "fallback=setup-go-Linux-x64-$ImageOS-go-${version#go}-${deps:0:24}" >> "$GITHUB_OUTPUT"
       # Only the vet/build job primes a new revision. It finishes before
       # the matrix restores it. Go verifies build inputs again on every hit.
       - &go-cache
@@ -69,8 +72,7 @@ jobs:
           restore-keys: |
             ci-go-v1-${{ hashFiles('**/go.mod', '**/go.sum') }}-
             ci-go-v1-
-            ${{ steps.paths.outputs.prefix }}-${{ hashFiles('go.sum', 'relaykit/go.sum', 'tokenkit/go.sum', 'pluginkit/go.sum') }}
-            ${{ steps.paths.outputs.prefix }}-${{ hashFiles('go.sum') }}
+            ${{ steps.paths.outputs.fallback }}
 
       - &frontend-placeholder
         name: Create frontend embed placeholder
@@ -174,8 +176,8 @@ jobs:
       BINARIES_ONLY: ${{ matrix.package != 'other' }}
     steps:
       - *checkout
-      - name: Prefetch disposable PostgreSQL while restoring Go
-        run: docker pull postgres:16 > "$RUNNER_TEMP/postgres-pull.log" 2>&1 < /dev/null &
+      - name: Start isolated PostgreSQL while restoring test dependencies
+        run: bash scripts/with-test-postgres.sh --prepare
       - *go-compiler
       - *go-paths
       - *go-cache
@@ -198,7 +200,7 @@ jobs:
         env:
           PACKAGE: ${{ matrix.package }}
           INDEX: ${{ matrix.index }}
-        run: bash scripts/with-test-postgres.sh --tmpfs python3 scripts/test-go-shard.py "$PACKAGE" "$INDEX" "$RUNNER_TEMP/tests"
+        run: bash scripts/with-test-postgres.sh --prepared python3 scripts/test-go-shard.py "$PACKAGE" "$INDEX" "$RUNNER_TEMP/tests"
 
   frontend:
     name: Frontend checks and builds
