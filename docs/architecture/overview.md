@@ -101,7 +101,7 @@ New API 是用 Go 编写的 AI API 网关：对外提供统一的模型接口，
 
 | 资源 | 声明位置 |
 | --- | --- |
-| `web/dist`、`web/dist/index.html` | `web/console.go` |
+| `web/dist`、`web/dist/index.html` | 常规构建由 `web/console.go` 嵌入，正式发布经 `internal/releasebundle/assets.go` 嵌入 |
 | `web/public/email-assets/*.png` | `web/email_assets.go` |
 | `service/email_templates/email.html` | `service/email_template.go` |
 | `plugins/tasks/` | `plugins/embed.go` |
@@ -110,7 +110,7 @@ New API 是用 Go 编写的 AI API 网关：对外提供统一的模型接口，
 | `common/log_text.zh-CN.json` | `common/log_text.go` |
 | `common/limiter/lua/rate_limit.lua` | `common/limiter/limiter.go` |
 | `internal/cprgateway/remote.sh` | `internal/cprgateway/ssh.go` |
-| `internal/cprgateway/dist/cpr-transfer` | `internal/cprgateway/package.go`，仅在启用 `cpr_gateway` 构建标签时嵌入 |
+| `internal/cprgateway/dist/cpr-transfer` | `internal/cprgateway/package.go`，启用 `cpr_gateway` 时嵌入。正式发布同时启用 `release_bundle`，由 `internal/releasebundle/assets.go` 嵌入 |
 
 `web/dist` 不进入 Git。[本地开发](../deployment/local-development.md#本地验证)和发布时先编译前端，再将产物嵌入网关。仅检查后端时可沿用 CI 的占位文件。
 

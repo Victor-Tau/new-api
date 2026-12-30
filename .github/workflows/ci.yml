@@ -350,7 +350,7 @@ jobs:
       - *extract-tests
       - name: Select isolated test database
         env:
-          PORT: ${{ job.services.store.ports[matrix.port] }}
+          PORT: ${{ job.services.store.ports[format('{0}', matrix.port)] }}
           DATABASE: ${{ matrix.database }}
         run: |
           test "$PORT" -gt 0

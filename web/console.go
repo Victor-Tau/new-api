@@ -1,3 +1,5 @@
+//go:build !release_bundle
+
 package webassets
 
 import "embed"

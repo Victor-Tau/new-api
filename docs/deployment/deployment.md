@@ -1,14 +1,14 @@
 # 部署指南
 
-1.1.0 使用[四服务 Docker 安装](#四服务-docker-安装)。运行参数见[环境变量](./environment-variables.md)。服务端发布目标为 Linux amd64。
+1.1.1 使用[四服务 Docker 安装](#四服务-docker-安装)。运行参数见[环境变量](./environment-variables.md)。服务端发布目标为 Linux amd64。
 
 ## 四服务 Docker 安装
 
-新安装只使用空库。已有 v1.0.0 实例请按[升级步骤](#在线升级)保留数据。从 0.x 切换时，保留原版数据与配置的独立备份，禁止把 0.x 数据卷、连接或整份环境文件交给新进程。安装需要 Linux amd64、Docker Compose v2（支持 `up --wait`）、Bash 和支持 Ed25519 的 OpenSSL。准备三个独立 HTTPS 域名和仓库外尚不存在的安装目录。安装目录包含私钥，须放在网站根目录之外。每个服务只运行一个实例。
+新安装只使用空库。已有 v1.0.0 或 v1.1.0 实例请按[升级步骤](#在线升级)保留数据。从 0.x 切换时，保留原版数据与配置的独立备份，禁止把 0.x 数据卷、连接或整份环境文件交给新进程。安装需要 Linux amd64、Docker Compose v2（支持 `up --wait`）、Bash 和支持 Ed25519 的 OpenSSL。准备三个独立 HTTPS 域名和仓库外尚不存在的安装目录。安装目录包含私钥，须放在网站根目录之外。每个服务只运行一个实例。
 
 ### 使用发布包
 
-从[本仓库 Releases](https://github.com/Victor-Tau/new-api/releases)下载同一版本的 `install.sh` 和 `new-api-customer-v1.1.0.tar.gz`，核对资产摘要。仓库中的 [install.sh](../../deploy/install.sh) 是发布模板，正式安装器由工作流写入版本、校验值和初始化脚本。安装器还需要 `curl`、`sha256sum` 和 `base64`。
+从[本仓库 Releases](https://github.com/Victor-Tau/new-api/releases)下载同一版本的 `install.sh` 和 `new-api-customer-v1.1.1.tar.gz`，核对资产摘要。仓库中的 [install.sh](../../deploy/install.sh) 是发布模板，正式安装器由工作流写入版本、校验值和初始化脚本。安装器还需要 `curl`、`sha256sum` 和 `base64`。
 
 ```sh
 sh install.sh /srv/new-api-1 https://admin.example.com https://user.example.com https://biz.example.com
@@ -18,20 +18,20 @@ sh install.sh /srv/new-api-1 https://admin.example.com https://user.example.com 
 
 ### Docker
 
-需要手动预载镜像时，从同一 Release 下载 Docker 镜像包和同名 `.sha256` 文件，在下载目录执行以下命令。再将导入的镜像名 `ghcr.io/victor-tau/new-api:v1.1.0` 作为[仓库脚本](#使用仓库脚本)的镜像参数。数据库镜像也须提前准备。
+需要手动预载镜像时，从同一 Release 下载 Docker 镜像包和同名 `.sha256` 文件，在下载目录执行以下命令。再将导入的镜像名 `ghcr.io/victor-tau/new-api:v1.1.1` 作为[仓库脚本](#使用仓库脚本)的镜像参数。数据库镜像也须提前准备。
 
 ```sh
-tag=v1.1.0
+tag=v1.1.1
 archive="new-api-docker-$tag-linux-amd64.tar.gz"
 sha256sum -c "$archive.sha256" && docker load -i "$archive"
 ```
 
 ### 使用仓库脚本
 
-准备已核实的 1.1.0 镜像，在仓库根目录运行[安装脚本](../../scripts/domain-stack)。下例使用本地镜像名 `new-api:1.1.0`，也可以传入完整镜像摘要。两种安装方式最后三个参数依次为平台、个人、企业的独立 HTTPS 来源，用小写域名，不含路径或尾斜杠。
+准备已核实的 1.1.1 镜像，在仓库根目录运行[安装脚本](../../scripts/domain-stack)。下例使用本地镜像名 `new-api:1.1.1`，也可以传入完整镜像摘要。两种安装方式最后三个参数依次为平台、个人、企业的独立 HTTPS 来源，用小写域名，不含路径或尾斜杠。
 
 ```bash
-scripts/domain-stack init /srv/new-api-1 new-api:1.1.0 \
+scripts/domain-stack init /srv/new-api-1 new-api:1.1.1 \
   https://admin.example.com https://user.example.com https://biz.example.com
 ```
 
@@ -148,7 +148,7 @@ curl -fsS http://127.0.0.1:3001/retail/api/site/bootstrap
 
 1.x 的默认 Compose 直接运行 `/new-api`，未启动[在线更新管理进程](../../internal/update/runtime.go)。默认安装不支持在平台弹窗内替换容器中的程序。管理员可在平台「系统维护」查看构建和版本。显示「未知版本」时，先检查代理是否允许已登录管理员访问 `GET /platform/api/system-update/status`。该接口的 `managed` 和 `enabled` 表明当前进程能否在线更新，健康探针不返回版本。
 
-从 v1.0.0 升级到 v1.1.0 可沿用已初始化的分域数据库。个人站登录、刷新和资料接口不再返回 `role`，须同步更新客户前端和自建客户端。升级前核对自定义插件是否使用新增的控制台保留路径 `/administrators` 或 `/billing`，如有冲突先调整插件路由。安排维护窗口，按以下顺序操作。
+从 v1.0.0 或 v1.1.0 升级到 v1.1.1 可沿用已初始化的分域数据库。自 v1.1.0 起，个人站登录、刷新和资料接口不再返回 `role`，须同步更新客户前端和自建客户端。升级前核对自定义插件是否使用新增的控制台保留路径 `/administrators` 或 `/billing`，如有冲突先调整插件路由。安排维护窗口，按以下顺序操作。
 
 1. 核对同版 Release 的签名、镜像摘要和客户静态包校验和。暂停外部流量，等待在途请求完成，在原安装目录执行 `docker compose stop platform retail enterprise relay`，备份各库、`.env`、证书、配置、`compose.yaml` 和 `state/`。
 2. 在原 Compose 配置中只换用新版四服务镜像摘要，保留站点、挂载、数据库和运行账号配置。先替换两站客户静态包并刷新静态资源缓存。平台与个人站管理命令格式已变更，四服务须使用同一版本。在原目录运行 `docker compose up -d platform retail enterprise relay`。
@@ -181,4 +181,6 @@ curl -fsS http://127.0.0.1:3001/retail/api/site/bootstrap
 
 如需先部署再公开正式版，在检查与发布命令中都加入 `--stage`。工作流完成签名后创建草稿，版本镜像可按摘要拉取。校验草稿签名和镜像，完成目标服务器部署与健康检查后，用 `gh api -X PATCH repos/Victor-Tau/new-api/releases/草稿编号 -f tag_name=版本标签 -f name="verified sha256:完整镜像摘要" -F draft=true` 确认，务必显式传递原标签。同一工作流会恢复版本标题、公开 Release 并推进 latest。等待超过一小时或校验失败时保留草稿，请勿确认未通过验收的版本。若工作流已停止，先核对并确认原草稿，再从 main 手动触发 release.yml，填写原 tag 和 resume_digest，复核签名并继续发布原资产。
 
-默认情况下，[发布工作流](../../.github/workflows/release.yml)并行构建前端和 Rust 网关、验证更新策略及 TokenKit。组装任务只接收本次运行中与标签提交一致的组件，下载时校验摘要。工作流只链接一次应用，使用同一个二进制制作 Linux amd64 镜像和在线更新包。校验版本、校验和及签名后，工作流自动创建 GitHub Release，上传安装器、镜像包、独立客户静态包和固定镜像摘要的 Compose 配置。只有正式版推进 latest。更换签名密钥后需要先手动更换镜像。
+在 [发布工作流](../../.github/workflows/release.yml) 中手动留空标签和恢复摘要可演练编译。演练使用临时版本，跳过密钥读取、签名、镜像推送和发版。
+
+正式发布并行构建两套前端、Rust 网关和 TokenKit，同时准备 Go 依赖并验证更新策略。组装任务只接收本次运行中与标签提交一致的组件，下载时校验摘要。全部组件与组装校验均成功后才开始发布。工作流只链接一次应用，使用同一个二进制制作 Linux amd64 镜像和在线更新包。校验版本、校验和及签名后，工作流自动创建 GitHub Release，上传安装器、镜像包、独立客户静态包和固定镜像摘要的 Compose 配置。只有正式版推进 latest。更换签名密钥后需要先手动更换镜像。

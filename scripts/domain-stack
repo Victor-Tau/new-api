@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Create an isolated 1.1.0 deployment. Never read an existing gateway .env.
+# Create an isolated 1.1.1 deployment. Never read an existing gateway .env.
 set +x
 set -euo pipefail
 umask 077
@@ -118,7 +118,7 @@ bootstrap_stack() {
   [[ -f private/admin/ca.pem && ! -e private/admin/initialized ]] || { echo "Expected a freshly prepared installation" >&2; exit 1; }
   stack_compose --profile bootstrap config --quiet
   version=$(stack_compose run --rm --no-deps -T platform-init --version)
-  [[ $version == v1.1.0 || $version == 1.1.0 ]] || { echo "A New API 1.1.0 image is required" >&2; exit 1; }
+  [[ $version == v1.1.1 || $version == 1.1.1 ]] || { echo "A New API 1.1.1 image is required" >&2; exit 1; }
   stack_compose up -d --wait platform-db retail-db enterprise-db profiles-db
   for name in platform retail enterprise; do
     stack_compose run --rm --no-deps -T "$name-init"

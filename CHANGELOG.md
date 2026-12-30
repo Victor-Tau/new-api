@@ -6,6 +6,9 @@
 
 ## [未发布](https://github.com/Victor-Tau/new-api/compare/v1.1.0...main)
 
+- 发布时并行构建平台和客户前端，复用 Go 包缓存，保留同一提交的组件校验和镜像签名。维护者可留空发布工作流的标签和恢复摘要，单独演练编译。
+- 根目录的 `issue.md` 只保留未解决事项。已验收条目、验证结果及发布记录集中到[问题归档](./docs/issues.md)。
+
 ## [v1.1.0](https://github.com/Victor-Tau/new-api/compare/v1.0.0...v1.1.0) - 2026-12-30
 
 - **从 v1.0.0 升级时请同步更换客户前端和四个服务**。个人站登录、刷新、个人资料和用户管理接口移除 `role`，旧版客户前端无法识别新版登录响应。如有自定义插件，请先核对新增的保留路径 `/administrators` 和 `/billing`。请按[升级步骤](./docs/deployment/deployment.md#在线升级)备份并停写，不要重复初始化数据库或混用服务版本。新装请使用同版安装器。

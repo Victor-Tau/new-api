@@ -20,3 +20,6 @@ docs
 /internal/cprgateway/dist/
 /cpr-transfer/target/
 /cpr-ssh/
+
+/internal/releasebundle/dist/
+/internal/releasebundle/cpr-transfer

@@ -1,4 +1,4 @@
-//go:build cpr_gateway
+//go:build cpr_gateway && !release_bundle
 
 package cprgateway
 
