@@ -3,8 +3,6 @@ package model
 import (
 	"context"
 	"database/sql"
-	"errors"
-	"os"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
@@ -44,35 +42,3 @@ func reportDirectDatabaseError(db *gorm.DB, err error) error {
 }
 
 func (postgresMigrationDialector) Translate(err error) error { return protectDatabaseError(err) }
-
-type protectedDialector struct {
-	gorm.Dialector
-	gorm.SavePointerDialectorInterface
-}
-
-func (protectedDialector) Translate(err error) error { return protectDatabaseError(err) }
-
-// OpenDatabase applies our existing error and logging policy to the selected
-// driver. Production DSN validation stays in openPostgres.
-func OpenDatabase(dialect gorm.Dialector) (*gorm.DB, error) {
-	if _, protected := dialect.(postgresMigrationDialector); !protected {
-		savepoints, ok := dialect.(gorm.SavePointerDialectorInterface)
-		if !ok {
-			return nil, errors.New("database driver must support savepoints")
-		}
-		dialect = protectedDialector{dialect, savepoints}
-	}
-	db, err := gorm.Open(dialect, &gorm.Config{
-		TranslateError: true,
-		Logger:         newGormLogger(os.Stdout),
-	})
-	if err != nil {
-		return db, err
-	}
-	// GORM's Rows (also used by Scan) assigns the query error directly,
-	// bypassing the dialect's error translator.
-	err = db.Callback().Row().After("gorm:row").Register("new-api:protect_row_error", func(tx *gorm.DB) {
-		tx.Error = protectDatabaseError(tx.Error)
-	})
-	return db, err
-}

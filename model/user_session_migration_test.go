@@ -55,7 +55,6 @@ func (recorder *migrationSQLRecorder) schemaMutations() []string {
 		if strings.HasPrefix(normalized, "ALTER TABLE") ||
 			strings.HasPrefix(normalized, "CREATE TABLE") ||
 			strings.HasPrefix(normalized, "DROP TABLE") ||
-			strings.HasPrefix(normalized, "RENAME TABLE") ||
 			strings.HasPrefix(normalized, "CREATE INDEX") ||
 			strings.HasPrefix(normalized, "CREATE UNIQUE INDEX") ||
 			strings.HasPrefix(normalized, "DROP INDEX") {
@@ -81,14 +80,9 @@ func TestUserSessionPreviousRefreshHashMigrationPostgreSQL(t *testing.T) {
 
 	require.NoError(t, db.Table(tableName).AutoMigrate(&previousRefreshHashMigrationLegacy{}))
 	digest := strings.Repeat("a", 60)
-	storedDigest := digest
-	if db.Dialector.Name() == "sqlite" {
-		// SQLite stores CHAR values verbatim. Seed the bytes returned by a padded driver.
-		storedDigest += strings.Repeat(" ", 4)
-	}
 	require.NoError(t, db.Table(tableName).Create(&previousRefreshHashMigrationLegacy{
 		SID:                 "legacy-session",
-		PreviousRefreshHash: storedDigest,
+		PreviousRefreshHash: digest,
 	}).Error)
 
 	require.NoError(t, db.Table(tableName).AutoMigrate(&previousRefreshHashMigrationTarget{}))

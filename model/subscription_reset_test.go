@@ -31,7 +31,7 @@ func getSubscriptionResetSub(t *testing.T, id int) UserSubscription {
 }
 
 func TestRefundSubscriptionPreConsumeDatabaseMatrix(t *testing.T) {
-	t.Run(DB.Dialector.Name(), func(t *testing.T) {
+	t.Run("postgres", func(t *testing.T) {
 		db := useModelDatabase(t, &UserSubscription{}, &SubscriptionPreConsumeRecord{})
 		sub := UserSubscription{UserId: 1, AmountTotal: 100, AmountUsed: 70, Status: "active"}
 		seedSubscriptionResetSub(t, &sub)
@@ -55,9 +55,6 @@ func TestRefundSubscriptionPreConsumeDatabaseMatrix(t *testing.T) {
 		assert.Equal(t, "consumed", record.Status)
 
 		failStatus = false
-		if db.Dialector.Name() == "sqlite" {
-			configureSQLiteLockProbe(t, db)
-		}
 		firstRead, release := holdFirstRefundAfterRead(t, db)
 		firstDone := make(chan error, 1)
 		go func() { firstDone <- RefundSubscriptionPreConsume(record.RequestId) }()
@@ -69,10 +66,6 @@ func TestRefundSubscriptionPreConsumeDatabaseMatrix(t *testing.T) {
 		}
 		secondErr := RefundSubscriptionPreConsume(record.RequestId)
 		close(release)
-		if db.Dialector.Name() == "sqlite" {
-			// BEGIN IMMEDIATE rejects the competing writer before its SELECT.
-			assertSQLiteBusy(t, secondErr)
-		}
 		require.NoError(t, <-firstDone)
 		// Retry the blocked refund after the lock holder commits.
 		assert.Error(t, secondErr)
@@ -92,7 +85,7 @@ func holdFirstRefundAfterRead(t *testing.T, db *gorm.DB) (<-chan struct{}, chan<
 	// Bound the competing SELECT on its own connection. Only a database lock
 	// timeout proves contention; slow scheduling must never count as success.
 	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("limit_refund_lock_wait", func(tx *gorm.DB) {
-		if _, ok := tx.Statement.Dest.(*SubscriptionPreConsumeRecord); !ok || reads.Load() != 1 || db.Dialector.Name() == "sqlite" {
+		if _, ok := tx.Statement.Dest.(*SubscriptionPreConsumeRecord); !ok || reads.Load() != 1 {
 			return
 		}
 		timeoutSQL := "SET LOCAL lock_timeout = '250ms'"
@@ -115,11 +108,6 @@ func holdFirstRefundAfterRead(t *testing.T, db *gorm.DB) (<-chan struct{}, chan<
 				tx.AddError(errors.New("second refund did not finish its lock attempt"))
 			}
 		case 2:
-			if db.Dialector.Name() == "sqlite" {
-				// The second SELECT is the retry after the first writer committed.
-				assert.NoError(t, tx.Error)
-				return
-			}
 			var lockErr *pgconn.PgError
 			if assert.ErrorAs(t, tx.Error, &lockErr) {
 				assert.Equal(t, "55P03", lockErr.Code)

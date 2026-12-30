@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +18,6 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -814,23 +812,9 @@ type releasedAuditLog struct {
 
 func (releasedAuditLog) TableName() string { return "logs" }
 
-// Reopen only a temporary file from testdb. Production DSNs still go through
-// the PostgreSQL-only startup path.
-func openAuditSQLite(t *testing.T, dsn string) *gorm.DB {
-	t.Helper()
-	require.True(t, strings.HasPrefix(dsn, "file:"))
-	db, err := model.OpenDatabase(sqlite.Open(dsn))
-	require.NoError(t, err)
-	closeAuditPoolOnCleanup(t, db)
-	return db
-}
-
 func openAuditSchema(t *testing.T) (*gorm.DB, string) {
 	t.Helper()
 	dsn := testdb.DSN(t)
-	if strings.HasPrefix(dsn, "file:") {
-		return openAuditSQLite(t, dsn), dsn
-	}
 	t.Setenv("SQL_DSN", dsn)
 	previous := model.DB
 	require.NoError(t, model.OpenPrimaryDatabase())
@@ -849,12 +833,6 @@ func closeAuditPoolOnCleanup(t *testing.T, db *gorm.DB) {
 
 func initAuditLogDB(t *testing.T) {
 	t.Helper()
-	if dsn := os.Getenv("LOG_SQL_DSN"); model.DB.Dialector.Name() == "sqlite" && dsn != "" {
-		model.LOG_DB = openAuditSQLite(t, dsn)
-		require.NoError(t, model.MigrateAuditLogs())
-		require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
-		return
-	}
 	require.NoError(t, model.InitLogDB())
 	if model.LOG_DB != model.DB {
 		closeAuditPoolOnCleanup(t, model.LOG_DB)
@@ -1007,7 +985,7 @@ func TestAuditDatabaseMatrix(t *testing.T) {
 	})
 	for _, upgrade := range []bool{false, true} {
 		t.Run(fmt.Sprintf("upgrade=%t", upgrade), func(t *testing.T) {
-			db, dsn := openAuditSchema(t)
+			db, _ := openAuditSchema(t)
 			t.Setenv("LOG_SQL_DSN", "")
 			model.DB, model.LOG_DB = db, db
 			if upgrade {
@@ -1017,13 +995,8 @@ func TestAuditDatabaseMatrix(t *testing.T) {
 				require.NoError(t, db.Create(&releasedAuditLog{UserId: 1, Type: model.LogTypeLogin, Content: "historical login", CreatedAt: 100, RequestId: "legacy-request"}).Error)
 			}
 			for range 2 {
-				if db.Dialector.Name() == "sqlite" {
-					model.DB = openAuditSQLite(t, dsn)
-					require.NoError(t, model.MigratePrimaryDatabase())
-				} else {
-					require.NoError(t, model.InitDB())
-					closeAuditPoolOnCleanup(t, model.DB)
-				}
+				require.NoError(t, model.InitDB())
+				closeAuditPoolOnCleanup(t, model.DB)
 				initAuditLogDB(t)
 			}
 			if !upgrade {

@@ -55,7 +55,7 @@ type migrationDecimalV3 struct {
 }
 
 func TestMigrationSchemaStability(t *testing.T) {
-	t.Run(DB.Dialector.Name(), func(t *testing.T) {
+	t.Run("postgres", func(t *testing.T) {
 		db := openMigrationDatabase(t)
 		recorder := &migrationSQLRecorder{}
 		db = db.Session(&gorm.Session{Logger: recorder})
@@ -91,9 +91,6 @@ func TestMigrationSchemaStability(t *testing.T) {
 			require.NoError(t, db.Table(table).First(&saved, 1).Error)
 			assert.Equal(t, row.MigrationIdentityFields, saved.MigrationIdentityFields)
 			expectedDigest := row.Digest + strings.Repeat(" ", 64-len(row.Digest))
-			if db.Dialector.Name() == "sqlite" {
-				expectedDigest = row.Digest
-			}
 			assert.Equal(t, expectedDigest, saved.Digest)
 			for _, duplicate := range []migrationIdentityV2{
 				{MigrationIdentityFields: MigrationIdentityFields{Name: "root", Reference: "other-1", Provider: "other", Subject: "1"}},
@@ -119,10 +116,6 @@ func TestMigrationSchemaStability(t *testing.T) {
 		})
 
 		t.Run("renamed_unique_constraints", func(t *testing.T) {
-			if db.Dialector.Name() == "sqlite" {
-				exerciseSQLiteImportedIndexes(t, db, recorder)
-				return
-			}
 			const table = "migration_renamed_unique"
 			t.Cleanup(func() { _ = db.Migrator().DropTable(table) })
 			tableDB := db.Table(table).Session(&gorm.Session{})
@@ -166,9 +159,6 @@ func TestMigrationSchemaStability(t *testing.T) {
 			const table = "migration_decimal_test"
 			t.Cleanup(func() { _ = db.Migrator().DropTable(table) })
 			targets := []any{&migrationDecimalV1{}, &migrationDecimalV2{}, &migrationDecimalV3{}}
-			if db.Dialector.Name() == "sqlite" {
-				targets = []any{&sqliteDecimalV1{}, &sqliteDecimalV2{}, &sqliteDecimalV3{}}
-			}
 			require.NoError(t, db.Table(table).AutoMigrate(targets[0]))
 			require.NoError(t, db.Table(table).Create(&migrationDecimalV1{ID: 1, Price: 12.345678}).Error)
 			for _, target := range targets {
@@ -181,15 +171,6 @@ func TestMigrationSchemaStability(t *testing.T) {
 			require.NoError(t, err)
 			for _, column := range columns {
 				if column.Name() == "price" {
-					if db.Dialector.Name() == "sqlite" {
-						// SQLite reports the declared precision only through table_info.
-						var declaration string
-						var required bool
-						require.NoError(t, db.Raw(`SELECT type, "notnull" FROM pragma_table_info(?) WHERE name='price'`, table).Row().Scan(&declaration, &required))
-						assert.Equal(t, "numeric(12,6)", strings.ToLower(declaration))
-						assert.True(t, required)
-						continue
-					}
 					precision, scale, ok := column.DecimalSize()
 					require.True(t, ok)
 					assert.EqualValues(t, 12, precision)
@@ -205,66 +186,4 @@ func TestMigrationSchemaStability(t *testing.T) {
 			assert.Equal(t, []float64{12.345678, 1.25}, prices)
 		})
 	})
-}
-
-// SQLite exports a named UNIQUE index separately from the underlying table.
-// Exercise dependency rejection and preservation through the production migration.
-func exerciseSQLiteImportedIndexes(t *testing.T, db *gorm.DB, recorder *migrationSQLRecorder) {
-	t.Helper()
-	require.NoError(t, db.AutoMigrate(&PrefillGroup{}))
-	require.NoError(t, db.Migrator().DropIndex(&PrefillGroup{}, prefillGroupNameIndex))
-	first := PrefillGroup{Name: "existing", Type: "model"}
-	require.NoError(t, db.Create(&first).Error)
-	for _, sql := range []string{
-		"CREATE UNIQUE INDEX imported_name ON prefill_groups(name)",
-		`CREATE UNIQUE INDEX "imported ""second"" name" ON prefill_groups(name)`,
-		"CREATE UNIQUE INDEX keep_composite ON prefill_groups(id,name)",
-		"CREATE INDEX keep_name_lookup ON prefill_groups(name)",
-		"CREATE TABLE migration_unique_reference(name TEXT REFERENCES prefill_groups(name))",
-		"INSERT INTO migration_unique_reference(name) VALUES ('existing')",
-	} {
-		require.NoError(t, db.Exec(sql).Error)
-	}
-	require.ErrorContains(t, migratePrefillGroupUniqueness(db), "referenced")
-	for _, name := range []string{"imported_name", `imported "second" name`} {
-		assert.True(t, db.Migrator().HasIndex(&PrefillGroup{}, name))
-	}
-	var linked int64
-	require.NoError(t, db.Table("migration_unique_reference").Count(&linked).Error)
-	assert.EqualValues(t, 1, linked)
-	require.NoError(t, db.Migrator().DropTable("migration_unique_reference"))
-	require.NoError(t, migratePrefillGroupUniqueness(db))
-	recorder.reset()
-	require.NoError(t, migratePrefillGroupUniqueness(db))
-	assert.Empty(t, recorder.schemaMutations())
-	for _, name := range []string{"imported_name", `imported "second" name`} {
-		assert.False(t, db.Migrator().HasIndex(&PrefillGroup{}, name))
-	}
-	for _, name := range []string{"keep_composite", "keep_name_lookup", prefillGroupNameIndex} {
-		assert.True(t, db.Migrator().HasIndex(&PrefillGroup{}, name))
-	}
-	var saved PrefillGroup
-	require.NoError(t, db.First(&saved, first.Id).Error)
-	assert.Equal(t, first, saved)
-	require.Error(t, db.Create(&PrefillGroup{Name: first.Name, Type: "tag"}).Error)
-	require.NoError(t, db.Delete(&first).Error)
-	require.NoError(t, db.Create(&PrefillGroup{Name: first.Name, Type: "tag"}).Error)
-}
-
-// glebarez/sqlite reports the first numeric argument via Length rather
-// than DecimalSize. Match it explicitly so repeated migrations can detect
-// schema changes instead of comparing decimal precision to float64 bits.
-type sqliteDecimalV1 struct {
-	ID    int     `gorm:"primaryKey"`
-	Price float64 `gorm:"type:numeric(10,6);size:10;precision:10;scale:6;default:0"`
-}
-
-type sqliteDecimalV2 struct {
-	ID    int     `gorm:"primaryKey"`
-	Price float64 `gorm:"type:numeric(12,6);size:12;precision:12;scale:6;not null;default:0"`
-}
-
-type sqliteDecimalV3 struct {
-	ID    int     `gorm:"primaryKey"`
-	Price float64 `gorm:"type:numeric(12,6);size:12;precision:12;scale:6;not null;default:1.25"`
 }

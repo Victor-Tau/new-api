@@ -289,53 +289,37 @@ jobs:
     defaults:
       run:
         shell: bash
-    name: Tenant migration and isolation (${{ matrix.database }})
+    name: Tenant migration and isolation (PostgreSQL ${{ matrix.postgres }})
     if: github.event.action != 'closed' || github.event.pull_request.merged == true
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - database: sqlite
-            image: clickhouse/clickhouse-server:25.8
-            port: 8123
-            probe: clickhouse-client --user ci --password tenant_ci --query 'SELECT 1'
-          - database: mysql57
-            image: mysql:5.7.44
-            port: 3306
-            probe: mysqladmin ping -h 127.0.0.1 -ptenant_ci
-          - database: mysql84
-            image: mysql:8.4
-            port: 3306
-            probe: mysqladmin ping -h 127.0.0.1 -ptenant_ci
-          - database: postgres96
-            image: postgres:9.6
-            port: 5432
-            probe: pg_isready -U postgres -d newapi_test
-          - database: postgres16
-            image: postgres:16
-            port: 5432
-            probe: pg_isready -U postgres -d newapi_test
+        postgres: ['9.6', '16']
     env:
       GOWORK: 'off'
-      BINARIES_ONLY: ${{ matrix.database != 'postgres16' }}
+      BINARIES_ONLY: ${{ matrix.postgres != '16' }}
     services:
       store:
-        image: ${{ matrix.image }}
-        ports:
-          - ${{ matrix.port }}
+        image: postgres:${{ matrix.postgres }}
+        ports: ['5432']
         env:
-          MYSQL_DATABASE: newapi_test
-          MYSQL_ROOT_PASSWORD: tenant_ci
-          MYSQL_ROOT_HOST: '%'
           POSTGRES_DB: newapi_test
           POSTGRES_PASSWORD: tenant_ci
+        options: >-
+          --health-cmd="pg_isready -U postgres -d newapi_test"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+      # Optional log export target. All application fixtures still use PostgreSQL.
+      mirror:
+        image: ${{ matrix.postgres == '16' && 'clickhouse/clickhouse-server:25.8' || '' }}
+        ports: ['8123']
+        env:
           CLICKHOUSE_USER: ci
           CLICKHOUSE_PASSWORD: tenant_ci
           CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: '1'
         options: >-
-          --health-cmd="${{ matrix.probe }}"
+          --health-cmd="clickhouse-client --user ci --password tenant_ci --query 'SELECT 1'"
           --health-interval=5s --health-timeout=5s --health-retries=30
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
@@ -348,24 +332,15 @@ jobs:
       - *frontend-placeholder
       - *download-tests
       - *extract-tests
-      - name: Select isolated test database
+      - name: Select isolated PostgreSQL database
         env:
-          PORT: ${{ job.services.store.ports[format('{0}', matrix.port)] }}
-          DATABASE: ${{ matrix.database }}
+          PORT: ${{ job.services.store.ports['5432'] }}
         run: |
           test "$PORT" -gt 0
-          case "$DATABASE" in
-            sqlite)
-              echo TEST_SQLITE=1 >> "$GITHUB_ENV"
-              echo "TEST_ORGANIZATION_CLICKHOUSE_URL=http://ci:tenant_ci@127.0.0.1:$PORT/" >> "$GITHUB_ENV"
-              ;;
-            mysql*) echo "TEST_MYSQL_DSN=mysql://root:tenant_ci@127.0.0.1:$PORT/newapi_test" >> "$GITHUB_ENV" ;;
-            postgres*) echo "TEST_POSTGRES_DSN=postgres://postgres:tenant_ci@127.0.0.1:$PORT/newapi_test?sslmode=disable" >> "$GITHUB_ENV" ;;
-            *) exit 1 ;;
-          esac
+          echo "TEST_POSTGRES_DSN=postgres://postgres:tenant_ci@127.0.0.1:$PORT/newapi_test?sslmode=disable" >> "$GITHUB_ENV"
       - name: Fresh install and upgrade of tenant tables, independent logs, locks and isolation
         run: |
-          suites='TestSiteSchemaMatrix|TestSiteMigrationAndOwnership|TestSiteBindingUpgrade|TestOrganizationScopedLoginAndInitialPassword|TestSiteSQLDialects|TestProvisionOrganizationConcurrentPathAndRollback|TestChangeOrganizationAdminAndSuspension|TestMemberActivationAndRevocation|TestManageMembersRejectsForeignTargetsAndSelfEscalation|TestOrganizationCandidates|TestContractFloatingAndLocked|TestOrganizationChargeCompetingReservations|TestOrganizationChargeStreamOverrun|TestOrganizationChargeOriginalBillingPeriod|TestOrganizationReportsAndReconciliation|TestOrganizationLogReplay|TestOrganizationChargeRollbackAndLostReceipt|TestOrganizationChargeCreditAndReverse|TestOrganizationChargeRetryAndSegments|TestContractExpressionAndLegacySnapshots|TestExplicitModelGroupRouting'
+          suites='TestSiteSchemaMatrix|TestSiteMigrationAndOwnership|TestSiteBindingUpgrade|TestOrganizationScopedLoginAndInitialPassword|TestSitePostgresSQL|TestProvisionOrganizationConcurrentPathAndRollback|TestChangeOrganizationAdminAndSuspension|TestMemberActivationAndRevocation|TestManageMembersRejectsForeignTargetsAndSelfEscalation|TestOrganizationCandidates|TestContractFloatingAndLocked|TestOrganizationChargeCompetingReservations|TestOrganizationChargeStreamOverrun|TestOrganizationChargeOriginalBillingPeriod|TestOrganizationReportsAndReconciliation|TestOrganizationLogReplay|TestOrganizationChargeRollbackAndLostReceipt|TestOrganizationChargeCreditAndReverse|TestOrganizationChargeRetryAndSegments|TestContractExpressionAndLegacySnapshots|TestExplicitModelGroupRouting'
           (cd model && "$RUNNER_TEMP/tests/model.test" -test.v -test.parallel=2 -test.timeout=10m -test.run "^($suites)$") | tee "$RUNNER_TEMP/matrix.log"
           for suite in ${suites//|/ } TestSiteSchemaMatrix/fresh TestSiteSchemaMatrix/upgrade; do
             grep -F -- "--- PASS: $suite " "$RUNNER_TEMP/matrix.log"
@@ -380,7 +355,6 @@ jobs:
           for pid in "${pids[@]}"; do wait "$pid" || status=1; done
           exit "$status"
       - name: Verify independent PostgreSQL organization users and logs
-        if: matrix.database == 'postgres96' || matrix.database == 'postgres16'
         env:
           TEST_ORGANIZATION_DATABASES: '1'
         run: |
@@ -389,7 +363,6 @@ jobs:
           (cd model && "$RUNNER_TEMP/tests/model.test" -test.v -test.parallel=2 -test.timeout=10m -test.run '^TestOrganizationUserDatabase$') | tee "$RUNNER_TEMP/organization-users.log"
           grep -F -- '--- PASS: TestOrganizationUserDatabase ' "$RUNNER_TEMP/organization-users.log"
       - name: Verify fresh domain databases, rejection of legacy stores and restart
-        if: matrix.database == 'postgres96' || matrix.database == 'postgres16'
         env:
           TEST_DOMAIN_DATABASES: '1'
         run: |
@@ -403,7 +376,7 @@ jobs:
           grep -F -- '--- PASS: TestSharedSocketCutover ' "$RUNNER_TEMP/shared-relay.log"
           grep -F -- '--- PASS: TestSharedTaskCutover ' "$RUNNER_TEMP/shared-relay.log"
       - name: Verify four service processes and recovery after relay downtime
-        if: matrix.database == 'postgres16'
+        if: matrix.postgres == '16'
         run: |
           printf '<html><head></head></html>' > web/dist/index.html
           export TEST_DOMAIN_BIN_DIR="$RUNNER_TEMP/domain-commands"
@@ -411,7 +384,9 @@ jobs:
           go test -v -count=1 -run '^TestDomainProcesses$' ./internal/siteapp | tee "$RUNNER_TEMP/domain-processes.log"
           grep -F -- '--- PASS: TestDomainProcesses ' "$RUNNER_TEMP/domain-processes.log"
       - name: Verify ClickHouse replay deduplication
-        if: matrix.database == 'sqlite'
+        if: matrix.postgres == '16'
+        env:
+          TEST_ORGANIZATION_CLICKHOUSE_URL: http://ci:tenant_ci@127.0.0.1:${{ job.services.mirror.ports['8123'] }}/
         run: |
           (cd model && "$RUNNER_TEMP/tests/model.test" -test.v -test.parallel=2 -test.timeout=10m -test.run '^TestOrganizationLogClickHouseLive$') | tee "$RUNNER_TEMP/mirror.log"
           grep -F -- '--- PASS: TestOrganizationLogClickHouseLive ' "$RUNNER_TEMP/mirror.log"

@@ -9,10 +9,9 @@ import (
 	"gorm.io/gorm/schema"
 )
 
-// Embed the concrete dialectors to customize schema reconciliation while
-// retaining transaction/savepoint and other optional GORM interfaces.
 type migrationColumnType interface{ gorm.ColumnType }
 
+// Embed the PostgreSQL dialector to preserve its transaction and savepoint methods.
 type postgresMigrationDialector struct{ postgres.Dialector }
 
 func (d postgresMigrationDialector) Migrator(db *gorm.DB) gorm.Migrator {

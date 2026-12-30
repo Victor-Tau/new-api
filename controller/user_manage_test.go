@@ -672,19 +672,14 @@ func TestManageUserQuotaConcurrentSnapshots(t *testing.T) {
 	db := setupManageUserTestDB(t)
 	user := model.User{Username: "concurrent-quota", Quota: 1000}
 	require.NoError(t, db.Create(&user).Error)
-	// BEGIN IMMEDIATE acquires the SQLite write lock before the SELECT.
-	// Synchronize competing SQLite writers just before entering the transaction.
-	sqlite := db.Dialector.Name() == "sqlite"
 	ready := make(chan struct{}, 2)
 	release := make(chan struct{})
-	if !sqlite {
-		require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:concurrent_quota_start", func(tx *gorm.DB) {
-			if tx.Statement.Table == "users" {
-				ready <- struct{}{}
-				<-release
-			}
-		}))
-	}
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:concurrent_quota_start", func(tx *gorm.DB) {
+		if tx.Statement.Table == "users" {
+			ready <- struct{}{}
+			<-release
+		}
+	}))
 	type result struct {
 		adjustment *model.UserQuotaAdjustment
 		err        error
@@ -693,10 +688,6 @@ func TestManageUserQuotaConcurrentSnapshots(t *testing.T) {
 	results := make(chan result, 2)
 	for _, value := range []int{10, 20} {
 		go func(value int) {
-			if sqlite {
-				ready <- struct{}{}
-				<-release
-			}
 			adjustment, err := model.AdjustUserQuota(user.Id, common.RoleRootUser, "add", value)
 			results <- result{adjustment, err, value}
 		}(value)
@@ -718,9 +709,7 @@ func TestManageUserQuotaConcurrentSnapshots(t *testing.T) {
 		assert.Equal(t, result.value, result.adjustment.After-result.adjustment.Before)
 		committed = append(committed, *result.adjustment)
 	}
-	if !sqlite {
-		require.NoError(t, db.Callback().Query().Remove("test:concurrent_quota_start"))
-	}
+	require.NoError(t, db.Callback().Query().Remove("test:concurrent_quota_start"))
 	require.Len(t, committed, 2)
 	sort.Slice(committed, func(i, j int) bool { return committed[i].Before < committed[j].Before })
 	balance := 1000

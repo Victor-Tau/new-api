@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -795,16 +794,10 @@ func TestSettleMidjourneyTaskBillingFundingFailureClearsMarkers(t *testing.T) {
 	require.True(t, prepared)
 	require.NoError(t, task.Insert())
 
-	if model.DB.Dialector.Name() == "sqlite" {
-		// SQLite cannot add CHECK constraints to an existing table.
-		require.NoError(t, model.DB.Exec(fmt.Sprintf("CREATE TRIGGER fail_midjourney_user_update BEFORE UPDATE OF quota ON users WHEN NEW.id = %d AND NEW.quota <> %d BEGIN SELECT RAISE(ABORT, 'blocked quota update'); END", userID, initialUserQuota)).Error)
-		t.Cleanup(func() { require.NoError(t, model.DB.Exec("DROP TRIGGER fail_midjourney_user_update").Error) })
-	} else {
-		require.NoError(t, model.DB.Exec("ALTER TABLE users ADD CONSTRAINT fail_midjourney_user_update CHECK (id <> ? OR quota = ?)", userID, initialUserQuota).Error)
-		t.Cleanup(func() {
-			require.NoError(t, model.DB.Exec("ALTER TABLE users DROP CONSTRAINT fail_midjourney_user_update").Error)
-		})
-	}
+	require.NoError(t, model.DB.Exec("ALTER TABLE users ADD CONSTRAINT fail_midjourney_user_update CHECK (id <> ? OR quota = ?)", userID, initialUserQuota).Error)
+	t.Cleanup(func() {
+		require.NoError(t, model.DB.Exec("ALTER TABLE users DROP CONSTRAINT fail_midjourney_user_update").Error)
+	})
 
 	billed, err := SettleMidjourneyTaskBilling(relayInfo, task, prepared)
 
@@ -848,16 +841,10 @@ func TestSettleMidjourneyTaskBillingTokenFailureKeepsFundingRefundable(t *testin
 	require.True(t, prepared)
 	require.NoError(t, task.Insert())
 
-	if model.DB.Dialector.Name() == "sqlite" {
-		// SQLite cannot add CHECK constraints to an existing table.
-		require.NoError(t, model.DB.Exec(fmt.Sprintf("CREATE TRIGGER fail_midjourney_token_update BEFORE UPDATE OF remain_quota ON tokens WHEN NEW.id = %d AND NEW.remain_quota <> %d BEGIN SELECT RAISE(ABORT, 'blocked quota update'); END", tokenID, initialTokenQuota)).Error)
-		t.Cleanup(func() { require.NoError(t, model.DB.Exec("DROP TRIGGER fail_midjourney_token_update").Error) })
-	} else {
-		require.NoError(t, model.DB.Exec("ALTER TABLE tokens ADD CONSTRAINT fail_midjourney_token_update CHECK (id <> ? OR remain_quota = ?)", tokenID, initialTokenQuota).Error)
-		t.Cleanup(func() {
-			require.NoError(t, model.DB.Exec("ALTER TABLE tokens DROP CONSTRAINT fail_midjourney_token_update").Error)
-		})
-	}
+	require.NoError(t, model.DB.Exec("ALTER TABLE tokens ADD CONSTRAINT fail_midjourney_token_update CHECK (id <> ? OR remain_quota = ?)", tokenID, initialTokenQuota).Error)
+	t.Cleanup(func() {
+		require.NoError(t, model.DB.Exec("ALTER TABLE tokens DROP CONSTRAINT fail_midjourney_token_update").Error)
+	})
 
 	billed, err := SettleMidjourneyTaskBilling(relayInfo, task, prepared)
 

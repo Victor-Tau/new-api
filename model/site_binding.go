@@ -134,9 +134,6 @@ func (t *Token) BindToSite(ctx context.Context) error {
 // constraints, but PostgreSQL imports can also use standalone unique indexes.
 func migrateUserIdentities(db *gorm.DB) error {
 	return db.Transaction(func(tx *gorm.DB) error {
-		if tx.Dialector.Name() != "postgres" {
-			return tx.AutoMigrate(&User{})
-		}
 		var legacy []string
 		if err := tx.Raw(`SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
 			WHERE i.indrelid=to_regclass('users') AND i.indisunique AND NOT i.indisprimary

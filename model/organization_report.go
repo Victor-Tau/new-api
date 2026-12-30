@@ -229,11 +229,7 @@ func (s *OrganizationReportScope) filtered(db *gorm.DB, ledger bool, f Organizat
 		query = query.Where("c.model_group_id = ?", f.ModelGroupID)
 	}
 	if f.Model != "" {
-		if db.Dialector.Name() == "mysql" {
-			query = query.Where("BINARY c.model = ?", f.Model)
-		} else {
-			query = query.Where("c.model = ?", f.Model)
-		}
+		query = query.Where("c.model = ?", f.Model)
 	}
 	if f.Period != "" {
 		query = query.Where(prefix+"period = ?", f.Period)

@@ -30,8 +30,8 @@ type ModelGroupModel struct {
 	ModelKey     []byte `json:"-" gorm:"size:32;primaryKey;autoIncrement:false;<-:create"`
 }
 
-// A bounded binary index preserves case across collations and fits older
-// MySQL indexes. Routing compares the actual model string, never the digest.
+// The binary key preserves case across collations. Routing compares the
+// actual model string, never the digest.
 func (m *ModelGroupModel) BeforeCreate(_ *gorm.DB) error {
 	digest := sha256.Sum256([]byte(m.Model))
 	m.ModelKey = digest[:]

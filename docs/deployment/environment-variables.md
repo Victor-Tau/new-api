@@ -6,7 +6,7 @@
 
 ## 本机测试
 
-`TEST_LOCAL_MATRIX=1` 只用于[本机隔离测试](./local-development.md#企业站验证)，默认关闭。配合 `TEST_MYSQL_DSN` 使用临时 MySQL 库，或配合 `TEST_ORGANIZATION_DATABASES=1` 和 `TEST_POSTGRES_DSN` 运行三库测试。仅使用回环地址和专用 `newapi_test`，测试账号须能创建并清理临时数据库或 schema。不要写入部署配置。
+`TEST_LOCAL_MATRIX=1` 只用于[本机隔离测试](./local-development.md#企业站验证)，默认关闭。配合 `TEST_ORGANIZATION_DATABASES=1` 和 `TEST_POSTGRES_DSN` 运行三库测试。仅使用回环地址和专用 `newapi_test`，测试账号须能创建并清理临时数据库或 schema。不要写入部署配置。
 
 ## 分域运行
 

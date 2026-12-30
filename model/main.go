@@ -75,9 +75,22 @@ func openPostgres(envName string) (*gorm.DB, error) {
 	}
 	common.SysLog(common.LogText("using PostgreSQL as database"))
 	// Avoid named prepared statements on transaction-pooling proxies.
-	return OpenDatabase(postgresMigrationDialector{postgres.Dialector{Config: &postgres.Config{
+	dialect := postgresMigrationDialector{postgres.Dialector{Config: &postgres.Config{
 		DSN: dsn, PreferSimpleProtocol: true,
-	}}})
+	}}}
+	db, err := gorm.Open(dialect, &gorm.Config{
+		TranslateError: true,
+		Logger:         newGormLogger(os.Stdout),
+	})
+	if err != nil {
+		return db, err
+	}
+	// GORM's Rows (also used by Scan) assigns the query error directly,
+	// bypassing the dialect's error translator.
+	err = db.Callback().Row().After("gorm:row").Register("new-api:protect_row_error", func(tx *gorm.DB) {
+		tx.Error = protectDatabaseError(tx.Error)
+	})
+	return db, err
 }
 
 func InitDB() error {
@@ -203,13 +216,9 @@ func migrateDB() error {
 	if err := migratePrefillGroupUniqueness(DB); err != nil {
 		return err
 	}
-	// Legacy ALTER COLUMN and catalog inspection are PostgreSQL-specific.
-	// SQLite and MySQL test databases reconcile these columns via AutoMigrate.
-	if DB.Dialector.Name() == "postgres" {
-		migrateSubscriptionPlanPriceAmount()
-		if err := migrateTokenModelLimitsToText(); err != nil {
-			return err
-		}
+	migrateSubscriptionPlanPriceAmount()
+	if err := migrateTokenModelLimitsToText(); err != nil {
+		return err
 	}
 	if err := migrateOptionPrimaryKey(DB); err != nil {
 		common.SysError(common.LogText("failed to migrate options primary key: %s", err.Error()))

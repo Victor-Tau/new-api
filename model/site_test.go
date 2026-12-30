@@ -2,7 +2,6 @@ package model
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -12,8 +11,6 @@ import (
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/mysql"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -154,9 +151,6 @@ func TestSiteBindingUpgrade(t *testing.T) {
 
 func TestOrganizationUsernameIndexMigration(t *testing.T) {
 	db := testdb.Open(t)
-	if db.Dialector.Name() != "postgres" {
-		t.Skip("PostgreSQL imported indexes")
-	}
 	require.NoError(t, migrateUserIdentities(db))
 	require.NoError(t, db.Exec("DROP INDEX idx_users_org_username").Error)
 	require.NoError(t, db.Exec("CREATE UNIQUE INDEX imported_username ON users(username)").Error)
@@ -429,8 +423,7 @@ func TestRetailEmailDiscountRetainsVIPLevel(t *testing.T) {
 	assert.Equal(t, 120, user.Quota)
 }
 
-// TestSiteSchemaMatrix exercises the same tenant migration and binding code on
-// all three dialects. The upgrade fixture reconstructs the pre-site columns.
+// The upgrade fixture reconstructs the pre-site columns.
 // The separate release test uses the unmodified v0.5.5 PostgreSQL initializer.
 func TestSiteSchemaMatrix(t *testing.T) {
 	for _, mode := range []string{"fresh", "upgrade"} {
@@ -438,14 +431,11 @@ func TestSiteSchemaMatrix(t *testing.T) {
 			db, logs := testdb.Open(t), testdb.Open(t)
 			previous := common.RetailSiteKey()
 			t.Cleanup(func() { common.SetRetailSitePath(previous) })
-			query := "SELECT version()"
-			if db.Dialector.Name() == "sqlite" {
-				query = "SELECT sqlite_version()"
-			}
 			var version string
-			require.NoError(t, db.Raw(query).Row().Scan(&version))
-			t.Logf("primary and independent log store: %s %s", db.Dialector.Name(), version)
-			require.Equal(t, db.Dialector.Name(), logs.Dialector.Name())
+			require.NoError(t, db.Raw("SELECT version()").Row().Scan(&version))
+			t.Logf("primary and independent log store: %s", version)
+			require.Equal(t, "postgres", db.Dialector.Name())
+			require.Equal(t, "postgres", logs.Dialector.Name())
 			require.False(t, db.Migrator().HasTable(&Site{}))
 			require.False(t, logs.Migrator().HasTable(&Log{}))
 
@@ -691,9 +681,7 @@ func verifySiteDDL(t *testing.T, db, logs *gorm.DB) {
 			pathType = strings.ToLower(col.DatabaseTypeName())
 		}
 	}
-	expected := map[string]string{"postgres": "bytea", "mysql": "varbinary", "sqlite": "blob"}
-	require.Contains(t, expected, db.Dialector.Name())
-	assert.Equal(t, expected[db.Dialector.Name()], pathType)
+	assert.Equal(t, "bytea", pathType)
 	for _, store := range []*gorm.DB{db, logs} {
 		for _, name := range []string{"idx_log_organization_event", "idx_logs_org_time", "idx_logs_org_member_time", "idx_logs_request_id"} {
 			require.True(t, store.Migrator().HasIndex(&Log{}, name), name)
@@ -759,45 +747,28 @@ func verifySiteConstraints(t *testing.T, db, logs *gorm.DB, tenant Site, member 
 	assert.Zero(t, count, "independent log writes leaked into primary")
 }
 
-// Run all SQL generators offline as well as the live per-dialect matrix.
-// The configured connection only supplies a pool. No foreign SQL is executed.
-func TestSiteSQLDialects(t *testing.T) {
-	db := testdb.Open(t)
-	pool, err := db.DB()
-	require.NoError(t, err)
-	for _, dialect := range []gorm.Dialector{
-		mysql.New(mysql.Config{Conn: pool, SkipInitializeWithVersion: true}),
-		postgres.New(postgres.Config{Conn: pool, PreferSimpleProtocol: true}),
+// Check the SQL generated for tenant writes alongside the live schema tests.
+func TestSitePostgresSQL(t *testing.T) {
+	dry := testdb.Open(t).Session(&gorm.Session{DryRun: true, SkipDefaultTransaction: true})
+	read := lockForUpdate(dry).Where("organization_id = ?", 17).Take(&OrganizationWallet{})
+	require.NoError(t, read.Error)
+	assert.Contains(t, read.Statement.SQL.String(), "FOR UPDATE")
+	change := dry.Model(&OrganizationWallet{}).Where("organization_id = ? AND version = ?", 17, 3).UpdateColumns(map[string]any{"balance": 12, "reserved": 8, "version": 4})
+	require.NoError(t, change.Error)
+	assert.Contains(t, change.Statement.SQL.String(), "AND version = ")
+	assert.Len(t, change.Statement.Vars, 5)
+	for _, spec := range []struct {
+		table any
+		field string
+	}{
+		{&Site{}, "PathKey"}, {&ModelGroupModel{}, "ModelKey"}, {&ContractModelOverride{}, "ModelKey"}, {&ContractPriceItem{}, "ModelKey"},
 	} {
-		t.Run(dialect.Name(), func(t *testing.T) {
-			dry, err := gorm.Open(dialect, &gorm.Config{DisableAutomaticPing: true, DryRun: true, SkipDefaultTransaction: true})
-			require.NoError(t, err)
-			read := lockForUpdate(dry).Where("organization_id = ?", 17).Take(&OrganizationWallet{})
-			require.NoError(t, read.Error)
-			assert.Contains(t, read.Statement.SQL.String(), "FOR UPDATE")
-			change := dry.Model(&OrganizationWallet{}).Where("organization_id = ? AND version = ?", 17, 3).UpdateColumns(map[string]any{"balance": 12, "reserved": 8, "version": 4})
-			require.NoError(t, change.Error)
-			assert.Contains(t, change.Statement.SQL.String(), "AND version = ")
-			assert.Len(t, change.Statement.Vars, 5)
-			for _, spec := range []struct {
-				table any
-				field string
-				size  int
-			}{
-				{&Site{}, "PathKey", 128}, {&ModelGroupModel{}, "ModelKey", 32}, {&ContractModelOverride{}, "ModelKey", 32}, {&ContractPriceItem{}, "ModelKey", 32},
-			} {
-				stmt := &gorm.Statement{DB: dry}
-				require.NoError(t, stmt.Parse(spec.table))
-				field := stmt.Schema.LookUpField(spec.field)
-				require.NotNil(t, field)
-				want := "bytea"
-				if dialect.Name() == "mysql" {
-					want = fmt.Sprintf("varbinary(%d)", spec.size)
-				}
-				assert.Equal(t, want, dialect.DataTypeOf(field))
-				indexes := stmt.Schema.ParseIndexes()
-				assert.True(t, field.PrimaryKey || len(indexes) > 0)
-			}
-		})
+		stmt := &gorm.Statement{DB: dry}
+		require.NoError(t, stmt.Parse(spec.table))
+		field := stmt.Schema.LookUpField(spec.field)
+		require.NotNil(t, field)
+		assert.Equal(t, "bytea", dry.Dialector.DataTypeOf(field))
+		indexes := stmt.Schema.ParseIndexes()
+		assert.True(t, field.PrimaryKey || len(indexes) > 0)
 	}
 }

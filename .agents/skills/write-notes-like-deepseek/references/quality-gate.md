@@ -14,7 +14,7 @@
 
 ## Decision / Proposal
 
-- [ ] 具体到能行动，不是"用更好的数据库"而是"为会话存储用 SQLite"。
+- [ ] 具体到能行动，不是"用更好的数据库"而是"为会话存储用 PostgreSQL"。
 - [ ] 理由是被"vs"逼出来的——写"决定用 X"就补一句"X vs Y 为何选 X"。
 
 ## Alternatives considered

@@ -60,10 +60,6 @@ func (s *sanitizedLogWriter) Printf(format string, args ...any) {
 // 只收敛数据库服务端生成的驱动错误(消息可能内联数据值);网络/上下文等
 // 其它错误不含查询数据,原样保留以便排障。
 func sanitizeDBError(err error) error {
-	var sqliteErr interface{ Code() int }
-	if errors.As(err, &sqliteErr) {
-		return fmt.Errorf("sqlite error code %d", sqliteErr.Code())
-	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
 		// 08P01 是 PgBouncer 对同连接重名 Parse 的 FATAL,42P05 是原生 PostgreSQL 的

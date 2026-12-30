@@ -74,8 +74,6 @@ func TestDomainProcesses(t *testing.T) {
 		t.Skip("requires the five built domain commands")
 	}
 	require.True(t, filepath.IsAbs(bin))
-	require.Empty(t, os.Getenv("TEST_SQLITE"))
-	require.Empty(t, os.Getenv("TEST_MYSQL_DSN"))
 	base, err := url.Parse(os.Getenv("TEST_POSTGRES_DSN"))
 	require.NoError(t, err)
 	require.Equal(t, "/newapi_test", base.Path)

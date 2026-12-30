@@ -219,14 +219,6 @@ func applyOrganizationOperationAt(op OrganizationOperation, now time.Time) (*Org
 	var receipt *OrganizationLedger
 	var committing bool
 	err = op.Actor.db().Transaction(func(tx *gorm.DB) error {
-		// Acquire the SQLite writer reservation before any reads. PostgreSQL
-		// and MySQL instead lock this organization's wallet row.
-		if tx.Dialector.Name() == "sqlite" {
-			if err := requireChargeUpdate(tx.Model(&OrganizationWallet{}).Where("organization_id = ?", op.OrganizationID).
-				UpdateColumn("version", gorm.Expr("version"))); err != nil {
-				return err
-			}
-		}
 		var wallet OrganizationWallet
 		if err := lockForUpdate(tx).Where("organization_id = ?", op.OrganizationID).Take(&wallet).Error; err != nil {
 			return err

@@ -29,7 +29,7 @@
 
 - 遵循各模块的 go.mod。优先使用简明分支、标准库和 gofmt。根模块 JSON 编解码用 `common/json.go`，relaykit 用 `kitutil`，pluginkit 用自己的封装。业务代码只使用 encoding/json 的类型。
 - relaykit、tokenkit、pluginkit 独立于根模块和工作区。tokenkit 不依赖 relaykit，pluginkit 通过 `Configure` 接收配置。改动模块或公开接口后在模块目录验证 `GOWORK=off go build ./...`。
-- 主库与日志库仅用 PostgreSQL。优先用 GORM，主键交给 ORM，行锁用 `lockForUpdate(tx)`，保留字引用用 `commonGroupCol`、`commonKeyCol`。避免用布尔列默认值代替业务规则。
+- 运行、开发、迁移、测试及 CI 的主库和日志库统一使用 PostgreSQL。测试使用隔离的 PostgreSQL 实例，禁止引入其他数据库方言或替代驱动。优先用 GORM，主键交给 ORM，行锁用 `lockForUpdate(tx)`，保留字引用用 `commonGroupCol`、`commonKeyCol`。避免用布尔列默认值代替业务规则。
 - 数据库变更须用真实 PostgreSQL 验证并记录版本、命令与结果。测试库用 `internal/testdb` 隔离。迁移需覆盖新库和上一发布版升级，重复启动并检查数据、索引、约束与独立日志库。涉及版本差异时验证最低支持版本。
 - CPR 专属传输只供类型 65 使用，其他渠道保留原有行为。新增渠道检查 StreamOptions。转发 DTO 可选标量用指针与 omitempty，区分缺省和显式零值。
 - 修改或审查任务插件及其宿主前通读 [API v1](pluginkit/v1.md)。同步 schema 和类型声明。数值计费描述写计费对象和单价，单位写在 unit，核对双语含义。

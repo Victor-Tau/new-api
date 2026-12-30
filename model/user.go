@@ -431,17 +431,7 @@ func lockNormalizedEmail(tx *gorm.DB, email string) error {
 	if email == "" {
 		return nil
 	}
-	switch tx.Dialector.Name() {
-	case "sqlite":
-		// Acquire the database writer lock before testing for an absent email.
-		return tx.Exec("UPDATE users SET id = id WHERE 1 = 0").Error
-	case "mysql":
-		// Serialize even the first registration of a previously unseen address.
-		var registry Site
-		return lockForUpdate(tx).Select("id").Where("system_key = ?", SiteRetail).Take(&registry).Error
-	default:
-		return tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", email).Error
-	}
+	return tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", email).Error
 }
 
 func GetMaxUserId() int {

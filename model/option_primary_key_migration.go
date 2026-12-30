@@ -42,23 +42,6 @@ func migrateOptionPrimaryKey(db *gorm.DB) error {
 }
 
 func optionsKeyIsUnique(db *gorm.DB) (bool, error) {
-	switch db.Dialector.Name() {
-	case "sqlite":
-		indexes, err := sqliteTableIndexes(db, "options")
-		if err != nil {
-			return false, err
-		}
-		for _, index := range indexes {
-			if index.uniqueColumn("key") && !index.Partial {
-				return true, nil
-			}
-		}
-		return false, nil
-	case "mysql":
-		var unique bool
-		err := db.Raw("SELECT EXISTS (SELECT 1 FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='options' AND non_unique=0 GROUP BY index_name HAVING COUNT(*)=1 AND MIN(column_name)='key' AND COUNT(sub_part)=0)").Scan(&unique).Error
-		return unique, err
-	}
 	// Resolve the actual table on the connection's search_path. A same-named
 	// table in another schema must not suppress this migration. PostgreSQL 11+
 	// distinguishes key columns from INCLUDE columns via indnkeyatts.
@@ -80,12 +63,6 @@ SELECT EXISTS (
 
 func withOptionPrimaryKeyLock(db *gorm.DB, fn func(*gorm.DB) error) error {
 	return db.Transaction(func(tx *gorm.DB) error {
-		if tx.Dialector.Name() == "sqlite" {
-			return fn(tx)
-		}
-		if tx.Dialector.Name() != "postgres" {
-			return fmt.Errorf("cannot rebuild non-unique options on %s", tx.Dialector.Name())
-		}
 		if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", optionPrimaryKeyLockID).Error; err != nil {
 			return fmt.Errorf("lock options table: %w", err)
 		}

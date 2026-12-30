@@ -141,9 +141,7 @@ chmod +x "new-api-$tag" &&
 
 ## 企业站验证
 
-[CI](../../.github/workflows/ci.yml) 在 PostgreSQL 9.6 和 16 上检验空库初始化、拒绝旧库、重复启动、独立日志、预留和权限。四进程测试还会验证相同编号的个人与企业用户日志、单站离线和配置重投。SQLite、MySQL 和 ClickHouse 用于部分模块测试，生产主库和独立日志库使用 PostgreSQL。矩阵中的旧表升级测试只覆盖模块行为，1.0.0 [拒绝接管旧库](./deployment.md#从旧版迁移)。
-
-本机测试 MySQL 时，使用专用临时实例的回环地址和随机端口，将 `TEST_MYSQL_DSN` 指向 `newapi_test`，用 `TEST_LOCAL_MATRIX=1 go test -count=1 -run '^TestSiteSchemaMatrix$' ./model` 验证。仅在测试命令中设置[本机隔离测试开关](./environment-variables.md#本机测试)。
+[CI](../../.github/workflows/ci.yml) 在 PostgreSQL 9.6 和 16 上检验空库初始化、拒绝旧库、重复启动、独立日志、预留和权限。四进程测试还会验证相同编号的个人与企业用户日志、单站离线和配置重投。测试与生产的主库、独立日志库均为 PostgreSQL。外部日志投递测试单独使用 ClickHouse 作为接收端。矩阵中的旧表升级测试只覆盖模块行为，1.0.0 [拒绝接管旧库](./deployment.md#从旧版迁移)。
 
 本地复核时，在专用 PostgreSQL 16 实例创建 `newapi_test`、`platform_test`、`retail_test`、`enterprise_test`、`organization_users_test`、`organization_logs_test` 六个空库。使用能在这些库中创建和清理 schema、创建和切换临时角色的测试账号。停止同实例其他测试，备好上文的非空嵌入页后，从仓库根目录运行以下命令。核对每个目标用例输出 `PASS`，跳过的用例不计入验证。
 

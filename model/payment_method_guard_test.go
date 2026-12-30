@@ -422,8 +422,7 @@ func TestManualCompleteTopUpCreditsProviderQuota(t *testing.T) {
 	}
 }
 
-// Non-finite Money cannot round-trip through every database, so it is checked
-// on the order value directly. decimal.NewFromFloat panics on these inputs.
+// Check the order value directly because decimal.NewFromFloat panics on non-finite inputs.
 func TestTopUpCreditedQuotaRejectsNonFiniteStripeMoney(t *testing.T) {
 	oldQuotaPerUnit := common.QuotaPerUnit
 	common.QuotaPerUnit = 500000

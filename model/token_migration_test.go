@@ -35,10 +35,6 @@ WHERE index_meta.indrelid = to_regclass(?)
 }
 
 func TestMigrateTokenKeyUniquenessPostgreSQL(t *testing.T) {
-	if DB.Dialector.Name() == "sqlite" {
-		t.Run("sqlite", testSQLiteTokenKeyUniqueness)
-		return
-	}
 	tests := []struct {
 		name                 string
 		prepareOld           func(*testing.T, *gorm.DB)
@@ -47,6 +43,13 @@ func TestMigrateTokenKeyUniquenessPostgreSQL(t *testing.T) {
 		preservedIndexes     []string
 	}{
 		{name: "fresh"},
+		{
+			name: "missing_index",
+			prepareOld: func(t *testing.T, tx *gorm.DB) {
+				t.Helper()
+				require.NoError(t, tx.Migrator().DropIndex(&Token{}, tokenKeyIndex))
+			},
+		},
 		{
 			name: "legacy_idx_constraint",
 			prepareOld: func(t *testing.T, tx *gorm.DB) {
@@ -165,6 +168,31 @@ func TestMigrateTokenKeyUniquenessPostgreSQL(t *testing.T) {
 		},
 	}
 
+	for _, spec := range []struct{ name, definition string }{
+		{"wrong_column", "(name)"},
+		{"partial", `("key") WHERE user_id > 0`},
+		{"expression", `(lower("key"))`},
+		{"composite", `("key", user_id)`},
+	} {
+		t.Run(spec.name, func(t *testing.T) {
+			db := testdb.Open(t)
+			require.NoError(t, db.AutoMigrate(&Token{}))
+			require.NoError(t, db.Migrator().DropIndex(&Token{}, tokenKeyIndex))
+			require.NoError(t, db.Exec(`ALTER TABLE tokens ADD CONSTRAINT tokens_key_key UNIQUE ("key")`).Error)
+			require.NoError(t, db.Exec("CREATE UNIQUE INDEX ? ON tokens "+spec.definition, clause.Column{Name: tokenKeyIndex}).Error)
+			indexDefinition := func() string {
+				t.Helper()
+				var sql string
+				require.NoError(t, db.Raw("SELECT pg_get_indexdef(to_regclass(?))", tokenKeyIndex).Row().Scan(&sql))
+				return sql
+			}
+			before := indexDefinition()
+			require.ErrorContains(t, migrateTokenKeyUniqueness(db), "unexpected definition")
+			assert.Equal(t, before, indexDefinition())
+			requireTokenConstraintExists(t, db, postgresTokenKeyConstraint)
+		})
+	}
+
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			tx := testdb.Open(t)
@@ -220,62 +248,7 @@ func TestMigrateTokenKeyUniquenessPostgreSQL(t *testing.T) {
 			var totalRows int64
 			require.NoError(t, tx.Model(&Token{}).Count(&totalRows).Error)
 			assert.EqualValues(t, 1, totalRows)
-		})
-	}
-}
-
-func testSQLiteTokenKeyUniqueness(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		replacement string
-		invalid     bool
-	}{
-		{"fresh", "", false},
-		{"missing", "DROP INDEX idx_tokens_key", false},
-		{"nonunique", `CREATE INDEX idx_tokens_key ON tokens("key")`, true},
-		{"wrong_column", "CREATE UNIQUE INDEX idx_tokens_key ON tokens(name)", true},
-		{"partial", `CREATE UNIQUE INDEX idx_tokens_key ON tokens("key") WHERE user_id > 0`, true},
-		{"expression", `CREATE UNIQUE INDEX idx_tokens_key ON tokens(lower("key"))`, true},
-		{"composite", `CREATE UNIQUE INDEX idx_tokens_key ON tokens("key", user_id)`, true},
-		{"case_insensitive", `CREATE UNIQUE INDEX idx_tokens_key ON tokens("key" COLLATE NOCASE)`, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			db := testdb.Open(t)
-			require.NoError(t, migrateTokenKeyUniqueness(db))
-			require.NoError(t, db.AutoMigrate(&Token{}))
-			key := Token{UserId: 1, Key: "CaseSensitive", Name: "fixture"}
-			require.NoError(t, db.Create(&key).Error)
-			if tc.invalid {
-				require.NoError(t, db.Migrator().DropIndex(&Token{}, tokenKeyIndex))
-			}
-			if tc.replacement != "" {
-				require.NoError(t, db.Exec(tc.replacement).Error)
-			}
-			require.NoError(t, db.Exec(`CREATE UNIQUE INDEX keep_token_owner ON tokens("key",user_id)`).Error)
-			require.NoError(t, db.Exec(`CREATE UNIQUE INDEX keep_inactive ON tokens("key") WHERE user_id < 0`).Error)
-			if tc.invalid {
-				require.ErrorContains(t, migrateTokenKeyUniqueness(db), "unexpected definition")
-				var sql string
-				require.NoError(t, db.Raw("SELECT sql FROM sqlite_master WHERE name = ?", tokenKeyIndex).Row().Scan(&sql))
-				assert.Equal(t, tc.replacement, sql)
-			} else {
-				for range 2 {
-					require.NoError(t, migrateTokenKeyUniqueness(db))
-					require.NoError(t, db.AutoMigrate(&Token{}))
-				}
-				var unique bool
-				require.NoError(t, db.Raw(`SELECT "unique" AND NOT partial FROM pragma_index_list('tokens') WHERE name=?`, tokenKeyIndex).Row().Scan(&unique))
-				assert.True(t, unique)
-				require.Error(t, db.Create(&Token{UserId: 2, Key: key.Key}).Error)
-				require.NoError(t, db.Create(&Token{UserId: 2, Key: "casesensitive"}).Error)
-			}
-			var original Token
-			require.NoError(t, db.First(&original, key.Id).Error)
-			assert.Equal(t, key.Name, original.Name)
-			assert.Equal(t, key.Key, original.Key)
-			for _, name := range []string{"keep_token_owner", "keep_inactive"} {
-				assert.True(t, db.Migrator().HasIndex(&Token{}, name), name)
-			}
+			require.NoError(t, tx.Create(&Token{UserId: 2, Key: "Preserved-key"}).Error, "keys differing only in case must remain distinct")
 		})
 	}
 
@@ -286,7 +259,8 @@ func testSQLiteTokenKeyUniqueness(t *testing.T) {
 		for _, uid := range []int{1, 2} {
 			require.NoError(t, db.Create(&Token{UserId: uid, Key: "duplicate"}).Error)
 		}
-		require.Error(t, migrateTokenKeyUniqueness(db))
+		require.NoError(t, migrateTokenKeyUniqueness(db))
+		require.Error(t, db.AutoMigrate(&Token{}), "duplicate keys must stop index creation")
 		assert.False(t, db.Migrator().HasIndex(&Token{}, tokenKeyIndex))
 		var n int64
 		require.NoError(t, db.Model(&Token{}).Count(&n).Error)
