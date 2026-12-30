@@ -227,7 +227,6 @@ jobs:
           grep -F -- '--- PASS: TestOrganizationLogClickHouseLive ' "$RUNNER_TEMP/mirror.log"
       - name: Upgrade v0.5.5 and v0.6.1 schemas and check recovery before readiness
         if: matrix.database == 'postgres16'
-        shell: bash
         run: |
           verify_site_release_upgrade() {
             local version="$1" previous="$2" database="$3" old="$RUNNER_TEMP/previous-$1"
