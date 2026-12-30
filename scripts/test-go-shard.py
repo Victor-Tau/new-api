@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Partition the root Go module without maintaining a list of allowed tests."""
+import json
 import os
 import re
-import shlex
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 # Large packages share mutable globals. Split them across test processes,
 # keeping every subtest of a top-level test in the same process.
 LARGE = {"controller": 5, "model": 3, "router": 2, "service": 1}
+OTHER = 3
 
 
 def select(items, index, count):
@@ -40,7 +42,9 @@ def split_tests(tests, count):
     return lanes
 
 
-def execute(index, count, binary, *args):
+def execute(package, index, binary):
+    count = LARGE[package]
+    os.chdir(package)
     # Ask Go's generated test binary so build tags, external tests, fuzz seeds
     # and runnable examples match this exact build. -list also runs TestMain.
     output = subprocess.check_output([binary, "-test.list=."], text=True)
@@ -52,6 +56,7 @@ def execute(index, count, binary, *args):
     lanes = split_tests(tests, count * 2)
     groups = [names for names in lanes[index::count] if names]
     print(f"Running {sum(map(len, groups))}/{len(tests)} top-level tests", flush=True)
+    args = ["-test.v", "-test.timeout=10m", "-test.count=1", "-test.paniconexit0"]
     processes = [
         subprocess.Popen([binary, *args, "-test.run=^(" + "|".join(names) + ")$"])
         for names in groups
@@ -61,28 +66,47 @@ def execute(index, count, binary, *args):
         raise SystemExit(1)
 
 
-def main(index, count):
-    # go vet runs independently over the entire module in the same workflow.
-    cmd = ["go", "test", "-vet=off", "-count=1", "-ldflags=-s -w"]
-    if not 0 <= index < count or count <= sum(LARGE.values()):
-        raise ValueError("matrix must cover large packages and at least one remaining shard")
-    for package, shards in LARGE.items():
-        if index < shards:
-            wrapper = shlex.join([
-                sys.executable, str(Path(__file__).resolve()), "exec", str(index), str(shards)
-            ])
-            os.execvp("go", [*cmd, "-v", "-exec", wrapper, "./" + package])
-        index -= shards
-        count -= shards
-    module = subprocess.check_output(["go", "list", "-m"], text=True).strip()
-    packages = subprocess.check_output(["go", "list", "./..."], text=True).splitlines()
-    others = sorted(set(packages) - {module + "/" + name for name in LARGE})
-    os.execvp("go", [*cmd, *select(others, index, count)])
+def build_tests(directory, packages):
+    # Full vet runs independently over the entire module in the same workflow.
+    subprocess.run([
+        "go", "test", "-vet=off", "-ldflags=-s -w", "-c", "-o", str(directory) + "/",
+        *("./" + name for name in packages),
+    ], check=True)
+
+
+def main():
+    if sys.argv[1] == "matrix":
+        print(json.dumps([
+            {"package": package, "index": i + 1}
+            for package, count in {**LARGE, "other": OTHER}.items()
+            for i in range(count)
+        ]))
+        return
+    if sys.argv[1] == "build":
+        build_tests(sys.argv[2], LARGE)
+        return
+
+    package, index = sys.argv[1], int(sys.argv[2]) - 1
+    if package == "other":
+        module = subprocess.check_output(["go", "list", "-m"], text=True).strip()
+        packages = subprocess.check_output(["go", "list", "./..."], text=True).splitlines()
+        others = sorted(set(packages) - {module + "/" + name for name in LARGE})
+        subprocess.run([
+            "go", "test", "-vet=off", "-count=1", "-ldflags=-s -w",
+            *select(others, index, OTHER),
+        ], check=True)
+        return
+
+    if package not in LARGE or not 0 <= index < LARGE[package]:
+        raise ValueError("unknown package or shard")
+    if len(sys.argv) == 4:
+        execute(package, index, Path(sys.argv[3]).resolve() / (package + ".test"))
+    else:
+        with tempfile.TemporaryDirectory() as directory:
+            build_tests(directory, [package])
+            execute(package, index, Path(directory) / (package + ".test"))
 
 
 if __name__ == "__main__":
     os.environ["GOWORK"] = "off"
-    if sys.argv[1] == "exec":
-        execute(int(sys.argv[2]), int(sys.argv[3]), *sys.argv[4:])
-    else:
-        main(int(sys.argv[1]) - 1, int(sys.argv[2]))
+    main()

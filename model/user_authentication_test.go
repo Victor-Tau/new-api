@@ -275,12 +275,14 @@ func TestPendingTwoFASetupAPIsRejectEnabledFactor(t *testing.T) {
 }
 
 func TestAuthenticatorCodeLifetime(t *testing.T) {
-	truncateTables(t)
-	factor := TwoFA{UserId: 550, IsEnabled: true, Secret: "JBSWY3DPEHPK3PXP"}
-	require.NoError(t, DB.Create(&factor).Error)
-	require.NoError(t, replaceBackupCodesWithTx(DB, factor.UserId, []string{"ABCD-1234"}))
-
 	synctest.Test(t, func(t *testing.T) {
+		// Concurrent validations can open a second pgx connection. Keep its
+		// timers and pool cleanup on the same clock as the requests.
+		useModelDatabase(t, &TwoFA{}, &TwoFABackupCode{})
+		factor := TwoFA{UserId: 550, IsEnabled: true, Secret: "JBSWY3DPEHPK3PXP"}
+		require.NoError(t, DB.Create(&factor).Error)
+		require.NoError(t, replaceBackupCodesWithTx(DB, factor.UserId, []string{"ABCD-1234"}))
+
 		current, err := totp.GenerateCode(factor.Secret, time.Now())
 		require.NoError(t, err)
 		future, err := totp.GenerateCode(factor.Secret, time.Now().Add(30*time.Second))
