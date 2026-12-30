@@ -12,6 +12,8 @@ Status: implemented
 
 平台与个人站共用[侧栏和搜索](../../../../web/src/hooks/use-sidebar-view.ts)。平台忽略个人站的菜单偏好，按[企业权限](../../../../web/src/features/enterprise/lib/platform-navigation.ts)生成独立页面入口。平台请求日志读取所有用户已记录的请求，审计日志另查授权。站点入口关闭了尾斜杠重定向，列表必须按注册路径请求，例如 `/platform/api/log/` 和 `/platform/api/task`。
 
+平台的公开站点配置没有运行版本，健康探针只返回服务状态。[在线更新](../../../../web/src/features/system-update/use-system-update.ts)和弹窗共用[管理员更新状态](../../../../controller/system_update.go)的 `version`。顶栏提醒、维护页、最低版本判断和下载操作随同一份状态刷新。检查发布列表时同步刷新运行版本，只有打开弹窗才轮询进度。
+
 [数据库矩阵](../../../../.github/workflows/ci.yml)在临时库中验证新表与旧字段升级。旧版发布程序只支持 PostgreSQL，因此另用 v0.5.5 和 v0.6.1 的真实源码分别初始化 PostgreSQL。每个版本依次验证建库、升级、恢复旧程序和再次升级，每阶段连续启动两次。恢复时写入个人账号、Key 和任务，v0.6.1 还写入待激活员工，再次升级时核对归属。候选程序此时尚未接收请求，适用[就绪前恢复规则](./2026-12-28-update-rollback-policy.md)。
 
 ## Alternatives considered
@@ -19,14 +21,19 @@ Status: implemented
 - 让客户端根据首段路径推定站点可以减少页面注入。中文编码、保留路径和配置变化会产生两套站点判断。
 - 只创建一份模拟旧表便于跨库重复运行，但无法验证旧版应用对迁移结果的实际读写行为。
 - 顶栏只列管理员分组能腾出横向空间，但会漏掉常规分组的日志。原样套用个人站菜单又会引入平台无法访问的钱包、密钥和个人查询。
+- 公开站点配置加版本字段可以沿用个人站的读取方式，但会扩大平台和企业的公开信息范围。只改弹窗文案能显示版本，下载判断仍会缺少比较依据。
 
 ## Consequences
 
 企业管理页可以直接收藏，新增页面时须同时更新服务端页面清单。平台没有个人日志切换入口，个人记录仍在个人站查看。
 
+管理员首次打开平台时会多读一次更新状态。状态不可用时不能据公开配置或发布列表推断运行版本，下载操作须等状态恢复。
+
 旧地址和已失效的会话需要切换。就绪后写入的企业记录超出旧版识别范围，保持禁止手动回退。测试用 MySQL 和 SQLite 限于验证路径，线上连接只接受 PostgreSQL。
 
 ## Verification
+
+[平台更新测试](../../../../web/src/features/system-update/__tests__/platform-version.test.tsx)覆盖缺少版本的公开配置、过期配置、管理员状态读取失败和重试后的下载判断。
 
 [平台导航测试](../../../../web/src/components/layout/components/__tests__/platform-navigation.test.tsx)覆盖不同权限、折叠和窄屏选择。[日志接口测试](../../../../web/src/features/usage-logs/__tests__/access.test.ts)核对管理员与个人查询路径。[站点分发测试](../../../../router/site_test.go)检查企业管理页仅在平台可直接打开。
 

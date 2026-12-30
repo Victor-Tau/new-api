@@ -189,10 +189,7 @@ describe('administrator update entry', () => {
     render(
       <>
         <SystemUpdateAction presentation='version' />
-        <UpdateCheckerSection
-          currentVersion='v1.0.35'
-          startTime={1_700_000_000}
-        />
+        <UpdateCheckerSection startTime={1_700_000_000} />
       </>,
       { wrapper: Wrapper }
     )

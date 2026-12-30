@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { queryOptions } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
 
 import { api } from '@/lib/api'
@@ -102,7 +103,23 @@ export type UpdateInfo = {
 }
 export const statusKey = ['system-update-status'] as const
 
-export async function getUpdateInfo(): Promise<UpdateInfo> {
-  const response = await api.get('/api/system-update/status', { timeout: 5000 })
-  return requireServerSuccess(response.data).data
-}
+export const updateStatusQueryOptions = queryOptions({
+  queryKey: statusKey,
+  queryFn: async ({ signal }): Promise<UpdateInfo> => {
+    try {
+      const response = await api.get('/api/system-update/status', {
+        signal,
+        timeout: 5000,
+      })
+      const info: UpdateInfo = requireServerSuccess(response.data).data
+      if (info?.state && typeof info.version === 'string') return info
+    } catch {
+      signal.throwIfAborted()
+    }
+    // A background status check must not redirect the entire console on 500.
+    throw new Error('Cannot read update status')
+  },
+  staleTime: 5 * 60 * 1000,
+  retry: false,
+  meta: { errorToast: false },
+})

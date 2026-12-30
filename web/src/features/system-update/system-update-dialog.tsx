@@ -30,7 +30,7 @@ import { formatTimestampToDate } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { getUpdateInfo, statusKey } from './api'
+import { updateStatusQueryOptions } from './api'
 import { getSystemReleaseUrl } from './releases'
 import { UpdateControls } from './update-controls'
 import { UpdateProgress } from './update-progress'
@@ -61,8 +61,7 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
   const update = props.update
   const release = update.release
   const status = useQuery({
-    queryKey: statusKey,
-    queryFn: getUpdateInfo,
+    ...updateStatusQueryOptions,
     enabled: props.open,
     refetchInterval: (query) => {
       const phase = query.state.data?.state.phase
@@ -73,8 +72,6 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
         : 5000
     },
     staleTime: 0,
-    meta: { errorToast: false },
-    retry: false,
   })
   const info = status.data
   const state = info?.state

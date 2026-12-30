@@ -39,7 +39,7 @@ type SystemUpdateActionProps = {
   /** Version labels expand when the header's system-brand container has room. */
   presentation?: 'action' | 'version'
   compact?: boolean
-  versionLabel?: string
+  showVersion?: boolean
 }
 
 export function SystemUpdateAction(props: SystemUpdateActionProps) {
@@ -136,7 +136,7 @@ function AdminSystemUpdateAction(props: SystemUpdateActionProps) {
           aria-busy={update.checking}
           className={cn(
             'relative',
-            props.versionLabel && 'mt-2 max-w-full',
+            props.showVersion && 'mt-2 max-w-full',
             versionPresentation &&
               'text-muted-foreground size-8 px-0 @min-[10rem]/system-brand:h-7 @min-[10rem]/system-brand:w-auto @min-[10rem]/system-brand:gap-1.5 @min-[10rem]/system-brand:px-1.5',
             !versionPresentation &&
@@ -147,10 +147,8 @@ function AdminSystemUpdateAction(props: SystemUpdateActionProps) {
               'border-primary/40 bg-primary/10 text-primary'
           )}
         >
-          {props.versionLabel && (
-            <span className='truncate font-mono font-semibold'>
-              {props.versionLabel}
-            </span>
+          {props.showVersion && (
+            <span className='truncate font-mono font-semibold'>{version}</span>
           )}
           {triggerContent}
           {update.shouldNotify && (versionPresentation || compact) && (

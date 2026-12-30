@@ -19,7 +19,15 @@ For commercial licensing, please contact support@quantumnous.com
 import { QueryClientProvider, type QueryClient } from '@tanstack/react-query'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterAll, afterEach, beforeEach, expect, test, vi } from 'vitest'
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  test,
+  vi,
+} from 'vitest'
 
 import { UpdateCheckerSection } from '@/features/system-settings/maintenance/update-checker-section'
 import { api } from '@/lib/api'
@@ -42,6 +50,18 @@ vi.hoisted(() => {
 
 let client: QueryClient
 let runningVersion: string | null
+
+beforeAll(() => {
+  if (!HTMLElement.prototype.getAnimations) {
+    Object.defineProperty(HTMLElement.prototype, 'getAnimations', {
+      configurable: true,
+      value: () => [],
+    })
+    return () => {
+      Reflect.deleteProperty(HTMLElement.prototype, 'getAnimations')
+    }
+  }
+})
 
 beforeEach(() => {
   client = createAppQueryClient()
@@ -129,4 +149,29 @@ test('a failed update status never enables download from stale public config and
   expect(await dialog.findByText('No updates available')).toBeVisible()
   expect(dialog.queryByText('Unknown version')).toBeNull()
   expect(dialog.queryByRole('button', { name: 'Download update' })).toBeNull()
+})
+
+test('opening maintenance refreshes a cached release against the running version after an external upgrade', async () => {
+  const user = userEvent.setup()
+  const now = Date.now()
+  useSystemUpdateStore.getState().setSnapshot({
+    release: { tag_name: 'v0.7.1', prerelease: false },
+    lastCheckedAt: now,
+    lastAttemptAt: now,
+    error: null,
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <UpdateCheckerSection />
+    </QueryClientProvider>
+  )
+  const trigger = await screen.findByRole('button', {
+    name: 'New version available: v0.7.1',
+  })
+  runningVersion = 'v0.7.1'
+  await user.click(trigger)
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(await dialog.findByText('No updates available')).toBeVisible()
+  expect(dialog.queryByRole('button', { name: 'Download update' })).toBeNull()
+  expect(within(trigger).getByText('v0.7.1')).toBeInTheDocument()
 })

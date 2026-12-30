@@ -30,12 +30,14 @@ import { useTranslation } from 'react-i18next'
 import { useStatus } from '@/hooks/use-status'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
+import { siteKind } from '@/lib/site'
 import { statusQueryOptions } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
   fetchLatestSystemRelease,
   UpdateCheckError,
+  updateStatusQueryOptions,
   type UpdateCheckErrorCode,
 } from './api'
 import { compareSystemVersions } from './releases'
@@ -69,9 +71,14 @@ export const systemUpdateQueryOptions = queryOptions({
   queryKey: SYSTEM_UPDATE_QUERY_KEY,
   queryFn: async ({ signal, client }): Promise<SystemUpdateSnapshot> => {
     // Refresh the running server version too, so an open tab notices upgrades.
-    void client
-      .fetchQuery({ ...statusQueryOptions, meta: { errorToast: false } })
-      .catch(() => undefined)
+    const refresh =
+      siteKind === 'platform'
+        ? client.fetchQuery({ ...updateStatusQueryOptions, staleTime: 0 })
+        : client.fetchQuery({
+            ...statusQueryOptions,
+            meta: { errorToast: false },
+          })
+    void refresh.catch(() => undefined)
     let snapshot: SystemUpdateSnapshot
     try {
       const release = await fetchLatestSystemRelease(signal)
@@ -137,9 +144,14 @@ export function useSystemUpdate() {
   const online = useSyncExternalStore(onlineManager.subscribe, isBrowserOnline)
   const { status } = useStatus()
   const queryClient = useQueryClient()
+  const enabled = isAdmin && visible && online
+  const running = useQuery({
+    ...updateStatusQueryOptions,
+    enabled: siteKind === 'platform' && enabled,
+  })
   const query = useQuery({
     ...systemUpdateQueryOptions,
-    enabled: isAdmin && visible && online,
+    enabled,
   })
 
   useEffect(() => {
@@ -148,7 +160,10 @@ export function useSystemUpdate() {
     }
   }, [isAdmin, queryClient])
 
-  const version = status?.version?.trim()
+  // The public platform config has no version. Share the dialog's live status.
+  const version = (
+    siteKind === 'platform' ? running.data : status
+  )?.version?.trim()
   const currentVersion =
     version === 'v0.0.0' || version === '0.0.0'
       ? undefined
