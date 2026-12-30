@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.5.5...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.6.0...main)
+
+## [v0.6.0](https://github.com/Victor-Tau/new-api/compare/v0.5.5...v0.6.0) - 2026-12-30
 
 - **重新登录** 迁移会撤销未绑定站点的旧会话并结束未完成的验证流程。原个人 Key 和任务归个人站，请先完成旧回调流程再切换。
 - **地址变更** 无前缀业务地址停止服务。默认个人站为 `/retail/`，OpenAI 兼容客户端请改用 `/retail/v1`。安装入口为 `/platform/api/setup`，探针改用 `/platform/api/status`。
