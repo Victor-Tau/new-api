@@ -19,7 +19,11 @@ For commercial licensing, please contact support@quantumnous.com
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
+import { hasPermission } from '@/lib/admin-permissions'
+import { splitPlatform } from '@/lib/site'
+import { useAuthStore } from '@/stores/auth-store'
 
+import { Administrators } from './components/administrators'
 import { UsersDeleteDialog } from './components/users-delete-dialog'
 import { UsersMutateDrawer } from './components/users-mutate-drawer'
 import { UsersPrimaryButtons } from './components/users-primary-buttons'
@@ -29,15 +33,21 @@ import { UsersTable } from './components/users-table'
 function UsersContent() {
   const { t } = useTranslation()
   const { open, setOpen, currentRow } = useUsers()
+  const canCreate = useAuthStore((state) =>
+    hasPermission(state.auth.user, 'retail', 'accounts')
+  )
 
   return (
     <>
       <SectionPageLayout fixedContent>
         <SectionPageLayout.Title>
-          {t('Personal and platform users')}
+          {splitPlatform
+            ? t('Personal users')
+            : t('Personal and platform users')}
         </SectionPageLayout.Title>
         <SectionPageLayout.Actions>
-          <UsersPrimaryButtons />
+          {splitPlatform && <Administrators />}
+          {(!splitPlatform || canCreate) && <UsersPrimaryButtons />}
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
           <UsersTable />

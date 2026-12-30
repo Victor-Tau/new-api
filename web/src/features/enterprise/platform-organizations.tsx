@@ -49,6 +49,7 @@ import {
   markServerErrorHandled,
 } from '@/lib/handle-server-error'
 import { getServerErrorMessage } from '@/lib/server-error-message'
+import { splitPlatform } from '@/lib/site'
 import { statusQueryOptions } from '@/lib/status-query'
 
 import { getEnterprise, useEnterpriseWrite } from './api'
@@ -481,7 +482,7 @@ function AdministratorForm(props: {
                 'Use 1–32 Chinese characters, letters, digits or internal hyphens. The site path cannot be changed.'
               )}
             />
-            {key && (
+            {key && !splitPlatform && (
               <Addresses
                 org={{
                   login_url: `${root}sign-in`,

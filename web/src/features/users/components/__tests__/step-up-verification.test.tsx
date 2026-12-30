@@ -24,8 +24,10 @@ import { useEffect } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
 
 import type { User } from '../../types'
+import { Administrators } from '../administrators'
 import { DataTableRowActions } from '../data-table-row-actions'
 import { UsersDeleteDialog } from '../users-delete-dialog'
 import { UsersProvider, useUsers } from '../users-provider'
@@ -104,6 +106,7 @@ async function completeTwoFactorVerification() {
 
 afterEach(() => {
   cleanup()
+  useAuthStore.getState().auth.reset()
   vi.restoreAllMocks()
 })
 
@@ -126,7 +129,7 @@ it('deleting a user sends the request only with a single-use proof for that user
   await completeTwoFactorVerification()
   await waitFor(() =>
     expect(del).toHaveBeenCalledWith(
-      '/api/user/2/',
+      '/api/user/2',
       expect.objectContaining({
         headers: { 'X-Security-Proof': 'delete-proof' },
         singleUseAuthorization: true,
@@ -197,4 +200,117 @@ it('disabling a user from the row menu binds the proof to the user and action', 
     }),
     expect.anything()
   )
+})
+
+it('requires a reason and proof before disabling the displayed version of a personal account', async () => {
+  useAuthStore.getState().auth.setUser({
+    id: 1,
+    username: 'root',
+    role: 100,
+  })
+  const proof = mockVerification('admin.user.manage', 'retail-proof')
+  const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+    if (url === '/api/verify') return proof
+    if (url === '/api/user/manage') return { data: { success: true } }
+    throw new Error(`Unexpected POST ${url}`)
+  })
+  renderInProvider(
+    <DataTableRowActions
+      row={{ original: { ...target, version: 7 } } as Row<User>}
+    />
+  )
+  expect(screen.getByRole('button', { name: 'Edit' })).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: 'Disable' }))
+  await userEvent.click(await screen.findByRole('button', { name: 'Continue' }))
+  expect(post).not.toHaveBeenCalled()
+  await userEvent.type(
+    await screen.findByRole('textbox', { name: 'Reason' }),
+    '  Suspended by request  '
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+  await completeTwoFactorVerification()
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/user/manage',
+      {
+        id: 2,
+        action: 'disable',
+        expected_version: 7,
+        reason: 'Suspended by request',
+        operation_id: expect.any(String),
+      },
+      expect.objectContaining({
+        headers: { 'X-Security-Proof': 'retail-proof' },
+        singleUseAuthorization: true,
+      })
+    )
+  )
+})
+
+it('offers no state changes to a read-only viewer of personal accounts', () => {
+  useAuthStore.getState().auth.setUser({
+    id: 1,
+    username: 'viewer',
+    role: 10,
+  })
+  renderInProvider(
+    <DataTableRowActions
+      row={{ original: { ...target, version: 7 } } as Row<User>}
+    />
+  )
+  expect(screen.queryByRole('button')).not.toBeInTheDocument()
+})
+
+it('keeps platform invitations separate from customer creation and exposes a permission matrix only to root', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/authz/catalog') {
+      return {
+        data: {
+          success: true,
+          data: {
+            roles: [],
+            resources: [
+              {
+                resource: 'retail',
+                label_key: 'Users',
+                actions: [
+                  {
+                    action: 'read',
+                    label_key: 'View',
+                    description_key: 'Read personal accounts.',
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      }
+    }
+    if (url === '/api/admin/administrators') {
+      return { data: { success: true, data: { items: [], total: 0 } } }
+    }
+    throw new Error('Unexpected route')
+  })
+  const post = vi.spyOn(api, 'post')
+  renderInProvider(<Administrators />)
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Platform administrators' })
+  )
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'Invite administrator' })
+  )
+  expect(await screen.findByRole('textbox', { name: 'Email' })).toBeVisible()
+  expect(screen.queryByLabelText('Password')).not.toBeInTheDocument()
+  expect(screen.queryByLabelText('Quota')).not.toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  expect(post).not.toHaveBeenCalled()
+})
+
+it('does not expose the platform administrator directory to a non-root user', () => {
+  useAuthStore.getState().auth.setUser({ id: 2, username: 'reader', role: 10 })
+  renderInProvider(<Administrators />)
+  expect(
+    screen.queryByRole('button', { name: 'Platform administrators' })
+  ).not.toBeInTheDocument()
 })

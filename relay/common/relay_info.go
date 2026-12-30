@@ -160,6 +160,13 @@ type RelayInfo struct {
 	OrganizationPrice           any    `json:"-"`
 	OrganizationRealtimeEventID string `json:"-"`
 	OrganizationRealtimeState   any    `json:"-"`
+	// SharedAttemptID is set only after the site has persisted its reservation.
+	SharedAttemptID string
+	// ReportUsage is installed only on the execution worker. It has no
+	// billing session or database and can only return measured usage.
+	ReportUsage      func(*dto.Usage, bool) `json:"-"`
+	AuthorizedImages int
+	WaiveUsage       bool
 	// BillingSource is wallet (also the empty default), subscription or organization.
 	BillingSource string
 	// SubscriptionId is the user_subscriptions.id used when BillingSource == "subscription"
@@ -273,6 +280,10 @@ type RelayInfo struct {
 // request parameters or multiplying the legacy and expression prices together.
 func (info *RelayInfo) UpdateImageCount(count int64) {
 	if info == nil || count <= 0 || count > int64(dto.MaxImageN) {
+		return
+	}
+	if info.ReportUsage != nil {
+		info.BillingImageCount = common.GetPointer(int(count))
 		return
 	}
 	if info.PriceData.UsePrice {

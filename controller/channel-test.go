@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
@@ -181,6 +182,26 @@ func resolveChannelTestUserID(c *gin.Context) (int, error) {
 }
 
 func testChannel(ctx context.Context, channel *model.Channel, testUserID int, testModel string, endpointType string, isStream bool) testResult {
+	if domain.Current() == domain.Platform {
+		if testModel == "" && channel.TestModel != nil {
+			testModel = *channel.TestModel
+		}
+		res, err := requestChannelOperation(ctx, channel, channelOperation{Action: "test", Model: testModel, Endpoint: endpointType, Stream: isStream})
+		testCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		testCtx.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil)
+		testCtx.Set("cpr_path", res.CPRPath)
+		if res.CPRUnavailable {
+			return testResult{context: testCtx, localErr: errCPRTestEndpoint}
+		}
+		if res.CPRBusy {
+			testCtx.Set("cpr_local_busy", true)
+			err = errChannelOperation
+		}
+		if err != nil {
+			return testResult{context: testCtx, localErr: err, newAPIError: types.NewError(err, types.ErrorCodeBadResponseBody)}
+		}
+		return testResult{context: testCtx}
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -302,7 +323,11 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	}
 	c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, requestPath, nil)
 
-	cache, err := model.GetUserCache(testUserID)
+	var err error
+	cache := &model.UserBase{Group: "VIP0"}
+	if domain.Current() != domain.Relay {
+		cache, err = model.GetUserCache(testUserID)
+	}
 	if err != nil {
 		return testResult{
 			localErr:    err,
@@ -319,10 +344,10 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	}
 	c.Set("channel", channel.Type)
 	c.Set("base_url", channel.GetBaseURL())
-	group, _ := model.GetUserGroup(testUserID, false)
+	group := cache.Group
 	c.Set("group", group)
 
-	newAPIError := middleware.SetupContextForSelectedChannel(c, channel, testModel)
+	newAPIError := middleware.SetupExecutionChannel(c, channel, testModel)
 	if newAPIError != nil {
 		return testResult{
 			context:     c,
@@ -452,11 +477,14 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	//// 创建一个用于日志的 info 副本，移除 ApiKey
 	//logInfo := info
 	//logInfo.ApiKey = ""
-	if channel.Type != constant.ChannelTypeCPR {
+	if domain.Current() != domain.Relay && channel.Type != constant.ChannelTypeCPR {
 		common.SysLog(common.LogText("testing channel %d with model %s , info %+v ", channel.Id, testModel, info.ToString()))
 	}
 
-	priceData, err := helper.ModelPriceHelper(c, info, 0, request.GetTokenCountMeta())
+	var priceData hosttypes.PriceData
+	if domain.Current() != domain.Relay {
+		priceData, err = helper.ModelPriceHelper(c, info, 0, request.GetTokenCountMeta())
+	}
 	if err != nil {
 		return testResult{
 			context:     c,
@@ -681,6 +709,13 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	}
 	info.SetEstimatePromptTokens(usage.PromptTokens)
 
+	if domain.Current() == domain.Relay {
+		// Probes have no customer identity or settlement on the execution node.
+		if channel.Type == constant.ChannelTypeCPR {
+			info.FinishCPR(ctx.Err() == nil && result.StatusCode == http.StatusOK, common.GetRelayTiming(c))
+		}
+		return testResult{context: c}
+	}
 	quota, tieredResult := settleTestQuota(info, priceData, usage)
 	tok := time.Now()
 	milliseconds := tok.Sub(tik).Milliseconds()

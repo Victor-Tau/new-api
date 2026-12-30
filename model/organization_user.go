@@ -5,12 +5,13 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
 // Only the principal is locked by membership, session and settlement transactions.
-// Its ID comes from the same PostgreSQL sequence as personal IDs.
+// Only the legacy gateway allocates its ID from the personal sequence.
 type organizationPrincipal struct {
 	ID             int    `gorm:"primaryKey;autoIncrement:false;default:(-)"`
 	OrganizationID int    `gorm:"not null;index"`
@@ -89,6 +90,9 @@ func (p organizationPrincipal) load(tx *gorm.DB, password bool) (*User, error) {
 // caller's transaction still owns all locks, including version increments.
 func authAccount(tx *gorm.DB, id int) *gorm.DB {
 	if organizationDB != nil {
+		if domain.Current() == domain.Enterprise {
+			return tx.Model(&organizationPrincipal{})
+		}
 		var count int64
 		if err := tx.Unscoped().Model(&organizationPrincipal{}).Where("id = ?", id).Count(&count).Error; err != nil {
 			query := tx.Session(&gorm.Session{})
@@ -248,6 +252,9 @@ func organizationUserByID(id int, password bool) (*User, error) {
 	var p organizationPrincipal
 	result := DB.Unscoped().Where("id = ?", id).Limit(1).Find(&p)
 	if result.Error != nil || result.RowsAffected == 0 {
+		if result.Error == nil && domain.Current() == domain.Enterprise {
+			return nil, gorm.ErrRecordNotFound
+		}
 		return nil, result.Error
 	}
 	if p.DeletedAt.Valid {

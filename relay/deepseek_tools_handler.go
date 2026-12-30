@@ -132,6 +132,7 @@ func DeepSeekToolsHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIErr
 		billable = results.IsArray() && len(results.Array()) > 0
 	}
 	if !billable {
+		info.WaiveUsage = true
 		if info.Billing != nil {
 			info.Billing.Refund(c)
 		}

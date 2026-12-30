@@ -9,10 +9,12 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/domain"
+	"github.com/QuantumNous/new-api/internal/management"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/system_setting"
+
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -102,83 +104,19 @@ func organizationID(c *gin.Context) (int, bool) {
 	return id, true
 }
 
-func organizationView(org model.Organization, site model.Site) gin.H {
-	root := common.SiteURL(system_setting.ServerAddress, string(site.PathKey), "")
-	return gin.H{"id": org.ID, "name": org.Name, "status": org.Status, "site_id": site.ID, "path_key": string(site.PathKey), "admin_member_id": org.AdminMemberID,
-		"billing_timezone": org.BillingTimezone, "policy_version": org.PolicyVersion, "root_url": root, "login_url": root + "sign-in", "base_url": root + "v1"}
-}
-
 func ListOrganizations(c *gin.Context) {
 	if _, _, ok := organizationActor(c, model.SitePlatform); !ok {
 		return
 	}
 	page := common.GetPageQuery(c)
-	var orgs []model.Organization
-	db := model.DB.WithContext(c.Request.Context())
-	if err := db.Order("id").Offset(page.GetStartIdx()).Limit(page.GetPageSize()).Find(&orgs).Error; err != nil {
-		organizationFailure(c, err)
+	if domain.Current() == domain.Platform {
+		management.Call(c, management.ListOrganizations, 0, "", "", page)
 		return
 	}
-	ids := make([]int, len(orgs))
-	for i, org := range orgs {
-		ids[i] = org.ID
-	}
-	var sites []model.Site
-	if err := db.Where("kind = ? AND organization_id IN ?", model.SiteOrganization, ids).Find(&sites).Error; err != nil {
+	items, err := management.OrganizationPage(model.DB.WithContext(c.Request.Context()), page)
+	if err != nil {
 		organizationFailure(c, err)
 		return
-	}
-	byID := make(map[int]model.Site)
-	for _, site := range sites {
-		byID[*site.OrganizationID] = site
-	}
-	// Fetch only administrator grants for this page, without exposing user
-	// details or making a separate query for every organization.
-	var grants []struct {
-		OrganizationID int
-		MemberID       int
-		LimitType      string
-		LimitQuota     int64
-		ModelGroupID   *int
-	}
-	if err := db.Table("organization_members m").
-		Select("m.organization_id, m.id AS member_id, m.limit_type, m.limit_quota, g.model_group_id").
-		Joins("JOIN organizations o ON o.id = m.organization_id AND o.admin_member_id = m.id").
-		Joins("LEFT JOIN organization_member_groups g ON g.organization_id = m.organization_id AND g.member_id = m.id").
-		Where("m.organization_id IN ?", ids).Order("m.organization_id, g.model_group_id").Scan(&grants).Error; err != nil {
-		organizationFailure(c, err)
-		return
-	}
-	admins := make(map[int]model.MemberView, len(orgs))
-	for _, grant := range grants {
-		admin := admins[grant.OrganizationID]
-		if admin.ID == 0 {
-			admin = model.MemberView{ID: grant.MemberID, LimitType: grant.LimitType, LimitQuota: grant.LimitQuota, GroupIDs: []int{}}
-		}
-		if grant.ModelGroupID != nil {
-			admin.GroupIDs = append(admin.GroupIDs, *grant.ModelGroupID)
-		}
-		admins[grant.OrganizationID] = admin
-	}
-	items := make([]gin.H, 0, len(orgs))
-	for _, org := range orgs {
-		site, ok := byID[org.ID]
-		if !ok {
-			c.AbortWithStatus(http.StatusInternalServerError)
-			return
-		}
-		view := organizationView(org, site)
-		if org.AdminMemberID != nil {
-			admin := admins[org.ID]
-			if admin.ID != *org.AdminMemberID {
-				c.AbortWithStatus(http.StatusConflict)
-				return
-			}
-			view["admin_limit_type"] = admin.LimitType
-			view["admin_limit_quota"] = admin.LimitQuota
-			view["admin_group_ids"] = admin.GroupIDs
-		}
-		items = append(items, view)
 	}
 	common.ApiSuccess(c, items)
 }
@@ -289,12 +227,23 @@ func WriteOrganization(c *gin.Context) {
 			actor.Reason = strings.ReplaceAll(actor.Reason, admin.InitialPassword, "***")
 		}
 	}
+	var routes []string
 	if id == 0 {
-		routes, routeErr := activeSiteRoutes()
+		var routeErr error
+		routes, routeErr = activeSiteRoutes()
 		if routeErr != nil {
 			organizationFailure(c, routeErr)
 			return
 		}
+	}
+	if domain.Current() == domain.Platform {
+		management.Call(c, management.WriteOrganization, id, actor.Reason, "", management.OrganizationUpdate{
+			Action: request.Action, Name: request.Name, Path: request.PathKey, Admin: admin.MemberInput, InitialPassword: admin.InitialPassword, ReservedRoutes: routes,
+			MemberID: request.AdminMemberID, Groups: request.GroupIDs, LimitType: request.LimitType, Limit: request.LimitQuota,
+		})
+		return
+	}
+	if id == 0 {
 		result, err = model.ProvisionOrganization(actor, request.Name, request.PathKey, admin, routes)
 	} else if request.Action == "admin_grants" {
 		result, err = model.SetOrganizationAdminGrants(actor, id, request.AdminMemberID, request.LimitType, *request.LimitQuota, request.GroupIDs)
@@ -305,7 +254,7 @@ func WriteOrganization(c *gin.Context) {
 		organizationFailure(c, err)
 		return
 	}
-	common.ApiSuccess(c, organizationView(result.Organization, result.Site))
+	common.ApiSuccess(c, management.OrganizationView(result.Organization, result.Site))
 }
 
 func PlatformOrganizationMembers(c *gin.Context) {
@@ -318,6 +267,10 @@ func PlatformOrganizationMembers(c *gin.Context) {
 		return
 	}
 	page := common.GetPageQuery(c)
+	if domain.Current() == domain.Platform {
+		management.Call(c, management.ListMembers, orgID, "", "", page)
+		return
+	}
 	members, err := model.ListPlatformMembers(c.Request.Context(), actor, orgID, page.GetStartIdx(), page.GetPageSize())
 	if err != nil {
 		organizationFailure(c, err)

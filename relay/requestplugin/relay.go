@@ -74,6 +74,7 @@ func SubmitIngress(c *gin.Context, format types.RelayFormat, model string) (bool
 func (p *Plan) ingress(c *gin.Context, format types.RelayFormat, model string) (bool, []relaycommon.RequestPluginStep, []relaycommon.RequestPluginRecord, *types.NewAPIError) {
 	c.Set(planContextKey, p)
 	group := requestGroup(c)
+	p.ingressGroup = group
 	p.capture(c, group, model, 0, nil)
 	if len(p.scope(StageIngress, group, model, 0, nil)) == 0 {
 		return false, nil, nil, nil
@@ -765,4 +766,32 @@ func replyAnswer(format types.RelayFormat, model, text string) []byte {
 		return nil
 	}
 	return encoded
+}
+
+// AttemptGroups are the scopes of the first ingress and the selected
+// channel. Auto routing may settle on a group only after the first ingress.
+// No plugin IDs, config, token or user identity come from the client.
+func AttemptGroups(c *gin.Context, fallback string) (string, string) {
+	group := requestGroup(c)
+	if group == "" {
+		group = fallback
+	}
+	if plan := planOf(c); plan != nil {
+		return plan.ingressGroup, group
+	}
+	return group, group
+}
+
+// ResumeAttempt reconstructs the plan from the same published generation
+// that ran the site's ingress. Only the late ingress of channel-bound and
+// newly selected group instances may run on the upstream body.
+func ResumeAttempt(c *gin.Context, model, ingressGroup string) {
+	plan := NewPlan()
+	if plan == nil {
+		return
+	}
+	for _, instance := range plan.scope(StageIngress, ingressGroup, model, 0, nil) {
+		plan.ingressRan[instance.ID] = true
+	}
+	c.Set(planContextKey, plan)
 }

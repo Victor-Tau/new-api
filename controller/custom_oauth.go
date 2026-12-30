@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
@@ -497,6 +498,11 @@ func GetUserOAuthBindingsByAdmin(c *gin.Context) {
 		return
 	}
 
+	if domain.Current() == domain.Retail {
+		for i := range response {
+			response[i].ProviderUserId = "••••"
+		}
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",

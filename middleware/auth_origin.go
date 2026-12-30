@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/gin-gonic/gin"
 )
 
@@ -64,7 +65,7 @@ func isAllowedSessionOrigin(request *http.Request, origin string) bool {
 		requestScheme = "https"
 	}
 	requestOrigin, err := common.NormalizeOrigin(requestScheme + "://" + request.Host)
-	if err == nil && subtle.ConstantTimeCompare([]byte(origin), []byte(requestOrigin)) == 1 {
+	if domain.Current() == "" && err == nil && subtle.ConstantTimeCompare([]byte(origin), []byte(requestOrigin)) == 1 {
 		return true
 	}
 	for _, trustedOrigin := range common.SessionCookieTrustedURLs {

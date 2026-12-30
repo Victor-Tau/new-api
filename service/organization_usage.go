@@ -262,8 +262,13 @@ func postOrganizationUsage(ctx *gin.Context, info *relaycommon.RelayInfo, usage 
 		return
 	}
 	raw, err := meter.encode(ctx, info)
+	if err == nil && info.SharedAttemptID != "" {
+		_, err = model.PrepareSharedPosting(info.SharedAttemptID, model.RelaySettled, quota, raw)
+	}
 	if err != nil || SettleOrganizationUsage(info, quota, raw) != nil {
 		organizationUsageReview(ctx, info)
+	} else if ctx != nil {
+		ctx.Set("request_logged", true)
 	}
 }
 

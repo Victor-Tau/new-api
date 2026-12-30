@@ -133,7 +133,10 @@ export type SystemTaskListResponse = {
   total: number
 }
 
+export type SystemTaskSource = 'platform' | 'retail' | 'enterprise'
+
 export type SystemTaskFilters = {
+  source?: SystemTaskSource
   type?: string
   status?: SystemTaskStatus | ''
   scope?: 'active' | 'history'

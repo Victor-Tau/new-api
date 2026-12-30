@@ -101,39 +101,23 @@ Available features depend on the channel, upstream model, and conversion path. S
 
 ## Quick start
 
-The published `calciumion/new-api` image contains the upstream project without the fork features. The installer in the [Docker installation guide](./docs/deployment/deployment.md) starts PostgreSQL and Redis and sets the gateway's required `SQL_DSN` automatically.
-
-For a local trial with an existing PostgreSQL server, create an empty database reachable from Docker. Export `SQL_DSN` with its `postgres://` or `postgresql://` URL in the shell. Generate a secret once with `openssl rand -hex 32`, save it securely and export it as `SESSION_SECRET`. Run the prebuilt image from an empty working directory.
+Version 1.0.0 requires a fresh installation. Keep existing databases and backups separate. Follow the [four-service installation guide](./docs/deployment/deployment.md#四服务-docker-安装) with a verified image, three HTTPS origins and a new directory outside the repository.
 
 ```bash
-: "${SQL_DSN:?Export the PostgreSQL connection URL first}"
-: "${SESSION_SECRET:?Export a persistent random session secret first}"
-mkdir -p data updates
-docker run --platform linux/amd64 --name new-api -d --restart unless-stopped \
-  -p 127.0.0.1:3000:3000 \
-  -e TZ=Asia/Shanghai \
-  -e SQL_DSN \
-  -e SESSION_SECRET \
-  -v "$(pwd)/data:/data" \
-  -v "$(pwd)/updates:/updates" \
-  ghcr.io/victor-tau/new-api:latest
+scripts/domain-stack init /srv/new-api-1 new-api:1.0.0 \
+  https://admin.example.com https://user.example.com https://biz.example.com
 ```
 
-Open [the platform console](http://localhost:3000/platform/) and complete the setup wizard to create the administrator account. Back up PostgreSQL separately from the `data` and `updates` directories. Reuse the same `SESSION_SECRET` when you recreate the container, or users must sign in again.
-
-Each site has its own URL and sign-in session. The platform console manages the installation and organizations. Use the [personal console](http://localhost:3000/retail/) for personal subscriptions, top-ups, and API keys. An organization with the site path `acme` uses `/acme/` for its console and `/acme/v1` for OpenAI clients.
-
-> [!IMPORTANT]
-> Upgrading an existing installation requires changing client Base URLs, OAuth redirects, payment callbacks, and health probes. Existing personal keys remain valid at `https://example.com/retail/v1`. Sign in again on each site. Requests to the previous unprefixed paths return 404. Keep the site prefix intact at the reverse proxy and check `GET /platform/api/status` for health. Review the [cutover and rollback steps](./docs/architecture/enterprise-multi-tenancy.md#地址切换与回退) before upgrading.
+Open `https://admin.example.com/platform/` to create the administrator and register a second factor. Deploy the [customer frontend](./deploy/customer-site.conf.example) on the two customer origins. Keep each site's path intact at the reverse proxy. The platform console can search request logs across all authorized users, with separate personal and enterprise filters.
 
 To make a personal request, follow these steps.
 
-1. In the platform console, add a channel with your upstream API key, models, and group, and run a channel test.
-2. Configure model pricing and make sure the user has quota or a valid subscription.
-3. Sign in at `/retail/`, create a personal API key, and set it as `NEW_API_KEY`.
+1. Add a channel, models and group in the platform console. Set [the channel credential](./docs/deployment/environment-variables.md#渠道和回执) on the relay.
+2. Configure pricing, publish the configuration and verify all three acknowledgements. Fund the user or grant a subscription.
+3. Sign in at `https://user.example.com/retail/`, create a personal API key and set it as `NEW_API_KEY`.
 
 ```bash
-curl --fail-with-body http://localhost:3000/retail/v1/responses \
+curl --fail-with-body https://user.example.com/retail/v1/responses \
   -H "Authorization: Bearer ${NEW_API_KEY}" \
   -H "Content-Type: application/json" \
   -d '{"model":"your-enabled-model","input":"Hello!"}'
@@ -141,13 +125,7 @@ curl --fail-with-body http://localhost:3000/retail/v1/responses \
 
 To onboard an organization, configure two-factor authentication or a passkey for the platform operator. Create the organization and share the one-time activation code privately with its administrator. Define model groups, preview and publish a contract, grant access to the administrator, and credit the wallet. The administrator activates their account at the organization's sign-in page and grants members their own limits and model groups.
 
-For production, use the [Compose configuration](./docker-compose.yml) with PostgreSQL and Redis. Set `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, and `SESSION_SECRET` in `.env` first. See the [deployment guide](./docs/deployment/deployment.md) (中文) for HTTPS, reverse proxies, and updates. Server releases target Linux amd64 only.
-
-| Component | Options |
-| --- | --- |
-| Main database | PostgreSQL ≥ 9.6, required via `SQL_DSN` |
-| Log database | Uses the main database by default. Set `LOG_SQL_DSN` to a PostgreSQL URL for a separate database. |
-| Cache | In-memory, with optional Redis |
+The [Compose stack](./docker-compose.yml) uses separate PostgreSQL databases for platform administration, retail, enterprise operations and enterprise identity. Each service may use a separate log database. Back up both enterprise databases at the same recovery point and retain pending relay receipts.
 
 <a id="repository-layout"></a>
 

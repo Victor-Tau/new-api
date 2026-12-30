@@ -90,6 +90,9 @@ func (a *TaskAdaptor) taskCredentialLine(ctx context.Context, key string, task *
 	for index, line := range lines {
 		credential, ok := pluginruntime.ParseCredential(line)
 		if ok && credential.Plugin == a.plugin.Meta.Key && (account == "" || credential.AccountID == account) {
+			if a.executionChannel != nil {
+				index = a.info.ChannelMultiKeyIndex
+			}
 			return service.FreshPluginCredentialLine(ctx, a.plugin, a.info.ChannelId, index, line)
 		}
 	}
@@ -133,7 +136,7 @@ func (a *TaskAdaptor) signTaskRequest(ctx context.Context, channelType int, base
 	}
 	config := json.RawMessage(nil)
 	if a.info != nil && a.info.HasChannelMeta() && a.info.ChannelId != 0 {
-		if channel, err := model.CacheGetChannel(a.info.ChannelId); err == nil {
+		if channel, err := a.hookChannel(); err == nil {
 			config = a.plugin.ChannelConfigFor(channel.GetOtherSettings().PluginConfig)
 		}
 	}

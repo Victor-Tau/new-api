@@ -174,14 +174,14 @@ func describeContractPrices(tx *gorm.DB, view *ContractPreview) error {
 }
 
 func platformContract(actor Actor, orgID int, current bool) (*ContractPreview, error) {
-	if err := requirePlatformActor(DB, actor); err != nil {
+	if err := requirePlatformActor(actor.db(), actor); err != nil {
 		return nil, err
 	}
 	var org Organization
-	if err := DB.Select("id").Where("id = ?", orgID).Take(&org).Error; err != nil {
+	if err := actor.db().Select("id").Where("id = ?", orgID).Take(&org).Error; err != nil {
 		return nil, err
 	}
-	view, err := contractDetails(DB, orgID, current)
+	view, err := contractDetails(actor.db(), orgID, current)
 	if err != nil {
 		return nil, err
 	}
@@ -334,7 +334,7 @@ func reviewContract(actor Actor, orgID int, draft ContractDraft, publishing bool
 		return nil, ErrOrganizationInput
 	}
 	var view *ContractPreview
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err := actor.db().Transaction(func(tx *gorm.DB) error {
 		var org Organization
 		query := tx
 		if publishing {
@@ -503,7 +503,7 @@ func newContractResolver(db *gorm.DB, contract OrganizationContract) (*contractR
 		}
 		var channels []Channel
 		ids := db.Model(&ContractPriceItem{}).Select("channel_id").Where("contract_id = ?", contract.ID)
-		if err := db.Select("id", "type", "models", "model_mapping", "setting", "settings", "base_url").
+		if err := db.Select("id", "type", "models", "model_mapping", "setting", "settings", "base_url", "published_variant").
 			Where("status = ? AND id IN (?)", common.ChannelStatusEnabled, ids).Find(&channels).Error; err != nil {
 			return nil, err
 		}

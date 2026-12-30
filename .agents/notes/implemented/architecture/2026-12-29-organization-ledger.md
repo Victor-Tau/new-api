@@ -21,6 +21,8 @@ Status: implemented
 
 ## Consequences
 
+[共享模型执行](./2026-12-30-shared-relay.md)沿用企业结算号复核迟到回执，只有原站修改预留和正式流水。
+
 [账号资料分库](./2026-12-30-organization-database.md)保留主库成员关系和用户 ID，资金写入沿用同一主库事务。同一企业的资金写入按钱包串行，事务内不得请求上游。待核对记录长期占用额度，运维须核查上游回执。企业流水与个人[开票预留](../feature/2026-12-29-invoice-reservations.md)分别记账。欠费会阻断全企业新调用，已放行请求仍须结清。
 
 ## Verification

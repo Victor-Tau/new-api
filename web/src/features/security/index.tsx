@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link2 } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { type ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout/components/section-page-layout'
@@ -31,11 +31,12 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import { TitledCard } from '@/components/ui/titled-card'
 import { useProfile } from '@/features/profile/hooks/use-profile'
-import { siteKind } from '@/lib/site'
+import { splitPlatform, siteKind } from '@/lib/site'
 
 import { AccessTokensCard } from './components/access-tokens-card'
 import { AccountActionCard } from './components/account-action-card'
 import { AccountBindings } from './components/account-bindings'
+import { EmailBindDialog } from './components/dialogs/email-bind-dialog'
 import { LoginSessionsCard } from './components/login-sessions-card'
 import { PasskeyCard } from './components/passkey-card'
 import { PrivacyCard } from './components/privacy-card'
@@ -43,6 +44,7 @@ import { TwoFACard } from './components/two-fa-card'
 
 export function Security() {
   const { t } = useTranslation()
+  const [emailOpen, setEmailOpen] = useState(false)
   const { profile, loading, refreshProfile, fetchProfile } = useProfile()
 
   let content: ReactNode
@@ -77,6 +79,25 @@ export function Security() {
       <div className='mx-auto max-w-3xl space-y-4'>
         <TwoFACard loading={loading} />
         <PasskeyCard loading={loading} />
+        {splitPlatform && (
+          <>
+            <AccountActionCard
+              action='password'
+              username={profile.username}
+              hasPassword={profile.has_password}
+              onUpdate={refreshProfile}
+            />
+            <Button variant='outline' onClick={() => setEmailOpen(true)}>
+              {t('Bind Email')}
+            </Button>
+            <EmailBindDialog
+              open={emailOpen}
+              onOpenChange={setEmailOpen}
+              currentEmail={profile.email}
+              onSuccess={refreshProfile}
+            />
+          </>
+        )}
         <LoginSessionsCard />
       </div>
     )

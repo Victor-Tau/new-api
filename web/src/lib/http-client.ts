@@ -30,7 +30,13 @@ import {
   getServerErrorMessage,
   safeServerErrorMessage,
 } from '@/lib/server-error-message'
-import { siteEndpoint, siteKey, sitePath, siteRoot } from '@/lib/site'
+import {
+  splitPlatform,
+  siteEndpoint,
+  siteKey,
+  sitePath,
+  siteRoot,
+} from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
 declare module 'axios' {
@@ -148,6 +154,16 @@ api.interceptors.response.use(
 api.interceptors.request.use(async (config) => {
   config.baseURL = siteRoot
   config.url = siteEndpoint(config.url ?? '/')
+  if (
+    splitPlatform &&
+    config.method &&
+    ['post', 'put', 'patch', 'delete'].includes(config.method) &&
+    !config.headers.has('Idempotency-Key')
+  ) {
+    // An authentication refresh can replay an ordinary write once. Keep
+    // the same operation number on both attempts.
+    config.headers.set('Idempotency-Key', crypto.randomUUID())
+  }
   if (config.singleUseAuthorization || config.headers.has('X-Security-Proof')) {
     // Refresh before spending a proof/flow, never by replaying its request.
     config.skipAuthRefresh = true

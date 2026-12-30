@@ -483,3 +483,51 @@ func TestOrganizationPlatformMembers(t *testing.T) {
 	assert.Equal(t, "[17]", second.Get("0.group_ids").Raw)
 	assert.Equal(t, "[]", get(path+"?p=3&page_size=1", root, http.StatusOK).Raw)
 }
+
+func TestDomainDispatchIsolation(t *testing.T) {
+	db := testdb.Open(t)
+	prev := model.DB
+	model.DB = db
+	t.Cleanup(func() { model.DB = prev })
+	require.NoError(t, db.AutoMigrate(&model.Site{}))
+	for _, name := range []string{"retail", "platform", "acme", "企业"} {
+		s := model.Site{Kind: name, PathKey: []byte(name), SystemKey: &name, Status: "active"}
+		if name == "acme" || name == "企业" {
+			id := len(name)
+			s.Kind = model.SiteOrganization
+			s.OrganizationID = &id
+			s.SystemKey = nil
+		}
+		require.NoError(t, db.Create(&s).Error)
+	}
+	for _, owner := range []string{"platform", "retail", "enterprise"} {
+		api := DomainRouter(gin.New(), owner, WebAssets{IndexPage: []byte("platform-shell")})
+		for _, test := range []struct {
+			path    string
+			allowed string
+			want    string
+		}{
+			{"/platform/", "platform", "platform-shell"},
+			{"/platform/api/status", "platform", `"success":true`},
+			{"/retail/api/site/bootstrap", "retail", `"kind":"retail"`},
+			{"/acme/api/site/bootstrap", "enterprise", `"kind":"organization"`},
+			{"/%E4%BC%81%E4%B8%9A/api/site/bootstrap", "enterprise", `"root":"/%E4%BC%81%E4%B8%9A/"`},
+			{"/retail/", "", ""}, {"/acme/sign-in", "", ""}, {"/acme/index.html", "", ""}, {"/retail/assets/x.js", "", ""},
+			{"/api/user/login", "", ""}, {"/v1/models", "", ""}, {"/platform/v1/realtime", "", ""},
+			{"/platform/v1/models", "", ""}, {"/platform/api/token/", "", ""}, {"/retail/api/admin/organizations", "", ""},
+			{"/acme/api/user/topup/self", "", ""},
+		} {
+			req := httptest.NewRequest("GET", test.path, nil)
+			req.Header.Set("X-Site", "platform")
+			w := httptest.NewRecorder()
+			api.ServeHTTP(w, req)
+			if owner == test.allowed {
+				assert.Equal(t, 200, w.Code, "%s %s", owner, test.path)
+				assert.Contains(t, w.Body.String(), test.want)
+			} else {
+				assert.Equal(t, 404, w.Code, "%s %s", owner, test.path)
+				assert.NotContains(t, w.Body.String(), "platform-shell")
+			}
+		}
+	}
+}

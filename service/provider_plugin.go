@@ -18,6 +18,8 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/domain"
+	"github.com/QuantumNous/new-api/internal/publication"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
@@ -180,6 +182,9 @@ func (r *PluginCredentialRefresher) Refresh(ctx context.Context, channelID, keyI
 }
 
 func refreshPluginCredentialLine(channelID, keyIndex int, used string) (string, error) {
+	if domain.Current() == domain.Relay {
+		return refreshRelayCredential(channelID, keyIndex, used)
+	}
 	usedCredential, ok := jsplugin.ParseCredential(used)
 	if !ok {
 		return "", errors.New("channel key is not a plugin credential")
@@ -282,6 +287,18 @@ func refreshPluginCredentialLine(channelID, keyIndex int, used string) (string, 
 // so the automatic disabling setting does not apply: only the channel's own
 // switch, autoBan, keeps such a key in use.
 func DisablePluginCredentialForLogin(channelID int, channelName string, multiKey, autoBan bool, line string) {
+	if domain.Current() == domain.Relay {
+		ch, err := publication.RelayPluginChannel(channelID)
+		creds, ok := jsplugin.ParseCredential(line)
+		if err == nil && ok {
+			creds.NeedsLogin = true
+			next, lineErr := creds.Line()
+			if lineErr == nil {
+				_ = publication.StoreRelayCredential(ch, slices.Index(ch.Keys, line), line, next)
+			}
+		}
+		return
+	}
 	DisableChannel(types.ChannelError{
 		ChannelId:   channelID,
 		ChannelType: constant.ChannelTypeTaskPlugin,
@@ -477,6 +494,9 @@ func StartPluginCredentialRefreshTask() {
 
 // RefreshExpiringPluginCredentials runs one background refresh scan.
 func RefreshExpiringPluginCredentials(now time.Time) {
+	if domain.Current() == domain.Relay {
+		return
+	}
 	if !pluginCredentialScanRunning.CompareAndSwap(false, true) {
 		return
 	}
@@ -786,4 +806,53 @@ func truncateText(text string, limit int) string {
 		return string(runes[:limit])
 	}
 	return text
+}
+
+// Use the same refresh hook and account binding on a DB-less relay. The
+// existing singleflight group serializes calls using the same original line.
+func refreshRelayCredential(id, index int, used string) (string, error) {
+	channel, err := publication.RelayPluginChannel(id)
+	if err != nil || index < 0 || index >= len(channel.Keys) {
+		return "", ErrPluginCredentialRemoved
+	}
+	plugin, ok := PluginOfChannel(channel)
+	original, valid := jsplugin.ParseCredential(used)
+	if !ok || !valid || plugin.Meta.Key != original.Plugin || !plugin.HasProviderHook("refresh") {
+		return "", ErrPluginCredentialRemoved
+	}
+	stored := channel.Keys[index]
+	current, ok := jsplugin.ParseCredential(stored)
+	if !ok || current.Plugin != original.Plugin || original.AccountID != "" && original.AccountID != current.AccountID {
+		return "", ErrPluginCredentialRemoved
+	}
+	if current.NeedsLogin {
+		return "", ErrPluginCredentialNeedsLogin
+	}
+	if stored != used {
+		return stored, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), pluginCredentialHookTimeout)
+	defer cancel()
+	ctx = PluginCredentialHookContext(ctx, plugin, channel.GetBaseURL(), channel.GetSetting().Proxy)
+	result, err := plugin.CallRefresh(ctx, jsplugin.CredentialContext{BaseURL: channel.GetBaseURL(), Credential: current.Data, Config: plugin.ChannelConfigFor(channel.GetOtherSettings().PluginConfig)})
+	if err != nil {
+		return "", err
+	}
+	next := *current
+	if result.Relogin {
+		next.NeedsLogin = true
+	} else {
+		next = refreshedPluginCredential(next, result)
+	}
+	line, err := next.Line()
+	if err != nil {
+		return "", err
+	}
+	if err := publication.StoreRelayCredential(channel, index, stored, line); err != nil {
+		return "", err
+	}
+	if result.Relogin {
+		return "", ErrPluginCredentialNeedsLogin
+	}
+	return line, nil
 }

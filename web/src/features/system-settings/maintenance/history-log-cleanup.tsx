@@ -36,15 +36,23 @@ import { Progress } from '@/components/ui/progress'
 import { formatTimestampToDate } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createServerError } from '@/lib/server-error-message'
+import { splitPlatform } from '@/lib/site'
 
 import {
   getCurrentLogCleanupTask,
   getSystemTask,
   startLogCleanupTask,
 } from '../api'
-import type { LogCleanupTask } from '../types'
+import { useRetailSettings } from '../hooks/use-retail-settings'
+import type { LogCleanupTask, SystemTaskSource } from '../types'
+import { SystemTaskSourceSelect } from './system-task-source'
 
 const HOURS_IN_DAY = 24
+const taskSourceLabels = {
+  platform: 'Platform',
+  retail: 'Personal users',
+  enterprise: 'Organizations',
+}
 
 const getDateHoursAgo = (hours: number) => {
   const date = new Date()
@@ -78,6 +86,21 @@ function isActiveLogCleanupTask(task: LogCleanupTask | null) {
  * created before a chosen time as a background task and shows its progress.
  */
 export function HistoryLogCleanup() {
+  const retail = useRetailSettings()
+  const [source, setSource] = useState<SystemTaskSource>(
+    retail ? 'retail' : 'platform'
+  )
+  if (!splitPlatform) return <LogCleanupForm />
+  return <LogCleanupForm key={source} source={source} onSource={setSource} />
+}
+
+function LogCleanupForm({
+  source,
+  onSource,
+}: {
+  source?: SystemTaskSource
+  onSource?: (source: SystemTaskSource) => void
+}) {
   const { t } = useTranslation()
   const titleId = useId()
   const [purgeDate, setPurgeDate] = useState<Date | undefined>(() =>
@@ -94,7 +117,7 @@ export function HistoryLogCleanup() {
 
     async function fetchCurrentLogCleanupTask() {
       try {
-        const res = await getCurrentLogCleanupTask()
+        const res = await getCurrentLogCleanupTask(source)
         if (!cancelled && res.success && res.data) {
           setLogCleanupTask(res.data)
         }
@@ -108,7 +131,7 @@ export function HistoryLogCleanup() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [source])
 
   const purgeTimestamp = useMemo(() => {
     if (!purgeDate) return null
@@ -136,7 +159,7 @@ export function HistoryLogCleanup() {
     let cancelled = false
     const interval = window.setInterval(async () => {
       try {
-        const res = await getSystemTask(logCleanupTaskId)
+        const res = await getSystemTask(logCleanupTaskId, source)
         if (cancelled || !res.success || !res.data) return
 
         setLogCleanupTask(res.data)
@@ -162,7 +185,7 @@ export function HistoryLogCleanup() {
       cancelled = true
       window.clearInterval(interval)
     }
-  }, [logCleanupActive, logCleanupTaskId, t])
+  }, [logCleanupActive, logCleanupTaskId, t, source])
 
   const handleRequestCleanLogs = () => {
     if (!purgeTimestamp) {
@@ -181,7 +204,7 @@ export function HistoryLogCleanup() {
 
     setIsStartingLogCleanup(true)
     try {
-      const res = await startLogCleanupTask(purgeTimestamp)
+      const res = await startLogCleanupTask(purgeTimestamp, source)
       if (!res.success) {
         throw createServerError(res, t('Failed to clean logs'))
       }
@@ -214,6 +237,9 @@ export function HistoryLogCleanup() {
           {t('Remove all log entries created before the selected timestamp.')}
         </p>
       </div>
+      {source && onSource && (
+        <SystemTaskSourceSelect value={source} onChange={onSource} />
+      )}
       <DateTimePicker value={purgeDate} onChange={setPurgeDate} />
       <div className='flex flex-wrap gap-3'>
         {quickSelectOptions.map((option) => (
@@ -265,6 +291,7 @@ export function HistoryLogCleanup() {
           <AlertDialogHeader>
             <AlertDialogTitle>{t('Confirm log cleanup')}</AlertDialogTitle>
             <AlertDialogDescription>
+              {source && <strong>{t(taskSourceLabels[source])} · </strong>}
               {formattedPurgeDate
                 ? t(
                     'This will permanently remove all log entries created before {{date}}.',

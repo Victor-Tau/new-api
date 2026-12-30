@@ -42,7 +42,9 @@ export interface AuditLog {
   content: string
   other: Record<string, unknown> | null
 }
+export type AuditSource = 'platform' | 'retail' | 'enterprise'
 export interface AuditFilters {
+  source?: AuditSource
   p: number
   page_size: number
   start_timestamp?: number

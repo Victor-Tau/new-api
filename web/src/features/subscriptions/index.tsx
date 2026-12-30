@@ -17,10 +17,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Info } from 'lucide-react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
 import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import { BillingHistoryDialog } from '@/features/wallet/components/dialogs/billing-history-dialog'
+import { hasPermission } from '@/lib/admin-permissions'
+import { splitPlatform } from '@/lib/site'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { SubscriptionsDialogs } from './components/subscriptions-dialogs'
 import { SubscriptionsPrimaryButtons } from './components/subscriptions-primary-buttons'
@@ -33,6 +39,10 @@ import { SubscriptionsTable } from './components/subscriptions-table'
 function SubscriptionsContent() {
   const { t } = useTranslation()
   const { complianceConfirmed } = useSubscriptions()
+  const [history, showHistory] = useState(false)
+  const canWrite = useAuthStore((state) =>
+    hasPermission(state.auth.user, 'retail', 'billing_write')
+  )
 
   return (
     <>
@@ -50,7 +60,16 @@ function SubscriptionsContent() {
                 )}
               </AlertDescription>
             </Alert>
-            <SubscriptionsPrimaryButtons />
+            {splitPlatform && (
+              <Button
+                size='sm'
+                variant='outline'
+                onClick={() => showHistory(true)}
+              >
+                {t('Billing History')}
+              </Button>
+            )}
+            {(!splitPlatform || canWrite) && <SubscriptionsPrimaryButtons />}
           </div>
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
@@ -71,6 +90,13 @@ function SubscriptionsContent() {
         </SectionPageLayout.Content>
       </SectionPageLayout>
 
+      {history && (
+        <BillingHistoryDialog
+          open
+          onOpenChange={showHistory}
+          readOnly={!canWrite}
+        />
+      )}
       <SubscriptionsDialogs />
     </>
   )

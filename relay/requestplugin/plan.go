@@ -76,7 +76,8 @@ type Plan struct {
 	// disabled or has no request processing part.
 	plugins map[string]*jsplugin.LoadedPlugin
 	// ingressRan holds the instances in scope at the request's ingress.
-	ingressRan map[string]bool
+	ingressRan   map[string]bool
+	ingressGroup string
 	// reports is set when an instance's plugin exports the report hook;
 	// response then captures what the gateway writes to the client, once
 	// such an instance is in scope.

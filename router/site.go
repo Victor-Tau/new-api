@@ -16,6 +16,10 @@ import (
 // redirect or match the path. Never infer a site from credentials.
 // Note: .agents/notes/implemented/architecture/2026-12-29-site-boundaries.md
 func DispatchSite(engine *gin.Engine) http.Handler {
+	return dispatchSite(engine, "")
+}
+
+func dispatchSite(engine *gin.Engine, owner string) http.Handler {
 	engine.RedirectTrailingSlash = false
 	engine.RedirectFixedPath = false
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -38,7 +42,7 @@ func DispatchSite(engine *gin.Engine) http.Handler {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		if !validSite(site) {
+		if !validSite(site) || !matchesOwner(owner, site.Kind) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -200,7 +204,7 @@ func siteAllows(kind, method, route string) bool {
 	}
 	if platform {
 		return under(route,
-			"/api/admin/model-groups", "/api/admin/organizations", "/api/setup", "/api/system-update", "/api/risk-audit", "/api/cpr-gateways",
+			"/api/admin/administrators", "/api/admin/model-groups", "/api/admin/organizations", "/api/setup", "/api/system-update", "/api/risk-audit", "/api/cpr-gateways",
 			"/api/status/test", "/api/invoice-management", "/api/option", "/api/custom-oauth-provider",
 			"/api/performance", "/api/ratio_sync", "/api/plugin", "/api/task_plugin_options",
 			"/api/request_plugin", "/api/channel", "/api/authz", "/api/redemption",

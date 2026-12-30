@@ -47,6 +47,7 @@ import {
   getServerMessage,
   translateServerText,
 } from '@/lib/server-error-message'
+import { splitPlatform } from '@/lib/site'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -96,11 +97,13 @@ export function MultiKeyManageDialog({
       : undefined
   const queryClient = useQueryClient()
   const currentUser = useAuthStore((s) => s.auth.user)
-  const canEditSensitive = hasPermission(
-    currentUser,
-    ADMIN_PERMISSION_RESOURCES.CHANNEL,
-    ADMIN_PERMISSION_ACTIONS.SENSITIVE_WRITE
-  )
+  const canEditSensitive =
+    !splitPlatform &&
+    hasPermission(
+      currentUser,
+      ADMIN_PERMISSION_RESOURCES.CHANNEL,
+      ADMIN_PERMISSION_ACTIONS.SENSITIVE_WRITE
+    )
 
   // Data state
   const [isLoading, setIsLoading] = useState(false)
@@ -390,7 +393,7 @@ export function MultiKeyManageDialog({
                 </Button>
               )}
 
-              {autoDisabledCount > 0 && (
+              {!splitPlatform && autoDisabledCount > 0 && (
                 <Button
                   variant='destructive'
                   size='sm'

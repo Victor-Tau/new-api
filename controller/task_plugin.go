@@ -18,6 +18,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/management"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
@@ -376,7 +377,7 @@ func ListTaskPlugins(c *gin.Context) {
 			}
 		}
 		if !hasFactory {
-			channels, inFlight, usageErr := model.GetTaskPluginUsage(key)
+			channels, inFlight, usageErr := management.PluginUsage(c, key)
 			if usageErr != nil {
 				common.ApiError(c, usageErr)
 				return
@@ -630,7 +631,7 @@ func DeleteTaskPluginVersion(c *gin.Context) {
 		}
 	}
 	if plugin.Active && !taskPluginHasFactory(key) {
-		channels, inFlight, usageErr := model.GetTaskPluginUsage(key)
+		channels, inFlight, usageErr := management.PluginUsage(c, key)
 		if usageErr != nil {
 			common.ApiError(c, usageErr)
 			return
@@ -722,7 +723,7 @@ func SetTaskPluginStatus(c *gin.Context) {
 	disabledChannels := 0
 	unboundChannels := 0
 	if !*request.Enabled {
-		channels, inFlight, usageErr := model.GetTaskPluginUsage(key)
+		channels, inFlight, usageErr := management.PluginUsage(c, key)
 		if usageErr != nil {
 			common.ApiError(c, usageErr)
 			return

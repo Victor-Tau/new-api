@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"gorm.io/gorm"
 )
 
@@ -27,11 +28,27 @@ func (s *Site) Binding() SiteBinding {
 	return b
 }
 
+// Even a stale site record or a valid credential cannot change the owner
+// of an identity. The original gateway retains the pre-cutover policy.
+func ownsIdentity(kind string) bool {
+	switch domain.Current() {
+	case "":
+		return true
+	case domain.Platform:
+		return kind == SitePlatform
+	case domain.Retail:
+		return kind == SiteRetail
+	case domain.Enterprise:
+		return kind == SiteOrganization
+	}
+	return false
+}
+
 // ResolveSiteUser consults the primary even if the caller already has a
 // cached session. A missing membership or a stale role must fail closed.
 // Note: .agents/notes/implemented/architecture/2026-12-29-site-boundaries.md
 func ResolveSiteUser(tx *gorm.DB, site *Site, userID int) (SiteBinding, error) {
-	if site == nil || site.ID <= 0 || userID <= 0 {
+	if site == nil || site.ID <= 0 || userID <= 0 || !ownsIdentity(site.Kind) {
 		return SiteBinding{}, ErrSiteMismatch
 	}
 	var user User
@@ -48,6 +65,9 @@ func ResolveSiteUser(tx *gorm.DB, site *Site, userID int) (SiteBinding, error) {
 	}
 	switch site.Kind {
 	case SitePlatform, SiteRetail:
+		if domain.Current() == domain.Retail && user.Role != common.RoleCommonUser {
+			return SiteBinding{}, ErrSiteMismatch
+		}
 		if user.AccountType != AccountPersonal || b.OrganizationID != 0 || site.Kind == SitePlatform && user.Role < common.RoleAdminUser {
 			return SiteBinding{}, ErrSiteMismatch
 		}
@@ -77,7 +97,7 @@ func ResolveSiteUser(tx *gorm.DB, site *Site, userID int) (SiteBinding, error) {
 
 func (b SiteBinding) Check(ctx context.Context, userID int) error {
 	site := RequestSite(ctx)
-	if site == nil && b.SiteID == 0 {
+	if site == nil && b.SiteID == 0 && domain.Current() == "" {
 		return nil
 	}
 	if site == nil || b.SiteID != site.ID {
@@ -96,6 +116,9 @@ func (t *Token) Binding() SiteBinding {
 
 func (t *Token) BindToSite(ctx context.Context) error {
 	site := RequestSite(ctx)
+	if domain.Current() != "" && (site == nil || site.Kind == SitePlatform) {
+		return ErrSiteMismatch
+	}
 	if site == nil {
 		return nil
 	}
@@ -159,6 +182,10 @@ func migrateOrganizationAccounts(tx *gorm.DB) error {
 		AND EXISTS (SELECT 1 FROM organization_members m WHERE m.user_id = users.id)`, AccountOrganization).Error; err != nil {
 		return err
 	}
+	return verifyOrganizationAccounts(tx)
+}
+
+func verifyOrganizationAccounts(tx *gorm.DB) error {
 	var invalid bool
 	if err := tx.Raw(`SELECT EXISTS (
 		SELECT 1 FROM users u LEFT JOIN organization_members m ON m.user_id = u.id

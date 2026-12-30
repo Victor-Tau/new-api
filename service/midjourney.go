@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -198,6 +199,9 @@ func CoverPlusActionToNormalAction(midjRequest *dto.MidjourneyRequest) *dto.Midj
 		return MidjourneyErrorWrapper(constant.MjRequestError, "custom_id_is_required")
 	}
 	splits := strings.Split(customId, "::")
+	if len(splits) < 2 || (splits[1] == "JOB" && len(splits) < 3) {
+		return MidjourneyErrorWrapper(constant.MjRequestError, "unknown_action")
+	}
 	var action string
 	if splits[1] == "JOB" {
 		action = splits[2]
@@ -208,6 +212,9 @@ func CoverPlusActionToNormalAction(midjRequest *dto.MidjourneyRequest) *dto.Midj
 	if action == "" {
 		return MidjourneyErrorWrapper(constant.MjRequestError, "unknown_action")
 	}
+	if (strings.Contains(action, "upsample") || action == "variation") && len(splits) < 4 {
+		return MidjourneyErrorWrapper(constant.MjRequestError, "index_parse_failed")
+	}
 	if strings.Contains(action, "upsample") {
 		index, err := strconv.Atoi(splits[3])
 		if err != nil {
@@ -215,7 +222,7 @@ func CoverPlusActionToNormalAction(midjRequest *dto.MidjourneyRequest) *dto.Midj
 		}
 		midjRequest.Index = index
 		midjRequest.Action = constant.MjActionUpscale
-	} else if strings.Contains(action, "variation") {
+	} else if action == "variation" || action == "low_variation" || action == "high_variation" {
 		midjRequest.Index = 1
 		if action == "variation" {
 			index, err := strconv.Atoi(splits[3])
@@ -252,7 +259,7 @@ func CoverPlusActionToNormalAction(midjRequest *dto.MidjourneyRequest) *dto.Midj
 
 func ConvertSimpleChangeParams(content string) *dto.MidjourneyRequest {
 	split := strings.Split(content, " ")
-	if len(split) != 2 {
+	if len(split) != 2 || split[0] == "" || (len(split[1]) != 2 && !strings.EqualFold(split[1], "r")) {
 		return nil
 	}
 
@@ -306,6 +313,9 @@ func RecordMidjourneyPolicyResponse(c *gin.Context, response *dto.MidjourneyResp
 
 func DoMidjourneyHttpRequest(c *gin.Context, timeout time.Duration, fullRequestURL string) (*dto.MidjourneyResponseWithStatusCode, []byte, error) {
 	var nullBytes []byte
+	if domain.Current() != "" {
+		return MidjourneyErrorWithStatusCodeWrapper(constant.MjRequestError, "do_request_failed", http.StatusForbidden), nil, model.ErrSiteMismatch
+	}
 	//var requestBody io.Reader
 	//requestBody = c.Request.Body
 	// read request body to json, delete accountFilter and notifyHook

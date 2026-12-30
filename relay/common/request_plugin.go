@@ -289,3 +289,30 @@ func (info *RelayInfo) MarkRequestPluginHeaderOverrides(names []string) {
 		slices.Sort(entry.Headers.Overridden)
 	}
 }
+
+// RequestPluginAudit carries the same count-only administrator steps and
+// capped user record as the local execution path. It is transient, separate
+// from authoritative usage facts and persisted worker receipts.
+type RequestPluginAudit struct {
+	Steps  []RequestPluginStep   `json:"steps,omitempty"`
+	Record []RequestPluginRecord `json:"record,omitempty"`
+}
+
+func (info *RelayInfo) AttemptPluginAudit() *RequestPluginAudit {
+	if len(info.RequestPluginSteps) == 0 && len(info.RequestPluginRecord) == 0 {
+		return nil
+	}
+	steps := info.RequestPluginSteps
+	return &RequestPluginAudit{Steps: steps[:min(len(steps), 128)], Record: CapRequestPluginRecord(info.RequestPluginRecord)}
+}
+
+func (a *RequestPluginAudit) Valid() bool {
+	return a == nil || len(a.Steps) <= 128 && len(a.Record) <= maxRequestPluginRecords+1
+}
+
+func (a *RequestPluginAudit) AppendTo(info *RelayInfo) {
+	if a != nil && a.Valid() {
+		info.RequestPluginSteps = append(info.RequestPluginSteps, a.Steps...)
+		info.RequestPluginRecord = append(info.RequestPluginRecord, a.Record...)
+	}
+}

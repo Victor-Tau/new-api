@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/internal/cprtransfer"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pkg/modelmapping"
@@ -155,11 +156,11 @@ func hasEnabledMultiKey(channel *model.Channel) bool {
 	if channel == nil || !channel.ChannelInfo.IsMultiKey {
 		return true
 	}
-	keys := channel.GetKeys()
-	if len(keys) == 0 {
-		return false
+	size := len(channel.GetKeys())
+	if domain.Current() == domain.Platform {
+		size = channel.ChannelInfo.MultiKeySize
 	}
-	for i := range keys {
+	for i := range size {
 		if channel.ChannelInfo.MultiKeyStatusList == nil {
 			return true
 		}
@@ -693,6 +694,20 @@ func RefreshCodexChannelCredential(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
 
+	if domain.Current() == domain.Platform {
+		ch, err := model.GetChannelById(channelId, false)
+		if err != nil || ch.Type != constant.ChannelTypeCodex {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		result, err := requestChannelOperation(ctx, ch, channelOperation{Action: "codex-refresh"})
+		if err != nil {
+			common.ApiErrorT(c, "Failed to refresh credentials. Please try again later")
+			return
+		}
+		common.ApiSuccess(c, result.Codex)
+		return
+	}
 	oauthKey, ch, err := service.RefreshCodexChannelCredential(ctx, channelId, service.CodexCredentialRefreshOptions{ResetCaches: true})
 	if err != nil {
 		common.SysError(common.LogText("failed to refresh codex channel credential: %s", err.Error()))
@@ -1662,6 +1677,24 @@ func FetchModels(c *gin.Context) {
 		return
 	}
 
+	if domain.Current() == domain.Platform {
+		if req.ChannelID <= 0 || req.Key != "" {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		ch, err := model.GetChannelById(req.ChannelID, false)
+		if err != nil || ch.Type != req.Type {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		response, err := requestChannelOperation(c.Request.Context(), ch, channelOperation{Action: "models"})
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		common.ApiSuccess(c, response.Models)
+		return
+	}
 	var channel *model.Channel
 	if req.Type == constant.ChannelTypeCPR {
 		var err error
@@ -1912,6 +1945,34 @@ func ManageMultiKeys(c *gin.Context) {
 		return
 	}
 
+	if domain.Current() == domain.Platform {
+		switch request.Action {
+		case "get_key_status", "disable_key", "enable_key", "enable_all_keys", "disable_all_keys":
+		default:
+			// The relay deployment owns creation, deletion and rotation.
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		// Obtain the number of slots only. Never request even a key prefix.
+		if channel.Status == common.ChannelStatusEnabled {
+			inventory, err := requestChannelOperation(c.Request.Context(), channel, channelOperation{Action: "inventory"})
+			if err != nil || inventory.KeyCount <= 0 || inventory.KeyCount > 65536 {
+				common.ApiError(c, errChannelOperation)
+				return
+			}
+			if channel.ChannelInfo.MultiKeySize != inventory.KeyCount {
+				if err := saveManagedKeyStatus(channel.Id, func(stored *model.Channel) error {
+					stored.ChannelInfo.MultiKeySize = inventory.KeyCount
+					return nil
+				}); err != nil {
+					common.ApiError(c, err)
+					return
+				}
+				channel.ChannelInfo.MultiKeySize = inventory.KeyCount
+			}
+		}
+	}
+
 	// get_key_status 为只读查询，不记录审计；其余为修改操作，记录审计并跳过中间件兜底。
 	if request.Action == "get_key_status" {
 		markAuditLogged(c)
@@ -1925,6 +1986,9 @@ func ManageMultiKeys(c *gin.Context) {
 	switch request.Action {
 	case "get_key_status":
 		keys := channel.GetKeys()
+		if domain.Current() == domain.Platform {
+			keys = make([]string, channel.ChannelInfo.MultiKeySize)
+		}
 
 		// Default pagination parameters
 		page := request.Page

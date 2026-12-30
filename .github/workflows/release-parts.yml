@@ -53,9 +53,10 @@ jobs:
         env:
           CI: ""
         run: |
-          make build-web
+          make build-all-web
           test -s web/dist/index.html
-          tar -cf web.tar web/dist
+          test -s web/customer-dist/index.html
+          tar -cf web.tar web/dist web/customer-dist
       - &upload
         if: env.WARM_ONLY != 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

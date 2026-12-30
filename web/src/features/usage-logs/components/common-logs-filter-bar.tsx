@@ -91,6 +91,8 @@ function buildSearchSourceKey(values: {
   model?: unknown
   token?: unknown
   group?: unknown
+  source?: unknown
+  organizationId?: unknown
   username?: unknown
   requestId?: unknown
   upstreamRequestId?: unknown
@@ -103,6 +105,8 @@ function buildSearchSourceKey(values: {
     values.model,
     values.token,
     values.group,
+    values.source,
+    values.organizationId,
     values.username,
     values.requestId,
     values.upstreamRequestId,
@@ -155,6 +159,8 @@ export function CommonLogsFilterBar<TData>(
       model: searchParams.model,
       token: searchParams.token,
       group: searchParams.group,
+      source: searchParams.source,
+      organizationId: searchParams.organizationId,
       username: searchParams.username,
       requestId: searchParams.requestId,
       upstreamRequestId: searchParams.upstreamRequestId,
@@ -169,6 +175,8 @@ export function CommonLogsFilterBar<TData>(
       model: searchParams.model || undefined,
       token: searchParams.token || undefined,
       group: searchParams.group || undefined,
+      source: searchParams.source,
+      organizationId: searchParams.organizationId,
       username: searchParams.username || undefined,
       requestId: searchParams.requestId || undefined,
       upstreamRequestId: searchParams.upstreamRequestId || undefined,
@@ -185,6 +193,8 @@ export function CommonLogsFilterBar<TData>(
     searchParams.model,
     searchParams.token,
     searchParams.group,
+    searchParams.source,
+    searchParams.organizationId,
     searchParams.username,
     searchParams.requestId,
     searchParams.upstreamRequestId,
@@ -264,6 +274,8 @@ export function CommonLogsFilterBar<TData>(
 
   const hasExpandedFilters =
     !!filters.token ||
+    !!filters.source ||
+    !!filters.organizationId ||
     !!filters.username ||
     !!filters.channel ||
     !!filters.requestId ||
@@ -275,6 +287,8 @@ export function CommonLogsFilterBar<TData>(
 
   const expandedFilterCount = [
     filters.token,
+    isAdmin ? filters.source : undefined,
+    isAdmin ? filters.organizationId : undefined,
     isAdmin ? filters.username : undefined,
     isAdmin ? filters.channel : undefined,
     filters.requestId,
@@ -432,6 +446,11 @@ export function CommonLogsFilterBar<TData>(
       </Select>
     </LogsFilterField>
   )
+  const sources = [
+    { value: 'all', label: t('All authorized sites') },
+    { value: 'retail', label: t('Personal site') },
+    { value: 'enterprise', label: t('Organization sites') },
+  ]
   const advancedFilters = (
     <>
       <LogsFilterField>
@@ -443,6 +462,53 @@ export function CommonLogsFilterBar<TData>(
           onKeyDown={handleKeyDown}
         />
       </LogsFilterField>
+      {isAdmin && (
+        <>
+          <LogsFilterField>
+            <Select
+              items={sources}
+              value={filters.source || 'all'}
+              onValueChange={(value) => {
+                handleChange(
+                  'source',
+                  value && value !== 'all' ? value : undefined
+                )
+                if (value === 'retail') {
+                  handleChange('organizationId', undefined)
+                }
+              }}
+            >
+              <SelectTrigger aria-label={t('Log source')}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {sources.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </LogsFilterField>
+          <LogsFilterField>
+            <LogsFilterInput
+              placeholder={t('Organization ID')}
+              inputMode='numeric'
+              value={filters.organizationId || ''}
+              disabled={filters.source === 'retail'}
+              onChange={(e) =>
+                handleChange(
+                  'organizationId',
+                  e.target.value.replaceAll(/[^0-9]/g, '')
+                )
+              }
+              onKeyDown={handleKeyDown}
+            />
+          </LogsFilterField>
+        </>
+      )}
       {isAdmin && (
         <LogsFilterField>
           <LogsFilterInput

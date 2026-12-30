@@ -107,6 +107,10 @@ func InitDB() error {
 	if err := OpenPrimaryDatabase(); err != nil {
 		return err
 	}
+	if err := checkLegacyStore(DB); err != nil {
+		_ = closeDB(DB)
+		return err
+	}
 	return MigratePrimaryDatabase()
 }
 
@@ -169,6 +173,10 @@ func InitLogDB() error {
 	}
 	sqlDB, err := db.DB()
 	if err != nil {
+		return err
+	}
+	if err := checkLegacyStore(db); err != nil {
+		_ = closeDB(db)
 		return err
 	}
 	configureLogPool(sqlDB)
@@ -391,6 +399,7 @@ func closeDB(db *gorm.DB) error {
 }
 
 func CloseDB() error {
+	defer releaseWriterLock()
 	if organizationDB != nil {
 		err := closeDB(organizationDB)
 		organizationDB, stagedOrganizationUsers = nil, nil

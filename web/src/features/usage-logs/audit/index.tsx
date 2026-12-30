@@ -30,15 +30,17 @@ import {
   hasPermission,
 } from '@/lib/admin-permissions'
 import { ROLE } from '@/lib/roles'
-import { siteKind } from '@/lib/site'
+import { siteKind, splitPlatform } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
+import type { AuditSource } from './api'
 import { AuditLogViewer } from './components/audit-log-viewer'
 
 export function AuditLogs() {
   const { t } = useTranslation()
   const user = useAuthStore((state) => state.auth.user)
   const queryClient = useQueryClient()
+  const [source, setSource] = useState<AuditSource>('platform')
   const [scope, setScope] = useState<'all' | 'self'>('all')
   const [accessRevoked, setAccessRevoked] = useState(false)
   const canReadAll =
@@ -102,6 +104,30 @@ export function AuditLogs() {
     <SectionPageLayout fixedContent>
       <SectionPageLayout.Title>{t('Audit Logs')}</SectionPageLayout.Title>
       <SectionPageLayout.Actions>
+        {splitPlatform && (
+          <Tabs
+            value={source}
+            onValueChange={(value) => {
+              if (
+                value === 'retail' ||
+                value === 'enterprise' ||
+                value === 'platform'
+              ) {
+                setSource(value)
+              }
+            }}
+          >
+            <TabsList aria-label={t('View scope')}>
+              <TabsTrigger value='platform'>{t('Platform')}</TabsTrigger>
+              <TabsTrigger value='retail'>{t('Personal users')}</TabsTrigger>
+              {user?.role === ROLE.SUPER_ADMIN && (
+                <TabsTrigger value='enterprise'>
+                  {t('Organizations')}
+                </TabsTrigger>
+              )}
+            </TabsList>
+          </Tabs>
+        )}
         {siteKind !== 'platform' && canReadAll && !accessRevoked && (
           <Tabs
             value={scope}
@@ -125,7 +151,8 @@ export function AuditLogs() {
           )}
           <div className='min-h-0 flex-1'>
             <AuditLogViewer
-              key={`${userId}:${effectiveScope}`}
+              key={`${userId}:${effectiveScope}:${source}`}
+              source={splitPlatform ? source : undefined}
               scope={effectiveScope}
               onAccessDenied={handleAccessDenied}
             />

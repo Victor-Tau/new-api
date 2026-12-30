@@ -22,6 +22,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
+	driver "github.com/QuantumNous/new-api/relay/channel/task/jsplugin"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
@@ -95,6 +96,9 @@ func VideoProxy(c *gin.Context) {
 				}
 				adaptor, adaptorErr := initTaskArtifactAdaptor(task)
 				if adaptorErr == nil {
+					if serveRemoteArtifact(c, task, artifact.Key) {
+						return
+					}
 					if provider, ok := adaptor.(relaychannel.TaskContentRequestProvider); ok {
 						descriptor, adaptorErr = provider.BuildContentRequest(c.Request.Context(), task, artifact.Key, relaychannel.TaskArtifactClientRequest{
 							Method:  c.Request.Method,
@@ -113,6 +117,10 @@ func VideoProxy(c *gin.Context) {
 		}
 	}
 	if descriptor == nil {
+		if driver.SiteExecution() {
+			videoProxyError(c, http.StatusGone, "artifact_gone", "Video content is unavailable")
+			return
+		}
 		resultURL := task.GetResultURL()
 		if isTaskMediaFallbackLoop(resultURL, task.TaskID) {
 			writeTaskMediaProxyError(c, &taskMediaProxyError{
@@ -133,6 +141,37 @@ func VideoProxy(c *gin.Context) {
 }
 
 func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.TaskContentRequest) error {
+	return sendTaskMedia(c, task, nil, descriptor)
+}
+
+func ServeRelayTaskMedia(c *gin.Context, task *model.Task, ch *model.Channel, descriptor *relaychannel.TaskContentRequest) {
+	if err := sendTaskMedia(c, task, ch, descriptor); err != nil {
+		writeTaskMediaProxyError(c, err)
+	}
+}
+
+func serveRemoteArtifact(c *gin.Context, task *model.Task, key string) bool {
+	if !driver.SiteExecution() {
+		return false
+	}
+	resp, err := driver.FetchContent(c.Request.Context(), task, key, relaychannel.TaskArtifactClientRequest{Method: c.Request.Method, Headers: taskArtifactClientHeaders(c.Request.Header)})
+	if err != nil {
+		writeTaskArtifactError(c, 502, "artifact_upstream_error", "Failed to fetch artifact")
+		return true
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 && resp.StatusCode != 304 && resp.StatusCode != 416 {
+		writeTaskArtifactError(c, resp.StatusCode, "artifact_unavailable", "Artifact content unavailable")
+		return true
+	}
+	copyTaskMediaResponseHeaders(c.Writer.Header(), resp.Header)
+	setTaskMediaResponseSecurityHeaders(c.Writer.Header())
+	c.Status(resp.StatusCode)
+	_, _ = io.Copy(c.Writer, resp.Body)
+	return true
+}
+
+func sendTaskMedia(c *gin.Context, task *model.Task, channel *model.Channel, descriptor *relaychannel.TaskContentRequest) error {
 	if descriptor == nil {
 		return &taskMediaProxyError{
 			status: http.StatusInternalServerError, code: "artifact_plugin_error",
@@ -210,8 +249,10 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 		}
 	}
 
-	channel, err := model.CacheGetChannel(task.ChannelId)
-	if err != nil {
+	if channel == nil {
+		channel, err = model.CacheGetChannel(task.ChannelId)
+	}
+	if err != nil || channel == nil {
 		return &taskMediaProxyError{
 			status: http.StatusServiceUnavailable, code: "artifact_plugin_unavailable",
 			message: "Artifact channel is unavailable", err: err,

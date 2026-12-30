@@ -12,11 +12,11 @@
 (cd web && bun install --frozen-lockfile && bun check -b && bun run test)
 ```
 
-与其他编译任务并行时，可在 `web/` 下用 `bun run test --maxWorkers=4` 限制并发。修改 TypeScript 或 TSX 后还要检查涉及文件的 lint 和格式。运行 `bun run dev` 启动 Rsbuild，或运行 `bun run build` 生成供 Go 嵌入的 `web/dist`。
+与其他编译任务并行时，可在 `web/` 下用 `bun run test --maxWorkers=4` 限制并发。修改 TypeScript 或 TSX 后还要检查涉及文件的 lint 和格式。运行 `bun run dev` 启动 Rsbuild，或运行 `bun run build` 生成供 Go 嵌入的 `web/dist`。另运行 `bun run build:customer` 生成客户前端。两个构建都完成后再编译 Go，避免重写内嵌资源。
 
 ### Go
 
-根模块的 [main.go](../../main.go) 嵌入前端。运行完整网关前先执行 `make build-web`。仅检查后端时，可以像 CI 一样创建占位文件。
+[控制台](../../web/console.go)由平台和统一入口嵌入。运行前先执行 `make build-all-web`，服务和测试数据库按[四服务安装](./deployment.md#四服务-docker-安装)分开配置。仅检查后端时，可以像 CI 一样创建占位文件。
 
 ```bash
 mkdir -p web/dist && touch web/dist/index.html
@@ -105,26 +105,14 @@ chmod +x "new-api-$tag" &&
 
 ## 使用开发镜像
 
-仅在隔离环境中运行，确保端口 3000 可用。前后端分开开发时，可用 `make dev-api-rebuild` 从 [Dockerfile.dev](../../Dockerfile.dev) 构建并启动后端，再用 `make dev-web` 启动前端。开发镜像仅嵌入占位页。
+准备 Docker Compose、OpenSSL 和回环端口 3000 至 3002。运行 `make dev-api-rebuild` 从 [Dockerfile.dev](../../Dockerfile.dev) 构建后端。已有 1.0.0 镜像也可先标记为 `new-api-dev:local`，再运行 `make dev-api`。首次运行会在 `~/.local/share/new-api-dev-v1` 创建[独立栈](../../scripts/domain-stack)，后续启动复用同一目录。可用 `DEV_STACK_DIR` 选择其他新目录。
 
-在 Linux amd64 上也可使用带完整控制台的已发布镜像。
-
-```bash
-docker pull ghcr.io/victor-tau/new-api:latest &&
-docker tag ghcr.io/victor-tau/new-api:latest new-api-dev:local &&
-make dev-api
-```
-
-也可以用 `docker load` 导入[发布镜像包](./deployment.md#docker)，将导入的版本标签重新标记为 `new-api-dev:local` 后运行 `make dev-api`。该命令使用 `--no-build`。[开发 Compose](../../docker-compose.dev.yml) 启动独立的 PostgreSQL 和 Redis，并为网关设置 `SQL_DSN`。单独启动预编译网关时必须提供 PostgreSQL 连接地址，见[数据库环境变量](./environment-variables.md#数据库)。
-
-使用支持多站点的镜像时，从 `http://localhost:3000/platform/` 完成初始化，通过 `GET /platform/api/status` 检查网关。个人入口为 `http://localhost:3000/retail/`，默认 OpenAI Base URL 为 `http://localhost:3000/retail/v1`。开发代理和测试客户端也要保留完整站点前缀。首次迁移前按[部署指南](./deployment.md#从旧版迁移)核对镜像版本和数据库备份。
+开发镜像只嵌入占位页。调试管理页面时使用包含控制台的镜像。将三个 HTTPS 测试来源 `https://admin.localhost`、`https://user.localhost`、`https://biz.localhost` 分别代理至本地平台、个人和企业服务，保留路径。首次创建时可用 `DEV_PLATFORM_ORIGIN`、`DEV_RETAIL_ORIGIN`、`DEV_ENTERPRISE_ORIGIN` 修改来源。检查 `/platform/api/status` 和 `/retail/api/site/bootstrap`。使用 `make dev-web` 运行客户前端时，按[代理示例](../../deploy/customer-site.conf.example)将个人站页面转至开发服务器，接口转至个人服务。
 
 ## 重置安装向导
 
-仅限隔离的开发环境。在仓库根目录执行 `make reset-setup` 会检查正在运行的开发数据库容器名是否为 `new-api-dev-pg`，删除其中的安装记录、超级管理员账号以及 `SelfUseModeEnabled` 和 `DemoSiteEnabled` 两项设置，再重启开发网关。不要对生产数据库执行。
+`make reset-setup` 仅用于隔离的开发环境。它核对目录标记和[开发数据库标签](../../docker-compose.dev.yml)，清除平台库的安装记录、超级管理员及两项初始化设置后重启平台。对生产环境禁止执行。
 
 ## 企业站验证
 
-[CI](../../.github/workflows/ci.yml) 的 `tenant-databases` 在临时 SQLite、MySQL 5.7 和 8.4、PostgreSQL 9.6 和 16 上执行企业表新建、旧表升级、重复启动、独立日志、并发预留和权限测试。SQLite 任务另接独立 ClickHouse 服务，检查同一流水重投后只统计一次。生产主库和独立日志库仍使用 PostgreSQL。
-
-PostgreSQL 16 任务还分别用 v0.5.5、v0.6.1 和 v0.7.1 源码初始化旧库，再用本次提交迁移。模拟候选进程尚未就绪时由旧版重启并写入个人数据。该验证不覆盖企业流量接入后的手动回退。测试地址只取工作流分配的临时服务端口，测试变量不要写入部署配置。
+[CI](../../.github/workflows/ci.yml) 在 PostgreSQL 9.6 和 16 上检验空库初始化、拒绝旧库、重复启动、独立日志、预留和权限。四进程测试还会验证相同编号的个人与企业用户日志、单站离线和配置重投。SQLite、MySQL 和 ClickHouse 用于部分模块测试，生产主库和独立日志库使用 PostgreSQL。

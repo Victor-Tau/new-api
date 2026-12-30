@@ -40,6 +40,7 @@ import type { RequestPluginInstance } from '@/features/task-plugins/types'
 import { api } from '@/lib/api'
 import { createAppQueryClient } from '@/lib/query-client'
 import { ROLE } from '@/lib/roles'
+import * as selectedSite from '@/lib/site'
 import { siteKey } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -4542,4 +4543,27 @@ test('Alpha Search protection saves independently and never enables Zstd', async
   expect(JSON.parse(save.mock.calls[0][0])).toEqual({
     advanced_routes: [{ ...route, cpr_transport: true }],
   })
+})
+
+test('the split platform offers all providers and keeps upstream keys on the relay', async () => {
+  vi.spyOn(selectedSite, 'splitPlatform', 'get').mockReturnValue(true)
+  const user = userEvent.setup()
+  render(<ConfigurationHarness />)
+  const openai = await screen.findByRole('option', { name: /^OpenAI / })
+  expect(
+    screen.getByRole('option', { name: /^Anthropic / })
+  ).toBeInTheDocument()
+  expect(
+    screen.getByRole('option', { name: /^Codex Proxy RS / })
+  ).toBeInTheDocument()
+  await user.click(openai)
+  expect(
+    await screen.findByText(
+      'Configure upstream credentials on the relay service using the saved channel ID.'
+    )
+  ).toBeInTheDocument()
+  expect(screen.queryByLabelText('API Key *')).toBeNull()
+  expect(
+    screen.queryByRole('button', { name: 'Paste Connection Info' })
+  ).toBeNull()
 })

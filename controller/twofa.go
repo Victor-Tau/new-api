@@ -6,6 +6,8 @@ import (
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/domain"
+	"github.com/QuantumNous/new-api/internal/management"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -158,6 +160,10 @@ func Verify2FALogin(c *gin.Context) {
 
 // Admin2FAStats 管理员获取2FA统计信息
 func Admin2FAStats(c *gin.Context) {
+	if domain.Current() == domain.Platform {
+		management.Call(c, management.TwoFAStats, 0, "", "", nil)
+		return
+	}
 	stats, err := model.GetTwoFAStats()
 	if err != nil {
 		writeSecurityOperationError(c, err)

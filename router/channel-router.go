@@ -5,6 +5,7 @@ import (
 	"path"
 
 	"github.com/QuantumNous/new-api/controller"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
@@ -41,15 +42,21 @@ func registerChannelRoutes(apiRouter *gin.RouterGroup) {
 	channelRoute := apiRouter.Group("/channel")
 	channelRoute.Use(middleware.AdminAuth())
 
-	channelRoute.POST("/:id/key",
-		middleware.RootAuth(),
-		middleware.CriticalRateLimit(),
-		middleware.DisableCache(),
-		middleware.SecureVerificationRequired(),
-		controller.GetChannelKey,
-	)
+	if domain.Current() != domain.Platform {
+		channelRoute.POST("/:id/key",
+			middleware.RootAuth(),
+			middleware.CriticalRateLimit(),
+			middleware.DisableCache(),
+			middleware.SecureVerificationRequired(),
+			controller.GetChannelKey,
+		)
 
+	}
 	for _, route := range channelPermissionRoutes {
+		if domain.Current() == domain.Platform && route.path == "/" && (route.method == http.MethodPost || route.method == http.MethodPut) {
+			handlePermissionRoute(channelRoute, route.method, route.path, route.permission, middleware.SessionCookieOriginGuard(), saveRouteDraft)
+			continue
+		}
 		handlePermissionRoute(channelRoute, route.method, route.path, route.permission, route.handler)
 	}
 }

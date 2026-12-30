@@ -11,6 +11,8 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/domain"
+	"github.com/QuantumNous/new-api/internal/management"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
@@ -386,6 +388,10 @@ func Register(c *gin.Context) {
 func GetAllUsers(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
 	sortOptions := model.NewUserSortOptions(c.Query("sort_by"), c.Query("sort_order"))
+	if domain.Current() == domain.Platform {
+		listManagedUsers(c, management.UserQuery{Page: pageInfo.Page, Size: pageInfo.PageSize, Sort: sortOptions})
+		return
+	}
 	users, total, err := model.GetAllUsers(pageInfo, sortOptions)
 	if err != nil {
 		common.ApiError(c, err)
@@ -421,6 +427,10 @@ func SearchUsers(c *gin.Context) {
 	}
 	pageInfo := common.GetPageQuery(c)
 	sortOptions := model.NewUserSortOptions(c.Query("sort_by"), c.Query("sort_order"))
+	if domain.Current() == domain.Platform {
+		listManagedUsers(c, management.UserQuery{Page: pageInfo.Page, Size: pageInfo.PageSize, Sort: sortOptions, Keyword: keyword, Group: group, Role: role, Status: status})
+		return
+	}
 	users, total, err := model.SearchUsers(keyword, group, role, status, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), sortOptions)
 	if err != nil {
 		common.ApiError(c, err)
@@ -461,6 +471,18 @@ func GetUser(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		common.ApiError(c, err)
+		return
+	}
+	if domain.Current() == domain.Platform {
+		if id <= 0 {
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+		action := management.GetUser
+		if authz.Can(c.GetInt("id"), c.GetInt("role"), authz.RetailAccounts) {
+			action = management.GetAccount
+		}
+		management.Call(c, action, id, "", "", nil)
 		return
 	}
 	user := personalUserForAdmin(c, id)
@@ -553,6 +575,13 @@ func buildSelfUserData(user *model.User) map[string]any {
 	affCode := ""
 	if !user.InvitationDisabled {
 		affCode = user.AffCode
+	}
+	if domain.Current() == domain.Platform {
+		return map[string]any{
+			"id": user.Id, "username": user.Username, "display_name": user.DisplayName, "has_password": user.HasPassword,
+			"role": user.Role, "status": user.Status, "email": user.Email, "created_at": user.CreatedAt,
+			"setting": common.GetJsonString(settingsJSON), "permissions": permissions, "sidebar_modules": userSetting.SidebarModules,
+		}
 	}
 	return map[string]any{
 		"id":                user.Id,
@@ -1139,6 +1168,12 @@ func CreateUser(c *gin.Context) {
 }
 
 func updateAdminPermissionsForUserInTx(c *gin.Context, tx *gorm.DB, userID int, userRole int, permissions map[string]map[string]bool) (bool, error) {
+	if domain.Current() == domain.Retail {
+		if userRole != common.RoleCommonUser || permissions != nil {
+			return false, model.ErrSiteMismatch
+		}
+		return false, nil
+	}
 	if permissions == nil {
 		if userRole < common.RoleAdminUser && c.GetInt("role") == common.RoleRootUser {
 			return true, authz.ClearUserAuthorizationInTx(tx, userID)
@@ -1163,6 +1198,30 @@ type ManageRequest struct {
 
 // ManageUser Only admin user can do this
 func ManageUser(c *gin.Context) {
+	if domain.Current() == domain.Platform {
+		var request struct {
+			management.StateChange
+			ID          int    `json:"id"`
+			Reason      string `json:"reason"`
+			OperationID string `json:"operation_id"`
+		}
+		if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.RetailState) {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
+		if _, ok := organizationCommand(c, &request); !ok {
+			return
+		}
+		if request.ID <= 0 || request.ExpectedVersion <= 0 || strings.TrimSpace(request.Reason) == "" || strings.TrimSpace(request.OperationID) == "" || request.Action != "disable" && request.Action != "enable" {
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+		if requireAdminUserProof(c, service.VerificationScopeAdminUserManage, service.AdminUserManageContext{UserID: request.ID, Action: request.Action}) == nil {
+			return
+		}
+		management.Call(c, management.SetUserState, request.ID, request.Reason, request.OperationID, request.StateChange)
+		return
+	}
 	var req ManageRequest
 	err := common.DecodeJson(c.Request.Body, &req)
 

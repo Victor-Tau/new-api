@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/internal/cprtransfer"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
@@ -40,11 +41,26 @@ func GetCPRHealth(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if domain.Current() == domain.Platform {
+		res, err := requestChannelOperation(c.Request.Context(), ch, channelOperation{Action: "health"})
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+		common.ApiSuccess(c, res.CPR)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	common.ApiSuccess(c, cprHealth(c.Request.Context(), ch))
+}
+
+func cprHealth(ctx context.Context, ch *model.Channel) map[string]any {
 	// Local observations are still useful when the receiver is offline or
 	// the saved profile no longer resolves. Keep probe errors out of the API.
 	status := "invalid_profile"
 	if p, err := ch.CPRProfile(); err == nil {
-		switch err := p.Health(c.Request.Context()); {
+		switch err := p.Health(ctx); {
 		case err == nil:
 			status = "ready"
 		case errors.Is(err, cprtransfer.ErrOffline):
@@ -53,10 +69,9 @@ func GetCPRHealth(c *gin.Context) {
 			status = "unavailable"
 		}
 	}
-	stats := cprtransfer.Stats(id)
+	stats := cprtransfer.Stats(ch.Id)
 	stats["transport_status"] = status
-	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusOK, gin.H{"success": true, "data": stats})
+	return stats
 }
 
 func buildCPRModelPreviewChannel(req fetchModelsRequest) (*model.Channel, error) {

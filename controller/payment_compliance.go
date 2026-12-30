@@ -25,6 +25,12 @@ func requirePaymentCompliance(c *gin.Context) bool {
 	return true
 }
 
+// Billing operators only need to know whether sales are enabled. No
+// gateway keys, operator details or system settings are returned.
+func AdminBillingStatus(c *gin.Context) {
+	common.ApiSuccess(c, gin.H{"confirmed": operation_setting.IsPaymentComplianceConfirmed()})
+}
+
 func ConfirmPaymentCompliance(c *gin.Context) {
 	if c.GetBool("use_access_token") {
 		c.JSON(http.StatusForbidden, gin.H{

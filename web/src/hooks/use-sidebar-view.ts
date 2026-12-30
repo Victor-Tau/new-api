@@ -29,9 +29,10 @@ import type {
 import { useInvoiceCounts } from '@/features/invoices/hooks/use-invoice-counts'
 import { useModelPricingIssueBadge } from '@/features/system-settings/models/pricing-issues'
 import { toIntlLocale } from '@/i18n/languages'
+import { hasPermission } from '@/lib/admin-permissions'
 import { formatNumber } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
-import { siteKind } from '@/lib/site'
+import { siteKind, splitPlatform } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { useSidebarConfig } from './use-sidebar-config'
@@ -58,7 +59,12 @@ export function useSidebarView(): ResolvedSidebarView {
   const pathname = useLocation({ select: (l) => l.pathname })
   const userRole = useAuthStore((s) => s.auth.user?.role)
   const modelPricingBadge = useModelPricingIssueBadge()
-  const counts = useInvoiceCounts(siteKind === 'retail')
+  const billingRead = useAuthStore((s) =>
+    hasPermission(s.auth.user, 'retail', 'billing_read')
+  )
+  const counts = useInvoiceCounts(
+    siteKind === 'retail' || (splitPlatform && billingRead)
+  )
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const badges: SidebarBadges = {
     modelPricing: modelPricingBadge,

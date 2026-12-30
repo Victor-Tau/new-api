@@ -150,6 +150,13 @@ func SiteByPath(db *gorm.DB, key string) (*Site, error) {
 }
 
 func migrateSites(db *gorm.DB, retailPath string) error {
+	if err := db.AutoMigrate(&Site{}, &Organization{}, &OrganizationMember{}, &organizationPrincipal{}, &OrganizationMemberGroup{}, &OrganizationAudit{}, &OrganizationWallet{}, &ModelGroup{}, &ModelGroupModel{}, &ModelGroupChannel{}, &OrganizationContract{}, &ContractGroup{}, &ContractModelOverride{}, &ContractPriceItem{}, &PriceRevision{}, &MemberUsagePeriod{}, &OrganizationCharge{}, &OrganizationLedger{}, &OrganizationLogDelivery{}); err != nil {
+		return err
+	}
+	return registerSystemSites(db, retailPath)
+}
+
+func registerSystemSites(db *gorm.DB, retailPath string) error {
 	if retailPath == "" {
 		retailPath = SiteRetail
 	}
@@ -161,9 +168,6 @@ func migrateSites(db *gorm.DB, retailPath string) error {
 		if _, err = OrganizationPath(key, nil); err != nil {
 			return err
 		}
-	}
-	if err := db.AutoMigrate(&Site{}, &Organization{}, &OrganizationMember{}, &organizationPrincipal{}, &OrganizationMemberGroup{}, &OrganizationAudit{}, &OrganizationWallet{}, &ModelGroup{}, &ModelGroupModel{}, &ModelGroupChannel{}, &OrganizationContract{}, &ContractGroup{}, &ContractModelOverride{}, &ContractPriceItem{}, &PriceRevision{}, &MemberUsagePeriod{}, &OrganizationCharge{}, &OrganizationLedger{}, &OrganizationLogDelivery{}); err != nil {
-		return err
 	}
 	err = db.Transaction(func(tx *gorm.DB) error {
 		for _, kind := range []string{SitePlatform, SiteRetail} {

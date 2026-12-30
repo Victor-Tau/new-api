@@ -65,7 +65,7 @@ func ListPlatformMembers(ctx context.Context, actor Actor, orgID, offset, limit 
 		return nil, ErrOrganizationInput
 	}
 	var views []PlatformMemberView
-	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := actor.db().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := requirePlatformActor(tx, actor); err != nil {
 			return err
 		}
@@ -480,7 +480,7 @@ func SetOrganizationAdminGrants(actor Actor, orgID, memberID int, limitType stri
 		return nil, ErrOrganizationInput
 	}
 	var result ProvisionResult
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err := actor.db().Transaction(func(tx *gorm.DB) error {
 		if err := requirePlatformActor(tx, actor); err != nil {
 			return err
 		}
@@ -526,7 +526,7 @@ func SetOrganizationAdminGrants(actor Actor, orgID, memberID int, limitType stri
 	if err != nil {
 		return nil, err
 	}
-	if err := PublishUserAuthCache(result.Member.UserID); err != nil {
+	if err := actor.refreshAuth(result.Member.UserID); err != nil {
 		return nil, err
 	}
 	return &result, nil

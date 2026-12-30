@@ -151,7 +151,7 @@ export async function deleteUser(
   proofToken: string
 ): Promise<ApiResponse> {
   const res = await api.delete(
-    `/api/user/${id}/`,
+    `/api/user/${id}`,
     securityProofConfig(proofToken)
   )
   return res.data
@@ -164,11 +164,12 @@ export async function deleteUser(
 export async function manageUser(
   id: number,
   action: ManageUserAction,
-  proofToken: string
+  proofToken: string,
+  command?: { expected_version: number; reason: string; operation_id: string }
 ): Promise<ApiResponse<Partial<User>>> {
   const res = await api.post(
     '/api/user/manage',
-    { id, action },
+    { id, action, ...command },
     securityProofConfig(proofToken)
   )
   return res.data

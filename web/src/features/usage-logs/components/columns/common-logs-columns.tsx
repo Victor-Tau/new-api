@@ -581,7 +581,27 @@ export function useCommonLogsColumns(
             } = useUsageLogsContext()
             const log = row.original
 
-            if (!log.username) return null
+            if (log.source === 'enterprise') {
+              return (
+                <span className='inline-flex min-w-0 flex-col text-sm'>
+                  <span className='truncate'>
+                    {sensitiveVisible
+                      ? log.username || `#${log.user_id}`
+                      : '••••'}
+                  </span>
+                  <span className='text-muted-foreground text-xs'>
+                    {sensitiveVisible
+                      ? t('Organization #{{id}}', { id: log.organization_id })
+                      : t('Organization sites')}
+                  </span>
+                </span>
+              )
+            }
+            if (!log.username) {
+              return log.user_id > 0 && sensitiveVisible
+                ? `#${log.user_id}`
+                : null
+            }
 
             return (
               <button

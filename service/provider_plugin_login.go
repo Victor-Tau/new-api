@@ -16,6 +16,7 @@ import (
 	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/setting/system_setting"
@@ -151,7 +152,7 @@ func StartPluginLogin(ctx context.Context, identity PluginLoginIdentity, channel
 		return PluginLoginResult{}, err
 	}
 	var credential json.RawMessage
-	if keyIndex != nil {
+	if keyIndex != nil && domain.Current() != domain.Platform {
 		lines := pluginCredentialKeyLines(channel)
 		if *keyIndex < 0 || *keyIndex >= len(lines) {
 			return PluginLoginResult{}, common.NewMessage("Credential index out of range")
@@ -366,7 +367,7 @@ func loadPluginLoginFlow(identity PluginLoginIdentity, token, pluginKey string) 
 		return nil, invalid
 	}
 	flow := &pluginLoginFlow{token: token, plugin: plugin, channel: channel, identity: identity, payload: payload, stored: stored.Payload}
-	if payload.KeyIndex != nil {
+	if payload.KeyIndex != nil && domain.Current() != domain.Platform {
 		lines := pluginCredentialKeyLines(channel)
 		if *payload.KeyIndex < len(lines) {
 			if credential, ok := jsplugin.ParseCredential(lines[*payload.KeyIndex]); ok && credential.Plugin == plugin.Meta.Key {
@@ -496,7 +497,7 @@ func (f *pluginLoginFlow) call(ctx context.Context, input any) (PluginLoginStepV
 	hookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pluginCredentialHookTimeout)
 	defer cancel()
 	hookCtx = PluginCredentialHookContext(hookCtx, f.plugin, f.channel.GetBaseURL(), f.channel.GetSetting().Proxy)
-	step, err := f.plugin.CallLogin(hookCtx, f.channel.GetBaseURL(), jsplugin.LoginContext{
+	login := jsplugin.LoginContext{
 		State:         f.token,
 		Nonce:         f.payload.Nonce,
 		CodeVerifier:  f.payload.CodeVerifier,
@@ -504,7 +505,14 @@ func (f *pluginLoginFlow) call(ctx context.Context, input any) (PluginLoginStepV
 		RedirectURI:   redirectURI,
 		Session:       f.payload.Session,
 		Config:        f.plugin.ChannelConfigFor(f.channel.GetOtherSettings().PluginConfig),
-	}, f.credential, input)
+	}
+	var step jsplugin.LoginStep
+	var err error
+	if domain.Current() == domain.Platform {
+		step, err = f.runRelayLogin(hookCtx, login, input)
+	} else {
+		step, err = f.plugin.CallLogin(hookCtx, f.channel.GetBaseURL(), login, f.credential, input)
+	}
 	if err != nil {
 		f.logFailure(pluginErrorCategory(err))
 		// A throw fails this attempt only; the step can be submitted again.
@@ -582,6 +590,9 @@ func (f *pluginLoginFlow) release(next pluginLoginPayload) bool {
 // already: a vendor whose revoke ends every session of the account would log
 // that login out too.
 func (f *pluginLoginFlow) finish(step jsplugin.LoginStep) (PluginLoginStepView, error) {
+	if domain.Current() == domain.Platform {
+		return f.commitRelayLogin()
+	}
 	revoke := func() {
 		if step.Result.AccountID != "" && pluginAccountLoggedIn(f.plugin.Meta.Key, step.Result.AccountID) {
 			return
@@ -631,6 +642,9 @@ func pluginAccountLoggedIn(pluginKey, accountID string) bool {
 // one line, so no key is split or dropped.
 func StorePluginLoginCredential(channelID int, pluginKey string, keyIndex *int, add bool, result jsplugin.CredentialResult) (PluginCredentialView, error) {
 	var view PluginCredentialView
+	if domain.Current() != "" {
+		return view, ErrPluginCredentialRemoved
+	}
 	err := model.UpdateTaskPluginChannelLocked(channelID, func(channel *model.Channel, others []*model.Channel) error {
 		if channel.GetSetting().TaskPluginKey != pluginKey {
 			return common.NewMessage("This channel's plugin does not support login")

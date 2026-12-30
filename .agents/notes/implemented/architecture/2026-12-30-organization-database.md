@@ -8,6 +8,8 @@ Status: implemented
 
 ## Decision
 
+本节记录单网关的版本引用和配对规则。[业务域分库](./2026-12-30-domain-migration.md)沿用有效版本和配对，企业业务库改用独立主体序列，平台和个人身份由各自数据库持有。
+
 [企业用户库](../../../../model/organization_user.go)由 `ORG_SQL_DSN` 指定。所有企业共用本实例的专库，个人与平台账号留在主库 `users`。切换事务增加 `users_personal_only` 约束，防止新增写入路径把企业账号放回个人表。主库 `organization_principals` 与个人账号共用 [PostgreSQL 序列](https://www.postgresql.org/docs/9.6/functions-sequence.html)，保存全局 ID、归属、有效资料版本、角色、状态和鉴权版本。企业库的每个资料版本包含企业 ID、用户 ID、用户名、姓名、邮箱、密码哈希和设置。
 
 [开户](../../../../model/organization.go)在新企业事务或企业行锁内核对所有已发布账号的登录名和邮箱，包括软删除记录。新资料写入独立库后，主库在同一事务中发布版本引用、成员关系和审计。[激活与停用](../../../../model/member_activation.go)同时更新身份状态、鉴权版本、凭据和成员记录。未提交或已替换的资料无法登录，也不占用登录名。版本缺失或归属不符时拒绝读取。资料库不可用时禁止改用个人库查找企业账号。

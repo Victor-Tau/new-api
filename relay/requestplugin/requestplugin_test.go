@@ -48,7 +48,9 @@ const stagePlugin = `export const meta = {apiVersion: 1, key: "rp-stages", name:
 function run(ctx, req) {
   const c = ctx.config;
   if (c.throw === ctx.stage) throw new Error("secret plugin detail");
-  if (c.alloc === ctx.stage) { const kept = []; for (;;) kept.push([c]); }
+  // Allocate in chunks so the memory guard fires before the wall clock
+  // limit even when many Go packages are building on the same worker.
+  if (c.alloc === ctx.stage) { const kept = []; for (;;) kept.push(new ArrayBuffer(256 << 10)); }
   if (c.reject === ctx.stage) return {action: "reject", code: "blocked.test", message: "Blocked here"};
   let effects = (c.effects && c.effects[ctx.stage]) || [];
   if (c.echo === ctx.stage) {
@@ -2377,4 +2379,39 @@ func BenchmarkGeminiNonStreamReplyOff(b *testing.B) {
 		}
 		finish()
 	}
+}
+
+func TestResumePublishedAttempt(t *testing.T) {
+	setupPlugins(t, `[
+		{"id":"initial","name":"Initial","plugin":"rp-stages","enabled":true,"global":true,"config":{"echo":"ingress"}},
+		{"id":"vip","name":"Vip","plugin":"rp-stages","enabled":true,"groups":["vip"],"config":{"echo":"ingress"}},
+		{"id":"bound","name":"Bound","plugin":"rp-stages","enabled":true,"config":{"echo":"ingress","reject":"egress"}}
+	]`)
+	site := newContext(`{"model":"gpt","messages":[]}`, "auto")
+	common.SetContextKey(site, constant.ContextKeyUsingGroup, "auto")
+	common.SetContextKey(site, constant.ContextKeyOriginalModel, "gpt")
+	steps, _, apiErr := Ingress(site, types.RelayFormatOpenAI)
+	require.Nil(t, apiErr)
+	require.Len(t, steps, 1)
+	common.SetContextKey(site, constant.ContextKeyAutoGroup, "vip")
+	early, group := AttemptGroups(site, "default")
+	require.Equal(t, "auto", early)
+	require.Equal(t, "vip", group)
+	worker := newContext("", group)
+	common.SetContextKey(worker, constant.ContextKeyUsingGroup, group)
+	ResumeAttempt(worker, "gpt", early)
+	info := newInfo("initial", "bound")
+	body, apiErr := Outbound(worker, info, []byte(`{"model":"gpt-up","messages":[]}`))
+	require.Nil(t, apiErr)
+	require.False(t, gjson.GetBytes(body, "echo_initial").Exists())
+	require.True(t, gjson.GetBytes(body, "echo_vip").Exists())
+	require.True(t, gjson.GetBytes(body, "echo_bound").Exists())
+	_, apiErr = TaskEgress(worker, info, bytes.NewReader(body))
+	require.NotNil(t, apiErr)
+	audit := info.AttemptPluginAudit()
+	require.True(t, audit.Valid())
+	origin := newInfo("initial", "bound")
+	audit.AppendTo(origin)
+	stepOf(t, origin.RequestPluginSteps, "bound", StageEgress)
+	require.NotEmpty(t, origin.RequestPluginRecord)
 }

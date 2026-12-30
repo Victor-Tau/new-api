@@ -34,6 +34,7 @@ import {
   createServerError,
   requireServerSuccess,
 } from '@/lib/server-error-message'
+import { splitPlatform } from '@/lib/site'
 
 import { getGroups, getUsers, searchUsers } from '../api'
 import {
@@ -239,7 +240,9 @@ export function UsersTable() {
           {
             columnId: 'role',
             title: t('Role'),
-            options: getUserRoleOptions(t),
+            options: getUserRoleOptions(t).filter(
+              (role) => !splitPlatform || role.value === '1'
+            ),
             singleSelect: true,
           },
           {

@@ -112,6 +112,10 @@ func sweepTimedOutTasks(ctx context.Context) {
 	timedOutCount := 0
 
 	for _, task := range tasks {
+		// Loss of the private polling service is not a provider rejection.
+		if task.PrivateData.RelayAttempt != "" {
+			continue
+		}
 		isLegacy := task.SubmitTime > 0 && task.SubmitTime < model.TaskRefundLegacyCutoff
 
 		oldStatus := task.Status
@@ -193,8 +197,12 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 			continue
 		}
 		summary.PlatformsScanned++
-		taskChannelM := make(map[int][]string)
-		taskM := make(map[string]*model.Task)
+		// Provider IDs are scoped to a channel and its credential account.
+		type bucket struct {
+			site, channel int
+			account       string
+		}
+		batches := make(map[bucket][]*model.Task)
 		nullTaskIds := make([]int64, 0)
 		var nullTasks []*model.Task
 		for _, task := range tasks {
@@ -214,8 +222,8 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 				nullTasks = append(nullTasks, task)
 				continue
 			}
-			taskM[upstreamID] = task
-			taskChannelM[task.ChannelId] = append(taskChannelM[task.ChannelId], upstreamID)
+			key := bucket{task.SiteID, task.ChannelId, task.PrivateData.CredentialAccount}
+			batches[key] = append(batches[key], task)
 		}
 		if len(nullTaskIds) > 0 {
 			summary.NullTasksFailed += len(nullTaskIds)
@@ -230,11 +238,23 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 				reportFailedTasks(nullTasks, "")
 			}
 		}
-		if len(taskChannelM) == 0 {
-			continue
+		for key, batch := range batches {
+			if ctx.Err() != nil {
+				break
+			}
+			ids := make([]string, 0, len(batch))
+			byID := make(map[string]*model.Task, len(batch))
+			for _, task := range batch {
+				id := task.GetUpstreamTaskID()
+				if _, collision := byID[id]; collision {
+					DispatchPlatformUpdate(ctx, platform, map[int][]string{key.channel: {id}}, map[string]*model.Task{id: task})
+					continue
+				}
+				ids = append(ids, id)
+				byID[id] = task
+			}
+			DispatchPlatformUpdate(ctx, platform, map[int][]string{key.channel: ids}, byID)
 		}
-
-		DispatchPlatformUpdate(ctx, platform, taskChannelM, taskM)
 	}
 	if report != nil && ctx.Err() == nil {
 		report(totalPlatforms, totalPlatforms)
@@ -358,6 +378,9 @@ func updateBatchTasks(ctx context.Context, adaptor BatchTaskPollingAdaptor, chan
 // returns for them.
 func pollTaskBatch(ctx context.Context, adaptor BatchTaskPollingAdaptor, channelId int, baseURL, key, proxy string, tasks []*model.Task) error {
 	resp, err := adaptor.FetchBatchTasks(baseURL, key, tasks, proxy)
+	if err != nil && len(tasks) > 0 && tasks[0].PrivateData.RelayAttempt != "" {
+		return err
+	}
 	if err != nil {
 		common.SysLog(common.LogText("Get Task Do req error: %v", err))
 		return recordPollFailureForTasks(ctx, adaptor, tasks, pollClassTransport, 0, err.Error())
@@ -585,6 +608,9 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	}
 	snap := task.Snapshot()
 	resp, err := adaptor.FetchTask(baseURL, key, task, proxy)
+	if err != nil && task.PrivateData.RelayAttempt != "" {
+		return err
+	}
 	if err != nil {
 		return recordPollFailure(ctx, adaptor, task, snap.Status, pollClassTransport, 0, err.Error())
 	}

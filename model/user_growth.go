@@ -112,6 +112,10 @@ func saveUserGrowth(tx *gorm.DB, growth UserGrowth) error {
 
 // GetUserGrowthAmounts returns the current window totals for a page of users.
 func GetUserGrowthAmounts(userIDs []int) (map[int]float64, error) {
+	return GetUserGrowthAmountsWithDB(DB, userIDs)
+}
+
+func GetUserGrowthAmountsWithDB(db *gorm.DB, userIDs []int) (map[int]float64, error) {
 	amounts := make(map[int]float64, len(userIDs))
 	if len(userIDs) == 0 {
 		return amounts, nil
@@ -121,7 +125,7 @@ func GetUserGrowthAmounts(userIDs []int) (map[int]float64, error) {
 		Quota  int64
 	}
 	windowStart := CurrentVIPSettings().windowStart(common.GetTimestamp())
-	err := DB.Model(&GrowthEvent{}).Where("user_id IN ? AND created_at >= ?", userIDs, windowStart).
+	err := db.Model(&GrowthEvent{}).Where("user_id IN ? AND created_at >= ?", userIDs, windowStart).
 		Select("user_id, SUM(quota) AS quota").Group("user_id").Scan(&totals).Error
 	if err != nil {
 		return nil, err

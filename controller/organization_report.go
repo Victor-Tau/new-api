@@ -11,6 +11,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/domain"
+	"github.com/QuantumNous/new-api/internal/management"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service/authz"
@@ -48,6 +50,10 @@ func PlatformOrganizationAdjustment(kind string) gin.HandlerFunc {
 		}
 		actor.Reason = input.Reason
 		if !authorizeOrganizationCommand(c, actor, orgID, 0, kind, body) {
+			return
+		}
+		if domain.Current() == domain.Platform {
+			management.Call(c, kind, orgID, actor.Reason, input.OperationID, management.Adjustment{Reference: input.Reference, ChargeID: input.ChargeID, Amount: input.Amount})
 			return
 		}
 		entry, err := model.ApplyOrganizationOperation(model.OrganizationOperation{
@@ -144,13 +150,22 @@ func OrganizationReports(kind string, export bool) gin.HandlerFunc {
 		if siteKind == model.SiteOrganization && site.OrganizationID != nil {
 			orgID = *site.OrganizationID
 		}
-		db := model.DB.WithContext(c.Request.Context())
-		scope, err := model.OrganizationReportAccess(db, actor, orgID)
+		f, page, err := organizationReportFilter(c, kind, export)
 		if err != nil {
 			organizationFailure(c, err)
 			return
 		}
-		f, page, err := organizationReportFilter(c, kind, export)
+		db := model.DB.WithContext(c.Request.Context())
+		if domain.Current() == domain.Platform {
+			if export {
+				exportOrganizationReport(c, db, nil, actor, site, orgID, kind, f)
+				return
+			}
+			action := map[string]string{"usage": management.Usage, "ledger": management.Ledger, "reconciliation": management.Reconcile}[kind]
+			management.Call(c, action, orgID, "", "", management.ReportQuery{Filter: f, Page: page.Page, Size: page.PageSize})
+			return
+		}
+		scope, err := model.OrganizationReportAccess(db, actor, orgID)
 		if err != nil {
 			organizationFailure(c, err)
 			return
@@ -180,7 +195,7 @@ func OrganizationReports(kind string, export bool) gin.HandlerFunc {
 
 // Recheck the primary just before sending a batch. No reusable file link,
 // server-side file or bearer credential is created by an export.
-func currentReportViewer(c *gin.Context, db *gorm.DB, scope *model.OrganizationReportScope, actor model.Actor, site *model.Site, orgID int) bool {
+func exportViewer(c *gin.Context, db *gorm.DB, actor model.Actor, site *model.Site, permission authz.Permission) bool {
 	identity, ok := middleware.GetSessionAuthIdentity(c)
 	if !ok || identity.UserID != actor.UserID {
 		return false
@@ -195,12 +210,21 @@ func currentReportViewer(c *gin.Context, db *gorm.DB, scope *model.OrganizationR
 	if err != nil || current != session.SiteBinding {
 		return false
 	}
-	var user model.User
-	if err := db.Select("role").Where("id = ? AND auth_version = ?", actor.UserID, identity.UserAuthVersion).Take(&user).Error; err != nil {
+	// Enterprise identities live in organization_principals. A users-only
+	// version check would deny even the active administrator after cutover.
+	state, err := model.GetUserVerificationState(actor.UserID)
+	if err != nil || state.Status != common.UserStatusEnabled || state.AuthVersion != identity.UserAuthVersion {
 		return false
 	}
-	if site.Kind == model.SitePlatform && !authz.Can(actor.UserID, user.Role, authz.OrganizationBillingRead) {
+	return site.Kind != model.SitePlatform || authz.Can(actor.UserID, state.Role, permission)
+}
+
+func currentReportViewer(c *gin.Context, db *gorm.DB, scope *model.OrganizationReportScope, actor model.Actor, site *model.Site, orgID int) bool {
+	if !exportViewer(c, db, actor, site, authz.OrganizationBillingRead) {
 		return false
+	}
+	if domain.Current() == domain.Platform {
+		return site.Kind == model.SitePlatform
 	}
 	next, err := model.OrganizationReportAccess(db, actor, orgID)
 	return err == nil && scope.SameViewer(next)
@@ -261,7 +285,17 @@ func exportOrganizationReport(c *gin.Context, db *gorm.DB, scope *model.Organiza
 	writer := csv.NewWriter(c.Writer)
 	before := 0
 	for {
-		page, err := scope.Report(db, ledger, f, 1, 100, before, true)
+		var page *model.OrganizationReportPage
+		var err error
+		if domain.Current() == domain.Platform {
+			if !currentReportViewer(c, db, scope, actor, site, orgID) {
+				c.AbortWithStatus(http.StatusForbidden)
+				return
+			}
+			page, err = management.ExportPage(c, orgID, ledger, f, before)
+		} else {
+			page, err = scope.Report(db, ledger, f, 1, 100, before, true)
+		}
 		if err == nil && !currentReportViewer(c, db, scope, actor, site, orgID) {
 			err = model.ErrSiteMismatch
 		}

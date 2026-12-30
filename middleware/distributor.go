@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	taskdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
@@ -91,6 +92,7 @@ func Distribute() func(c *gin.Context) {
 		_, pinned, _ := constraints.ResolvedPin()
 		site := model.RequestSite(c.Request.Context())
 		enterprise := site != nil && site.Kind == model.SiteOrganization
+		retailMJ := domain.Current() == domain.Retail && (strings.HasPrefix(c.FullPath(), "/mj/") || strings.HasPrefix(c.FullPath(), "/:mode/mj/"))
 		if enterprise {
 			if !shouldSelectChannel || modelRequest.Model == "" {
 				abortRelayWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorTokenNoModelAccess))
@@ -104,11 +106,12 @@ func Distribute() func(c *gin.Context) {
 				c.Set("organization_playground_group", modelRequest.Group)
 				common.SetContextKey(c, constant.ContextKeyUsingGroup, modelRequest.Group)
 			}
-		} else if !pinned {
+		} else if !pinned || retailMJ {
 			// Select a channel for the user
 			// check token model mapping
 			modelLimitEnable := common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled)
-			if modelLimitEnable {
+			// Retail MJ reads check the model of each stored task against the calling token.
+			if modelLimitEnable && (shouldSelectChannel || !retailMJ) {
 				s, ok := common.GetContextKey(c, constant.ContextKeyTokenModelLimit)
 				if !ok {
 					// token model limit is empty, all models are not allowed
@@ -574,6 +577,23 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 				}
 			}
 			modelRequest.Model = midjourneyModel
+			if domain.Current() == domain.Retail {
+				id := midjourneyRequest.TaskId
+				if relayMode == relayconstant.RelayModeMidjourneySimpleChange {
+					params := service.ConvertSimpleChangeParams(midjourneyRequest.Content)
+					if params == nil {
+						return nil, false, model.ErrSiteMismatch
+					}
+					id = params.TaskId
+				}
+				if id != "" {
+					task := service.OwnedMJTask(c.Request.Context(), c.GetInt("id"), c.GetInt("token_id"), id)
+					if task == nil || task.Posting != model.MJAccepted {
+						return nil, false, model.ErrSiteMismatch
+					}
+					service.GetChannelConstraints(c).AddPin(taskdto.ChannelPin{ChannelId: task.ChannelId, Source: taskdto.PinSourceOriginTask, Rank: taskdto.PinRankOriginTask, RetryMode: taskdto.PinRetrySingleAttempt})
+				}
+			}
 		}
 		c.Set("relay_mode", relayMode)
 	} else if strings.Contains(c.Request.URL.Path, "/v1/videos/") && strings.HasSuffix(c.Request.URL.Path, "/remix") {
@@ -743,7 +763,26 @@ func getTaskOriginModelName(c *gin.Context) string {
 	return ""
 }
 
+// ExecutionModel reads the same model fields used at site admission.
+func ExecutionModel(c *gin.Context) (string, error) {
+	request, selectChannel, err := getModelRequest(c)
+	if err != nil || !selectChannel || request == nil {
+		return "", errors.New("invalid execution model")
+	}
+	return request.Model, nil
+}
+
 func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, modelName string) *types.NewAPIError {
+	return setupSelectedChannel(c, channel, modelName, domain.Current() == "")
+}
+
+// SetupExecutionChannel receives the complete channel resolved only by the
+// private execution endpoint. An origin never sends a destination or key.
+func SetupExecutionChannel(c *gin.Context, channel *model.Channel, modelName string) *types.NewAPIError {
+	return setupSelectedChannel(c, channel, modelName, true)
+}
+
+func setupSelectedChannel(c *gin.Context, channel *model.Channel, modelName string, execute bool) *types.NewAPIError {
 	if err := service.RevalidateOrganizationChannel(c, channel, modelName); err != nil {
 		return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgDistributorTokenNoModelAccess)), types.ErrorCodeAccessDenied,
 			http.StatusForbidden, types.ErrOptionWithSkipRetry())
@@ -844,6 +883,11 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 	common.SetContextKey(c, constant.ContextKeyChannelModelMapping, channel.GetModelMapping())
 	common.SetContextKey(c, constant.ContextKeyChannelStatusCodeMapping, channel.GetStatusCodeMapping())
 
+	// A site receives a pricing projection only. Never resolve a provider
+	// credential or destination from customer-domain storage.
+	if !execute {
+		return nil
+	}
 	key, index, newAPIError := channel.GetNextEnabledKey()
 	if newAPIError != nil {
 		return newAPIError

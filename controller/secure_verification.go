@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/management"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
@@ -151,7 +152,11 @@ func requireAdminUserProof(c *gin.Context, scope string, context any) *model.Aut
 		c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"success": false, "code": "AUTH_INTERNAL_ERROR", "message": "Please try again later."})
 		return nil
 	}
-	return middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: scope, Context: payload})
+	op := service.VerificationOperation{Scope: scope, Context: payload}
+	if proof, delegated := management.AdminProof(c, op); delegated {
+		return proof
+	}
+	return middleware.RequireSecurityProof(c, op)
 }
 
 func UniversalVerify(c *gin.Context) {

@@ -25,6 +25,7 @@ import {
   getServerErrorMessageKey,
   getServerMessage,
 } from '@/lib/server-error-message'
+import { splitPlatform } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -154,9 +155,14 @@ export async function sendPasswordResetEmail(
   email: string,
   turnstile?: string
 ): Promise<ApiResponse> {
-  const res = await api.get('/api/reset_password', {
-    params: { email, turnstile },
-  })
+  const res = await api.get(
+    splitPlatform
+      ? '/api/admin/administrators/recovery'
+      : '/api/reset_password',
+    {
+      params: { email, turnstile },
+    }
+  )
   return res.data
 }
 

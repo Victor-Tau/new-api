@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pkg/modelmapping"
@@ -144,7 +145,7 @@ func (p *contractPricing) quote(group ModelGroup, terms ContractGroup, override 
 	}
 	ch, ok := p.channels[route.ChannelID]
 	if !ok {
-		if err := p.db.Select("id", "type", "models", "setting", "settings", "model_mapping", "base_url").Where("id = ? AND status = ?", route.ChannelID, common.ChannelStatusEnabled).Take(&ch).Error; err != nil {
+		if err := p.db.Select("id", "type", "models", "setting", "settings", "model_mapping", "base_url", "published_variant").Where("id = ? AND status = ?", route.ChannelID, common.ChannelStatusEnabled).Take(&ch).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ContractPrice{}, ErrContractPrice
 			}
@@ -345,6 +346,13 @@ func (p *contractPricing) providerPricing(price *ContractPrice, channel Channel,
 // Do not persist the endpoint or channel settings. Reconfiguring them may
 // change the executing provider or its request rules, unlike rotating a key.
 func contractChannelVariant(channel Channel) string {
+	if domain.Current() == domain.Enterprise && channel.PublishedVariant != "" {
+		return channel.PublishedVariant
+	}
+	return ChannelVariantDigest(channel)
+}
+
+func ChannelVariantDigest(channel Channel) string {
 	raw, err := common.Marshal([]any{channel.BaseURL, channel.ModelMapping, channel.Setting, channel.OtherSettings})
 	if err != nil {
 		return ""

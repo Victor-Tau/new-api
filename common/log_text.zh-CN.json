@@ -1,4 +1,6 @@
 {
+  "configuration delivery failed: %s": "配置投递失败：%s",
+  "Conflicting management operation for request %s": "管理操作号与原请求内容冲突，请求 %s",
   "Failed to persist upstream risk event for request %s, rule %d": "无法保存上游风险事件，请求 %s，规则 %d",
   "wallet commit uncertain: request_id=%q user_id=%d token_id=%d debit=%d usage=%d": "钱包事务提交结果待核对: request_id=%q user_id=%d token_id=%d debit=%d usage=%d",
   "funding settlement requires review: request_id=%q user_id=%d token_id=%d delta=%d": "资金结算需核对，request_id=%q user_id=%d token_id=%d delta=%d",

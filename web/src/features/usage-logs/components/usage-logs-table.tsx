@@ -259,7 +259,21 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
       }
       toolbar={
         isCommon ? (
-          <CommonLogsFilterBar table={table} />
+          <>
+            {data &&
+              'unavailable_sources' in data &&
+              Array.isArray(data.unavailable_sources) &&
+              data.unavailable_sources.length > 0 && (
+                <div role='alert' className='text-destructive mb-2 text-sm'>
+                  {t('Incomplete logs. Unavailable site: {{site}}', {
+                    site: data.unavailable_sources.includes('enterprise')
+                      ? t('Organization sites')
+                      : t('Personal site'),
+                  })}
+                </div>
+              )}
+            <CommonLogsFilterBar table={table} />
+          </>
         ) : (
           <TaskLogsFilterBar table={table} logCategory={logCategory} />
         )

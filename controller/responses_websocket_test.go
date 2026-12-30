@@ -444,7 +444,14 @@ func newResponsesWSFixtureForClient(t *testing.T, secure bool, userAgent, expres
 	client, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(gateway.URL, "http")+"/v1/responses", headers)
 	require.NoError(t, err)
 	fixture.client = client
-	t.Cleanup(func() { fixture.closeAndWait(t) })
+	t.Cleanup(func() {
+		fixture.closeAndWait(t)
+		// Drain refunds and reminders while the fixture still owns its
+		// Redis client, user, token and database connections.
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		assert.NoError(t, common.WaitForBillingWorkers(ctx))
+	})
 	return fixture
 }
 

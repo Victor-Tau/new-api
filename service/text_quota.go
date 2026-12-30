@@ -398,6 +398,10 @@ func usageSemanticFromUsage(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) 
 }
 
 func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []*common.Message) {
+	if relayInfo.ReportUsage != nil {
+		relayInfo.ReportUsage(usage, false)
+		return
+	}
 	if requiresOrganizationBilling(ctx, relayInfo) {
 		postOrganizationUsage(ctx, relayInfo, usage, false)
 		return
@@ -542,7 +546,13 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	other.MergeAdmin(settlementAdmin)
 	attachQuotaSaturation(ctx, relayInfo, other)
 
+	// An unresolved shared posting is reconciled by the durable receipt
+	// worker. A zero-value consume log would contradict a later real debit.
+	if relayInfo.SharedAttemptID != "" && settlementAdmin != nil {
+		return
+	}
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
+		SharedAttemptID:  relayInfo.SharedAttemptID,
 		ChannelId:        relayInfo.ChannelId,
 		PromptTokens:     summary.PromptTokens,
 		CompletionTokens: summary.CompletionTokens,

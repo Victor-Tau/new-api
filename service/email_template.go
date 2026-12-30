@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	webassets "github.com/QuantumNous/new-api/web"
 )
@@ -92,12 +93,21 @@ func RenderRegistrationEmail(lang, code string) (EmailMessage, error) {
 }
 
 func RenderPasswordResetEmail(lang, email, token string) (EmailMessage, error) {
-	link, err := url.Parse(common.RetailSiteURL(system_setting.ServerAddress, "user/reset"))
+	address := common.RetailSiteURL(system_setting.ServerAddress, "user/reset")
+	if domain.Current() == domain.Platform {
+		address = common.SiteURL(system_setting.ServerAddress, domain.Platform, "user/reset")
+	}
+	link, err := url.Parse(address)
 	if err != nil || link.Host == "" {
 		return EmailMessage{}, errors.New("invalid server address for password reset email")
 	}
-	link.RawQuery = (url.Values{"email": {email}, "token": {token}}).Encode()
-	link.Fragment = ""
+	if domain.Current() == domain.Platform {
+		link.RawQuery = ""
+		link.Fragment = (url.Values{"token": {token}}).Encode()
+	} else {
+		link.RawQuery = (url.Values{"email": {email}, "token": {token}}).Encode()
+		link.Fragment = ""
+	}
 	params := map[string]any{"SystemName": common.SystemName, "Minutes": common.VerificationValidMinutes}
 	return renderEmail(lang, "email-reset-password.png", emailContent{
 		Subject: i18n.Translate(lang, i18n.MsgEmailPasswordResetSubject, params),

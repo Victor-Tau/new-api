@@ -21,6 +21,7 @@ import (
 	appdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/internal/cprtransfer"
+	"github.com/QuantumNous/new-api/internal/publication"
 	"github.com/QuantumNous/new-api/middleware"
 	appmodel "github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
@@ -146,6 +147,7 @@ type responsesWSSession struct {
 	lockedRoute          dto.AdvancedCustomRoute
 	lockedHeaderOverride map[string]any
 
+	lockedPolicy        int64
 	lockedCPRGeneration string
 	lockedCPRUser       int
 	lockedCPRToken      int
@@ -371,6 +373,13 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	timing := common.GetRelayTiming(c)
 	var attempt *common.WSAttempt
 	var payload []byte
+	if relaychannel.SiteWebSocket() {
+		current, err := publication.Current()
+		if err != nil || s.lockedChannelID != 0 && s.lockedPolicy != current.Version {
+			return types.NewErrorWithStatusCode(errors.New("channel policy changed; reconnect required"), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+		}
+		s.lockedPolicy = current.Version
+	}
 	if s.lockedChannelID != 0 {
 		selection := time.Now()
 		apiErr = s.restoreConnectionContext(c, modelName)
@@ -514,7 +523,9 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			return apiErr
 		}
 	}
-	if field := ojson.GetBytesNoCopy(payload, "model"); field.Type == ojson.String {
+	if relaychannel.SiteWebSocket() {
+		info.ObserveOutboundModel(info.UpstreamModelName)
+	} else if field := ojson.GetBytesNoCopy(payload, "model"); field.Type == ojson.String {
 		info.ObserveOutboundModel(field.Str)
 	}
 
@@ -872,7 +883,7 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 	// Changes that alter the physical upstream connection require a new
 	// handshake. Request-level settings can be refreshed without rotating keys.
 	if channel.Type != s.lockedContext[appconstant.ContextKeyChannelType] ||
-		channel.GetBaseURL() != s.lockedContext[appconstant.ContextKeyChannelBaseUrl] ||
+		!relaychannel.SiteWebSocket() && channel.GetBaseURL() != s.lockedContext[appconstant.ContextKeyChannelBaseUrl] ||
 		!reflect.DeepEqual(channel.GetHeaderOverride(), s.lockedContext[appconstant.ContextKeyChannelHeaderOverride]) {
 		return types.NewErrorWithStatusCode(errors.New("upstream connection settings changed; reconnect required"), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
 	}
@@ -896,8 +907,12 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 	route, matched := otherSettings.AdvancedCustom.MatchPathForModel(c.Request.URL.Path, model)
 	if channel.Type == appconstant.ChannelTypeCPR {
 		previous, ok := s.lockedContext[appconstant.ContextKeyChannelOtherSetting].(dto.ChannelOtherSettings)
-		p, err := channel.CPRProfile()
-		if !ok || err != nil || p.Generation != s.lockedCPRGeneration || !reflect.DeepEqual(previous.CPR, otherSettings.CPR) ||
+		validProfile := true
+		if !relaychannel.SiteWebSocket() {
+			p, err := channel.CPRProfile()
+			validProfile = err == nil && p.Generation == s.lockedCPRGeneration
+		}
+		if !ok || !validProfile || !reflect.DeepEqual(previous.CPR, otherSettings.CPR) ||
 			s.lockedCPRUser != common.GetContextKeyInt(c, appconstant.ContextKeyUserId) ||
 			s.lockedCPRToken != common.GetContextKeyInt(c, appconstant.ContextKeyTokenId) ||
 			s.lockedCPRUserGroup != common.GetContextKeyString(c, appconstant.ContextKeyUserGroup) ||
@@ -1002,6 +1017,28 @@ func reloadResponsesWSCreate(c *gin.Context, create *responsesWSCreateRequest) *
 }
 
 func buildResponsesWSCreatePayload(c *gin.Context, info *relaycommon.RelayInfo, req dto.OpenAIResponsesRequest, generate common.RawMessage, streamID string) ([]byte, *types.NewAPIError) {
+	if relaychannel.SiteWebSocket() {
+		// The site prices the original model and forwards the authorized
+		// request. Conversion and sensitive overrides run on the relay.
+		info.InitChannelMeta(c)
+		if err := helper.ModelMappedHelper(c, info, &req); err != nil {
+			return nil, newResponsesWSInvalidRequestError(err)
+		}
+		storage, err := common.GetBodyStorage(c)
+		if err != nil {
+			return nil, newResponsesWSInvalidRequestError(err)
+		}
+		raw, err := storage.Bytes()
+		if err != nil {
+			return nil, newResponsesWSInvalidRequestError(err)
+		}
+		frame, err := buildResponsesWSCreateEvent(raw, generate, streamID)
+		if err != nil {
+			return nil, newResponsesWSInvalidRequestError(err)
+		}
+		c.Set(relaychannel.SocketOpeningFrame, frame)
+		return frame, nil
+	}
 	_, body, closer, apiErr := PrepareResponsesRequest(c, info, &req)
 	if apiErr != nil {
 		return nil, apiErr
@@ -1159,7 +1196,12 @@ func (s *responsesWSSession) writeCreate(c *gin.Context, state *responsesWSCallS
 		}
 		kind, payload = websocket.BinaryMessage, frame
 	}
-	if err := s.writeTarget(kind, payload); err != nil {
+	wire := payload
+	if relaychannel.SiteWebSocket() && s.lockedChannelID == 0 {
+		// The authenticated opening frame is already staged on the relay.
+		kind, wire = websocket.BinaryMessage, []byte("commit")
+	}
+	if err := s.writeTarget(kind, wire); err != nil {
 		attempt.Failed()
 		state.closeCode = websocket.CloseInternalServerErr
 		return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())

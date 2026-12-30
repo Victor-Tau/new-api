@@ -134,6 +134,7 @@ import {
   createServerError,
   getServerErrorMessage,
 } from '@/lib/server-error-message'
+import { splitPlatform } from '@/lib/site'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -544,7 +545,8 @@ export function ChannelMutateDrawer({
     ADMIN_PERMISSION_RESOURCES.TASK_PLUGIN,
     ADMIN_PERMISSION_ACTIONS.BIND
   )
-  const canRevealChannelKey = currentUser?.role === ROLE.SUPER_ADMIN
+  const canRevealChannelKey =
+    !splitPlatform && currentUser?.role === ROLE.SUPER_ADMIN
   const [isCodexCredentialRefreshing, setIsCodexCredentialRefreshing] =
     useState(false)
   const initialModelsRef = useRef<string[]>([])
@@ -803,7 +805,7 @@ export function ChannelMutateDrawer({
   }, [applyConnectionInfo, t])
 
   useEffect(() => {
-    if (!open || isEditing || showProviderPicker) {
+    if (splitPlatform || !open || isEditing || showProviderPicker) {
       setClipboardConnectionInfo(null)
       return
     }
@@ -961,9 +963,10 @@ export function ChannelMutateDrawer({
       ? boundTaskPlugin?.responsesWebsocket === true
       : undefined
   // Batch mode makes one channel per key line, and a login plugin has none.
-  const keyAddModeOptions = pluginLogin
-    ? addModeOptions.filter((option) => option.value !== 'batch')
-    : addModeOptions
+  const keyAddModeOptions =
+    pluginLogin || splitPlatform
+      ? addModeOptions.filter((option) => option.value !== 'batch')
+      : addModeOptions
 
   const selectProvider = useCallback(
     (target: ChannelProviderTarget) => {
@@ -1420,7 +1423,9 @@ export function ChannelMutateDrawer({
     !isEditing ||
     ((currentType === CHANNEL_TYPE_ADVANCED_CUSTOM || isCPR) &&
       canEditSensitive)
-  const canDiscoverModels = previewModels ? canEditSensitive : canOperateChannel
+  const canDiscoverModels =
+    (!splitPlatform || isEditing) &&
+    (previewModels ? canEditSensitive : canOperateChannel)
   // A plugin channel lists models when its plugin has relay routes. A plugin
   // that logs in has no credential before the channel is saved.
   const modelFetchable = isCPR
@@ -1863,7 +1868,7 @@ export function ChannelMutateDrawer({
       if (isEditing && !channelData?.data) return
       if (!isEditing && (!providerTarget || !canEditSensitive)) return
       const saved = channelData?.data
-      if (saved && !sensitiveLocked && !data.key?.trim()) {
+      if (!splitPlatform && saved && !sensitiveLocked && !data.key?.trim()) {
         const savedCPR = saved.type === CHANNEL_TYPE_CPR
         const nextCPR = data.type === CHANNEL_TYPE_CPR
         const needsNewKey =
@@ -1884,7 +1889,7 @@ export function ChannelMutateDrawer({
       }
 
       // Validate key is required when creating
-      if (!isEditing && !pluginLogin && !data.key?.trim()) {
+      if (!splitPlatform && !isEditing && !pluginLogin && !data.key?.trim()) {
         form.setError('key', {
           type: 'manual',
           message: ERROR_MESSAGES.REQUIRED_KEY,
@@ -2017,8 +2022,9 @@ export function ChannelMutateDrawer({
 
       // A login plugin never takes a typed key, even one left over from
       // another provider.
-      const loginPlugin = pluginLogin ? boundTaskPlugin : undefined
-      if (loginPlugin) data.key = ''
+      const loginPlugin =
+        !splitPlatform && pluginLogin ? boundTaskPlugin : undefined
+      if (loginPlugin || splitPlatform) data.key = ''
 
       try {
         const result = await channelMutation.mutateAsync(data)
@@ -4706,7 +4712,7 @@ export function ChannelMutateDrawer({
               />
             )}
 
-            <ChannelAuthSection>
+            <ChannelAuthSection channelId={channelId}>
               {!isEditing && (
                 <FormField
                   control={form.control}
@@ -4749,7 +4755,7 @@ export function ChannelMutateDrawer({
                 />
               )}
 
-              {pluginLogin ? (
+              {(!splitPlatform || isEditing) && pluginLogin && (
                 <PluginCredentialPanel
                   channelId={loginChannelId}
                   multiKey={isMultiKeyChannel}
@@ -4764,7 +4770,8 @@ export function ChannelMutateDrawer({
                     })
                   }}
                 />
-              ) : (
+              )}
+              {!splitPlatform && !pluginLogin && (
                 <FormField
                   control={form.control}
                   name='key'
@@ -4968,58 +4975,61 @@ export function ChannelMutateDrawer({
                 </div>
               )}
 
-              {isEditing && isMultiKeyChannel && !pluginLogin && (
-                <FormField
-                  control={form.control}
-                  name='key_mode'
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>{t('Key Update Mode')}</FormLabel>
-                      <Select
-                        disabled={sensitiveLocked}
-                        items={[
-                          {
-                            value: 'append',
-                            label: t('Append to existing keys'),
-                          },
-                          {
-                            value: 'replace',
-                            label: t('Replace all existing keys'),
-                          },
-                        ]}
-                        onValueChange={field.onChange}
-                        value={field.value}
-                      >
-                        <FormControl>
-                          <SelectTrigger>
-                            <SelectValue />
-                          </SelectTrigger>
-                        </FormControl>
-                        <SelectContent alignItemWithTrigger={false}>
-                          <SelectGroup>
-                            <SelectItem value='append'>
-                              {t('Append to existing keys')}
-                            </SelectItem>
-                            <SelectItem value='replace'>
-                              {t('Replace all existing keys')}
-                            </SelectItem>
-                          </SelectGroup>
-                        </SelectContent>
-                      </Select>
-                      <FormDescription>
-                        {field.value === 'replace'
-                          ? t(
-                              'Replace mode: Will completely replace all existing keys'
-                            )
-                          : t(
-                              'Append mode: New keys will be added to the end of the existing key list'
-                            )}
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              )}
+              {!splitPlatform &&
+                isEditing &&
+                isMultiKeyChannel &&
+                !pluginLogin && (
+                  <FormField
+                    control={form.control}
+                    name='key_mode'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t('Key Update Mode')}</FormLabel>
+                        <Select
+                          disabled={sensitiveLocked}
+                          items={[
+                            {
+                              value: 'append',
+                              label: t('Append to existing keys'),
+                            },
+                            {
+                              value: 'replace',
+                              label: t('Replace all existing keys'),
+                            },
+                          ]}
+                          onValueChange={field.onChange}
+                          value={field.value}
+                        >
+                          <FormControl>
+                            <SelectTrigger>
+                              <SelectValue />
+                            </SelectTrigger>
+                          </FormControl>
+                          <SelectContent alignItemWithTrigger={false}>
+                            <SelectGroup>
+                              <SelectItem value='append'>
+                                {t('Append to existing keys')}
+                              </SelectItem>
+                              <SelectItem value='replace'>
+                                {t('Replace all existing keys')}
+                              </SelectItem>
+                            </SelectGroup>
+                          </SelectContent>
+                        </Select>
+                        <FormDescription>
+                          {field.value === 'replace'
+                            ? t(
+                                'Replace mode: Will completely replace all existing keys'
+                              )
+                            : t(
+                                'Append mode: New keys will be added to the end of the existing key list'
+                              )}
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                )}
 
               {(isMultiKeyChannel ||
                 (!isEditing && multiKeyMode === 'multi_to_single')) && (
@@ -5061,17 +5071,17 @@ export function ChannelMutateDrawer({
                         </SelectContent>
                       </Select>
                       <FormDescription>
-                        {multiKeyType === 'polling' ? (
+                        {multiKeyType === 'polling' && !splitPlatform && (
                           <span className='text-warning'>
                             {t(
                               'Polling mode requires Redis and memory cache, otherwise performance will be significantly degraded'
                             )}
                           </span>
-                        ) : (
+                        )}
+                        {multiKeyType !== 'polling' &&
                           t(
                             'Randomly select a key from the pool for each request'
-                          )
-                        )}
+                          )}
                       </FormDescription>
                       <FormMessage />
                     </FormItem>
@@ -5341,7 +5351,7 @@ export function ChannelMutateDrawer({
                     </Button>
                   )}
                 </div>
-                {!isEditing && !showProviderPicker && (
+                {!splitPlatform && !isEditing && !showProviderPicker && (
                   <Button
                     type='button'
                     variant='outline'

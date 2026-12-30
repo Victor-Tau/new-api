@@ -5,6 +5,8 @@ import (
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/domain"
+	"github.com/QuantumNous/new-api/internal/management"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
 )
@@ -18,6 +20,10 @@ func GetOrganizationContracts(c *gin.Context) {
 	}
 	orgID, ok := organizationID(c)
 	if !ok {
+		return
+	}
+	if domain.Current() == domain.Platform {
+		management.Call(c, management.Contracts, orgID, "", "", nil)
 		return
 	}
 	current, err := model.CurrentContract(actor, orgID)
@@ -73,8 +79,16 @@ func organizationContractCommand(c *gin.Context, publish bool) {
 		if !authorizeOrganizationCommand(c, actor, orgID, 0, "publish_contract", body) {
 			return
 		}
+		if domain.Current() == domain.Platform {
+			management.Call(c, management.PublishContract, orgID, actor.Reason, "", input.ContractDraft)
+			return
+		}
 		result, err = model.PublishContract(actor, orgID, input.ContractDraft)
 	} else {
+		if domain.Current() == domain.Platform {
+			management.Call(c, management.PreviewContract, orgID, actor.Reason, "", input.ContractDraft)
+			return
+		}
 		result, err = model.PreviewContract(actor, orgID, input.ContractDraft)
 	}
 	if err != nil {

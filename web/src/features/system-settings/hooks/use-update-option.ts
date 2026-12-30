@@ -26,6 +26,7 @@ import { STATUS_STORAGE_KEY } from '@/lib/status-query'
 
 import { updatePasskeyDomains, updateSystemOption } from '../api'
 import type { UpdateOptionRequest, UpdatePasskeyDomainsRequest } from '../types'
+import { useRetailSettings } from './use-retail-settings'
 
 // Configuration keys that require status refresh
 const STATUS_RELATED_KEYS = new Set([
@@ -54,10 +55,11 @@ const STATUS_RELATED_KEYS = new Set([
 
 export function useUpdateOption() {
   const queryClient = useQueryClient()
+  const retail = useRetailSettings()
 
   return useMutation({
     mutationFn: async (request: UpdateOptionRequest) =>
-      requireServerSuccess(await updateSystemOption(request)),
+      requireServerSuccess(await updateSystemOption(request, retail)),
     onSuccess: (data, variables) => {
       if (data.success) {
         // Always refresh system-options
@@ -86,9 +88,10 @@ export function useUpdateOption() {
 
 export function useUpdatePasskeyDomains() {
   const queryClient = useQueryClient()
+  const retail = useRetailSettings()
   return useMutation({
     mutationFn: async (request: UpdatePasskeyDomainsRequest) => {
-      const result = await updatePasskeyDomains(request)
+      const result = await updatePasskeyDomains(request, retail)
       if (
         result.code === 'PASSKEY_RP_ID_REMOVAL_CONFIRMATION_REQUIRED' &&
         result.data

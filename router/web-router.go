@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/controller"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-contrib/gzip"
@@ -17,17 +18,21 @@ import (
 // WebAssets holds the embedded dashboard frontend assets.
 type WebAssets struct {
 	BuildFS   embed.FS
+	Directory string
 	IndexPage []byte
 }
 
 func SetWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher gin.HandlerFunc) {
-	frontendFS := common.EmbedFolder(assets.BuildFS, "web/dist")
+	if assets.Directory == "" {
+		assets.Directory = "web/dist"
+	}
+	frontendFS := common.EmbedFolder(assets.BuildFS, assets.Directory)
 	compress := gzip.Gzip(gzip.DefaultCompression)
 
 	router.NoRoute(
 		func(c *gin.Context) {
 			site := model.RequestSite(c.Request.Context())
-			if site != nil && site.Kind == model.SiteRetail {
+			if pluginDispatcher != nil && site != nil && site.Kind == model.SiteRetail {
 				pluginDispatcher(c)
 			}
 		},
@@ -85,7 +90,7 @@ func siteIndex(src []byte, site *model.Site) ([]byte, error) {
 		return nil, model.ErrInvalidSitePath
 	}
 	root := common.SitePath(key)
-	config, err := common.Marshal(gin.H{"id": site.ID, "kind": site.Kind, "root": root, "retailRoot": common.RetailSitePath()})
+	config, err := common.Marshal(gin.H{"id": site.ID, "kind": site.Kind, "root": root, "retailRoot": common.RetailSitePath(), "split": domain.Current() == domain.Platform})
 	if err != nil {
 		return nil, err
 	}
@@ -109,6 +114,9 @@ func isConsolePage(site *model.Site, path string) bool {
 	}
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
 	if kind == model.SitePlatform {
+		if domain.Current() == domain.Platform && (path == "/forgot-password" || path == "/user/reset") {
+			return true
+		}
 		if len(parts) == 4 && parts[0] == "oauth" && parts[1] == "plugin" && parts[3] == "callback" {
 			return true
 		}

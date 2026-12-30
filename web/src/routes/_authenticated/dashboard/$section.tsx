@@ -25,12 +25,22 @@ import {
 } from '@/features/dashboard/section-registry'
 import { EnterpriseDashboard } from '@/features/enterprise/dashboard'
 import { isPlatformSection } from '@/features/enterprise/lib/platform-navigation'
-import { siteKind } from '@/lib/site'
+import { hasPermission } from '@/lib/admin-permissions'
+import { siteKind, splitPlatform } from '@/lib/site'
+import { useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute('/_authenticated/dashboard/$section')({
   beforeLoad: ({ params }) => {
     const section = params.section
     if (siteKind === 'platform' && isPlatformSection(section)) return
+    // Setup and invited administrators enroll a second factor before their
+    // first management request. Usage analytics require their own grant.
+    if (
+      splitPlatform &&
+      (section === 'overview' ||
+        !hasPermission(useAuthStore.getState().auth.user, 'retail', 'logs'))
+    )
+      {throw redirect({ to: '/security', replace: true })}
     if (
       !DASHBOARD_SECTION_IDS.some((id) => id === section) ||
       (siteKind === 'platform' && section === 'overview')

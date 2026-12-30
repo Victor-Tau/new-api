@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -59,6 +60,9 @@ func UpdatePluginKeyBalances(channel *model.Channel, balances map[int]model.Chan
 			stored = &result
 		} else {
 			keyCount := len(channel.GetKeys())
+			if domain.Current() == domain.Platform {
+				keyCount = channel.ChannelInfo.MultiKeySize
+			}
 			keys := make(map[string]model.ChannelBalanceDetail, keyCount)
 			for index, detail := range stored.Keys {
 				if position, err := strconv.Atoi(index); err == nil && position >= 0 && position < keyCount {

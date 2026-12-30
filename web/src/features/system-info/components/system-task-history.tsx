@@ -36,6 +36,7 @@ import { listSystemTasks } from '@/features/system-settings/api'
 import type {
   SystemTask,
   SystemTaskFilters,
+  SystemTaskSource,
 } from '@/features/system-settings/types'
 import { handleServerError } from '@/lib/handle-server-error'
 import { createServerError } from '@/lib/server-error-message'
@@ -47,7 +48,10 @@ import { SystemTasksTable } from './system-tasks-table'
 const EMPTY_TASKS: SystemTask[] = []
 const HISTORY_QUERY_KEY = ['system-info', 'system-tasks', 'history']
 
-export function SystemTaskHistory(props: { activeRefreshAt: number }) {
+export function SystemTaskHistory(props: {
+  activeRefreshAt: number
+  source?: SystemTaskSource
+}) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const [filters, setFilters] = useState<
@@ -56,10 +60,11 @@ export function SystemTaskHistory(props: { activeRefreshAt: number }) {
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 20 })
   const [cleanupOpen, setCleanupOpen] = useState(false)
   const historyQuery = useQuery({
-    queryKey: [...HISTORY_QUERY_KEY, filters, pagination],
+    queryKey: [...HISTORY_QUERY_KEY, props.source, filters, pagination],
     queryFn: async () => {
       const res = await listSystemTasks(pagination.pageSize, {
         ...filters,
+        ...(props.source ? { source: props.source } : {}),
         scope: 'history',
         offset: pagination.pageIndex * pagination.pageSize,
       })
@@ -105,7 +110,10 @@ export function SystemTaskHistory(props: { activeRefreshAt: number }) {
   })
   const cleanupMutation = useMutation({
     mutationFn: async () => {
-      const res = await deleteSystemTaskHistory(filters)
+      const res = await deleteSystemTaskHistory({
+        ...filters,
+        ...(props.source ? { source: props.source } : {}),
+      })
       if (!res.success) throw createServerError(res, t('Cleanup failed'))
       return res.data?.deleted_count ?? 0
     },

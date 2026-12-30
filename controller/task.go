@@ -395,6 +395,9 @@ func TaskArtifactContent(c *gin.Context) {
 		writeTaskArtifactProjectionError(c, err)
 		return
 	}
+	if serveRemoteArtifact(c, task, artifactKey) {
+		return
+	}
 	provider, ok := adaptor.(relaychannel.TaskContentRequestProvider)
 	if !ok {
 		writeTaskArtifactError(c, http.StatusServiceUnavailable, "artifact_plugin_unavailable", "Artifact content plugin is unavailable")

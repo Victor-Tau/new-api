@@ -1,11 +1,11 @@
 WEB_DIR = ./web
 API_DIR = .
 DEV_WEB_PORT ?= 5173
-DEV_COMPOSE_FILE = docker-compose.dev.yml
-DEV_POSTGRES_SERVICE = postgres
-DEV_API_SERVICE = new-api
-DEV_POSTGRES_DB = new-api
-DEV_POSTGRES_USER = root
+DEV_STACK_DIR ?= $(HOME)/.local/share/new-api-dev-v1
+DEV_PLATFORM_ORIGIN ?= https://admin.localhost
+DEV_RETAIL_ORIGIN ?= https://user.localhost
+DEV_ENTERPRISE_ORIGIN ?= https://biz.localhost
+DEV_COMPOSE = docker compose --env-file .env -f compose.yaml -f "$(CURDIR)/docker-compose.dev.yml"
 RELEASE_VERSION ?= $(shell cat VERSION)
 RELEASE_COMMIT ?= $(shell git rev-parse HEAD)
 RELEASE_TIME ?= $(shell date -u +%FT%TZ)
@@ -27,6 +27,7 @@ build-web:
 	@cd $(WEB_DIR) && DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION="$$RELEASE_VERSION" bun run build
 
 build-all-web: build-web
+	@cd $(WEB_DIR) && VITE_REACT_APP_VERSION="$$RELEASE_VERSION" bun run build:customer
 
 build-tokenkit-rust:
 	@cd tokenkit/rust && cargo build --release --locked --target-dir target
@@ -59,23 +60,27 @@ assemble-linux-amd64:
 	@cd build && sha256sum "new-api-$$RELEASE_VERSION" > checksums-linux.txt
 
 start-api:
-	@echo "Starting api dev server..."
-	@cd $(API_DIR) && go run main.go &
+	@cd $(API_DIR) && go run . "$(or $(NEW_API_SERVICE),platform)"
 
 dev-api:
-	@echo "Starting api services (docker)..."
-	@docker compose -f $(DEV_COMPOSE_FILE) up -d --no-build
+	@set -e; docker image inspect new-api-dev:local >/dev/null; \
+	if [ ! -e "$(DEV_STACK_DIR)" ]; then \
+		mkdir -p "$$(dirname "$(DEV_STACK_DIR)")"; \
+		scripts/domain-stack init "$(DEV_STACK_DIR)" new-api-dev:local "$(DEV_PLATFORM_ORIGIN)" "$(DEV_RETAIL_ORIGIN)" "$(DEV_ENTERPRISE_ORIGIN)"; \
+		touch "$(DEV_STACK_DIR)/private/admin/dev-stack"; \
+	fi; \
+	cd "$(DEV_STACK_DIR)"; test -f private/admin/dev-stack; \
+	$(DEV_COMPOSE) up -d --no-build
 
 dev-api-rebuild:
-	@echo "Rebuilding and starting api service (docker)..."
 	@docker build -f Dockerfile.dev -t new-api-dev:local .
-	@docker compose -f $(DEV_COMPOSE_FILE) up -d --no-build $(DEV_API_SERVICE)
+	@$(MAKE) dev-api
 
 dev-web:
 	@echo "Starting web frontend dev server..."
 	@echo "Web frontend: http://localhost:$(DEV_WEB_PORT)"
 	@cd $(WEB_DIR) && bun install
-	@cd $(WEB_DIR) && bun run dev -- --host 0.0.0.0 --port $(DEV_WEB_PORT)
+	@cd $(WEB_DIR) && NEW_API_WEB_TARGET=customer VITE_REACT_APP_SERVER_URL=http://127.0.0.1:3001 bun run dev -- --host 0.0.0.0 --port $(DEV_WEB_PORT)
 
 dev: dev-api dev-web
 
@@ -93,21 +98,15 @@ test:
 	@cd pluginkit && GOWORK=off go test ./...
 
 reset-setup:
-	@echo "Resetting local setup wizard state..."
-	@set -e; db_id=$$(docker compose -f $(DEV_COMPOSE_FILE) ps -q $(DEV_POSTGRES_SERVICE)); \
-	if [ -n "$$db_id" ] && [ "$$(docker inspect --format '{{.Name}}' "$$db_id")" = "/new-api-dev-pg" ]; then \
-		echo "Detected running docker dev PostgreSQL. Removing setup record and root users..."; \
-		docker exec "$$db_id" \
-			psql -v ON_ERROR_STOP=1 --single-transaction -U $(DEV_POSTGRES_USER) -d $(DEV_POSTGRES_DB) \
-			-c 'DELETE FROM setups;' \
-			-c 'DELETE FROM users WHERE role = 100;' \
-			-c "DELETE FROM options WHERE key IN ('SelfUseModeEnabled', 'DemoSiteEnabled');"; \
-		echo "Restarting docker dev api so setup status is recalculated..."; \
-		docker compose -f $(DEV_COMPOSE_FILE) restart $(DEV_API_SERVICE); \
-	else \
-		echo "Start the isolated Docker development stack with 'make dev-api' before resetting setup."; \
-		exit 1; \
-	fi
+	@set -e; cd "$(DEV_STACK_DIR)"; test -f private/admin/dev-stack; \
+	db_id=$$($(DEV_COMPOSE) ps -q platform-db); \
+	test -n "$$db_id"; \
+	test "$$(docker inspect --format '{{index .Config.Labels "new-api.development"}}' "$$db_id")" = "1.0.0"; \
+	docker exec "$$db_id" psql -v ON_ERROR_STOP=1 --single-transaction -U postgres -d platform_db \
+		-c 'DELETE FROM setups;' \
+		-c 'DELETE FROM users WHERE role = 100;' \
+		-c "DELETE FROM options WHERE key IN ('SelfUseModeEnabled', 'DemoSiteEnabled');"; \
+	$(DEV_COMPOSE) restart platform
 
 NOTE_SCRIPTS := .agents/skills/write-notes-like-deepseek/scripts
 NOTES_BOARD_TITLE := new-api 工程决策看板

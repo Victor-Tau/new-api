@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -411,6 +412,14 @@ func GetMaxUserId() int {
 }
 
 func personalUsers(tx *gorm.DB) *gorm.DB {
+	switch domain.Current() {
+	case domain.Retail:
+		tx = tx.Where("role = ?", common.RoleCommonUser)
+	case domain.Platform:
+		tx = tx.Where("role IN ?", []int{common.RoleAdminUser, common.RoleRootUser})
+	case domain.Enterprise, domain.Relay:
+		tx = tx.Where("1 = 0")
+	}
 	return tx.Where("account_type = ? AND organization_id = 0", AccountPersonal)
 }
 
@@ -449,22 +458,24 @@ func GetAllUsers(pageInfo *common.PageInfo, sortOptions ...UserSortOptions) (use
 	return users, total, nil
 }
 
-func SearchUsers(keyword string, group string, role *int, status *int, startIdx int, num int, sortOptions ...UserSortOptions) ([]*User, int64, error) {
+func SearchUsers(keyword string, group string, role *int, status *int, startIdx int, num int, sortOptions ...UserSortOptions) (users []*User, total int64, err error) {
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		users, total, err = searchUsers(tx, keyword, group, role, status, startIdx, num, resolveUserSortOptions(sortOptions))
+		return err
+	})
+	return users, total, err
+}
+
+func SearchRetailUsers(tx *gorm.DB, keyword, group string, role, status *int, startIdx, num int, order UserSortOptions) ([]*User, int64, error) {
+	if domain.Current() != domain.Retail || startIdx < 0 || num < 1 || num > 100 {
+		return nil, 0, ErrSiteMismatch
+	}
+	return searchUsers(tx, keyword, group, role, status, startIdx, num, order)
+}
+
+func searchUsers(tx *gorm.DB, keyword, group string, role, status *int, startIdx, num int, order UserSortOptions) ([]*User, int64, error) {
 	var users []*User
 	var total int64
-	var err error
-
-	// 开始事务
-	tx := DB.Begin()
-	if tx.Error != nil {
-		return nil, 0, tx.Error
-	}
-	defer func() {
-		if r := recover(); r != nil {
-			tx.Rollback()
-		}
-	}()
-
 	// 构建基础查询
 	query := personalUsers(tx.Unscoped()).Model(&User{})
 
@@ -498,20 +509,12 @@ func SearchUsers(keyword string, group string, role *int, status *int, startIdx 
 	// 获取总数
 	err = query.Count(&total).Error
 	if err != nil {
-		tx.Rollback()
 		return nil, 0, err
 	}
 
 	// 获取分页数据
-	order := resolveUserSortOptions(sortOptions)
 	err = order.Apply(query.Omit("password", "access_token")).Limit(num).Offset(startIdx).Find(&users).Error
 	if err != nil {
-		tx.Rollback()
-		return nil, 0, err
-	}
-
-	// 提交事务
-	if err = tx.Commit().Error; err != nil {
 		return nil, 0, err
 	}
 
@@ -521,11 +524,15 @@ func SearchUsers(keyword string, group string, role *int, status *int, startIdx 
 // GetPersonalUserByID restricts direct management requests to the same
 // account scope as the personal user list, even for a platform root operator.
 func GetPersonalUserByID(id int) (*User, error) {
+	return GetPersonalUserByIDWithDB(DB, id)
+}
+
+func GetPersonalUserByIDWithDB(tx *gorm.DB, id int) (*User, error) {
 	if id <= 0 {
 		return nil, gorm.ErrRecordNotFound
 	}
 	var user User
-	err := personalUsers(DB).Omit("password", "access_token").First(&user, id).Error
+	err := personalUsers(tx).Omit("password", "access_token").First(&user, id).Error
 	return &user, err
 }
 
@@ -1147,6 +1154,9 @@ func (user *User) ValidateSitePassword(site *Site) (string, error) {
 }
 
 func loginAccount(site *Site, username string) (*User, error) {
+	if domain.Current() != "" && (site == nil || !ownsIdentity(site.Kind)) {
+		return nil, gorm.ErrRecordNotFound
+	}
 	query := personalUsers(DB)
 	if site != nil && site.Kind == SiteOrganization {
 		if site.OrganizationID == nil || *site.OrganizationID <= 0 || site.ID <= 0 || organizationDisabled {

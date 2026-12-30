@@ -22,7 +22,7 @@ import { api } from '@/lib/api'
 import type { SystemTaskHistoryDeleteResponse } from './types'
 
 export async function deleteSystemTaskHistory(
-  filters: Pick<SystemTaskFilters, 'type' | 'status'>
+  filters: Pick<SystemTaskFilters, 'type' | 'status' | 'source'>
 ) {
   const res = await api.delete<SystemTaskHistoryDeleteResponse>(
     '/api/system-task/history',

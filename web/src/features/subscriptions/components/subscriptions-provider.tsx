@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
 import React, { useState } from 'react'
 
 import {
@@ -23,8 +24,11 @@ import {
   useSystemOptions,
 } from '@/features/system-settings/hooks/use-system-options'
 import useDialogState from '@/hooks/use-dialog'
+import { api } from '@/lib/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
+import { splitPlatform } from '@/lib/site'
 
-import { type PlanRecord, type SubscriptionsDialogType } from '../types'
+import type { PlanRecord, SubscriptionsDialogType } from '../types'
 
 const CURRENT_COMPLIANCE_TERMS_VERSION = 'v1'
 
@@ -49,15 +53,27 @@ export function SubscriptionsProvider({
   const [open, setOpen] = useDialogState<SubscriptionsDialogType>(null)
   const [currentRow, setCurrentRow] = useState<PlanRecord | null>(null)
   const [refreshTrigger, setRefreshTrigger] = useState(0)
-  const { data } = useSystemOptions()
+  const { data } = useSystemOptions(!splitPlatform)
+  const status = useQuery({
+    queryKey: ['system-options', 'billing-status'],
+    enabled: splitPlatform,
+    queryFn: async () => {
+      const result = await api.get<{
+        success: boolean
+        data: { confirmed: boolean }
+      }>('/api/subscription/admin/compliance')
+      return requireServerSuccess(result.data).data.confirmed
+    },
+  })
   const complianceOptions = getOptionValue(data?.data, {
     'payment_setting.compliance_confirmed': false,
     'payment_setting.compliance_terms_version': '',
   })
-  const complianceConfirmed =
-    complianceOptions['payment_setting.compliance_confirmed'] &&
-    complianceOptions['payment_setting.compliance_terms_version'] ===
-      CURRENT_COMPLIANCE_TERMS_VERSION
+  const complianceConfirmed = splitPlatform
+    ? status.data === true
+    : complianceOptions['payment_setting.compliance_confirmed'] &&
+      complianceOptions['payment_setting.compliance_terms_version'] ===
+        CURRENT_COMPLIANCE_TERMS_VERSION
 
   const triggerRefresh = () => setRefreshTrigger((prev) => prev + 1)
 

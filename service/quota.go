@@ -270,6 +270,7 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 	other.MergeAdmin(settlementAdmin)
 	attachQuotaSaturation(ctx, relayInfo, other)
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
+		SharedAttemptID:  relayInfo.SharedAttemptID,
 		ChannelId:        relayInfo.ChannelId,
 		PromptTokens:     usage.InputTokens,
 		CompletionTokens: usage.OutputTokens,
@@ -316,6 +317,10 @@ func openRouterCacheCreateTokens(usage dto.Usage, priceData types.PriceData, uni
 }
 
 func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []*common.Message) {
+	if relayInfo.ReportUsage != nil {
+		relayInfo.ReportUsage(usage, true)
+		return
+	}
 	if requiresOrganizationBilling(ctx, relayInfo) {
 		postOrganizationUsage(ctx, relayInfo, usage, true)
 		return
@@ -412,7 +417,11 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 	}
 	other.MergeAdmin(settlementAdmin)
 	attachQuotaSaturation(ctx, relayInfo, other)
+	if relayInfo.SharedAttemptID != "" && settlementAdmin != nil {
+		return
+	}
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
+		SharedAttemptID:  relayInfo.SharedAttemptID,
 		ChannelId:        relayInfo.ChannelId,
 		PromptTokens:     usage.PromptTokens,
 		CompletionTokens: usage.CompletionTokens,

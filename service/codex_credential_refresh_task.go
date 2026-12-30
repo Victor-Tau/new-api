@@ -9,6 +9,8 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/domain"
+	"github.com/QuantumNous/new-api/internal/publication"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 
@@ -139,5 +141,50 @@ func runCodexCredentialAutoRefreshOnce() {
 
 	if common.DebugEnabled {
 		logger.LogDebug(ctx, "codex credential auto-refresh: scanned=%d refreshed=%d", scanned, refreshed)
+	}
+}
+
+// RunRelayCodexRefresh keeps the existing refresh schedule without a channel
+// database. Resolve the active snapshot again on every pass and honor local
+// revocations before contacting a provider.
+func RunRelayCodexRefresh(ctx context.Context, allowed func(int) bool) {
+	if domain.Current() != domain.Relay || allowed == nil {
+		return
+	}
+	ticker := time.NewTicker(codexCredentialRefreshTickInterval)
+	defer ticker.Stop()
+	for {
+		if snapshot, err := publication.Current(); err == nil {
+			for _, ch := range snapshot.Channels {
+				if ctx.Err() != nil {
+					return
+				}
+				if ch.Type != constant.ChannelTypeCodex || !allowed(ch.ID) {
+					continue
+				}
+				row, err := publication.ResolveChannel(ch)
+				if err != nil || row.ChannelInfo.IsMultiKey {
+					continue
+				}
+				key, err := parseCodexOAuthKey(row.Key)
+				if err != nil || strings.TrimSpace(key.RefreshToken) == "" {
+					continue
+				}
+				if expiry, err := time.Parse(time.RFC3339, key.Expired); err == nil && time.Until(expiry) > codexCredentialRefreshThreshold {
+					continue
+				}
+				refreshCtx, cancel := context.WithTimeout(ctx, codexCredentialRefreshTimeout)
+				_, _, err = RefreshCodexChannelCredential(refreshCtx, ch.ID, CodexCredentialRefreshOptions{})
+				cancel()
+				if err != nil {
+					logger.LogWarn(ctx, common.LogText("codex credential auto-refresh: channel_id=%d refresh failed", ch.ID))
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
 }

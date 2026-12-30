@@ -81,9 +81,10 @@ export function ActivationDialog({
 
 export function ActivateAccount(props: {
   encrypted: boolean
-  passwordChange?: { token: string; close: () => void }
+  passwordChange?: { token: string; close: () => void; administrator?: boolean }
 }) {
   const { t } = useTranslation()
+  const operator = props.passwordChange?.administrator
   const [open, setOpen] = useState(Boolean(props.passwordChange))
   const schema = z
     .object({
@@ -114,7 +115,9 @@ export function ActivateAccount(props: {
         ? await encryptPassword(password)
         : { password }
       const response = await api.post(
-        '/api/organization/activate',
+        operator
+          ? '/api/admin/administrators/recovery'
+          : '/api/organization/activate',
         { token, ...credentials },
         { skipAuthRefresh: true, skipErrorHandler: true }
       )
@@ -124,6 +127,12 @@ export function ActivateAccount(props: {
       close()
       toast.success(t('Account activated. Sign in with your new password.'))
     } catch {
+      if (operator) {
+        form.setError('root', {
+          message: t('Password reset link is invalid or has expired'),
+        })
+        return
+      }
       form.setError('root', {
         message: props.passwordChange
           ? t(
@@ -135,6 +144,9 @@ export function ActivateAccount(props: {
       })
     }
   })
+  const changeTitle = operator
+    ? t('Reset password')
+    : t('Change initial password')
   return (
     <>
       {!props.passwordChange && (
@@ -154,7 +166,7 @@ export function ActivateAccount(props: {
         }}
         title={
           props.passwordChange
-            ? t('Change initial password')
+            ? changeTitle
             : t('Activate organization account')
         }
         contentClassName='sm:max-w-md'

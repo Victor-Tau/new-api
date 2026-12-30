@@ -6,6 +6,10 @@
 
 ## [未发布](https://github.com/Victor-Tau/new-api/compare/v0.8.0...main)
 
+- **1.0.0 需要全新安装**。[四服务安装程序](./docs/deployment/deployment.md#四服务-docker-安装)分别初始化平台、个人、企业业务、企业资料四个 PostgreSQL 库。已有安装请保留原版环境和备份。新版拒绝接管旧库。
+- 平台「请求日志」按权限汇总个人用户和企业成员的调用，支持按来源、企业和请求编号筛选、统计和导出。单站离线时页面标明缺失来源，导出中止。客户只能查看自己的记录。
+- [共享模型服务](./docs/deployment/environment-variables.md#分域运行)复用原渠道适配器，支持 CPR、流式响应、WebSocket、异步任务和任务插件。上游凭据按渠道配置在执行端。两站分别鉴权、预留和结算。客户前端独立构建，平台经授权接口管理两站并发布配置。
+
 ## [v0.8.0](https://github.com/Victor-Tau/new-api/compare/v0.7.1...v0.8.0) - 2026-12-30
 
 - **升级前配置企业用户库** 已有企业的实例须先备份并创建独立 PostgreSQL 库，设置 [`ORG_SQL_DSN`](./docs/deployment/deployment.md#企业用户库)。启动时迁移企业账号并保留原用户 ID。切换后禁止直接降级。仅运行个人站可不配置。

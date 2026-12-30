@@ -8,6 +8,8 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/domain"
+	"github.com/QuantumNous/new-api/internal/mesh"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/types"
 
@@ -39,10 +41,12 @@ func buildLogLikeCondition(column string, value string) (string, string, error) 
 }
 
 type Log struct {
+	// Source is assigned only by the authenticated platform aggregator.
+	Source string `json:"source,omitempty" gorm:"-"`
 	// NULL event IDs keep legacy and personal rows outside the unique
 	// organization delivery constraint on both new and upgraded databases.
 	OrganizationEventID *string `json:"organization_event_id,omitempty" gorm:"size:64;uniqueIndex:idx_log_organization_event"`
-	SiteID              int     `json:"site_id,omitempty"`
+	SiteID              int     `json:"site_id,omitempty" gorm:"index:idx_log_site_user_time,priority:1"`
 	OrganizationID      int     `json:"organization_id,omitempty" gorm:"index:idx_logs_org_time,priority:1;index:idx_logs_org_member_time,priority:1"`
 	MemberID            int     `json:"member_id,omitempty" gorm:"index:idx_logs_org_member_time,priority:2"`
 	ModelGroupID        int     `json:"model_group_id,omitempty"`
@@ -50,8 +54,8 @@ type Log struct {
 	ContractVersion     int64   `json:"contract_version,omitempty"`
 	ChargeID            string  `json:"charge_id,omitempty" gorm:"size:128"`
 	Id                  int     `json:"id" gorm:"index:idx_created_at_id,priority:2;index:idx_user_id_id,priority:2"`
-	UserId              int     `json:"user_id" gorm:"index;index:idx_user_id_id,priority:1"`
-	CreatedAt           int64   `json:"created_at" gorm:"bigint;index:idx_created_at_id,priority:1;index:idx_created_at_type;index:idx_logs_org_time,priority:2;index:idx_logs_org_member_time,priority:3"`
+	UserId              int     `json:"user_id" gorm:"index;index:idx_user_id_id,priority:1;index:idx_log_site_user_time,priority:2"`
+	CreatedAt           int64   `json:"created_at" gorm:"bigint;index:idx_created_at_id,priority:1;index:idx_created_at_type;index:idx_logs_org_time,priority:2;index:idx_logs_org_member_time,priority:3;index:idx_log_site_user_time,priority:3"`
 	Type                int     `json:"type" gorm:"index:idx_created_at_type"`
 	Content             string  `json:"content"`
 	Username            string  `json:"username" gorm:"index;index:index_username_model_name,priority:2;default:''"`
@@ -83,6 +87,7 @@ const (
 	LogTypeError   = 5
 	LogTypeRefund  = 6
 	LogTypeLogin   = 7
+	LogTypeRequest = 8
 )
 
 func ensureLogRequestId(log *Log) {
@@ -266,7 +271,16 @@ func RecordLoginLog(userId, actorRole int, username string, content string, ip s
 // adminInfo 存放操作者身份（写入 Other.admin_info，普通用户查询时剥离）；
 // auditInfo 存放路由/方法/结果等中间件兜底信息（写入 Other.audit_info，普通用户查询时剥离）。
 func RecordOperationAuditLog(logUserId, actorRole int, content string, ip string, action string, params map[string]any, adminInfo *AuditAdminInfo, auditInfo *AuditRequestInfo, request ...*gin.Context) {
-	username, _ := GetUsernameById(logUserId, false)
+	username := ""
+	if adminInfo != nil && len(request) > 0 && request[0] != nil && request[0].Request != nil && mesh.Peer(request[0].Request.Context()) == domain.Platform {
+		// Platform administrator IDs and local customer IDs can coincide.
+		// Keep remote audit entries out of all self-service account queries.
+		username = adminInfo.AdminUsername
+		logUserId = -adminInfo.AdminID
+	} else {
+		username, _ = GetUsernameById(logUserId, false)
+	}
+
 	other := AuditOther{
 		Op:        &AuditOperation{Action: action, Params: params},
 		AdminInfo: adminInfo,
@@ -378,12 +392,46 @@ func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string,
 		return
 	}
 	err := createLog(log)
+	if err == nil {
+		c.Set("request_logged", true)
+	}
 	if err != nil {
 		logger.LogError(c, common.LogText("failed to record log: %s", err.Error()))
 	}
 }
 
+// RecordUnmeteredRequest covers authenticated calls that have no settlement
+// record (for example a selection failure, task lookup or waived call).
+// Never capture query strings, bodies or unauthenticated token guesses.
+func RecordUnmeteredRequest(c *gin.Context) {
+	if c.GetBool("request_logged") || c.GetInt("id") <= 0 || LOG_DB == nil {
+		return
+	}
+	if _, logged := c.Get(string(constant.ContextKeyConsumeLog)); logged && common.LogConsumeEnabled {
+		return
+	}
+	row := &Log{Type: LogTypeRequest, CreatedAt: common.GetTimestamp(), RequestId: c.GetString(common.RequestIdKey), UserId: c.GetInt("id"),
+		Username: c.GetString("username"), TokenId: c.GetInt("token_id"), TokenName: c.GetString("token_name"),
+		ModelName: c.GetString(string(constant.ContextKeyOriginalModel)), ChannelId: c.GetInt("channel_id"),
+		Group: c.GetString(string(constant.ContextKeyUsingGroup)), IsStream: c.GetBool(string(constant.ContextKeyIsStream))}
+	if !scopeRequestLog(c, row) || row.SiteID <= 0 {
+		return
+	}
+	status := c.Writer.Status()
+	if status >= 400 {
+		row.Type = LogTypeError
+	}
+	other := NewLogOther()
+	other.SetPublic("status_code", status)
+	other.SetPublic("request_path", c.FullPath())
+	row.Other = other.JSONString()
+	if err := createLog(row); err != nil {
+		logger.LogError(c, common.LogText("failed to record log: %s", err.Error()))
+	}
+}
+
 type RecordConsumeLogParams struct {
+	SharedAttemptID  string            `json:"-"`
 	ChannelId        int               `json:"channel_id"`
 	PromptTokens     int               `json:"prompt_tokens"`
 	CompletionTokens int               `json:"completion_tokens"`
@@ -440,9 +488,17 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	if !scopeRequestLog(c, log) {
 		return
 	}
-	err := createLog(log)
+	var err error
+	if params.SharedAttemptID != "" {
+		err = RecordSharedRetailLog(params.SharedAttemptID, log)
+	} else {
+		err = createLog(log)
+	}
 	if err != nil {
 		logger.LogError(c, common.LogText("failed to record log: %s", err.Error()))
+	}
+	if err == nil {
+		c.Set("request_logged", true)
 	}
 	if common.DataExportEnabled {
 		var cacheReadTokens, cacheCreationTokens int
@@ -528,20 +584,30 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 // LogFilter holds usage-log search criteria. Personal queries scope the logs
 // by user ID before applying these filters.
 type LogFilter struct {
-	Type              int
-	StartTimestamp    int64
-	EndTimestamp      int64
-	ModelName         string
-	Username          string
-	TokenName         string
-	Channel           int
-	Group             string
-	RequestId         string
-	UpstreamRequestId string
+	SiteID, OrganizationID, UserID int
+	Type                           int
+	StartTimestamp                 int64
+	EndTimestamp                   int64
+	ModelName                      string
+	Username                       string
+	TokenName                      string
+	Channel                        int
+	Group                          string
+	RequestId                      string
+	UpstreamRequestId              string
 }
 
 func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {
 	var err error
+	if f.OrganizationID != 0 {
+		tx = tx.Where("logs.organization_id = ?", f.OrganizationID)
+	}
+	if f.SiteID != 0 {
+		tx = tx.Where("logs.site_id = ?", f.SiteID)
+	}
+	if f.UserID != 0 {
+		tx = tx.Where("logs.user_id = ?", f.UserID)
+	}
 	if f.Type != LogTypeUnknown {
 		tx = tx.Where("logs.type = ?", f.Type)
 	}
@@ -589,6 +655,11 @@ func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int
 		return nil, 0, err
 	}
 
+	return logs, total, FillLogChannelNames(logs)
+}
+
+// Only the platform holds the human-readable channel names.
+func FillLogChannelNames(logs []*Log) error {
 	channelIds := types.NewSet[int]()
 	for _, log := range logs {
 		if log.ChannelId != 0 {
@@ -616,8 +687,8 @@ func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int
 			}
 		} else {
 			// Bulk query channels from DB
-			if err = DB.Table("channels").Select("id, name").Where("id IN ?", channelIds.Items()).Find(&channels).Error; err != nil {
-				return logs, total, err
+			if err := DB.Table("channels").Select("id, name").Where("id IN ?", channelIds.Items()).Find(&channels).Error; err != nil {
+				return err
 			}
 		}
 		channelMap := make(map[int]string, len(channels))
@@ -629,7 +700,7 @@ func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int
 		}
 	}
 
-	return logs, total, err
+	return nil
 }
 
 const logSearchCountLimit = 10000
@@ -733,6 +804,40 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 		return stat, err
 	}
 	return sumUsedQuota(logs, startTimestamp, endTimestamp, modelName, tokenName, channel, group)
+}
+
+func LogWindow(ctx context.Context, filter LogFilter, high, offset, limit int, beforeTime int64, beforeID int) (rows []*Log, total int64, snapshot int, err error) {
+	if offset < 0 || limit < 1 || limit > 100 || high < 0 || beforeID < 0 || beforeTime < 0 {
+		return nil, 0, 0, ErrOrganizationInput
+	}
+	db := LOG_DB.WithContext(ctx).Model(&Log{})
+	if high == 0 {
+		if err = db.Session(&gorm.Session{}).Select("COALESCE(MAX(id), 0)").Scan(&high).Error; err != nil {
+			return
+		}
+	}
+	snapshot = high
+	db, err = filter.apply(db.Where("logs.id <= ?", high))
+	if err != nil {
+		return
+	}
+	if beforeID > 0 {
+		db = db.Where("(logs.created_at, logs.id) < (?, ?)", beforeTime, beforeID)
+	} else if err = db.Session(&gorm.Session{}).Count(&total).Error; err != nil {
+		return
+	}
+	err = db.Order("logs.created_at DESC, logs.id DESC").Offset(offset).Limit(limit).Find(&rows).Error
+	return
+}
+
+func FilteredUsageStats(filter LogFilter) (Stat, error) {
+	start, end := filter.StartTimestamp, filter.EndTimestamp
+	filter.Type, filter.StartTimestamp, filter.EndTimestamp = LogTypeConsume, 0, 0
+	db, err := filter.apply(LOG_DB)
+	if err != nil {
+		return Stat{}, err
+	}
+	return sumUsedQuota(db, start, end, "", "", 0, "")
 }
 
 func SumUserUsedQuota(userId int, startTimestamp, endTimestamp int64, modelName, tokenName string, channel int, group string) (Stat, error) {

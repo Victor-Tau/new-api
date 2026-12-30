@@ -35,6 +35,9 @@ import {
   FormItem,
 } from '@/components/ui/form'
 import { Switch } from '@/components/ui/switch'
+import { ROLE } from '@/lib/roles'
+import { splitPlatform } from '@/lib/site'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { useEnterpriseWrite } from './api'
 import {
@@ -44,13 +47,16 @@ import {
   type ModelGroup,
 } from './lib/platform'
 import { PlatformField, usePlatform, WriteDialog } from './platform-form'
+import { PlatformPublication } from './platform-publication'
 
 export function ModelGroups(props: { rows: ModelGroup[] }) {
   const { t } = useTranslation()
+  const root = useAuthStore((s) => s.auth.user?.role === ROLE.SUPER_ADMIN)
   const { manageChannels } = usePlatform()
   const [draft, setDraft] = useState<ModelGroup | 'new'>()
   return (
     <div className='grid min-w-0 gap-4'>
+      {root && splitPlatform && <PlatformPublication />}
       {manageChannels && (
         <Button className='justify-self-start' onClick={() => setDraft('new')}>
           {t('Create model group')}

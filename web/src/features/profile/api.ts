@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { api } from '@/lib/api'
 import type { CustomOAuthBinding } from '@/lib/oauth'
 import { authRequestOptions, authResult } from '@/lib/secure-verification'
+import { splitPlatform } from '@/lib/site'
 import type { LoginSession } from '@/stores/auth-store'
 
 import { normalizeUserSettings } from './lib/user-settings'
@@ -51,9 +52,13 @@ export async function getUserProfile(): Promise<ApiResponse<UserProfile>> {
 export async function updateUserProfile(
   data: UpdateUserRequest
 ): Promise<ApiResponse> {
-  const res = await api.put('/api/user/self', data, {
-    acceptAuthRotation: Boolean(data.password),
-  })
+  const res = await api.put(
+    splitPlatform ? '/api/admin/administrators/self' : '/api/user/self',
+    data,
+    {
+      acceptAuthRotation: Boolean(data.password),
+    }
+  )
   return res.data
 }
 
@@ -63,13 +68,17 @@ export function changeAccountPassword(
   signal: AbortSignal
 ): Promise<AccountSecurityResult & { has_password: boolean }> {
   return authResult(
-    api.put('/api/user/self', data, {
-      ...authRequestOptions,
-      headers: { 'X-Security-Proof': proofToken },
-      acceptAuthRotation: true,
-      singleUseAuthorization: true,
-      signal,
-    })
+    api.put(
+      splitPlatform ? '/api/admin/administrators/self' : '/api/user/self',
+      data,
+      {
+        ...authRequestOptions,
+        headers: { 'X-Security-Proof': proofToken },
+        acceptAuthRotation: true,
+        singleUseAuthorization: true,
+        signal,
+      }
+    )
   )
 }
 
@@ -94,7 +103,10 @@ export async function updateUserSettings(
 export async function updateUserLanguage(
   language: string
 ): Promise<ApiResponse> {
-  const res = await api.put('/api/user/self', { language })
+  const res = await api.put(
+    splitPlatform ? '/api/admin/administrators/self' : '/api/user/self',
+    { language }
+  )
   return res.data
 }
 
@@ -145,7 +157,9 @@ export function startEmailBinding(
 ): Promise<EmailBindingFlow> {
   return authResult(
     api.post(
-      '/api/oauth/email/bind/start',
+      splitPlatform
+        ? '/api/admin/administrators/email/start'
+        : '/api/oauth/email/bind/start',
       { email },
       {
         ...authRequestOptions,
@@ -163,7 +177,9 @@ export function resendEmailBinding(
 ): Promise<EmailBindingFlow> {
   return authResult(
     api.post(
-      '/api/oauth/email/bind/resend',
+      splitPlatform
+        ? '/api/admin/administrators/email/resend'
+        : '/api/oauth/email/bind/resend',
       { flow_token: flowToken },
       {
         ...authRequestOptions,
@@ -182,7 +198,9 @@ export function bindEmail(
 ): Promise<AccountSecurityResult> {
   return authResult(
     api.post(
-      '/api/oauth/email/bind',
+      splitPlatform
+        ? '/api/admin/administrators/email'
+        : '/api/oauth/email/bind',
       { flow_token: flowToken, new_code: newCode, old_code: oldCode },
       {
         ...authRequestOptions,

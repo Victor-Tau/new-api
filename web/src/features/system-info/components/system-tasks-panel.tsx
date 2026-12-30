@@ -16,16 +16,25 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query'
 import { ListChecks, RefreshCw } from 'lucide-react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useChannelUpstreamUpdates } from '@/features/channels/hooks/use-channel-upstream-updates'
+import {
+  handleTestAllChannels,
+  handleUpdateAllBalances,
+} from '@/features/channels/lib/channel-actions'
 import { listSystemTasks } from '@/features/system-settings/api'
+import { SystemTaskSourceSelect } from '@/features/system-settings/maintenance/system-task-source'
+import type { SystemTaskSource } from '@/features/system-settings/types'
 import { createServerError } from '@/lib/server-error-message'
+import { splitPlatform } from '@/lib/site'
 import { cn } from '@/lib/utils'
 
 import { SystemTaskHistory } from './system-task-history'
@@ -35,10 +44,15 @@ const ACTIVE_POLL_INTERVAL_MS = 8000
 
 export function SystemTasksPanel() {
   const { t } = useTranslation()
+  const [owner, setOwner] = useState<SystemTaskSource>('platform')
+  const source = splitPlatform ? owner : undefined
   const tasksQuery = useQuery({
-    queryKey: ['system-info', 'system-tasks', 'active'],
+    queryKey: ['system-info', 'system-tasks', 'active', source],
     queryFn: async () => {
-      const res = await listSystemTasks(100, { scope: 'active' })
+      const res = await listSystemTasks(100, {
+        scope: 'active',
+        ...(source ? { source } : {}),
+      })
       if (!res.success || !Array.isArray(res.data)) {
         throw createServerError(res, t('We could not load system tasks.'))
       }
@@ -107,6 +121,13 @@ export function SystemTasksPanel() {
         </div>
       </div>
 
+      {source && (
+        <div className='flex flex-wrap items-center gap-2 border-b px-4 py-3 sm:px-5'>
+          <SystemTaskSourceSelect value={source} onChange={setOwner} />
+          {source === 'platform' && <ChannelTasks />}
+        </div>
+      )}
+
       <div aria-busy={tasksQuery.isFetching}>
         {loading && (
           <div className='space-y-2 p-4 sm:p-5'>
@@ -154,8 +175,58 @@ export function SystemTasksPanel() {
         )}
       </div>
       <div className='p-4 pt-0 sm:p-5 sm:pt-0'>
-        <SystemTaskHistory activeRefreshAt={tasksQuery.dataUpdatedAt} />
+        <SystemTaskHistory
+          key={source}
+          source={source}
+          activeRefreshAt={tasksQuery.dataUpdatedAt}
+        />
       </div>
     </section>
+  )
+}
+
+function ChannelTasks() {
+  const { t } = useTranslation()
+  const client = useQueryClient()
+  const refresh = () =>
+    client.invalidateQueries({ queryKey: ['system-info', 'system-tasks'] })
+  const upstream = useChannelUpstreamUpdates(refresh)
+  const start = useMutation({
+    mutationFn: async (kind: 'test' | 'balance') => {
+      if (kind === 'test') await handleTestAllChannels(client)
+      else await handleUpdateAllBalances(client)
+    },
+    onSettled: refresh,
+  })
+  return (
+    <>
+      <Button
+        type='button'
+        size='sm'
+        variant='outline'
+        disabled={start.isPending}
+        onClick={() => start.mutate('test')}
+      >
+        {t('Test All Channels')}
+      </Button>
+      <Button
+        type='button'
+        size='sm'
+        variant='outline'
+        disabled={start.isPending}
+        onClick={() => start.mutate('balance')}
+      >
+        {t('Update All Balances')}
+      </Button>
+      <Button
+        type='button'
+        size='sm'
+        variant='outline'
+        disabled={upstream.detectAllLoading}
+        onClick={() => void upstream.detectAllUpdates()}
+      >
+        {t('Detect All Upstream Updates')}
+      </Button>
+    </>
   )
 }

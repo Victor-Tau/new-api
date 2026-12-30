@@ -2,6 +2,7 @@
 
 | 任务 | 入口 | 注意事项 |
 | --- | --- | --- |
+| 安装 1.0.0 独立服务 | [`domain-stack`](./domain-stack) | 从仓库根按[四服务 Docker 安装](../docs/deployment/deployment.md#四服务-docker-安装)执行，生成凭据时使用仓库外的新目录 |
 | 检查版本并推送发布标签 | [`publish`](./publish) | 先执行 `scripts/publish --check <tag>`，再按[发布流程](../docs/deployment/deployment.md#维护者发布)操作 |
 | 截取个人日志及管理员列表、时间线和传输面板 | [`usage-log-screenshots.mjs`](./usage-log-screenshots.mjs) | 准备 `web/dist`、Chrome、中文字体和 `playwright-core` 后，从仓库根执行 `node scripts/usage-log-screenshots.mjs`。仅使用合成数据，桌面和移动端截图输出到 `screenshots/` |
 | 测量真实上游响应时间 | [`time_test.sh`](./time_test.sh) | `./scripts/time_test.sh <domain> <key> <count> [<model>]` 会真实调用上游并计费 |

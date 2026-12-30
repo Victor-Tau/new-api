@@ -79,6 +79,13 @@ export function CommonLogsStats() {
     placeholderData: (previousData) => previousData,
   })
 
+  if (stats?.unavailable_sources?.length) {
+    return (
+      <span role='status' className='text-muted-foreground text-xs'>
+        {t('Statistics are incomplete')}
+      </span>
+    )
+  }
   if (isLoading) {
     return (
       <div className='flex items-center gap-2'>

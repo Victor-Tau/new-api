@@ -35,6 +35,7 @@ const EMPTY_LOGS: AuditLog[] = []
 
 export function AuditLogViewer(props: {
   scope: 'all' | 'self'
+  source?: AuditFilters['source']
   accessOnly?: boolean
   currentTokenRef?: string
   // The token scope the viewer opens with and returns to on reset.
@@ -47,6 +48,7 @@ export function AuditLogViewer(props: {
   const defaultTokenScope = props.defaultTokenScope ?? 'all'
   const [tokenScope, setTokenScope] = useState<string>(defaultTokenScope)
   const params = { ...filters }
+  if (props.source) params.source = props.source
   if (props.accessOnly) params.category = 'access_token'
   if (tokenScope === 'current') params.token_ref = props.currentTokenRef
   if (tokenScope === 'historical') {

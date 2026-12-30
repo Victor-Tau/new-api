@@ -107,6 +107,9 @@ func PrepareOrganizationUsers() error {
 		return err
 	}
 	configurePrimaryPool(pool)
+	if err := checkLegacyStore(directory); err != nil {
+		return err
+	}
 	if err := bindOrganizationDirectory(DB, directory); err != nil {
 		return err
 	}
@@ -152,8 +155,12 @@ func configureOrganizationSequence() error {
 }
 
 func verifyPublishedProfiles(directory *gorm.DB) error {
+	return verifyDirectoryProfiles(DB, directory)
+}
+
+func verifyDirectoryProfiles(primary, directory *gorm.DB) error {
 	var page []organizationPrincipal
-	return DB.Unscoped().FindInBatches(&page, 500, func(_ *gorm.DB, _ int) error {
+	return primary.Unscoped().FindInBatches(&page, 500, func(_ *gorm.DB, _ int) error {
 		revisions := make([]string, len(page))
 		for i, p := range page {
 			revisions[i] = p.Revision

@@ -7,7 +7,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -357,4 +360,128 @@ func TestLogResponseLegacyErrorFallback(t *testing.T) {
 		assert.Equal(t, "legacy error", item.ErrorDetail.Message)
 	}
 	assert.Nil(t, logForResponse(&model.Log{Type: model.LogTypeConsume, Other: `{"error_code":"unrelated"}`}).ErrorDetail)
+}
+
+func TestPlatformLogPagesAndExport(t *testing.T) {
+	assert.Equal(t, []string{"retail", "enterprise"}, permittedLogOrigins("", true, true))
+	assert.Equal(t, []string{"enterprise"}, permittedLogOrigins("all", false, true))
+	assert.Empty(t, permittedLogOrigins("enterprise", true, false))
+	assert.Empty(t, permittedLogOrigins("", false, false))
+	var origins []*logOrigin
+	var expected []*model.Log
+	for _, name := range []string{"retail", "enterprise"} {
+		var rows []*model.Log
+		for i := 107; i > 0; i-- {
+			row := &model.Log{Id: i, UserId: 7, Username: "same", CreatedAt: int64(i / 3), Source: name, RequestId: fmt.Sprintf("%s-%d", name, i)}
+			if name == "enterprise" {
+				row.OrganizationID = 1 + i%2
+				row.Type = model.LogTypeError
+			} else {
+				row.Type = model.LogTypeConsume
+			}
+			rows = append(rows, row)
+			expected = append(expected, row)
+		}
+		o := &logOrigin{name: name, read: func(q url.Values) (int, []byte) {
+			n, _ := strconv.Atoi(q.Get("log_limit"))
+			from, _ := strconv.Atoi(q.Get("log_offset"))
+			assert.LessOrEqual(t, n, 100)
+			if cursor := q.Get("log_before_id"); cursor != "" {
+				id, _ := strconv.Atoi(cursor)
+				from = len(rows) - id + 1
+			}
+			result, err := common.Marshal(gin.H{"success": true, "data": logWindow{rows[from:min(from+n, len(rows))], int64(len(rows)), 107}})
+			require.NoError(t, err)
+			return 200, result
+		}}
+		origins = append(origins, o)
+	}
+	slices.SortFunc(expected, compareLog)
+	for _, size := range []int{1, 17, 100} {
+		for _, o := range origins {
+			o.initial, _ = o.load(0, size, nil)
+		}
+		for offset := 0; offset <= len(expected)+size; offset += size {
+			got, err := logPage(origins, offset, size)
+			require.NoError(t, err)
+			assert.Equal(t, expected[min(offset, len(expected)):min(offset+size, len(expected))], got)
+		}
+	}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	exportPlatformLogs(c, origins)
+	lines := strings.Split(w.Body.String(), "\n")
+	require.Len(t, lines, len(expected)+1)
+	for i, log := range expected {
+		var row model.Log
+		require.NoError(t, common.UnmarshalJsonStr(lines[i], &row))
+		assert.Equal(t, log.Source, row.Source)
+		assert.Equal(t, log.RequestId, row.RequestId)
+	}
+	assert.Contains(t, lines[len(expected)], `"count":214`)
+}
+
+func TestLogWindowIsolationAndWatermark(t *testing.T) {
+	db := testdb.Open(t)
+	old := model.LOG_DB
+	model.LOG_DB = db
+	t.Cleanup(func() { model.LOG_DB = old })
+	require.NoError(t, db.AutoMigrate(&model.Log{}))
+	seed := []model.Log{
+		{SiteID: 1, OrganizationID: 1, Username: "same", UserId: 7, CreatedAt: 100, Type: model.LogTypeError},
+		{SiteID: 2, OrganizationID: 2, Username: "same", UserId: 7, CreatedAt: 100, Type: model.LogTypeConsume, Quota: 400},
+		{SiteID: 1, OrganizationID: 1, Username: "same", UserId: 7, CreatedAt: 100, Type: model.LogTypeConsume, Quota: 9},
+	}
+	require.NoError(t, db.Create(&seed).Error)
+	filter := model.LogFilter{SiteID: 1, UserID: 7, OrganizationID: 1, Username: "same"}
+	rows, total, high, err := model.LogWindow(t.Context(), filter, 0, 0, 1, 0, 0)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, total)
+	require.Len(t, rows, 1)
+	assert.Equal(t, 9, rows[0].Quota)
+	require.NoError(t, db.Create(&model.Log{SiteID: 1, OrganizationID: 1, Username: "same", UserId: 7, CreatedAt: 105, Type: model.LogTypeRequest}).Error)
+	older, _, _, err := model.LogWindow(t.Context(), filter, high, 0, 10, 100, rows[0].Id)
+	require.NoError(t, err)
+	require.Len(t, older, 1)
+	assert.Equal(t, model.LogTypeError, older[0].Type)
+	stat, err := model.FilteredUsageStats(filter)
+	require.NoError(t, err)
+	assert.Equal(t, 9, stat.Quota)
+}
+
+func TestUnmeteredRequestLogging(t *testing.T) {
+	old := model.LOG_DB
+	model.LOG_DB = testdb.Open(t)
+	t.Cleanup(func() { model.LOG_DB = old })
+	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
+	site := &model.Site{ID: 9, Kind: model.SiteRetail, Status: "active"}
+	engine := gin.New()
+	engine.POST("/v1/tasks/:key", func(c *gin.Context) {
+		if c.Param("key") != "anonymous" {
+			c.Set("id", 17)
+			c.Set("username", "reader")
+		}
+		c.Set("request_logged", c.Param("key") == "settled")
+		c.Set(common.RequestIdKey, common.NewRequestId())
+		if c.Param("key") == "rejected" {
+			c.Status(http.StatusForbidden)
+		}
+		model.RecordUnmeteredRequest(c)
+	})
+	for _, key := range []string{"anonymous", "settled", "rejected", "success"} {
+		req := httptest.NewRequestWithContext(model.WithSite(t.Context(), site), http.MethodPost, "/v1/tasks/"+key+"?key=private-token", strings.NewReader("private-body"))
+		engine.ServeHTTP(httptest.NewRecorder(), req)
+	}
+	var rows []model.Log
+	require.NoError(t, model.LOG_DB.Order("id").Find(&rows).Error)
+	require.Len(t, rows, 2)
+	assert.Equal(t, model.LogTypeError, rows[0].Type)
+	assert.Equal(t, model.LogTypeRequest, rows[1].Type)
+	for _, row := range rows {
+		assert.Equal(t, 17, row.UserId)
+		assert.Equal(t, site.ID, row.SiteID)
+		assert.NotEmpty(t, row.RequestId)
+		assert.Contains(t, row.Other, "/v1/tasks/:key")
+		assert.NotContains(t, row.Other, "private-")
+	}
 }

@@ -133,3 +133,11 @@ func sameItems[T comparable](a, b []T) bool {
 func (s *Scope) Clone() *Scope {
 	return &Scope{Models: append([]string{}, s.Models...), ChannelTypes: append([]int{}, s.ChannelTypes...)}
 }
+
+// ApplyPublishedInstances swaps the already decoded, validated list. The
+// enclosing policy gate pins it together with the corresponding registry.
+func ApplyPublishedInstances(instances Instances) {
+	instancesMu.Lock()
+	requestPluginSetting.Instances = instances
+	instancesMu.Unlock()
+}

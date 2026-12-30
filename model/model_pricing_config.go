@@ -484,6 +484,10 @@ func installedTaskPluginModels(key string) ([]string, error) {
 }
 
 func ValidateModelPricing(name string, values PricingValues) error {
+	return validatePricingForGeneration(name, values, jsplugin.DefaultRegistry.Generation())
+}
+
+func validatePricingForGeneration(name string, values PricingValues, generation *jsplugin.RoutingGeneration) error {
 	variants := make(map[string]any)
 	for key, expression := range billing_setting.GetPluginBillingExprCopy() {
 		if plugin, model, ok := billing_setting.SplitPluginBillingExprKey(key); ok && model == name {
@@ -494,16 +498,19 @@ func ValidateModelPricing(name string, values PricingValues) error {
 	if expression, ok := billing_setting.GetBillingExpr(name); ok {
 		previous["billing_setting.billing_expr"] = expression
 	}
-	return validateModelPricing(name, values, previous)
+	return validateModelPricingForGeneration(name, values, previous, generation)
 }
 
 // Writes pass the locked database snapshot here, so allowing an unchanged stale
 // override cannot bypass validation through an out-of-date process-local cache.
 func validateModelPricing(name string, values, previous PricingValues) error {
+	return validateModelPricingForGeneration(name, values, previous, jsplugin.DefaultRegistry.Generation())
+}
+
+func validateModelPricingForGeneration(name string, values, previous PricingValues, generation *jsplugin.RoutingGeneration) error {
 	if strings.TrimSpace(name) == "" {
 		return errors.New("model name is required")
 	}
-	generation := jsplugin.DefaultRegistry.Generation()
 	previousVariants, _ := previous[billing_setting.PluginBillingExprOption].(map[string]any)
 	variants := map[string]any{}
 	if value, exists := values[billing_setting.PluginBillingExprOption]; exists {

@@ -52,7 +52,7 @@ import type {
 import { getPlatformSections } from '@/features/enterprise/lib/platform-navigation'
 import { hasPermission } from '@/lib/admin-permissions'
 import { ROLE } from '@/lib/roles'
-import { siteKind } from '@/lib/site'
+import { siteKind, splitPlatform } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
 /**
@@ -226,6 +226,36 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
     ],
   }
   if (!platform) return { navGroups: [chat, general, personal, admin] }
+
+  if (splitPlatform) {
+    general.items = general.items.filter(
+      (item) =>
+        item.url === '/usage-logs/audit' ||
+        hasPermission(user, 'retail', 'logs') ||
+        (item.url === '/usage-logs/common' &&
+          hasPermission(user, 'organization', 'logs'))
+    )
+    admin.items = admin.items.filter((item) => {
+      switch (item.url) {
+        case '/users':
+          return hasPermission(user, 'retail', 'read')
+        case '/channels':
+          return hasPermission(user, 'channel', 'read')
+        case '/invoice-management':
+        case '/subscriptions':
+        case '/redemption-codes':
+          return hasPermission(user, 'retail', 'billing_read')
+        default:
+          return (
+            !item.requiredRole ||
+            (user?.role ?? ROLE.GUEST) >= item.requiredRole
+          )
+      }
+    })
+    for (const item of admin.items) {
+      if (item.url === '/users') item.title = t('Personal users')
+    }
+  }
 
   general.items = general.items.filter((item) => {
     if (item.url === '/keys' || item.url === '/dashboard/overview') return false

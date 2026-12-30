@@ -66,11 +66,13 @@ const historyAmountOptions = {
 }
 
 interface BillingHistoryDialogProps {
+  readOnly?: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
 }
 
 export function BillingHistoryDialog({
+  readOnly,
   open,
   onOpenChange,
 }: BillingHistoryDialogProps) {
@@ -281,7 +283,7 @@ export function BillingHistoryDialog({
                       </div>
 
                       {/* Admin Actions */}
-                      {isAdmin && record.status === 'pending' && (
+                      {isAdmin && !readOnly && record.status === 'pending' && (
                         <div className='mt-4 flex justify-end'>
                           <Button
                             size='sm'

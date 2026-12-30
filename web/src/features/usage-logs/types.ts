@@ -50,6 +50,8 @@ export interface CommonFilters {
  * Common logs specific filters
  */
 export interface CommonLogFilters extends CommonFilters {
+  source?: string
+  organizationId?: string
   model?: string
   token?: string
   group?: string
@@ -444,6 +446,7 @@ export interface LogOtherData extends Omit<LogErrorDetail, 'message'> {
  * Log statistics data
  */
 export interface LogStatistics {
+  unavailable_sources?: string[]
   quota: number
   rpm: number
   tpm: number
@@ -586,6 +589,8 @@ export interface TaskArtifactsResponse {
 // ============================================================================
 
 export interface GetLogsParams {
+  source?: string
+  organization_id?: string
   p?: number
   page_size?: number
   type?: number
@@ -604,6 +609,7 @@ export interface GetLogsResponse {
   success: boolean
   message?: string
   data?: {
+    unavailable_sources?: string[]
     items: UsageLog[] | MidjourneyLog[] | TaskLog[]
     total: number
     page: number

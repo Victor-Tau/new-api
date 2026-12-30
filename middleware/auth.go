@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -61,6 +62,16 @@ func authHelper(c *gin.Context, minRole int) {
 	if user.Status != common.UserStatusEnabled {
 		abortWithWebMessage(c, http.StatusUnauthorized, "AUTH_USER_DISABLED", common.NewMessage("User has been banned"))
 		return
+	}
+	if domain.Current() == domain.Platform && minRole >= common.RoleAdminUser {
+		// Setup grants a restricted session for enrollment. An administrator must
+		// have an active second factor before accessing any management endpoint.
+		state, err := model.GetUserVerificationState(user.Id)
+		if err != nil || state.AuthVersion != identity.UserAuthVersion || state.Role != user.Role ||
+			state.Status != common.UserStatusEnabled || !state.HasPasskey && !state.HasTwoFA {
+			abortWithWebMessage(c, http.StatusForbidden, "SECURITY_METHOD_UNAVAILABLE", common.NewMessage("This verification method is currently unavailable."))
+			return
+		}
 	}
 	if user.Role < minRole {
 		abortWithWebMessage(c, http.StatusForbidden, "AUTH_INSUFFICIENT_PRIVILEGE", common.NewMessage("Unauthorized, insufficient privileges"))

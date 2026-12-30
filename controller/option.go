@@ -128,6 +128,10 @@ func GetOptions(c *gin.Context) {
 		Key:   "CompletionRatioMeta",
 		Value: buildCompletionRatioMetaValue(optionValues),
 	})
+	options, ok := ownerOptions(c, options)
+	if !ok {
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
@@ -185,6 +189,9 @@ func writePasskeyDomainSettingsError(c *gin.Context, err error) {
 }
 
 func UpdateOption(c *gin.Context) {
+	if platformOption(c) {
+		return
+	}
 	var option OptionUpdateRequest
 	err := common.DecodeJson(c.Request.Body, &option)
 	if err != nil {

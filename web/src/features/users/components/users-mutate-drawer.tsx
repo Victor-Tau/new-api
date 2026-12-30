@@ -19,8 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
 import { Pencil } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useEffect, useState } from 'react'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -81,6 +81,7 @@ import { accountPasswordSchema } from '@/lib/password-policy'
 import { ROLE } from '@/lib/roles'
 import { AuthOperationError } from '@/lib/secure-verification'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { splitPlatform } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -124,7 +125,8 @@ export function UsersMutateDrawer({
   const [loadedUserId, setLoadedUserId] = useState<number>()
   // Matrix as loaded from the server; an unchanged matrix is not resubmitted so
   // routine edits of an administrator do not require step-up verification.
-  const loadedPermissions = useRef<AdminPermissionMatrix | undefined>(undefined)
+  const [loadedPermissions, setLoadedPermissions] =
+    useState<AdminPermissionMatrix>()
 
   // Fetch groups
   const { data: groupsData } = useQuery({
@@ -156,7 +158,7 @@ export function UsersMutateDrawer({
         .then((result) => {
           if (!active) return
           if (result.success && result.data) {
-            loadedPermissions.current = result.data.admin_permissions
+            setLoadedPermissions(result.data.admin_permissions)
             form.reset(transformUserToFormDefaults(result.data))
             setLoadedUserId(result.data.id)
           } else {
@@ -179,9 +181,13 @@ export function UsersMutateDrawer({
   const currencyLabel = getCurrencyLabel()
   const tokensOnly = currencyMeta.kind === 'tokens'
 
-  const currentQuotaRaw = form.watch('quota_dollars') || 0
-  const selectedRole = form.watch('role')
-  const canEditAdminPermissions = currentUser?.role === ROLE.SUPER_ADMIN
+  const currentQuotaRaw =
+    useWatch({ control: form.control, name: 'quota_dollars' }) || 0
+  const selectedRole = useWatch({ control: form.control, name: 'role' })
+  const canEditAdminPermissions =
+    !splitPlatform && currentUser?.role === ROLE.SUPER_ADMIN
+  const canAdjust =
+    !splitPlatform || hasPermission(currentUser, 'retail', 'billing_write')
   const targetIsAdmin = (selectedRole ?? currentRow?.role ?? 0) >= ROLE.ADMIN
   const growthLoaded = currentRow?.id === loadedUserId
 
@@ -208,10 +214,7 @@ export function UsersMutateDrawer({
         payload.admin_permissions &&
         JSON.stringify(payload.admin_permissions) ===
           JSON.stringify(
-            normalizeAdminPermissions(
-              loadedPermissions.current,
-              permissionCatalog
-            )
+            normalizeAdminPermissions(loadedPermissions, permissionCatalog)
           )
       ) {
         delete payload.admin_permissions
@@ -279,7 +282,7 @@ export function UsersMutateDrawer({
     try {
       const result = requireServerSuccess(await getUser(currentRow.id))
       if (result.success && result.data) {
-        loadedPermissions.current = result.data.admin_permissions
+        setLoadedPermissions(result.data.admin_permissions)
         form.reset(transformUserToFormDefaults(result.data))
       }
       triggerRefresh()
@@ -343,7 +346,7 @@ export function UsersMutateDrawer({
                   )}
                 />
 
-                {!isUpdate && (
+                {!splitPlatform && !isUpdate && (
                   <FormField
                     control={form.control}
                     name='role'
@@ -492,6 +495,7 @@ export function UsersMutateDrawer({
                           <Button
                             type='button'
                             variant='outline'
+                            disabled={!canAdjust}
                             onClick={() => setQuotaDialogOpen(true)}
                           >
                             <Pencil className='mr-1 h-4 w-4' />
@@ -523,7 +527,7 @@ export function UsersMutateDrawer({
                               className='flex-1'
                             />
                           </FormControl>
-                          {currentRow && (
+                          {canAdjust && currentRow && (
                             <UserGrowthDialog
                               key={currentRow.id}
                               userId={currentRow.id}

@@ -48,12 +48,16 @@ func ClientRequestHeaders(header http.Header) map[string]string {
 const maxTaskPluginPersistedJSONBytes = 1 << 20
 
 type TaskAdaptor struct {
-	plugin         *pluginruntime.LoadedPlugin
-	info           *relaycommon.RelayInfo
-	submit         *requestDescriptor
-	routeRequest   *pluginruntime.RouteRequestContext
-	requestHeaders map[string]string
-	files          []map[string]any
+	executionChannel *model.Channel
+	remote           *TaskPlan
+	outcome          *TaskReply
+	poll             *TaskPoll
+	plugin           *pluginruntime.LoadedPlugin
+	info             *relaycommon.RelayInfo
+	submit           *requestDescriptor
+	routeRequest     *pluginruntime.RouteRequestContext
+	requestHeaders   map[string]string
+	files            []map[string]any
 	// hookRequestBody is hookRequestSource as hooks receive it.
 	hookRequestSource map[string]any
 	hookRequestBody   any
@@ -162,6 +166,9 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 			return taskErr
 		}
 	}
+	if SiteExecution() {
+		return a.planTask(c, info)
+	}
 	if _, err := a.buildSubmit(c, info); err != nil {
 		// utils.fetch failures in the build hook name the host fetched: the
 		// channel base URL or one of the plugin's allowed hosts, which an
@@ -189,6 +196,9 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 }
 
 func (a *TaskAdaptor) EstimateBillingValidated(c *gin.Context, info *relaycommon.RelayInfo) (map[string]float64, error) {
+	if a.remote != nil {
+		return a.remote.Ratios, nil
+	}
 	usageContext := a.submitContext(c, info)
 	usageContext["usagePurpose"] = "billing_ratios"
 	return a.usageRatios(c.Request.Context(), []string{info.UpstreamModelName, info.OriginModelName}, "extractUsage", usageContext)
@@ -204,6 +214,9 @@ func (a *TaskAdaptor) ExtractUsageFacts(c *gin.Context, info *relaycommon.RelayI
 }
 
 func (a *TaskAdaptor) ExtractUsageFactsValidated(c *gin.Context, info *relaycommon.RelayInfo) (map[string]any, error) {
+	if a.remote != nil {
+		return a.remote.Facts, nil
+	}
 	if !a.hasHook(c.Request.Context(), "extractUsage") {
 		return nil, nil
 	}
@@ -228,6 +241,9 @@ func (a *TaskAdaptor) ExtractUsageFactsValidated(c *gin.Context, info *relaycomm
 }
 
 func (a *TaskAdaptor) AdjustBillingOnSubmit(info *relaycommon.RelayInfo, taskData []byte) map[string]float64 {
+	if a.outcome != nil {
+		return a.outcome.Ratios
+	}
 	if a.keepReservation {
 		return nil
 	}
@@ -291,6 +307,9 @@ func (a *TaskAdaptor) BuildRequestHeader(_ *gin.Context, req *http.Request, _ *r
 }
 
 func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayInfo) (io.Reader, error) {
+	if a.remote != nil {
+		return nil, nil
+	}
 	descriptor, err := a.buildSubmit(c, info)
 	if err != nil {
 		return nil, err
@@ -411,6 +430,9 @@ func inlineJSONFilePlaceholders(c *gin.Context, body any) (any, error) {
 }
 
 func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, body io.Reader) (*http.Response, error) {
+	if a.remote != nil {
+		return a.commitTask(c, info)
+	}
 	wasStream := info.IsStream
 	info.IsStream = false
 	defer func() { info.IsStream = wasStream }()
@@ -496,6 +518,9 @@ func submitReplyLimit(c *gin.Context) int64 {
 }
 
 func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (submitted *channel.TaskSubmitResponse, taskErr *dto.TaskError) {
+	if a.outcome != nil {
+		return a.outcome.Result, nil
+	}
 	started := time.Now()
 	var responseBody any
 	var err error
@@ -661,6 +686,9 @@ func (a *TaskAdaptor) GetChannelName() string { return a.plugin.Meta.Name }
 func (a *TaskAdaptor) FetchMode() string      { return a.plugin.Meta.FetchMode }
 
 func (a *TaskAdaptor) FetchBatchTasks(baseURL, key string, tasks []*model.Task, proxy string) (*http.Response, error) {
+	if SiteExecution() {
+		return a.pollTasks(tasks, true)
+	}
 	// The host batches only tasks one credential account submitted, so the
 	// first task's account polls them all.
 	var first *model.Task
@@ -692,6 +720,9 @@ func (a *TaskAdaptor) FetchBatchTasks(baseURL, key string, tasks []*model.Task, 
 }
 
 func (a *TaskAdaptor) FetchTask(baseURL, key string, task *model.Task, proxy string) (*http.Response, error) {
+	if SiteExecution() {
+		return a.pollTasks([]*model.Task{task}, false)
+	}
 	if task != nil && task.PrivateData.Key != "" {
 		key = task.PrivateData.Key
 	}
@@ -853,6 +884,12 @@ func (a *TaskAdaptor) doFetchDescriptor(baseURL, key, proxy string, descriptor r
 }
 
 func (a *TaskAdaptor) ParseBatchResult(tasks []*model.Task, resp *http.Response, body []byte) (map[string]*service.BatchTaskResult, error) {
+	if SiteExecution() {
+		if a.poll == nil || a.poll.Batch == nil {
+			return nil, errRemote
+		}
+		return a.poll.Batch, nil
+	}
 	started := time.Now()
 	input := any(string(body))
 	var decoded any
@@ -933,6 +970,12 @@ func (a *TaskAdaptor) ParseBatchResult(tasks []*model.Task, resp *http.Response,
 }
 
 func (a *TaskAdaptor) ParseTaskResult(task *model.Task, resp *http.Response, body []byte) (*relaycommon.TaskInfo, error) {
+	if SiteExecution() {
+		if a.poll == nil || a.poll.Item == nil {
+			return nil, errRemote
+		}
+		return a.poll.Item, nil
+	}
 	started := time.Now()
 	input := any(string(body))
 	var decoded any
@@ -1434,7 +1477,7 @@ func (a *TaskAdaptor) applyChannelContext(ctx map[string]any, channelType int) {
 	if a.info == nil || !a.info.HasChannelMeta() || a.info.ChannelId == 0 || channelType == constant.ChannelTypeNewAPI {
 		return
 	}
-	channel, err := model.CacheGetChannel(a.info.ChannelId)
+	channel, err := a.hookChannel()
 	if err != nil {
 		return
 	}

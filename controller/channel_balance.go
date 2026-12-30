@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay/channel/providerplugin"
@@ -195,6 +196,10 @@ func balanceErrorText(err error, key string) string {
 // balances and disables what has none left, when the channel's automatic
 // disabling is on: the channel, or a multi-key plugin channel's empty keys.
 func updateBalanceInRun(channel *model.Channel) {
+	if domain.Current() == domain.Platform {
+		_, _ = platformBalance(channel)
+		return
+	}
 	if channel.Type == constant.ChannelTypeTaskPlugin {
 		plugin, ok := service.PluginOfChannel(channel)
 		if !ok || !pluginReportsBalance(plugin) {

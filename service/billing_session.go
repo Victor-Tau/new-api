@@ -578,3 +578,11 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 		return session, nil
 	}
 }
+
+// Settled distinguishes a confirmed posting from an ambiguous commit. A
+// failed settlement can also report NeedsRefund=false after delivery.
+func (s *BillingSession) Settled() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.settled
+}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
@@ -173,8 +174,7 @@ func pluginReadScope(pinned jsplugin.PinnedRoute, params map[string]string, grou
 			continue
 		}
 		if name := route.MatchParam; name != "" {
-			var config map[string]any
-			if params[name] == "" || common.Unmarshal(plugin.ChannelConfigFor(other.PluginConfig), &config) != nil || config[name] != params[name] {
+			if !pluginReadMatch(plugin, channel.OtherSettings, name, params[name]) {
 				continue
 			}
 		}
@@ -229,7 +229,13 @@ func readPluginUpstream(ctx context.Context, c *gin.Context, plugin *jsplugin.Lo
 			index := slices.Index(remaining, channel)
 			remaining = slices.Delete(remaining, index, index+1)
 			attempts++
-			status, raw, err := fetchPluginResource(ctx, plugin, channel, path)
+			var status int
+			var raw []byte
+			if domain.Current() == domain.Retail || domain.Current() == domain.Enterprise {
+				status, raw, err = remotePluginRead(ctx, c, channel, group)
+			} else {
+				status, raw, err = fetchPluginResource(ctx, plugin, channel, path)
+			}
 			if err == nil {
 				var body any
 				if err := common.Unmarshal(raw, &body); err != nil {
@@ -250,7 +256,7 @@ func readPluginUpstream(ctx context.Context, c *gin.Context, plugin *jsplugin.Lo
 }
 
 func fetchPluginResource(ctx context.Context, plugin *jsplugin.LoadedPlugin, candidate *model.Channel, path string) (int, []byte, error) {
-	channel, err := candidate.PluginReadSnapshot(ctx)
+	channel, err := pluginReadSnapshot(ctx, candidate)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -292,7 +298,7 @@ func fetchPluginResource(ctx context.Context, plugin *jsplugin.LoadedPlugin, can
 			// Both proactive refresh and a 401 retry can obtain credentials
 			// from a newer channel row. Check the binding before either send.
 			if plugin.HasProviderHook("refresh") || plugin.HasProviderHook("exchangeKey") {
-				current, err := channel.PluginReadSnapshot(ctx)
+				current, err := pluginReadSnapshot(ctx, channel)
 				if err != nil {
 					return nil, err
 				}

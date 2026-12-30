@@ -218,7 +218,7 @@ func applyOrganizationOperationAt(op OrganizationOperation, now time.Time) (*Org
 	}
 	var receipt *OrganizationLedger
 	var committing bool
-	err = DB.Transaction(func(tx *gorm.DB) error {
+	err = op.Actor.db().Transaction(func(tx *gorm.DB) error {
 		// Acquire the SQLite writer reservation before any reads. PostgreSQL
 		// and MySQL instead lock this organization's wallet row.
 		if tx.Dialector.Name() == "sqlite" {
@@ -284,7 +284,7 @@ func applyOrganizationOperationAt(op OrganizationOperation, now time.Time) (*Org
 	})
 	if err != nil {
 		// A transport failure during COMMIT does not imply a rollback.
-		if committing {
+		if committing && op.Actor.remote == nil {
 			found, readErr := organizationReceipt(DB, op, fingerprint)
 			if readErr != nil {
 				return nil, errors.Join(err, readErr)

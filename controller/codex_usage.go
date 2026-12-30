@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/codex"
 	"github.com/QuantumNous/new-api/service"
@@ -79,6 +80,22 @@ func fetchCodexChannelWhamData(
 	}
 	if ch.ChannelInfo.IsMultiKey {
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "multi-key channel is not supported"})
+		return
+	}
+
+	if domain.Current() == domain.Platform {
+		action := "codex-usage"
+		if c.Request.Method == http.MethodPost {
+			action = "codex-reset"
+		} else if strings.HasSuffix(c.FullPath(), "/reset-credits") {
+			action = "codex-credits"
+		}
+		result, err := requestChannelOperation(c.Request.Context(), ch, channelOperation{Action: action})
+		if err != nil {
+			common.ApiErrorT(c, userMessage)
+			return
+		}
+		c.JSON(http.StatusOK, result.Codex)
 		return
 	}
 
@@ -166,4 +183,59 @@ func fetchCodexChannelWhamData(
 		resp["message"] = fmt.Sprintf("upstream status: %d", statusCode)
 	}
 	c.JSON(http.StatusOK, resp)
+}
+
+func runCodexOperation(ctx context.Context, row *model.Channel, action string) (map[string]any, error) {
+	refresh := func() (*service.CodexOAuthKey, error) {
+		key, _, err := service.RefreshCodexChannelCredential(ctx, row.Id, service.CodexCredentialRefreshOptions{})
+		return key, err
+	}
+	if action == "codex-refresh" {
+		key, err := refresh()
+		if err != nil {
+			return nil, err
+		}
+		return gin.H{"expires_at": key.Expired, "last_refresh": key.LastRefresh, "account_id": key.AccountID, "email": key.Email, "channel_id": row.Id, "channel_type": row.Type, "channel_name": row.Name}, nil
+	}
+	fetch := service.FetchCodexWhamUsage
+	switch action {
+	case "codex-credits":
+		fetch = service.FetchCodexWhamRateLimitResetCredits
+	case "codex-reset":
+		fetch = service.ConsumeCodexWhamRateLimitResetCredit
+	case "codex-usage":
+	default:
+		return nil, errChannelOperation
+	}
+	key, err := codex.ParseOAuthKey(row.Key)
+	if err != nil || key.AccessToken == "" || key.AccountID == "" {
+		return nil, errChannelOperation
+	}
+	setting := row.GetSetting()
+	client, err := service.GetHttpClientWithProxySettings(setting.Proxy, setting)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	status, body, err := fetch(ctx, client, row.GetBaseURL(), key.AccessToken, key.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	if (status == http.StatusUnauthorized || status == http.StatusForbidden) && key.RefreshToken != "" {
+		if renewed, err := refresh(); err == nil {
+			status, body, err = fetch(ctx, client, row.GetBaseURL(), renewed.AccessToken, renewed.AccountID)
+			if err != nil || strings.Contains(string(body), renewed.AccessToken) {
+				return nil, errChannelOperation
+			}
+		}
+	}
+	if status < 200 || status >= 300 || strings.Contains(string(body), key.AccessToken) || key.RefreshToken != "" && strings.Contains(string(body), key.RefreshToken) {
+		return nil, errChannelOperation
+	}
+	var payload any
+	if common.Unmarshal(body, &payload) != nil {
+		return nil, errChannelOperation
+	}
+	return gin.H{"success": true, "message": "", "upstream_status": status, "data": payload}, nil
 }

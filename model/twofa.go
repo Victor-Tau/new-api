@@ -358,16 +358,20 @@ func (t *TwoFA) ValidateBackupCodeAndUpdateUsage(code string) (bool, error) {
 
 // GetTwoFAStats 获取2FA统计信息（管理员使用）
 func GetTwoFAStats() (map[string]any, error) {
+	return GetTwoFAStatsWithDB(DB)
+}
+
+func GetTwoFAStatsWithDB(tx *gorm.DB) (map[string]any, error) {
 	var totalUsers, enabledUsers int64
 
 	// 总用户数
-	if err := personalUsers(DB).Model(&User{}).Count(&totalUsers).Error; err != nil {
+	if err := personalUsers(tx).Model(&User{}).Count(&totalUsers).Error; err != nil {
 		return nil, err
 	}
 
 	// 启用2FA的用户数
-	ids := personalUsers(DB).Model(&User{}).Select("id")
-	if err := DB.Model(&TwoFA{}).Where("is_enabled = true AND user_id IN (?)", ids).Count(&enabledUsers).Error; err != nil {
+	ids := personalUsers(tx).Model(&User{}).Select("id")
+	if err := tx.Model(&TwoFA{}).Where("is_enabled = true AND user_id IN (?)", ids).Count(&enabledUsers).Error; err != nil {
 		return nil, err
 	}
 

@@ -19,6 +19,7 @@ var (
 	OrganizationCredit          = Permission{Resource: ResourceOrganization, Action: ActionCredit}
 	OrganizationReverse         = Permission{Resource: ResourceOrganization, Action: ActionReverse}
 	OrganizationRefund          = Permission{Resource: ResourceOrganization, Action: ActionRefund}
+	OrganizationLogs            = Permission{Resource: ResourceOrganization, Action: ActionLogs}
 	OrganizationBillingRead     = Permission{Resource: ResourceOrganization, Action: ActionBillingRead}
 	OrganizationReconcile       = Permission{Resource: ResourceOrganization, Action: ActionReconcile}
 )
@@ -36,6 +37,7 @@ func init() {
 			{Action: ActionCredit, LabelKey: "Credit organization wallets", DescriptionKey: "Add funds using a unique business reference."},
 			{Action: ActionReverse, LabelKey: "Reverse credits", DescriptionKey: "Reverse a previous organization credit."},
 			{Action: ActionRefund, LabelKey: "Refund usage", DescriptionKey: "Refund a previous organization charge."},
+			{Action: ActionLogs, LabelKey: "Organization request logs", DescriptionKey: "Read and export request logs across all organizations."},
 			{Action: ActionBillingRead, LabelKey: "View organization billing", DescriptionKey: "Read and export organization charges and ledger entries."},
 			{Action: ActionReconcile, LabelKey: "Reconcile balances", DescriptionKey: "Reconcile organization opening and closing balances."},
 		},

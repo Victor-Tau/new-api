@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	taskdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
@@ -31,43 +32,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 )
-
-func relayHandler(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
-	var err *types.NewAPIError
-	switch info.RelayMode {
-	case relayconstant.RelayModeImagesGenerations, relayconstant.RelayModeImagesEdits:
-		err = relay.ImageHelper(c, info)
-	case relayconstant.RelayModeAudioSpeech:
-		fallthrough
-	case relayconstant.RelayModeAudioTranslation:
-		fallthrough
-	case relayconstant.RelayModeAudioTranscription:
-		err = relay.AudioHelper(c, info)
-	case relayconstant.RelayModeRerank:
-		err = relay.RerankHelper(c, info)
-	case relayconstant.RelayModeEmbeddings:
-		err = relay.EmbeddingHelper(c, info)
-	case relayconstant.RelayModeResponses, relayconstant.RelayModeResponsesCompact:
-		err = relay.ResponsesHelper(c, info)
-	case relayconstant.RelayModeAlphaSearch:
-		err = relay.AlphaSearchHelper(c, info)
-	case relayconstant.RelayModeToolsSearch, relayconstant.RelayModeToolsFetch:
-		err = relay.DeepSeekToolsHelper(c, info)
-	default:
-		err = relay.TextHelper(c, info)
-	}
-	return err
-}
-
-func geminiRelayHandler(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
-	var err *types.NewAPIError
-	if strings.Contains(c.Request.URL.Path, "embed") {
-		err = relay.GeminiEmbeddingHandler(c, info)
-	} else {
-		err = relay.GeminiHelper(c, info)
-	}
-	return err
-}
 
 func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
@@ -210,6 +174,13 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		defer stopKeepAlive()
 	}
 
+	// Split services have no direct upstream fallback, including on timeout.
+	if domain.Current() != "" && relayFormat != types.RelayFormatOpenAIRealtime {
+		channelID = common.GetContextKeyInt(c, constant.ContextKeyChannelId)
+		newAPIError = relaySharedRequest(c, relayInfo)
+		return
+	}
+
 	if newAPIError = relay.PrepareRequestBilling(c, relayInfo); newAPIError != nil {
 		return
 	}
@@ -274,16 +245,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		// The request plugins' reply checks read the answer this attempt
 		// writes; without a reply instance nothing changes.
 		finishReply := requestplugin.Reply(c, relayFormat, relayInfo)
-		switch relayFormat {
-		case types.RelayFormatOpenAIRealtime:
-			newAPIError = relay.WssHelper(c, relayInfo)
-		case types.RelayFormatClaude:
-			newAPIError = relay.ClaudeHelper(c, relayInfo)
-		case types.RelayFormatGemini:
-			newAPIError = geminiRelayHandler(c, relayInfo)
-		default:
-			newAPIError = relayHandler(c, relayInfo)
-		}
+		newAPIError = relay.ExecuteAttempt(c, relayInfo)
 		finishReply()
 		if relayInfo.CPRFinish != nil {
 			relayInfo.FinishCPR(newAPIError == nil && !c.GetBool("relay_response_write_failed") && c.Request.Context().Err() == nil && c.Writer.Status() == http.StatusOK, common.GetRelayTiming(c))
@@ -739,6 +701,9 @@ func executeTaskSubmissionWith(
 			}
 			return
 		}
+		if !durable && c.GetBool("shared_task_pending") {
+			return
+		}
 		if !durable && relayInfo.Billing != nil && !c.Writer.Written() {
 			diagnostics.refund(stage)
 			relayInfo.Billing.Refund(c)
@@ -852,7 +817,7 @@ func executeTaskSubmissionWith(
 		taskAPIError := taskSubmissionAPIError(taskErr)
 		relayInfo.LastError = taskAPIError
 		decision := decideTaskRetry(c, taskErr, common.RetryTimes-retryParam.GetRetry())
-		if enterprise && c.GetBool("organization_task_pending") {
+		if c.GetBool("shared_task_pending") || enterprise && c.GetBool("organization_task_pending") {
 			decision = service.PolicyDecision{Action: "stop", Reason: "task_outcome_unknown", Source: "system"}
 		}
 		service.RecordPolicyFailure(c, channel.Id, taskAPIError, decision)
@@ -922,6 +887,10 @@ func executeTaskSubmissionWith(
 	task.MemberID = c.GetInt("organization_member_id")
 	task.PrivateData.Execution = service.TaskExecutionSnapshotFromContext(c)
 	task.PrivateData.UpstreamTaskID = result.UpstreamTaskID
+	if ref := c.GetString("task_dispatch"); ref != "" {
+		task.PrivateData.RelayAttempt = ref
+		task.PrivateData.CredentialAccount = c.GetString("task_key_ref")
+	}
 	task.PrivateData.BillingSource = relayInfo.BillingSource
 	task.PrivateData.SubscriptionId = relayInfo.SubscriptionId
 	task.PrivateData.TokenId = relayInfo.TokenId
@@ -995,6 +964,9 @@ func executeTaskSubmissionWith(
 		return nil, taskErr
 	}
 	durable = true
+	if ref := task.PrivateData.RelayAttempt; ref != "" {
+		model.DB.Model(&model.TaskDispatch{}).Where("attempt_id = ? AND state = ?", ref, "accepted").Update("state", "stored")
+	}
 	requestplugin.TaskCreated(c)
 	if immediateTerminal {
 		// Reported once settled, whatever the settlement did.

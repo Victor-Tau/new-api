@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "rsbuild dev",
     "build": "rsbuild build",
+    "build:customer": "NEW_API_WEB_TARGET=customer rsbuild build",
     "build:check": "bun check -b && rsbuild build",
     "typecheck": "bun check -b",
     "lint": "oxlint -c .oxlintrc.json .",

@@ -194,6 +194,12 @@ export function buildApiParams(config: {
     ...(searchParams.model ? { model_name: String(searchParams.model) } : {}),
     ...(searchParams.token ? { token_name: String(searchParams.token) } : {}),
     ...(searchParams.group ? { group: String(searchParams.group) } : {}),
+    ...(isAdmin && searchParams.source
+      ? { source: String(searchParams.source) }
+      : {}),
+    ...(isAdmin && searchParams.organizationId
+      ? { organization_id: String(searchParams.organizationId) }
+      : {}),
     ...(isAdmin && searchParams.channel
       ? { channel: Number(searchParams.channel) || 0 }
       : {}),

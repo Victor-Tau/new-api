@@ -16,12 +16,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { createFileRoute, useSearch } from '@tanstack/react-router'
+import { createFileRoute, useSearch, useNavigate } from '@tanstack/react-router'
 
 import {
   ResetPasswordConfirm,
   type ResetPasswordSearchParams,
 } from '@/features/auth/reset-password-confirm'
+import { ActivateAccount } from '@/features/enterprise/activation'
+import { useStatus } from '@/hooks/use-status'
+import { splitPlatform } from '@/lib/site'
 
 export const Route = createFileRoute('/(auth)/user/reset')({
   component: UserResetPassword,
@@ -32,5 +35,27 @@ function UserResetPassword() {
     from: '/(auth)/user/reset',
   }) as ResetPasswordSearchParams
 
+  if (splitPlatform) return <AdministratorReset />
   return <ResetPasswordConfirm email={search?.email} token={search?.token} />
+}
+
+function AdministratorReset() {
+  const { status } = useStatus()
+  const navigate = useNavigate()
+  const token = new URLSearchParams(window.location.hash.slice(1)).get('token')
+  if (!token) return <ResetPasswordConfirm />
+  if (!status) return null
+  return (
+    <ActivateAccount
+      encrypted={Boolean(
+        status.password_login_encryption_enabled ??
+        status.data?.password_login_encryption_enabled
+      )}
+      passwordChange={{
+        token,
+        administrator: true,
+        close: () => void navigate({ to: '/sign-in', replace: true }),
+      }}
+    />
+  )
 }

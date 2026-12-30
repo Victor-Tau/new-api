@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -18,6 +19,23 @@ import (
 // guards concurrent execution and each run is recorded
 // as one task row. Call this before service.StartSystemTaskRunner.
 func RegisterScheduledSystemTasks() {
+	if owner := domain.Current(); owner != "" {
+		// Each runner leases only jobs that its own database can settle.
+		service.RegisterSystemTaskHandler(systemTaskCleanupHandler{})
+		if owner == domain.Platform {
+			service.RegisterSystemTaskHandler(channelTestHandler{})
+			service.RegisterSystemTaskHandler(channelBalanceHandler{})
+			service.RegisterSystemTaskHandler(modelUpdateHandler{})
+		}
+		if owner == domain.Retail {
+			service.RegisterSystemTaskHandler(referralRebatesHandler{})
+			service.RegisterSystemTaskHandler(midjourneyPollHandler{})
+		}
+		if owner == domain.Retail || owner == domain.Enterprise {
+			service.RegisterSystemTaskHandler(asyncTaskPollHandler{})
+		}
+		return
+	}
 	service.RegisterSystemTaskHandler(channelTestHandler{})
 	service.RegisterSystemTaskHandler(channelBalanceHandler{})
 	service.RegisterSystemTaskHandler(modelUpdateHandler{})

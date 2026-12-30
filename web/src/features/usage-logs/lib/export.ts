@@ -118,7 +118,16 @@ export function getLogCsvRow(
   return [
     formatTimestampToDate(log.created_at),
     t(getLogTypeConfig(log.type).label),
-    ...(isAdmin ? [log.username ?? ''] : []),
+    ...(isAdmin
+      ? [
+          log.source === 'enterprise'
+            ? [
+                t('Organization #{{id}}', { id: log.organization_id }),
+                log.username || `#${log.user_id}`,
+              ].join(' · ')
+            : (log.username ?? ''),
+        ]
+      : []),
     logTokenName(log, t),
     log.group ?? '',
     log.model_name ?? '',

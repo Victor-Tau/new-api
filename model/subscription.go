@@ -1589,17 +1589,8 @@ func SettleSubscriptionQuota(userSubscriptionId int, delta int64, token *Settlem
 			First(&sub).Error; err != nil {
 			return err
 		}
-		charge := delta
-		if charge > 0 {
-			limit := int64(math.MaxInt64)
-			if sub.AmountTotal > 0 {
-				limit = sub.AmountTotal
-			}
-			charge = min(charge, max(limit-max(sub.AmountUsed, 0), 0))
-		}
-		newUsed := max(sub.AmountUsed+charge, 0)
-		applied = newUsed - sub.AmountUsed
-		return tx.Model(&sub).Update("amount_used", newUsed).Error
+		applied, err = settleSubscriptionDeltaTx(tx, &sub, delta)
+		return err
 	})
 	if err != nil {
 		return 0, err
@@ -1608,4 +1599,20 @@ func SettleSubscriptionQuota(userSubscriptionId int, delta int64, token *Settlem
 		common.SysLog(common.LogText("subscription %d exhausted at settlement, %d quota of the final delta uncovered", userSubscriptionId, delta-applied))
 	}
 	return applied, nil
+}
+
+// The caller holds the subscription row lock. Cap usage at the plan limit
+// while keeping the full billable amount on the API token.
+func settleSubscriptionDeltaTx(tx *gorm.DB, sub *UserSubscription, delta int64) (int64, error) {
+	charge := delta
+	if charge > 0 {
+		limit := int64(math.MaxInt64)
+		if sub.AmountTotal > 0 {
+			limit = sub.AmountTotal
+		}
+		charge = min(charge, max(limit-max(sub.AmountUsed, 0), 0))
+	}
+	newUsed := max(sub.AmountUsed+charge, 0)
+	applied := newUsed - sub.AmountUsed
+	return applied, tx.Model(sub).Update("amount_used", newUsed).Error
 }

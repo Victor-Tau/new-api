@@ -571,6 +571,9 @@ func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, _ io.Reader
 
 // DialWebSocket reports the actual handshake separately from per-turn events.
 func DialWebSocket(a Adaptor, c *gin.Context, info *common.RelayInfo, attempt *common2.WSAttempt) (*websocket.Conn, error) {
+	if SiteWebSocket() {
+		return dialExecutionSocket(c, info, attempt)
+	}
 	if preparer, ok := a.(WebSocketPreparer); ok {
 		if err := preparer.PrepareWebSocket(c, info); err != nil {
 			return nil, err

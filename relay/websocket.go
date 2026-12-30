@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/pkg/wsmanager"
+	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -28,7 +29,13 @@ func WssHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.
 	//requestBody = bytes.NewBuffer(firstWssRequest.([]byte))
 
 	statusCodeMappingStr := c.GetString("status_code_mapping")
-	resp, err := adaptor.DoRequest(c, info, nil)
+	var resp any
+	var err error
+	if relaychannel.SiteWebSocket() {
+		resp, err = relaychannel.DialWebSocket(adaptor, c, info, nil)
+	} else {
+		resp, err = adaptor.DoRequest(c, info, nil)
+	}
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeDoRequestFailed)
 	}

@@ -1,10 +1,16 @@
 #!/bin/sh
-# Run from an empty installation directory.
+# The published script includes the exact stack initializer from the tagged source.
 set -eu
 umask 077
-for path in .env docker-compose.yml docker-compose.yaml compose.yml compose.yaml data updates logs; do
-  if [ -e "$path" ] || [ -L "$path" ]; then echo "Existing installation detected ($path). Follow the migration guide." >&2; exit 1; fi
-done
+if [ "$#" -ne 4 ]; then
+  echo "usage: sh install.sh NEW_DIRECTORY PLATFORM_ORIGIN RETAIL_ORIGIN ENTERPRISE_ORIGIN" >&2
+  exit 2
+fi
+if [ -e "$1" ] || [ -L "$1" ]; then
+  echo "Choose a new directory. Existing installations cannot be imported." >&2
+  exit 1
+fi
+stack_script=
 docker compose version >/dev/null
 # The release workflow pins the tag and both downloads.
 release=latest
@@ -23,7 +29,7 @@ fetch() {
 }
 fetch compose.yaml "$compose_sha"
 image=ghcr.io/victor-tau/new-api
-ref=$(awk '/^    image: ghcr[.]io\/victor-tau\/new-api@sha256:/ {print $2}' "$tmp/compose.yaml")
+ref=$(awk '/^  image: ghcr[.]io\/victor-tau\/new-api@sha256:/ {print $2}' "$tmp/compose.yaml")
 printf '%s\n' "$ref" | grep -Eq '^ghcr[.]io/victor-tau/new-api@sha256:[0-9a-f]{64}$'
 if ! docker pull --platform linux/amd64 "$ref"; then
   echo "Downloading the verified Docker archive from GitHub Releases."
@@ -33,15 +39,9 @@ if ! docker pull --platform linux/amd64 "$ref"; then
   docker image inspect "$image:$release" >/dev/null
   sed "s|image: $ref|image: $image:$release|" "$tmp/compose.yaml" > "$tmp/local.yaml"
   mv "$tmp/local.yaml" "$tmp/compose.yaml"
+  ref="$image:$release"
 fi
-{
-  secret=$(openssl rand -hex 32)
-  echo "SESSION_SECRET=$secret"
-  # Compose uses the same URL-safe password for PostgreSQL and SQL_DSN.
-  dbpass=$(openssl rand -hex 24)
-  echo "POSTGRES_PASSWORD=$dbpass"
-  cachepass=$(openssl rand -hex 24)
-  echo "REDIS_PASSWORD=$cachepass"
-} > .env
-cp "$tmp/compose.yaml" compose.yaml
-docker compose up -d
+mkdir "$tmp/scripts"
+mv "$tmp/compose.yaml" "$tmp/docker-compose.yml"
+printf '%s' "$stack_script" | base64 -d > "$tmp/scripts/domain-stack"
+bash "$tmp/scripts/domain-stack" init "$1" "$ref" "$2" "$3" "$4"

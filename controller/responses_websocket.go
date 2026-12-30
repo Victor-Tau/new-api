@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/publication"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/relay"
@@ -99,7 +100,7 @@ func newResponsesWSRequestRunner(c *gin.Context) relay.ResponsesWSRequestRunner 
 		request.Header.Set("Content-Type", "application/json")
 		request.RemoteAddr = remoteAddr
 		response := &responsesWSResponseWriter{header: make(http.Header)}
-		responsesWSRequestEngine().ServeHTTP(response, request)
+		publication.Hold(responsesWSRequestEngine()).ServeHTTP(response, request)
 		if state.apiError != nil {
 			return state.apiError
 		}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/advancedcustom"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -636,7 +637,9 @@ func updateChannelBalance(channel *model.Channel) (channelBalanceResult, error) 
 		balance, err = updateStandardChannelBalance(channel)
 		result = channelBalanceResult{Balance: balance}
 	}
-	result.Detail = recordBuiltinBalance(channel, result, err)
+	if domain.Current() != domain.Relay {
+		result.Detail = recordBuiltinBalance(channel, result, err)
+	}
 	return result, err
 }
 
@@ -718,6 +721,19 @@ func UpdateChannelBalance(c *gin.Context) {
 	channel, err := model.CacheGetChannel(id)
 	if err != nil {
 		common.ApiError(c, err)
+		return
+	}
+	if domain.Current() == domain.Platform {
+		result, err := platformBalance(channel)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		if result.RawResponse != "" {
+			c.JSON(http.StatusOK, gin.H{"success": true, "raw_response": result.RawResponse})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"success": true, "balance": result.Balance, "balance_detail": result.Detail})
 		return
 	}
 	if channel.Type == constant.ChannelTypeTaskPlugin {

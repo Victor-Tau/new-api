@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -144,5 +145,13 @@ func GetPluginCredentials(c *gin.Context) {
 		common.ApiErrorT(c, "Channel does not exist")
 		return
 	}
-	common.ApiSuccess(c, gin.H{"items": service.PluginCredentialViews(channel)})
+	items := service.PluginCredentialViews(channel)
+	if domain.Current() == domain.Platform {
+		items, err = service.PlatformPluginCredentialViews(c.Request.Context(), channel)
+		if err != nil {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+	}
+	common.ApiSuccess(c, gin.H{"items": items})
 }

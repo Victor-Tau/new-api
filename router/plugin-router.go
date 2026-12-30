@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/controller"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
@@ -136,6 +137,9 @@ func productionPluginRouteHandlers(generation *jsplugin.RoutingGeneration, group
 			binding.Route.Type,
 		)
 		c.Next()
+		if domain.Current() == domain.Retail {
+			model.RecordUnmeteredRequest(c)
+		}
 		logger.LogDebug(
 			c,
 			"task_plugin subsystem=router event=route_complete generation=%d plugin=%q method=%q status=%d",

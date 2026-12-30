@@ -1,11 +1,15 @@
 package controller
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,6 +18,9 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/domain"
+	"github.com/QuantumNous/new-api/internal/management"
+	"github.com/QuantumNous/new-api/internal/meshtest"
 	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
@@ -950,4 +957,132 @@ func TestSelfPebbleSaveAndResetPreservesSettings(t *testing.T) {
 	assert.Equal(t, "en", stored["language"])
 	assert.Equal(t, "saved", stored["sidebar_modules"])
 	assert.Equal(t, float64(123), stored["external_setting"])
+}
+
+func TestRetailCSVRecordProtectsEveryCustomerTextField(t *testing.T) {
+	row := management.ExportUser{ID: 8, Username: "=formula", DisplayName: "\t＠name\nx", Status: 2, Group: "\ufeff+1"}
+	assert.Equal(t, []string{"8", "'=formula", "' ＠name x", "2", "'\ufeff+1"}, retailCSVRecord(row))
+}
+
+// Use a separate process for the immutable service identity. No platform user
+// exists in the customer store, even when their numeric IDs coincide.
+func TestOwnedManagement(t *testing.T) {
+	if os.Getenv("TEST_OWNED_MANAGEMENT") == "" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestOwnedManagement$")
+		cmd.Env = append(os.Environ(), "TEST_OWNED_MANAGEMENT=retail")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		return
+	}
+	domain.Set(domain.Retail)
+	gin.SetMode(gin.TestMode)
+	db := setupManageUserTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Site{}, &model.Option{}, &model.GrowthEvent{}, &model.SubscriptionPlan{}, &model.TopUp{}, &model.Invoice{}, &model.InvoiceFile{}, &model.Redemption{}, &management.ManagementReceipt{}))
+	model.InitOptionMap()
+	platform := model.SitePlatform
+	require.NoError(t, db.Create(&model.Site{ID: 1, Kind: platform, PathKey: []byte(platform), SystemKey: &platform, Status: "active"}).Error)
+	account := model.User{Id: 8, Username: "retail", Role: common.RoleCommonUser, Password: "private-hash", Status: common.UserStatusEnabled, Quota: 25, AuthVersion: 1}
+	require.NoError(t, db.Create(&account).Error)
+	mux := http.NewServeMux()
+	management.Register(mux)
+	call := func(action string, perm authz.Permission, id int, key string, role int, fields gin.H) *httptest.ResponseRecorder {
+		t.Helper()
+		body, err := common.Marshal(gin.H{"Permission": perm, "AdminID": 8, "Role": role, "SiteID": 1, "RequestID": common.NewRequestId(), "Reason": "review", "Target": id, "OperationID": key, "Payload": fields})
+		require.NoError(t, err)
+		return meshtest.Call(t, mux, domain.Platform, domain.Retail, "/management/Retail."+action, body)
+	}
+	admin, root := common.RoleAdminUser, common.RoleRootUser
+	require.NoError(t, db.AutoMigrate(&model.SystemTask{}))
+	require.NoError(t, db.Create(&model.SystemTask{TaskID: "retail-task", Type: model.SystemTaskTypeLogCleanup, Status: model.SystemTaskStatusRunning}).Error)
+	assert.Equal(t, http.StatusForbidden, call("Jobs", authz.RetailBillingRead, 0, "retail-jobs", admin, gin.H{}).Code)
+	assert.Contains(t, call("Jobs", authz.RetailBillingRead, 0, "retail-jobs-ok", root, gin.H{}).Body.String(), "retail-task")
+	quota := gin.H{"Input": []byte(`{"id":8,"action":"add_quota","mode":"add","value":37}`)}
+	assert.Equal(t, http.StatusForbidden, call("AdjustQuota", authz.RetailRead, 8, "denied", admin, quota).Code)
+	assert.Equal(t, http.StatusBadRequest, call("AdjustQuota", authz.RetailBillingWrite, 9, "wrong target", admin, quota).Code)
+	for range 2 {
+		res := call("AdjustQuota", authz.RetailBillingWrite, 8, "once", admin, quota)
+		require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+		require.Contains(t, res.Body.String(), `"success":true`)
+	}
+	quota["Input"] = []byte(`{"id":8,"action":"add_quota","mode":"add","value":10}`)
+	assert.Equal(t, http.StatusConflict, call("AdjustQuota", authz.RetailBillingWrite, 8, "once", admin, quota).Code)
+	quota["Input"] = []byte(`{"id":8,"action":"promote"}`)
+	assert.Equal(t, http.StatusBadRequest, call("AdjustQuota", authz.RetailBillingWrite, 8, "bad-action", root, quota).Code)
+	require.NoError(t, db.First(&account, 8).Error)
+	assert.Equal(t, 62, account.Quota)
+	assert.Equal(t, common.RoleCommonUser, account.Role)
+	var audit model.AuditLog
+	require.NoError(t, model.LOG_DB.Where("action=?", "user.quota_add").First(&audit).Error)
+	assert.Equal(t, -8, audit.UserId)
+	assert.Equal(t, "platform#8", audit.Username)
+	password := gin.H{"Input": []byte(`{"id":8,"username":"retail","group":"VIP0","password":"a-test-only-credential"}`)}
+	assert.Equal(t, http.StatusBadRequest, call("UpdateUser", authz.RetailAccounts, 8, "no-step-up", admin, password).Code)
+	password["Verification"] = service.VerificationMethodTwoFA
+	updated := call("UpdateUser", authz.RetailAccounts, 8, "credential", admin, password)
+	assert.Contains(t, updated.Body.String(), `"success":true`)
+	require.NoError(t, db.First(&account, 8).Error)
+	assert.NotEqual(t, "private-hash", account.Password)
+	var receipt management.ManagementReceipt
+	require.NoError(t, db.Where("operation_id=?", "credential").First(&receipt).Error)
+	assert.NotContains(t, string(receipt.Reply), "credential")
+	for _, name := range []string{"Plans", "TopUps", "Invoices", "InvoiceCounts", "Redemptions"} {
+		res := call(name, authz.RetailBillingRead, 0, name, admin, gin.H{})
+		assert.Equal(t, http.StatusOK, res.Code, name)
+		assert.Contains(t, res.Body.String(), `"success":true`, name)
+		assert.NotContains(t, res.Body.String(), account.Password)
+	}
+	invoice := model.Invoice{ID: 10, UserID: 8, AmountCents: 1000, Status: model.InvoiceIssued}
+	require.NoError(t, db.Create(&invoice).Error)
+	var form bytes.Buffer
+	upload := multipart.NewWriter(&form)
+	part, err := upload.CreateFormFile("pdf", "invoice.pdf")
+	require.NoError(t, err)
+	_, err = part.Write([]byte("%PDF-1.5\n%test\n%%EOF"))
+	require.NoError(t, err)
+	require.NoError(t, upload.Close())
+	args := gin.H{"Params": gin.Params{{Key: "id", Value: "10"}}, "Input": form.Bytes(), "Boundary": upload.Boundary()}
+	attached := call("AttachInvoicePDF", authz.RetailBillingWrite, 10, "pdf", admin, args)
+	require.Contains(t, attached.Body.String(), `"success":true`)
+	var file model.InvoiceFile
+	require.NoError(t, db.First(&file).Error)
+	assert.Equal(t, "%PDF-1.5\n%test\n%%EOF", string(file.PDF))
+	assert.Equal(t, http.StatusForbidden, call("ReadOptions", authz.RetailAccounts, 0, "not-root", admin, gin.H{}).Code)
+	assert.Equal(t, http.StatusBadRequest, call("SetOption", authz.RetailAccounts, 0, "price", root, gin.H{"Input": []byte(`{"key":"ModelPrice","value":"{}"}`)}).Code)
+	assert.Equal(t, http.StatusBadRequest, call("SetOption", authz.RetailAccounts, 0, "published", root, gin.H{"Input": []byte(`{"key":"RegisterEnabled","value":true}`)}).Code)
+	setting := call("SetOption", authz.RetailAccounts, 0, "setting", root, gin.H{"Input": []byte(`{"key":"MinTopUp","value":64}`)})
+	require.Contains(t, setting.Body.String(), `"success":true`)
+	var saved model.Option
+	require.NoError(t, db.First(&saved, "key=?", "MinTopUp").Error)
+	assert.Equal(t, "64", saved.Value)
+	assert.Equal(t, http.StatusBadRequest, call("TopUps", authz.RetailBillingRead, 0, "filters", admin, gin.H{"Filters": url.Values{"arbitrary": {"x"}}}).Code)
+	assert.Equal(t, http.StatusNotFound, call("Login", authz.RetailAccounts, 0, "customer-session", root, gin.H{}).Code)
+}
+
+func TestPlatformSystemTaskSource(t *testing.T) {
+	if os.Getenv("TEST_PLATFORM_TASK_SOURCE") == "" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestPlatformSystemTaskSource$")
+		cmd.Env = append(os.Environ(), "TEST_PLATFORM_TASK_SOURCE=1")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		return
+	}
+	domain.Set(domain.Platform)
+	db := setupManageUserTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.SystemTask{}))
+	require.NoError(t, db.Create(&model.SystemTask{TaskID: "platform-task", Type: model.SystemTaskTypeChannelTest, ActiveKey: new(model.SystemTaskTypeChannelTest), Status: model.SystemTaskStatusRunning}).Error)
+	engine := gin.New()
+	engine.GET("/api/system-task/list", OwnerOperation, ListSystemTasks)
+	for _, test := range []struct {
+		filter string
+		status int
+	}{
+		{"", http.StatusOK}, {"&source=platform", http.StatusOK},
+		{"&source=unknown", http.StatusBadRequest}, {"&source=platform&source=retail", http.StatusBadRequest},
+		{"&source=retail", http.StatusForbidden}, {"&source=enterprise", http.StatusForbidden},
+	} {
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/system-task/list?scope=active"+test.filter, nil))
+		require.Equal(t, test.status, recorder.Code, test.filter)
+		assert.Equal(t, test.status == http.StatusOK, strings.Contains(recorder.Body.String(), "platform-task"))
+	}
 }

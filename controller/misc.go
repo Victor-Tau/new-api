@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
@@ -348,6 +349,12 @@ func deliverPasswordResetEmail(email, lang, requestID string) {
 		lang = preferred
 	}
 	code := common.GenerateVerificationCode(0)
+	if domain.Current() == domain.Platform {
+		code, err = model.CreateAdministratorRecovery(user)
+		if err != nil {
+			return
+		}
+	}
 	common.OptionMapRWMutex.RLock()
 	message, err := service.RenderPasswordResetEmail(lang, storedEmail, code)
 	common.OptionMapRWMutex.RUnlock()
@@ -356,7 +363,9 @@ func deliverPasswordResetEmail(email, lang, requestID string) {
 		return
 	}
 	// Keep the mailbox spelling on file for delivery, including legacy mixed-case local parts.
-	common.RegisterVerificationCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
+	if domain.Current() != domain.Platform {
+		common.RegisterVerificationCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
+	}
 	if err := message.Send(strings.TrimSpace(user.Email)); err != nil {
 		common.ConsumeCodeWithKey(storedEmail, code, common.PasswordResetPurpose)
 		common.SysError(common.LogText("Password reset email delivery failed (request %s, error %T)", requestID, err))

@@ -13,6 +13,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -56,6 +57,10 @@ type Channel struct {
 	ChannelInfo ChannelInfo `json:"channel_info" gorm:"type:json"`
 
 	OtherSettings string `json:"settings" gorm:"column:settings"` // 其他设置，存储azure版本等不需要检索的信息，详见dto.ChannelOtherSettings
+
+	// PublishedVariant is the platform's digest of the upstream settings. The
+	// enterprise service checks locked contracts without receiving the URL.
+	PublishedVariant string `json:"-" gorm:"size:64"`
 
 	// cache info
 	Keys []string `json:"-" gorm:"-"`
@@ -259,6 +264,14 @@ func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
 		selectedIdx := enabledIdx[rand.Intn(len(enabledIdx))]
 		return keys[selectedIdx], selectedIdx, nil
 	case constant.MultiKeyModePolling:
+		// Relay inventory supplies Keys in memory. It has no channel table
+		// or per-site database. The channel lock above serializes rotation.
+		if channel.Keys != nil && channel.PublishedVariant == "" && (domain.Current() == domain.Relay || DB == nil) {
+			value, _ := relayPollingIndexes.LoadOrStore(channel.Id, 0)
+			index := value.(int) % len(enabledIdx)
+			relayPollingIndexes.Store(channel.Id, (index+1)%len(enabledIdx))
+			return keys[enabledIdx[index]], enabledIdx[index], nil
+		}
 		// Use channel-specific lock to ensure thread-safe polling
 
 		channelInfo, err := CacheGetChannelInfo(channel.Id)
@@ -625,6 +638,11 @@ func (channel *Channel) UpdateResponseTime(responseTime int64) {
 }
 
 func (channel *Channel) UpdateBalance(balance float64) {
+	if domain.Current() == domain.Relay {
+		// The management RPC returns the balance to its sole database writer.
+		channel.Balance = balance
+		return
+	}
 	err := DB.Model(channel).Select("balance_updated_time", "balance").Updates(Channel{
 		BalanceUpdatedTime: common.GetTimestamp(),
 		Balance:            balance,
@@ -648,6 +666,7 @@ var channelStatusLock sync.Mutex
 
 // channelPollingLocks stores locks for each channel.id to ensure thread-safe polling
 var channelPollingLocks sync.Map
+var relayPollingIndexes sync.Map
 
 // GetChannelPollingLock returns or creates a mutex for the given channel ID
 func GetChannelPollingLock(channelId int) *sync.Mutex {
@@ -1151,6 +1170,15 @@ func (channel *Channel) SetSetting(setting dto.ChannelSettings) {
 }
 
 func (channel *Channel) GetOtherSettings() dto.ChannelOtherSettings {
+	if channel.Type == constant.ChannelTypeCPR && (channel.PublishedVariant != "" || domain.Current() == domain.Retail || domain.Current() == domain.Enterprise) && channel.GetBaseURL() == "" {
+		// Site projections contain incoming-path matchers only. They cannot
+		// create a transport profile or dispatch an outbound CPR request.
+		var routing dto.ChannelOtherSettings
+		if common.UnmarshalJsonStr(channel.OtherSettings, &routing) != nil || routing.CPR != nil {
+			return dto.ChannelOtherSettings{}
+		}
+		return routing
+	}
 	if channel.Type == constant.ChannelTypeCPR {
 		settings, _ := channel.effectiveCPRSettings()
 		return settings

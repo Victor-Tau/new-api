@@ -22,7 +22,10 @@ import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { splitPlatform } from '@/lib/site'
 
+import { RetailSettingsContext } from '../hooks/use-retail-settings'
 import { useSystemOptions, getOptionValue } from '../hooks/use-system-options'
 import type { SystemOption } from '../types'
 import { SettingsPageProvider } from './settings-page-context'
@@ -52,6 +55,7 @@ type SettingsPageProps<
 }
 
 type SettingsPageFrameProps = {
+  retail?: boolean
   title: ReactNode
   children: ReactNode
 }
@@ -63,33 +67,35 @@ function SettingsPageFrame(props: SettingsPageFrameProps) {
     useState<HTMLSpanElement | null>(null)
 
   return (
-    <SettingsPageProvider
-      actionsContainer={actionsContainer}
-      titleStatusContainer={titleStatusContainer}
-    >
-      <SectionPageLayout>
-        <SectionPageLayout.Title>
-          <span className='inline-flex max-w-full min-w-0 items-center gap-2 align-middle'>
-            <span className='truncate'>{props.title}</span>
-            <span
-              ref={setTitleStatusContainer}
-              className='inline-flex min-w-0 shrink-0 items-center'
+    <RetailSettingsContext.Provider value={!!props.retail}>
+      <SettingsPageProvider
+        actionsContainer={actionsContainer}
+        titleStatusContainer={titleStatusContainer}
+      >
+        <SectionPageLayout>
+          <SectionPageLayout.Title>
+            <span className='inline-flex max-w-full min-w-0 items-center gap-2 align-middle'>
+              <span className='truncate'>{props.title}</span>
+              <span
+                ref={setTitleStatusContainer}
+                className='inline-flex min-w-0 shrink-0 items-center'
+              />
+            </span>
+          </SectionPageLayout.Title>
+          <SectionPageLayout.Actions>
+            <div
+              ref={setActionsContainer}
+              className='flex flex-wrap items-center justify-end gap-2'
             />
-          </span>
-        </SectionPageLayout.Title>
-        <SectionPageLayout.Actions>
-          <div
-            ref={setActionsContainer}
-            className='flex flex-wrap items-center justify-end gap-2'
-          />
-        </SectionPageLayout.Actions>
-        <SectionPageLayout.Content>
-          <div className='flex h-full min-h-0 w-full flex-col gap-4'>
-            {props.children}
-          </div>
-        </SectionPageLayout.Content>
-      </SectionPageLayout>
-    </SettingsPageProvider>
+          </SectionPageLayout.Actions>
+          <SectionPageLayout.Content>
+            <div className='flex h-full min-h-0 w-full flex-col gap-4'>
+              {props.children}
+            </div>
+          </SectionPageLayout.Content>
+        </SectionPageLayout>
+      </SettingsPageProvider>
+    </RetailSettingsContext.Provider>
   )
 }
 
@@ -112,11 +118,34 @@ export function SettingsPage<
   resolveSettings,
 }: SettingsPageProps<TSettings, TSectionId, TExtraArgs>) {
   const { t } = useTranslation()
-  const { data, isLoading, isError, refetch } = useSystemOptions()
+  const [personal, setPersonal] = useState(false)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const params = useParams({ from: routePath as any })
   const activeSection = (params?.section ?? defaultSection) as TSectionId
   const sectionMeta = getSectionMeta(activeSection)
+  const scoped =
+    splitPlatform &&
+    ['bot-protection', 'email', 'passkey', 'currency', 'basic-auth'].includes(
+      activeSection
+    )
+  const retail = scoped && personal
+  const { data, isLoading, isError, refetch } = useSystemOptions(true, retail)
+  const title = (
+    <>
+      {t(sectionMeta.titleKey)}
+      {scoped && (
+        <Tabs
+          value={retail ? 'retail' : 'platform'}
+          onValueChange={(value) => setPersonal(value === 'retail')}
+        >
+          <TabsList aria-label={t('View scope')}>
+            <TabsTrigger value='platform'>{t('Platform')}</TabsTrigger>
+            <TabsTrigger value='retail'>{t('Personal users')}</TabsTrigger>
+          </TabsList>
+        </Tabs>
+      )}
+    </>
+  )
 
   const settings = useMemo(() => {
     const baseSettings = getOptionValue(
@@ -130,7 +159,11 @@ export function SettingsPage<
 
   if (isLoading) {
     return (
-      <SettingsPageFrame title={t(sectionMeta.titleKey)}>
+      <SettingsPageFrame
+        key={retail ? 'retail' : 'platform'}
+        retail={retail}
+        title={title}
+      >
         <div className='text-muted-foreground flex min-h-40 items-center justify-center text-sm'>
           {t(loadingMessage)}
         </div>
@@ -140,7 +173,11 @@ export function SettingsPage<
 
   if (isError && !data) {
     return (
-      <SettingsPageFrame title={t(sectionMeta.titleKey)}>
+      <SettingsPageFrame
+        key={retail ? 'retail' : 'platform'}
+        retail={retail}
+        title={title}
+      >
         <ErrorState
           title={t('Failed to load settings')}
           onRetry={() => void refetch()}
@@ -156,7 +193,11 @@ export function SettingsPage<
   )
 
   return (
-    <SettingsPageFrame title={t(sectionMeta.titleKey)}>
+    <SettingsPageFrame
+      key={retail ? 'retail' : 'platform'}
+      retail={retail}
+      title={title}
+    >
       {sectionContent}
     </SettingsPageFrame>
   )

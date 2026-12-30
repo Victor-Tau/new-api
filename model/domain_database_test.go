@@ -1,0 +1,241 @@
+package model
+
+import (
+	"net/url"
+	"os"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/domain"
+	"github.com/QuantumNous/new-api/internal/testdb"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+func TestDomainDatabase(t *testing.T) {
+	if os.Getenv("TEST_DOMAIN_DATABASES") != "1" {
+		t.Skip("requires isolated domain PostgreSQL databases")
+	}
+	base, err := url.Parse(os.Getenv("TEST_POSTGRES_DSN"))
+	require.NoError(t, err)
+	require.Equal(t, "/newapi_test", base.Path)
+	schema := func(t *testing.T, database string) string {
+		t.Helper()
+		u := *base
+		u.Path = "/" + database + "_test"
+		t.Setenv("TEST_POSTGRES_DSN", u.String())
+		return testdb.DSN(t)
+	}
+	connect := func(t *testing.T, env string) *gorm.DB {
+		t.Helper()
+		db, err := openPostgres(env)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, closeDB(db)) })
+		return db
+	}
+	previous, logs, oldKey := DB, LOG_DB, common.RetailSiteKey()
+	t.Cleanup(func() { DB, LOG_DB = previous, logs; common.SetRetailSitePath(oldKey) })
+	t.Setenv("RETAIL_SITE_PATH", "shop")
+	t.Setenv("LOG_SQL_DSN", "")
+	t.Setenv("ORG_SQL_DSN", "")
+	role := "domain_" + common.GetUUID()
+	require.NoError(t, previous.Exec("CREATE ROLE "+role).Error)
+	t.Cleanup(func() { require.NoError(t, previous.Exec("DROP ROLE "+role).Error) })
+	runtime := func(t *testing.T, env string) {
+		t.Helper()
+		db := connect(t, env)
+		u, err := url.Parse(os.Getenv(env))
+		require.NoError(t, err)
+		query := u.Query()
+		schema := query.Get("search_path")
+		require.NoError(t, db.Exec("GRANT USAGE ON SCHEMA "+schema+" TO "+role).Error)
+		require.NoError(t, db.Exec("GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA "+schema+" TO "+role).Error)
+		require.NoError(t, db.Exec("GRANT USAGE ON ALL SEQUENCES IN SCHEMA "+schema+" TO "+role).Error)
+		require.NoError(t, db.Exec("REVOKE INSERT,UPDATE,DELETE ON domain_owners FROM "+role).Error)
+		query.Set("role", role)
+		u.RawQuery = query.Encode()
+		t.Setenv(env, u.String())
+	}
+	for _, name := range []string{domain.Platform, domain.Retail, domain.Enterprise} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("SQL_DSN", schema(t, name))
+			t.Setenv("LOG_SQL_DSN", schema(t, "organization_logs"))
+			if name == domain.Enterprise {
+				t.Setenv("ORG_SQL_DSN", schema(t, "organization_users"))
+			}
+			require.Error(t, InitDomainDB(name))
+			require.NoError(t, CreateDomainDB(name))
+			require.ErrorContains(t, CreateDomainDB(name), "empty PostgreSQL database")
+			require.Error(t, InitDB())
+			if name == domain.Enterprise {
+				runtime(t, "ORG_SQL_DSN")
+			}
+			runtime(t, "LOG_SQL_DSN")
+			runtime(t, "SQL_DSN")
+			for boot := range 2 {
+				require.NoError(t, InitDomainDB(name))
+				require.Equal(t, "shop", common.RetailSiteKey())
+				owner, err := loadDomainOwner(DB)
+				require.NoError(t, err)
+				assert.Equal(t, "1.0.0", owner.Version)
+				assert.Equal(t, name, owner.Domain)
+				assert.Error(t, DB.Model(&domainOwner{}).Where("id=1").UpdateColumn("version", "fake").Error)
+				assert.NotSame(t, DB, LOG_DB)
+				assert.True(t, LOG_DB.Migrator().HasIndex(&AuditLog{}, "idx_audit_time_event"))
+				assert.False(t, DB.Migrator().HasTable(&Log{}))
+				assert.Equal(t, name == domain.Enterprise, DB.Migrator().HasTable(&OrganizationWallet{}))
+				assert.Equal(t, name == domain.Retail, DB.Migrator().HasTable(&TopUp{}))
+				assert.Error(t, DB.Omit("AffCode").Create(&User{Username: "wrong", Role: common.RoleAdminUser, Quota: 10}).Error)
+				assert.Error(t, DB.Create(&Channel{Key: "upstream"}).Error)
+				if name == domain.Retail {
+					checkRetailMJ(t, boot)
+				}
+				if boot == 0 {
+					require.NoError(t, LOG_DB.Create(&Log{RequestId: "initial"}).Error)
+				} else {
+					var record Log
+					require.NoError(t, LOG_DB.First(&record, "request_id=?", "initial").Error)
+				}
+				if name == domain.Enterprise {
+					require.NotNil(t, organizationDB)
+					assert.Error(t, DB.Create(&User{Username: "personal", Role: common.RoleCommonUser}).Error)
+					assert.True(t, organizationDB.Migrator().HasIndex(&organizationUser{}, "idx_org_login"))
+					var next int
+					require.NoError(t, DB.Raw("SELECT nextval(pg_get_serial_sequence('organization_principals','id'))").Row().Scan(&next))
+					assert.Equal(t, boot+1, next)
+				}
+				require.NoError(t, CloseDB())
+			}
+			t.Setenv("LOG_SQL_DSN", "")
+			require.Error(t, InitDomainDB(name))
+		})
+	}
+	t.Run("partial restore cannot be silently repaired", func(t *testing.T) {
+		t.Setenv("SQL_DSN", schema(t, domain.Retail))
+		require.NoError(t, CreateDomainDB(domain.Retail))
+		db := connect(t, "SQL_DSN")
+		require.NoError(t, db.Migrator().RenameTable(&Token{}, "incomplete_tokens"))
+		require.ErrorContains(t, InitDomainDB(domain.Retail), "missing tokens")
+		assert.False(t, db.Migrator().HasTable(&Token{}))
+		assert.True(t, db.Migrator().HasTable("incomplete_tokens"))
+	})
+	t.Run("old database is neither upgraded nor adopted through another schema", func(t *testing.T) {
+		t.Setenv("SQL_DSN", schema(t, domain.Retail))
+		db := connect(t, "SQL_DSN")
+		require.NoError(t, db.Exec("CREATE TABLE users (id integer PRIMARY KEY, username text)").Error)
+		require.NoError(t, db.Exec("INSERT INTO users VALUES (7,'previous')").Error)
+		require.Error(t, InitDomainDB(domain.Retail))
+		require.Error(t, CreateDomainDB(domain.Retail))
+		assert.False(t, db.Migrator().HasTable(&domainOwner{}))
+		t.Setenv("SQL_DSN", schema(t, domain.Retail))
+		require.ErrorContains(t, CreateDomainDB(domain.Retail), "empty PostgreSQL database")
+		var name string
+		require.NoError(t, db.Raw("SELECT username FROM users WHERE id=7").Row().Scan(&name))
+		assert.Equal(t, "previous", name)
+	})
+	t.Run("nonempty log database leaves both enterprise stores untouched", func(t *testing.T) {
+		t.Setenv("SQL_DSN", schema(t, domain.Enterprise))
+		t.Setenv("ORG_SQL_DSN", schema(t, "organization_users"))
+		t.Setenv("LOG_SQL_DSN", schema(t, "organization_logs"))
+		old := connect(t, "LOG_SQL_DSN")
+		require.NoError(t, old.Exec("CREATE TABLE existing (id bigint)").Error)
+		require.ErrorContains(t, CreateDomainDB(domain.Enterprise), "empty PostgreSQL database")
+		assert.False(t, connect(t, "SQL_DSN").Migrator().HasTable(&domainOwner{}))
+		assert.False(t, connect(t, "ORG_SQL_DSN").Migrator().HasTable(&organizationDirectory{}))
+		assert.True(t, old.Migrator().HasTable("existing"))
+	})
+	t.Run("version and store mismatches never repair ownership", func(t *testing.T) {
+		primary, directory := schema(t, domain.Enterprise), schema(t, "organization_users")
+		t.Setenv("SQL_DSN", primary)
+		t.Setenv("ORG_SQL_DSN", primary)
+		require.Error(t, CreateDomainDB(domain.Enterprise))
+		t.Setenv("ORG_SQL_DSN", directory)
+		require.NoError(t, CreateDomainDB(domain.Enterprise))
+		db := connect(t, "SQL_DSN")
+		require.NoError(t, db.Model(&domainOwner{}).Where("id=1").UpdateColumn("version", "0.8.0").Error)
+		require.ErrorContains(t, InitDomainDB(domain.Enterprise), "domain-init")
+		var owner domainOwner
+		require.NoError(t, db.First(&owner, 1).Error)
+		assert.Equal(t, "0.8.0", owner.Version)
+		require.NoError(t, db.Model(&domainOwner{}).Where("id=1").UpdateColumn("version", domainSchemaVersion).Error)
+		other := connect(t, "ORG_SQL_DSN")
+		require.NoError(t, other.Model(&organizationDirectory{}).Where("id=1").UpdateColumn("identifier", "foreign").Error)
+		require.ErrorContains(t, InitDomainDB(domain.Enterprise), "different installation")
+		var pair organizationDirectory
+		require.NoError(t, other.First(&pair, 1).Error)
+		assert.Equal(t, "foreign", pair.Identifier)
+		t.Setenv("ORG_SQL_DSN", "")
+		require.Error(t, InitDomainDB(domain.Enterprise))
+		require.Error(t, InitDomainDB(domain.Platform))
+	})
+}
+
+func checkRetailMJ(t *testing.T, boot int) {
+	t.Helper()
+	site, err := SiteByPath(DB, "shop")
+	require.NoError(t, err)
+	if boot == 0 {
+		user := User{Username: "mj-user", Role: common.RoleCommonUser, Quota: 75}
+		require.NoError(t, DB.Create(&user).Error)
+		key := Token{UserId: user.Id, SiteID: site.ID, Key: "mj-test", RemainQuota: 50}
+		require.NoError(t, DB.Create(&key).Error)
+		channel := Channel{Name: "mj", Type: 2, Models: "mj_imagine", PublishedVariant: "variant"}
+		require.NoError(t, DB.Create(&channel).Error)
+		task := Midjourney{SiteID: site.ID, UserId: user.Id, TokenId: key.Id, ChannelId: channel.Id,
+			MjId: "public", PlanID: "test-plan", ModelName: "mj_imagine", Quota: 50, RequestID: "request", PolicyVersion: 1, ChannelVariant: "variant", PriceSnapshot: "fixed"}
+		invalid := task
+		invalid.Quota = 51
+		require.Error(t, ReserveMidjourney(site, &invalid))
+		invalid = task
+		invalid.SiteID++
+		require.Error(t, ReserveMidjourney(site, &invalid))
+		duplicate := task
+		require.NoError(t, ReserveMidjourney(site, &task))
+		require.Error(t, ReserveMidjourney(site, &duplicate))
+		return
+	}
+	var task Midjourney
+	require.NoError(t, DB.Where("mj_id=?", "public").Take(&task).Error)
+	require.Equal(t, MJReserved, task.Posting)
+	check := func(balance, remain, used int) {
+		var user User
+		var token Token
+		var channel Channel
+		require.NoError(t, DB.First(&user, task.UserId).Error)
+		require.NoError(t, DB.First(&token, task.TokenId).Error)
+		require.NoError(t, DB.First(&channel, task.ChannelId).Error)
+		assert.Equal(t, balance, user.Quota)
+		assert.Equal(t, remain, token.RemainQuota)
+		assert.Equal(t, used, user.UsedQuota)
+		assert.EqualValues(t, used, channel.UsedQuota)
+	}
+	check(25, 0, 0)
+	task.UpstreamID = "private-ref"
+	task.Status = "SUBMITTED"
+	late := task
+	won, err := PostMidjourney(&task, MJReserved, true)
+	require.NoError(t, err)
+	require.True(t, won)
+	check(25, 0, 50)
+	won, err = PostMidjourney(&late, MJReserved, false)
+	require.NoError(t, err)
+	require.False(t, won)
+	late = task
+	won, err = PostMidjourney(&task, MJAccepted, false)
+	require.NoError(t, err)
+	require.True(t, won)
+	check(75, 50, 0)
+	for _, ok := range []bool{true, false} {
+		won, err = PostMidjourney(&late, MJAccepted, ok)
+		require.NoError(t, err)
+		assert.False(t, won)
+	}
+	check(75, 50, 0)
+	for range 2 {
+		require.NoError(t, WriteMJLog(&task, LogTypeRefund))
+	}
+	var count int64
+	require.NoError(t, LOG_DB.Model(&Log{}).Where("site_id=? AND type=? AND quota=?", site.ID, LogTypeRefund, 50).Count(&count).Error)
+	require.EqualValues(t, 1, count)
+}

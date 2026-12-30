@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 type SiteKind = 'platform' | 'retail' | 'organization'
 
 type Site = {
+  split?: boolean
   id: number
   root: string
   retailRoot: string
@@ -71,6 +72,7 @@ function resolveSite(): Site {
 // Navigation, storage and requests use the immutable server selection, never
 // a client-controlled pathname, query parameter or value from local storage.
 const site = resolveSite()
+export const splitPlatform = site.kind === 'platform' && site.split === true
 export const siteID = site.id
 export const siteRoot = site.root
 export const siteKind = site.kind
@@ -99,7 +101,8 @@ export function sitePath(value: string) {
   if (/^[a-z][\w+.-]*:/i.test(value) || value.startsWith('//')) return value
   const path = stripSitePath('/' + value.replace(/^\/+/, ''))
   if (
-    /[\\\x00-\x1f]/.test(path) ||
+    path.includes('\\') ||
+    [...path].some((char) => char.charCodeAt(0) < 32) ||
     path.startsWith('//') ||
     path
       .split(/[?#]/, 1)[0]

@@ -38,6 +38,12 @@ func TestInitSeedsBuiltInRolesAndPoliciesOnce(t *testing.T) {
 
 	assert.True(t, Can(1, common.RoleRootUser, ChannelSensitiveWrite))
 	assert.True(t, Can(2, common.RoleAdminUser, ChannelRead))
+	assert.False(t, Can(2, common.RoleAdminUser, RetailState))
+	require.NoError(t, SetUserPermissions(2, PermissionsMap{ResourceRetail: {ActionRead: true}, ResourceOrganization: {ActionRead: true}}))
+	assert.True(t, Can(2, common.RoleAdminUser, RetailRead))
+	assert.True(t, Can(2, common.RoleAdminUser, OrganizationRead))
+	assert.False(t, Can(2, common.RoleAdminUser, RetailState))
+	assert.False(t, Can(2, common.RoleAdminUser, OrganizationCredit))
 	assert.True(t, Can(2, common.RoleAdminUser, ChannelOperate))
 	assert.True(t, Can(2, common.RoleAdminUser, ChannelWrite))
 	assert.False(t, Can(2, common.RoleAdminUser, ChannelSensitiveWrite))
@@ -116,7 +122,8 @@ func TestSetUserPermissionsStoresOnlyOverrides(t *testing.T) {
 			ActionBind: false,
 		},
 		ResourceAudit:        {ActionRead: false},
-		ResourceOrganization: {ActionRead: false, ActionWrite: false, ActionContractRead: false, ActionContractPublish: false, ActionCredit: false, ActionReverse: false, ActionRefund: false, ActionBillingRead: false, ActionReconcile: false},
+		ResourceRetail:       {ActionRead: false, ActionWrite: false, ActionCustomers: false, ActionBillingRead: false, ActionBillingWrite: false, ActionLogs: false},
+		ResourceOrganization: {ActionRead: false, ActionWrite: false, ActionContractRead: false, ActionContractPublish: false, ActionCredit: false, ActionReverse: false, ActionRefund: false, ActionBillingRead: false, ActionReconcile: false, ActionLogs: false},
 	}, ExplicitUserPermissions(42))
 	assert.Equal(t, PermissionsMap{
 		ResourceChannel: {
@@ -149,7 +156,8 @@ func TestSetUserPermissionsStoresOnlyOverrides(t *testing.T) {
 			ActionBind: false,
 		},
 		ResourceAudit:        {ActionRead: false},
-		ResourceOrganization: {ActionRead: false, ActionWrite: false, ActionContractRead: false, ActionContractPublish: false, ActionCredit: false, ActionReverse: false, ActionRefund: false, ActionBillingRead: false, ActionReconcile: false},
+		ResourceRetail:       {ActionRead: false, ActionWrite: false, ActionCustomers: false, ActionBillingRead: false, ActionBillingWrite: false, ActionLogs: false},
+		ResourceOrganization: {ActionRead: false, ActionWrite: false, ActionContractRead: false, ActionContractPublish: false, ActionCredit: false, ActionReverse: false, ActionRefund: false, ActionBillingRead: false, ActionReconcile: false, ActionLogs: false},
 	}, ExplicitUserPermissions(42))
 	assert.Empty(t, ExplicitUserOverrides(42))
 }
@@ -284,9 +292,9 @@ func TestTaskPluginBindIsRootOnlyUntilGranted(t *testing.T) {
 func TestOrganizationFinancialPermissions(t *testing.T) {
 	db := newAuthzTestDB(t)
 	require.NoError(t, Init(db))
-	for _, granted := range []Permission{OrganizationCredit, OrganizationReverse, OrganizationRefund, OrganizationBillingRead, OrganizationReconcile} {
+	for _, granted := range []Permission{OrganizationCredit, OrganizationReverse, OrganizationRefund, OrganizationBillingRead, OrganizationReconcile, OrganizationLogs} {
 		require.NoError(t, SetUserPermissions(42, PermissionsMap{ResourceOrganization: {granted.Action: true}}))
-		for _, p := range []Permission{OrganizationRead, OrganizationWrite, OrganizationContractPublish, OrganizationCredit, OrganizationReverse, OrganizationRefund, OrganizationBillingRead, OrganizationReconcile} {
+		for _, p := range []Permission{OrganizationRead, OrganizationWrite, OrganizationContractPublish, OrganizationCredit, OrganizationReverse, OrganizationRefund, OrganizationBillingRead, OrganizationReconcile, OrganizationLogs} {
 			assert.Equal(t, granted == p, Can(42, common.RoleAdminUser, p), p.Action)
 			assert.False(t, Can(43, common.RoleAdminUser, p), p.Action)
 		}

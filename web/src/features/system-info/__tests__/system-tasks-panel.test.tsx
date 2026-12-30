@@ -32,6 +32,14 @@ import { api, type ApiRequestConfig } from '@/lib/api'
 
 import { SystemTasksPanel } from '../components/system-tasks-panel'
 
+const site = vi.hoisted(() => ({ split: false }))
+vi.mock('@/lib/site', async (load) => ({
+  ...(await load<typeof import('@/lib/site')>()),
+  get splitPlatform() {
+    return site.split
+  },
+}))
+
 const task = {
   id: 1,
   task_id: 'history-task',
@@ -56,6 +64,7 @@ function renderPanel() {
 }
 
 afterEach(() => {
+  site.split = false
   cleanup()
   vi.restoreAllMocks()
 })
@@ -280,5 +289,58 @@ it('refreshes history when the last running task finishes', async () => {
     ).not.toBeInTheDocument()
   )
   expect(screen.getByText('history-runner')).toBeVisible()
+  client.clear()
+})
+
+it('keeps platform maintenance controls and task pages scoped to the selected service', async () => {
+  site.split = true
+  const get = vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: [], total: 0 },
+  })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true } })
+  const client = renderPanel()
+  const select = await screen.findByRole('combobox', { name: 'Source' })
+  expect(select).toHaveValue('platform')
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Test All Channels' }))
+  expect(get).toHaveBeenCalledWith('/api/channel/test', expect.anything())
+  await waitFor(() =>
+    expect(
+      screen.getByRole('button', { name: 'Update All Balances' })
+    ).toBeEnabled()
+  )
+  await user.click(screen.getByRole('button', { name: 'Update All Balances' }))
+  expect(get).toHaveBeenCalledWith(
+    '/api/channel/update_balance',
+    expect.anything()
+  )
+  await user.click(
+    screen.getByRole('button', { name: 'Detect All Upstream Updates' })
+  )
+  expect(post).toHaveBeenCalledWith(
+    '/api/channel/upstream_updates/detect_all',
+    {},
+    expect.anything()
+  )
+  for (const source of ['platform', 'retail', 'enterprise']) {
+    if (source !== 'platform') {
+      await user.selectOptions(select, source)
+      expect(
+        screen.queryByRole('button', { name: 'Test All Channels' })
+      ).not.toBeInTheDocument()
+    }
+    for (const scope of ['active', 'history']) {
+      await waitFor(() =>
+        expect(get).toHaveBeenCalledWith(
+          '/api/system-task/list',
+          expect.objectContaining({
+            params: expect.objectContaining({ scope, source }),
+          })
+        )
+      )
+    }
+  }
   client.clear()
 })

@@ -463,6 +463,7 @@ func TestExecuteTaskSubmissionDisconnectAfterDurableInsertDoesNotRefund(t *testi
 func setupTaskSubmissionDatabase(t *testing.T, migrate bool, events *[]string) *gorm.DB {
 	t.Helper()
 	previousDB := model.DB
+	previousRedis := common.RedisEnabled
 	var models []any
 	if migrate {
 		models = append(models, &model.Task{})
@@ -471,8 +472,14 @@ func setupTaskSubmissionDatabase(t *testing.T, migrate bool, events *[]string) *
 	require.NoError(t, database.Callback().Create().Before("gorm:create").Register("test:task-submit-order", func(*gorm.DB) {
 		*events = append(*events, "insert")
 	}))
-	model.DB = database
-	t.Cleanup(func() { model.DB = previousDB })
+	model.DB, common.RedisEnabled = database, false
+	t.Cleanup(func() {
+		// A terminal response may already have scheduled a quota reminder.
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		assert.NoError(t, common.WaitForBillingWorkers(ctx))
+		model.DB, common.RedisEnabled = previousDB, previousRedis
+	})
 	return database
 }
 
@@ -524,6 +531,9 @@ func setupTaskBillingDatabase(t *testing.T) *gorm.DB {
 	model.DB, model.LOG_DB = db, db
 	common.RedisEnabled, common.MemoryCacheEnabled, common.BatchUpdateEnabled, common.LogConsumeEnabled, common.DataExportEnabled = false, false, false, true, false
 	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		assert.NoError(t, common.WaitForBillingWorkers(ctx))
 		model.DB, model.LOG_DB = oldDB, oldLogDB
 		common.RedisEnabled, common.MemoryCacheEnabled, common.BatchUpdateEnabled, common.LogConsumeEnabled, common.DataExportEnabled = oldRedis, oldMemory, oldBatch, oldConsume, oldExport
 		_ = model.PurgeSubscriptionPlanCache()

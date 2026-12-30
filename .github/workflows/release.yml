@@ -116,14 +116,17 @@ jobs:
           archive="new-api-docker-$RELEASE_VERSION-linux-amd64.tar.gz"
           docker save "$IMAGE:$RELEASE_VERSION" | gzip -1 > "$archive"
           sha256sum "$archive" > "$archive.sha256"
-          sed "s|image: $IMAGE:latest|image: $IMAGE@$DIGEST|" ../docker-compose.yml > compose.yaml
-          grep -Fx "    image: $IMAGE@$DIGEST" compose.yaml
+          tar -xf "$RUNNER_TEMP/parts/web.tar" web/customer-dist
+          tar -czf "new-api-customer-$RELEASE_VERSION.tar.gz" -C "$PWD/web" customer-dist -C "$GITHUB_WORKSPACE/deploy" customer-site.conf.example
+          sed 's|^  image: \$[{]NEW_API_IMAGE:.*$|  image: '"$IMAGE@$DIGEST"'|' ../docker-compose.yml > compose.yaml
+          grep -Fx "  image: $IMAGE@$DIGEST" compose.yaml
           sed -e "s/^release=latest$/release=$RELEASE_VERSION/" \
               -e "s/^archive_sha=$/archive_sha=$(cut -d' ' -f1 "$archive.sha256")/" \
               -e "s/^compose_sha=$/compose_sha=$(sha256sum compose.yaml | cut -d' ' -f1)/" \
+              -e "s|^stack_script=$|stack_script=$(base64 -w0 ../scripts/domain-stack)|" \
               ../deploy/install.sh > install.sh
           sh -n install.sh
-          printf '\n[Docker 安装包](https://github.com/%s/releases/download/%s/%s) · [安装和迁移指南](https://github.com/%s/blob/%s/docs/deployment/deployment.md)\n' "$GITHUB_REPOSITORY" "$RELEASE_VERSION" "$archive" "$GITHUB_REPOSITORY" "$RELEASE_VERSION" >> "$RUNNER_TEMP/notes.md"
+          printf '\n[Docker 安装包](https://github.com/%s/releases/download/%s/%s) · [全新安装指南](https://github.com/%s/blob/%s/docs/deployment/deployment.md)\n' "$GITHUB_REPOSITORY" "$RELEASE_VERSION" "$archive" "$GITHUB_REPOSITORY" "$RELEASE_VERSION" >> "$RUNNER_TEMP/notes.md"
       - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
       - name: Sign release artifacts
         env:
@@ -160,7 +163,7 @@ jobs:
           fi
           gh release create "$RELEASE_VERSION" "${args[@]}" "build/new-api-$RELEASE_VERSION" \
             build/checksums-linux.txt build/release.json build/release.sig build/compose.yaml \
-            build/new-api-docker-*.tar.gz build/new-api-docker-*.tar.gz.sha256 build/install.sh deploy/.env.example NOTICE
+            build/new-api-customer-*.tar.gz build/new-api-docker-*.tar.gz build/new-api-docker-*.tar.gz.sha256 build/install.sh deploy/.env.example NOTICE
           if [[ "$staged" == true ]]; then
             # Only a maintainer with draft access can confirm the deployed digest.
             id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -er --arg tag "$RELEASE_VERSION" '.[] | select(.draft and .tag_name == $tag) | .id')
@@ -169,7 +172,7 @@ jobs:
             deadline=$((SECONDS + 3600))
             while true; do
               state=$(gh api "$endpoint")
-              jq -e --arg tag "$RELEASE_VERSION" '.draft and .tag_name == $tag and (.assets | length == 10)' <<<"$state" >/dev/null
+              jq -e --arg tag "$RELEASE_VERSION" '.draft and .tag_name == $tag and (.assets | length == 11)' <<<"$state" >/dev/null
               if [[ $(jq -r .name <<<"$state") == "verified $DIGEST" ]]; then
                 break
               fi
@@ -218,7 +221,7 @@ jobs:
           [[ "$latest" != "$RELEASE_VERSION" ]]
           test "$(printf '%s\n' "$latest" "$RELEASE_VERSION" | sort -V | tail -1)" = "$RELEASE_VERSION"
           gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -e --arg tag "$RELEASE_VERSION" --arg name "verified $DIGEST" \
-            '.[] | select(.tag_name == $tag and .name == $name and .draft and (.assets|length==10))' > "$RUNNER_TEMP/draft.json"
+            '.[] | select(.tag_name == $tag and .name == $name and .draft and (.assets|length==11))' > "$RUNNER_TEMP/draft.json"
           gh release download "$RELEASE_VERSION" -R "$GITHUB_REPOSITORY" -D build
           cd build
           jq -r '.assets[] | [(.digest|ltrimstr("sha256:")), .name] | join("  ")' "$RUNNER_TEMP/draft.json" | sha256sum --check -
@@ -235,7 +238,7 @@ jobs:
           jq -e --arg tag "$RELEASE_VERSION" --arg digest "$DIGEST" '.version == $tag and .image_digest == $digest and .platform == "linux/amd64"' release.json
           echo "$(jq -r .sha256 release.json)  new-api-$RELEASE_VERSION" | sha256sum --check -
           echo "$(jq -r .docker_archive_sha256 release.json)  new-api-docker-$RELEASE_VERSION-linux-amd64.tar.gz" | sha256sum --check -
-          grep -Fx "    image: $IMAGE@$DIGEST" compose.yaml
+          grep -Fx "  image: $IMAGE@$DIGEST" compose.yaml
           cosign verify --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$RELEASE_VERSION" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com "$IMAGE@$DIGEST" >/dev/null
       - uses: docker/login-action@c99871dec2022cc055c062a10cc1a1310835ceb4 # v4.3.0

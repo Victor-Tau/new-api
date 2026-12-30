@@ -15,6 +15,7 @@ export default defineConfig(({ envMode }) => {
     env.rawPublicVars.VITE_REACT_APP_SERVER_URL ||
     'http://localhost:3000'
 
+  const external = process.env.NEW_API_WEB_TARGET === 'customer'
   const isProd = envMode === 'production'
   const devProxy = Object.fromEntries(
     (
@@ -59,7 +60,7 @@ export default defineConfig(({ envMode }) => {
     },
     source: {
       entry: {
-        index: './src/main.tsx',
+        index: external ? './src/customer.ts' : './src/main.tsx',
       },
     },
     resolve: {
@@ -77,12 +78,12 @@ export default defineConfig(({ envMode }) => {
       proxy: devProxy,
     },
     output: {
-      assetPrefix: isProd ? './' : '/',
+      assetPrefix: isProd && !external ? './' : '/',
       // Production optimizations
       minify: isProd,
       target: 'web',
       distPath: {
-        root: 'dist',
+        root: external ? 'customer-dist' : 'dist',
       },
       // Rely on Rsbuild default legalComments ("linked" → per-chunk *.LICENSE.txt) in all modes.
       // Do not set "none" in production: that strips minifier-preserved third-party notices and

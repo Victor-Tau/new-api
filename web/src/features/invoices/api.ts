@@ -23,6 +23,7 @@ import {
   createServerError,
   requireServerSuccess,
 } from '@/lib/server-error-message'
+import { splitPlatform } from '@/lib/site'
 
 import type { Balance, Invoice, InvoiceChange } from './types'
 
@@ -34,7 +35,9 @@ const user = '/api/invoices'
 const management = '/api/invoice-management'
 
 export async function getCounts(): Promise<Counts> {
-  const response = await api.get<Response<Counts>>(`${user}/counts`)
+  const response = await api.get<Response<Counts>>(
+    `${splitPlatform ? management : user}/counts`
+  )
   return requireServerSuccess(response.data).data
 }
 

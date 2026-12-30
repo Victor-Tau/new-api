@@ -1,18 +1,62 @@
 # 环境变量
 
-本页列出服务端部署配置。程序启动时会读取工作目录下的 `.env`，已存在的系统环境变量优先。[任务产物配置](#任务产物)在读取该文件前初始化。配置样例见 [`deploy/.env.example`](../../deploy/.env.example)。
-
-```bash
-cp deploy/.env.example .env
-```
-
-仓库的 Compose 样例使用 `env_file: .env`，显式的 `environment` 优先。另需设置 `POSTGRES_PASSWORD` 和 `REDIS_PASSWORD`，用于初始化数据库和缓存，建议各用 `openssl rand -hex 24` 生成。发布流水线的 `RELEASE_SIGNING_KEY` 仅用于构建签名，绝不能放入运行配置。
+1.0.0 由进程管理器按服务注入变量。各服务只读取自己的配置。使用 [Compose 安装](./deployment.md#四服务-docker-安装)时由安装脚本生成独立的 `private/<服务>.env`。手动部署可参考[变量清单](../../deploy/.env.example)。发布签名密钥不得放进运行环境。
 
 布尔值使用 `true` 或 `false`。标注“仅 `true`”的变量只认小写的 `true`。
 
+## 分域运行
+
+先按[业务域分库](./deployment.md#业务域分库)准备空库，隔离账号、网络、日志、目录和备份。每个服务只运行一个实例。统一程序使用子命令或 `NEW_API_SERVICE` 指定角色。独立命令见下表。
+
+| 入口 | 公网入口与凭据 | 内部连接 |
+| --- | --- | --- |
+| `cmd/platform` | `/platform/`，平台库、管理页面和管理会话 | 向个人、企业及模型服务发送命令或配置，不开内部入站端口 |
+| `cmd/retail` | 个人前端同源代理，个人库、支付、OAuth | 接受平台命令，调用模型服务 |
+| `cmd/enterprise` | 企业前端同源代理，企业业务库及 `ORG_SQL_DSN` | 接受平台命令，调用模型服务 |
+| `cmd/relay` | 不提供公网入口，不设置数据库、Redis、客户登录凭据 | 接受两站授权的执行请求与平台配置，按渠道校验上游地址 |
+| `cmd/domain-init` | 离线初始化命令 | 逐个传入 `platform`、`retail` 或 `enterprise`，只提供该域空库的建表账号 |
+
+三个业务服务分别配置本域 `SQL_DSN`、可选本域 `LOG_SQL_DSN`、`HOST`、`PORT`、`TRUSTED_PROXIES`、独立随机 `SESSION_SECRET`、`SESSION_COOKIE_SECURE=true`，以及唯一的 `SESSION_COOKIE_TRUSTED_URL`。后者同时决定外部地址，只填 HTTPS 来源，如 `https://biz.example.com`，不含路径。三个域名、签名密钥及工作目录均须分开。将 `CRYPTO_SECRET` 纳入本域的独立备份。独立进程禁用 Redis、渠道内存缓存、批量记账和不安全的 TLS 跳过验证。
+
+| 变量 | 说明 |
+| --- | --- |
+| `INTERNAL_CA_FILE` | 服务专用 CA 的 PEM 文件。不要使用公网 CA 集合签发内部身份 |
+| `INTERNAL_CERT_FILE`、`INTERNAL_KEY_FILE` | 每进程单独的 PEM 证书链和 Ed25519 私钥。叶证书只含一个 URI SAN，为 `spiffe://new-api/platform`、`spiffe://new-api/retail`、`spiffe://new-api/enterprise` 或 `spiffe://new-api/relay`。服务端另需与访问地址匹配的 DNS 或 IP SAN，按调用方向签发 clientAuth、serverAuth 用途 |
+| `INTERNAL_LISTEN` | 个人、企业、模型服务各自的私网地址及端口。内部端口不挂公网代理。使用 TLS 1.3 和 30 秒操作授权，须保持时钟同步 |
+| `INTERNAL_RETAIL_URL`、`INTERNAL_ENTERPRISE_URL` | 仅平台配置，如 `https://retail.internal:4101` 和 `https://enterprise.internal:4102`，不带末尾斜线和路径 |
+| `INTERNAL_RELAY_URL` | 三个业务服务均需配置，如 `https://relay.internal:4103` |
+| `SITE_SETTINGS_FILE` | 可选，只读 JSON 对象。值均为字符串。各域可独立设置邮件和 Turnstile，个人站还可配置 GitHub OAuth、支付和分组。仅接受[允许的键](../../model/published_policy.go)，启动时读取，更新后重启。示例为 `{"SMTPServer":"smtp.example.com","SMTPPort":"587","SMTPStartTLSEnabled":"true"}`。限制文件读取权限 |
+| `RELAY_STATE_DIR` | 模型服务的持久目录，预先创建并仅授予模型服务读写。包含配置与按域分开的最小回执。不得删除待确认回执 |
+| `RELAY_DISABLED_CHANNELS_FILE` | 模型服务可选的本地紧急禁用名单。指向只读 JSON 文件，使用正整数渠道编号数组，如 `[8,12]`。空名单为 `[]`。文件限 64 KiB，已配置但缺失、过大或解析失败时拒绝所有新调用。使用同目录临时文件原子替换，无需重启 |
+| `RELAY_UPSTREAM_CHANNEL_<ID>` | 模型服务每个已发布渠道的 JSON 凭据，含 `base_url` 和 `key`。例如渠道 8 使用 `RELAY_UPSTREAM_CHANNEL_8`。地址与平台发布值逐字一致，缺省地址为 `https://api.openai.com`。轮换凭据后重启并核对配置状态 |
+| `NEW_API_WEB_TARGET` | 构建变量，`bun run build:customer` 自动设为 `customer`。客户静态产物不放入管理服务的内嵌目录 |
+
+### 本地构建和接入
+
+先在 `web` 目录执行 `bun install --frozen-lockfile`、`bun run build`、`bun run build:customer`。在仓库根目录执行 `go build -o ./build/ ./cmd/...`。仅平台链接 `web/dist` 控制台，客户前端服务器分别部署 `web/customer-dist`。保留原始路径和编码，参考[客户代理示例](../../deploy/customer-site.conf.example)。客户页面向本站 `GET /{site}/api/site/bootstrap` 取站点配置，未知路径及未登记企业拒绝加载。模型客户端把 `/{site}/v1` 作为 Base URL。前端主机、反向代理及内网路由需另行部署。
+
+首次仅向安装人员开放平台，引导创建超级管理员，进入安全设置完成二次验证和邮箱绑定。用平台维护渠道草稿和模型组。上游凭据由模型服务单独配置。超级管理员在模型组页核对版本、定价与允许的渠道后确认发布，在三方回执均已生效后再开放客户调用。发布前请预演企业合同和关键模型的可用性。快照有效期为 **24 小时**，到期前须再次发布。不同版本、过期配置及未知执行结果均禁止自动重发。
+
+`GET /platform/api/option/publication` 返回草稿、摘要、最新版本及分发状态。查询参数 `rollback_to` 可指定需要恢复的历史版本。向同一路径 POST 预览中的 `expected_version`、`checksum` 和可选 `rollback_to`，使用与请求正文绑定的 `publish_policy` 二次验证凭据。回退产生更高版本。最新版本每五秒重送未确认事件。无法联系接收方时，平台无法保证立即撤销其旧授权。紧急停用时在模型服务本地禁用对应渠道。申请方案和执行前均会核对名单，历史版本回退也不能解除禁用。未配置名单时隔离上游或停止执行。确认新版本一致后再放行。已发送的请求仍需核对用量。
+
+### 渠道和回执
+
+执行端使用原有渠道适配器。先在平台登记渠道类型、地址、模型、分组和规则，再按编号向模型服务提供凭据。类型 1 可省略 `type`，其他类型须明确指定。CPR 示例中 `cpr_profile` 须与渠道设置及本地可用配置一致。平台与模型服务分别通过 `CPR_TRANSFER_PROFILES_FILE` 指向只读配置文件，客户站无需此文件。示例只展示字段，凭据需另行注入。
+
+```dotenv
+RELAY_UPSTREAM_CHANNEL_8='{"type":1,"base_url":"https://api.openai.com","keys":["<key-1>","<key-2>"],"multi_key_mode":"polling","disabled":[1]}'
+RELAY_UPSTREAM_CHANNEL_9='{"type":65,"base_url":"https://gateway.example.org","key":"<key>","cpr_profile":"west"}'
+```
+
+`key` 与 `keys` 二选一。`disabled` 为从零开始的密钥下标。自定义渠道的额外目标须加入 `allowed_origins`。自建明文 HTTP 仅在明确指定 `allow_http:true` 后可用。生产上游优先使用 HTTPS。配置及凭据不匹配、版本过期、渠道被本地禁用时停止执行。
+
+支持交互登录的类型 61 插件可改用 `{"type":61,"base_url":"https://vendor.example.org","plugin":"插件键","login_secret":"独立的随机密钥"}`。密钥至少 32 字节，生产可用 `openssl rand -hex 32` 生成。发布后在平台编辑渠道并完成授权。模型服务在自己的持久目录加密保存登录及刷新结果。备份时保留配对的环境密钥。
+
+列表、授权、预留和结算均在原站。按域监控数据库连接、`shared_relay_attempts`、`task_dispatches`、企业预留余额、日志积压和回执目录空间。结果不明时按尝试号、原站流水和上游任务号核查。缺少用量或计价输入时不得直接退款或重发。真实回调、代理、额度峰值、故障和同批恢复须在目标环境验收。
+
 ## 必须关注
 
-所有环境都需要 `SQL_DSN`。仓库的 Compose 样例根据 `POSTGRES_PASSWORD` 自动设置此变量。生产环境还应设置 `SESSION_SECRET` 和 `TRUSTED_PROXIES`。使用 HTTPS 控制台时还需设置 `SESSION_COOKIE_SECURE` 和 `SESSION_COOKIE_TRUSTED_URL`。
+三个业务进程各自需要 `SQL_DSN`。模型进程拒绝数据库连接。生产环境还应设置 `SESSION_SECRET` 和 `TRUSTED_PROXIES`。使用 HTTPS 控制台时还需设置 `SESSION_COOKIE_SECURE` 和 `SESSION_COOKIE_TRUSTED_URL`。
 
 首次部署与升级都从 `/platform/` 开始。健康检查固定使用 `GET /platform/api/status`。默认个人站入口为 `/retail/`，个人 OpenAI Base URL 为 `https://example.com/retail/v1`。公开服务地址设置为域名根地址，例如 `https://example.com`。更换站点前缀涉及客户端、OAuth 与支付回调，详见[切换步骤](./deployment.md#从旧版迁移)。
 
@@ -54,12 +98,12 @@ cp deploy/.env.example .env
 
 ## 数据库
 
-主库、企业用户库和日志库仅支持 PostgreSQL 9.6 及以上版本。连接地址须以 `postgres://` 或 `postgresql://` 开头，例如 `postgresql://user:password@db:5432/new-api`。用户名和密码中的 URL 特殊字符需要百分号编码。启动前先创建目标数据库，并为网关账号授予建表及迁移权限。主库地址缺失或任一已配置的地址无效时，网关无法启动。
+主库、企业用户库和日志库仅支持 PostgreSQL 9.6 及以上版本。连接地址须以 `postgres://` 或 `postgresql://` 开头，例如 `postgresql://user:password@db:5432/new-api`。用户名和密码中的 URL 特殊字符需要百分号编码。启动前先创建目标数据库，仅向初始化账号授予建表权限。主库地址缺失或任一已配置的地址无效时，网关无法启动。
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `SQL_DSN` | 必填 | PostgreSQL 主库连接地址 |
-| `ORG_SQL_DSN` | 空 | [企业用户专库](./deployment.md#企业用户库)的 PostgreSQL 地址。开通或升级企业必填。库名必须与主库、日志库不同。独立连接池沿用三个 `SQL_MAX_*` 设置 |
+| `ORG_SQL_DSN` | 空 | [企业用户专库](./deployment.md#企业用户库)的 PostgreSQL 地址。企业服务必填。库名必须与主库、日志库不同。独立连接池沿用三个 `SQL_MAX_*` 设置 |
 | `LOG_SQL_DSN` | 空 | 独立 PostgreSQL 日志库连接地址。为空时与主库共用连接池 |
 | `ORGANIZATION_CLICKHOUSE_URL` | 空 | 可选的企业消费日志镜像。填写独立 ClickHouse HTTP 接口地址，不含查询串或片段。建议使用 HTTPS 和专用 Basic Auth 凭据。 |
 | `SQL_MAX_IDLE_CONNS` | `100` | 最大空闲连接数 |
@@ -90,7 +134,7 @@ cp deploy/.env.example .env
 | `REDIS_POOL_SIZE` | `10` | Redis 连接池大小 |
 | `MEMORY_CACHE_ENABLED` | `false` | 内存缓存，仅 `true`；启用 Redis 后自动开启 |
 | `SYNC_FREQUENCY` | `60` | 定期同步配置和渠道缓存的间隔，单位秒 |
-| `BATCH_UPDATE_ENABLED` | `false` | 合并额度等数据库更新，仅 `true` 启用，Compose 样例已启用 |
+| `BATCH_UPDATE_ENABLED` | `false` | 合并额度等数据库更新，仅 `true` 启用，分域进程禁止启用 |
 | `BATCH_UPDATE_INTERVAL` | `5` | 批量更新间隔，单位秒，低于 1 时按 1 处理 |
 | `SUBSCRIPTION_PLAN_CACHE_TTL` | `300` | 订阅套餐缓存时间，单位秒 |
 | `SUBSCRIPTION_PLAN_CACHE_CAP` | `5000` | 订阅套餐缓存容量 |

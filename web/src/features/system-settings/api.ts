@@ -25,6 +25,7 @@ import type {
   SystemOptionsResponse,
   SystemTaskListResponse,
   SystemTaskFilters,
+  SystemTaskSource,
   SystemTaskResponse,
   UpdateOptionRequest,
   UpdateOptionResponse,
@@ -34,21 +35,34 @@ import type {
   UpstreamRatiosResponse,
 } from './types'
 
-export async function getSystemOptions() {
-  const res = await api.get<SystemOptionsResponse>('/api/option/')
+function optionURL(path: string, retail: boolean) {
+  return retail ? `${path}?source=retail` : path
+}
+
+export async function getSystemOptions(retail = false) {
+  const res = await api.get<SystemOptionsResponse>(
+    optionURL('/api/option/', retail)
+  )
   return res.data
 }
 
-export async function updateSystemOption(request: UpdateOptionRequest) {
-  const res = await api.put<UpdateOptionResponse>('/api/option/', request)
+export async function updateSystemOption(
+  request: UpdateOptionRequest,
+  retail = false
+) {
+  const res = await api.put<UpdateOptionResponse>(
+    optionURL('/api/option/', retail),
+    request
+  )
   return res.data
 }
 
 export async function updatePasskeyDomains(
-  request: UpdatePasskeyDomainsRequest
+  request: UpdatePasskeyDomainsRequest,
+  retail = false
 ) {
   const res = await api.put<UpdatePasskeyDomainsResponse>(
-    '/api/option/passkey/domains',
+    optionURL('/api/option/passkey/domains', retail),
     request,
     {
       validateStatus: (status) =>
@@ -66,30 +80,36 @@ export async function confirmPaymentCompliance() {
   return res.data
 }
 
-export async function startLogCleanupTask(targetTimestamp: number) {
+export async function startLogCleanupTask(
+  targetTimestamp: number,
+  source?: SystemTaskSource
+) {
   const res = await api.post<SystemTaskResponse<LogCleanupTask>>(
     '/api/system-task/log-cleanup',
     null,
     {
-      params: { target_timestamp: targetTimestamp },
+      params: {
+        target_timestamp: targetTimestamp,
+        ...(source ? { source } : {}),
+      },
     }
   )
   return res.data
 }
 
-export async function getCurrentLogCleanupTask() {
+export async function getCurrentLogCleanupTask(source?: SystemTaskSource) {
   const res = await api.get<SystemTaskResponse<LogCleanupTask | null>>(
     '/api/system-task/current',
     {
-      params: { type: 'log_cleanup' },
+      params: { type: 'log_cleanup', ...(source ? { source } : {}) },
     }
   )
   return res.data
 }
 
-export async function getSystemTask(taskId: string) {
+export async function getSystemTask(taskId: string, source?: SystemTaskSource) {
   const res = await api.get<SystemTaskResponse<LogCleanupTask>>(
-    `/api/system-task/${taskId}`
+    `/api/system-task/${encodeURIComponent(taskId)}${source ? `?source=${source}` : ''}`
   )
   return res.data
 }

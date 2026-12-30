@@ -579,7 +579,7 @@ func seedPreSiteTables(t *testing.T, db, logs *gorm.DB) {
 		drop(db, table, "site_id", "organization_id", "member_id")
 	}
 	for _, store := range []*gorm.DB{db, logs} {
-		for _, idx := range []string{"idx_log_organization_event", "idx_logs_org_time", "idx_logs_org_member_time"} {
+		for _, idx := range []string{"idx_log_organization_event", "idx_logs_org_time", "idx_logs_org_member_time", "idx_log_site_user_time"} {
 			require.NoError(t, store.Migrator().DropIndex(&Log{}, idx))
 		}
 		drop(store, "logs", "organization_event_id", "site_id", "organization_id", "member_id", "model_group_id", "contract_id", "contract_version", "charge_id")

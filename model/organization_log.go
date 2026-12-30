@@ -131,7 +131,53 @@ func acknowledgeOrganizationLogs(ctx context.Context, ids []int, sink string, no
 	})
 }
 
+// Keep names only on the owner. Resolve exactly the committed revisions in
+// a batch. Failure leaves the ledger outbox pending, never a personal lookup.
+func enrichOrganizationLogs(ctx context.Context, rows []Log) error {
+	if organizationDB == nil || len(rows) == 0 {
+		return nil
+	}
+	ids := make([]int, len(rows))
+	for i := range rows {
+		ids[i] = rows[i].UserId
+	}
+	var principals []organizationPrincipal
+	if err := DB.WithContext(ctx).Unscoped().Select("id", "organization_id", "revision").Where("id IN ?", ids).Find(&principals).Error; err != nil {
+		return err
+	}
+	revisions := make([]string, len(principals))
+	committed := make(map[int]organizationPrincipal, len(principals))
+	for i, p := range principals {
+		revisions[i] = p.Revision
+		committed[p.ID] = p
+	}
+	var profiles []organizationUser
+	if err := organizationDB.WithContext(ctx).Select("user_id", "organization_id", "revision", "username").Where("revision IN ?", revisions).Find(&profiles).Error; err != nil {
+		return err
+	}
+	names := make(map[int]string, len(profiles))
+	for _, p := range profiles {
+		owner, ok := committed[p.UserID]
+		if !ok || owner.OrganizationID != p.OrganizationID || owner.Revision != p.Revision {
+			return ErrSiteMismatch
+		}
+		names[p.UserID] = p.Username
+	}
+	for i, row := range rows {
+		if owner, ok := committed[row.UserId]; ok {
+			if owner.OrganizationID != row.OrganizationID || names[row.UserId] == "" {
+				return ErrSiteMismatch
+			}
+			rows[i].Username = names[row.UserId]
+		}
+	}
+	return nil
+}
+
 func storeOrganizationLogs(ctx context.Context, rows []Log) error {
+	if err := enrichOrganizationLogs(ctx, rows); err != nil {
+		return err
+	}
 	if LOG_DB == nil {
 		return errors.New("log store unavailable")
 	}

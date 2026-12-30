@@ -21,11 +21,11 @@ type TaskPluginChannelRef struct {
 	Type int    `json:"type"`
 }
 
-func GetTaskPluginUsage(key string) ([]TaskPluginChannelRef, int64, error) {
+func GetTaskPluginChannels(key string) ([]TaskPluginChannelRef, error) {
 	var channels []Channel
 	boundTypes := []int{constant.ChannelTypeTaskPlugin, constant.ChannelTypeNewAPI}
 	if err := DB.Where("type IN ? AND status = ?", boundTypes, common.ChannelStatusEnabled).Find(&channels).Error; err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	refs := make([]TaskPluginChannelRef, 0)
 	for _, channel := range channels {
@@ -33,8 +33,16 @@ func GetTaskPluginUsage(key string) ([]TaskPluginChannelRef, int64, error) {
 			refs = append(refs, TaskPluginChannelRef{Id: channel.Id, Name: channel.Name, Type: channel.Type})
 		}
 	}
+	return refs, nil
+}
+
+func GetTaskPluginUsage(key string) ([]TaskPluginChannelRef, int64, error) {
+	refs, err := GetTaskPluginChannels(key)
+	if err != nil {
+		return nil, 0, err
+	}
 	var inFlight int64
-	err := DB.Model(&Task{}).Where("platform = ? AND status NOT IN ?", key, []TaskStatus{TaskStatusSuccess, TaskStatusFailure}).Count(&inFlight).Error
+	err = DB.Model(&Task{}).Where("platform = ? AND status NOT IN ?", key, []TaskStatus{TaskStatusSuccess, TaskStatusFailure}).Count(&inFlight).Error
 	return refs, inFlight, err
 }
 

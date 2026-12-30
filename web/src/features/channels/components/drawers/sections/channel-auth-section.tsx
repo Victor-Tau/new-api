@@ -20,8 +20,12 @@ import { KeyRound } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { splitPlatform } from '@/lib/site'
+
 type ChannelAuthSectionProps = {
   children: ReactNode
+  channelId?: number | null
 }
 
 export function ChannelAuthSection(props: ChannelAuthSectionProps) {
@@ -38,6 +42,20 @@ export function ChannelAuthSection(props: ChannelAuthSectionProps) {
           {t('Authentication')}
         </h4>
       </div>
+      {splitPlatform && (
+        <Alert>
+          <AlertDescription>
+            {t(
+              'Configure upstream credentials on the relay service using the saved channel ID.'
+            )}
+            {props.channelId && (
+              <code className='break-all'>
+                RELAY_UPSTREAM_CHANNEL_{props.channelId}
+              </code>
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
       {props.children}
     </div>
   )

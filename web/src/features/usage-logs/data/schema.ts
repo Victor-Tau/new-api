@@ -45,6 +45,10 @@ export type LogErrorDetail = z.infer<typeof logErrorDetailSchema>
 
 // Usage log schema
 export const usageLogSchema = z.object({
+  source: z.enum(['retail', 'enterprise']).optional(),
+  site_id: z.number().optional(),
+  organization_id: z.number().optional(),
+  member_id: z.number().optional(),
   id: z.number(),
   user_id: z.number(),
   created_at: z.number(),

@@ -28,6 +28,7 @@ type OrganizationWallet struct {
 
 // Actor comes from the authenticated request. Only Reason is supplied by the operator.
 type Actor struct {
+	remote            *delegation
 	UserID, SiteID    int
 	Reason, RequestID string
 }
@@ -165,6 +166,10 @@ func createAdministrator(tx *gorm.DB, site *Site, admin AdministratorInput) (*Or
 
 var auditCredential = regexp.MustCompile(`(?i)(?:password|token|secret|authorization|recovery[_ -]?code|activation[_ -]?code)\s*[:=]\s*\S+|[a-z0-9_-]{43,}`)
 
+func ManagementReason(reason string) string {
+	return auditCredential.ReplaceAllString(common.MaskSensitiveInfo(reason), "***")
+}
+
 // Before and after contain only the changed management fields. Never pass a
 // request body, User, session, activation link or key as an audit projection.
 func WriteOrganizationAudit(tx *gorm.DB, actor Actor, orgID, targetID int, action, before, after string) error {
@@ -176,11 +181,17 @@ func WriteOrganizationAudit(tx *gorm.DB, actor Actor, orgID, targetID int, actio
 	return tx.Create(&OrganizationAudit{
 		OrganizationID: orgID, SiteID: actor.SiteID, ActorID: actor.UserID, TargetID: targetID,
 		Action: action, BeforeValue: before, AfterValue: after, RequestID: actor.RequestID,
-		Reason: auditCredential.ReplaceAllString(common.MaskSensitiveInfo(reason), "***"),
+		Reason: ManagementReason(reason),
 	}).Error
 }
 
 func requirePlatformActor(tx *gorm.DB, actor Actor) error {
+	if actor.remote != nil {
+		if actor.remote.adminID != actor.UserID || actor.remote.siteID != actor.SiteID || actor.remote.tx.Statement.ConnPool != tx.Statement.ConnPool {
+			return ErrSiteMismatch
+		}
+		return nil
+	}
 	var site Site
 	if err := tx.Where("id = ? AND kind = ? AND system_key = ? AND status = ?", actor.SiteID, SitePlatform, SitePlatform, "active").Take(&site).Error; err != nil {
 		return ErrSiteMismatch
@@ -195,7 +206,7 @@ func ProvisionOrganization(actor Actor, name, path string, admin AdministratorIn
 		return nil, ErrOrganizationInput
 	}
 	var result ProvisionResult
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err := actor.db().Transaction(func(tx *gorm.DB) error {
 		if err := requirePlatformActor(tx, actor); err != nil {
 			return err
 		}
@@ -232,7 +243,7 @@ func ChangeOrganization(actor Actor, orgID int, action string, admin Administrat
 	}
 	var result ProvisionResult
 	var retiredUser int
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err := actor.db().Transaction(func(tx *gorm.DB) error {
 		if err := requirePlatformActor(tx, actor); err != nil {
 			return err
 		}
@@ -301,7 +312,7 @@ func ChangeOrganization(actor Actor, orgID int, action string, admin Administrat
 		return nil, err
 	}
 	if retiredUser > 0 {
-		if err := PublishUserAuthCache(retiredUser); err != nil {
+		if err := actor.refreshAuth(retiredUser); err != nil {
 			return nil, err
 		}
 	}

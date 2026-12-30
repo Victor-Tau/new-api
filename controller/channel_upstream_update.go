@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pkg/modelmapping"
@@ -64,6 +65,8 @@ var channelUpstreamModelUpdateSelectFields = []string{
 	"channel_info",
 	"param_override",
 	"header_override",
+	"status_code_mapping",
+	"open_ai_organization",
 }
 
 var channelUpstreamModelUpdateNotifyState = struct {
@@ -376,6 +379,12 @@ func sendFetchModelsRequest(ctx context.Context, method string, requestURL strin
 }
 
 func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
+	if domain.Current() == domain.Platform {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		res, err := requestChannelOperation(ctx, channel, channelOperation{Action: "models"})
+		return res.Models, err
+	}
 	if channel.Type == constant.ChannelTypeTaskPlugin {
 		plugin, ok := jsplugin.DefaultRegistry.Get(channel.GetSetting().TaskPluginKey)
 		if !ok {

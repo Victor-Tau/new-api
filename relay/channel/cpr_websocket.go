@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/internal/cprtransfer"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -24,8 +25,19 @@ func allowDirectWS(c *gin.Context, info *relaycommon.RelayInfo, p *cprtransfer.P
 		a.Reused == nil || *a.Reused || a.PreviousResponseIDPresent == nil || *a.PreviousResponseIDPresent {
 		return false
 	}
-	ch, err := model.GetChannelById(info.ChannelId, true)
-	if err != nil || ch.Status != common.ChannelStatusEnabled || ch.Type != info.ChannelType ||
+	var ch *model.Channel
+	var err error
+	if domain.Current() == domain.Relay {
+		value, _ := c.Get("relay_recheck_ws")
+		check, ok := value.(func() (*model.Channel, error))
+		if !ok {
+			return false
+		}
+		ch, err = check()
+	} else {
+		ch, err = model.GetChannelById(info.ChannelId, true)
+	}
+	if err != nil || ch == nil || ch.Status != common.ChannelStatusEnabled || ch.Type != info.ChannelType ||
 		ch.GetBaseURL() != info.ChannelBaseUrl || !ch.GetSetting().ResponsesWebSocketEnabled ||
 		!ch.AllowsRequest(dto.RequestTypeWebSocket, service.ClientRequestFilter(c).UserAgent) {
 		return false

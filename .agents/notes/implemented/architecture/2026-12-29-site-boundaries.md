@@ -33,3 +33,5 @@ Status: implemented
 [开户接口测试](../../../../controller/auth_session_test.go)检查保留路径、重复路径、同企业账号冲突及初始密码校验失败时的回滚。[平台表单测试](../../../../web/src/features/enterprise/__tests__/platform.test.tsx)检查错误位置、输入保留和失败后不自动重试。
 
 [入口回归](../../../../router/site_test.go)的 TestSiteDispatch 和 TestRetailLoginWalletSubscriptionAndInvoice 覆盖路径、个人余额、VIP、订阅和[开票预留](../feature/2026-12-29-invoice-reservations.md)。[开户回归](../../../../model/site_test.go)的 TestProvisionOrganizationConcurrentPathAndRollback 检查同路径竞争和失败回滚。[会话回归](../../../../controller/auth_session_test.go)的 TestSiteSessionCookieAndCredentialIsolation 检查跨站刷新、Cookie 路径和成员停用。见[站点切换验证](./2026-12-29-site-cutover.md)。
+
+[独立服务入口](./2026-12-30-domain-services.md)沿用上述路径规则，并在匹配后检查运行进程的业务域。内嵌客户页面和动态插件只保留在切换前的单网关。

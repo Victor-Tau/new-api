@@ -20,16 +20,22 @@ def semver(tag):
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("tag")
 parser.add_argument("--check", action="store_true")
-parser.add_argument("--minimum-version", help="Oldest compatible source for online installation (default: v0.4.0)")
+parser.add_argument("--minimum-version", help="Oldest compatible source for online installation (default: v1.0.0)")
 parser.add_argument("--stage", action="store_true", help="Wait for deployment confirmation before publishing a stable release")
 parser.add_argument("--rollback-safe", action="store_true", help="Allow manual rollback after verifying compatibility with previous versions")
 args = parser.parse_args()
 info = pathlib.Path("release/version.json")
-previous = json.loads(info.read_text())["version"]
+declared = json.loads(info.read_text())["version"]
 tag = args.tag if args.tag.startswith("v") else "v" + args.tag
-# v0.4.0 introduced the PostgreSQL-only deployment and the current Docker
-# runtime. Do not move the installation floor just because we shipped a patch.
-minimum = args.minimum_version or "v0.4.0"
+# A new major can be versioned in the working tree before its first tag.
+previous = declared
+if tag == declared and not git("tag", "--list", tag):
+    pending = re.search(r"^## \[未发布\]\(.*/compare/(v[^)]+)\.\.\.main\)$", pathlib.Path("CHANGELOG.md").read_text(), re.M)
+    if pending:
+        previous = pending[1]
+minimum = args.minimum_version or "v1.0.0"
+if semver(minimum) < semver("v1.0.0") or (tag == "v1.0.0" and args.rollback_safe):
+    raise SystemExit("Version 1.0.0 requires a new installation")
 if args.stage and "-" in tag:
     raise SystemExit("Staging requires a stable version")
 if semver(tag) <= semver(previous) or semver(minimum) > semver(tag):
@@ -62,6 +68,7 @@ metadata = dict(version=tag, minimum_version=minimum, rollback_safe=True,
 if args.stage:
     metadata["staged"] = True
 info.write_text(json.dumps(metadata,indent=2)+"\n")
-git("commit","-m",f"Release {tag}","--",str(info),str(log))
+pathlib.Path("VERSION").write_text(tag + "\n")
+git("commit","-m",f"Release {tag}","--",str(info),str(log),"VERSION")
 git("tag","-a",tag,"-m",tag)
 git("push","--atomic","origin","main",f"refs/tags/{tag}")

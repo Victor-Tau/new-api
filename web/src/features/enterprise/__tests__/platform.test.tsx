@@ -29,6 +29,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 
 import * as encryption from '@/features/auth/lib/password-encryption'
 import { ROLE } from '@/lib/roles'
+import * as selectedSite from '@/lib/site'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -116,6 +117,15 @@ function page(
       }
       if (url.endsWith('/members') && options.members) {
         return options.members(url, Number(params?.p))
+      }
+      if (url === '/api/option/publication') {
+        return {
+          expected_version: 4,
+          checksum: 'digest',
+          latest: { expires_at: 0 },
+          delivery: [{ target: 'enterprise', applied_at: 0, status: 409 }],
+          draft: [{ target: 'relay', channels: [{ id: 6 }] }],
+        }
       }
       if (url === '/api/admin/model-groups') return [group]
       if (url.endsWith('/reconciliation')) {
@@ -724,4 +734,23 @@ test('choosing a suspended organization still loads its own reconciliation', asy
   expect(await screen.findByText('Balanced')).toBeVisible()
   expect(screen.queryByText('Balance mismatch')).toBeNull()
   expect(read).toHaveBeenCalledWith(`${path}/8/reconciliation`, {})
+})
+
+test('a platform root confirms the reviewed configuration and can see a failed subscription', async () => {
+  vi.spyOn(selectedSite, 'splitPlatform', 'get').mockReturnValue(true)
+  const { user, write } = page({ section: 'model-groups' })
+  expect(await screen.findByText(/enterprise.*409/)).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Review configuration' }))
+  const confirm = within(await screen.findByRole('alertdialog'))
+  expect(confirm.getByText(/"id": 6/)).toBeInTheDocument()
+  expect(write).not.toHaveBeenCalled()
+  await user.click(confirm.getByRole('button', { name: 'Publish' }))
+  await waitFor(() =>
+    expect(write).toHaveBeenCalledWith(
+      'post',
+      '/api/option/publication',
+      { expected_version: 4, checksum: 'digest' },
+      { action: 'publish_policy', organizationID: 0 }
+    )
+  )
 })

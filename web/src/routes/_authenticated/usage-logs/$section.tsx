@@ -24,13 +24,19 @@ import {
   isUsageLogsSectionId,
   USAGE_LOGS_DEFAULT_SECTION,
 } from '@/features/usage-logs/section-registry'
+import { hasPermission } from '@/lib/admin-permissions'
+import { splitPlatform } from '@/lib/site'
+import { useAuthStore } from '@/stores/auth-store'
 
 const logTypeValues = ['0', '1', '2', '3', '4', '5', '6', '7'] as const
 const logTypeSearchSchema = z
-  .preprocess((value) => {
-    if (value == null || value === '') return undefined
-    return Array.isArray(value) ? value : [value]
-  }, z.array(z.enum(logTypeValues)).optional())
+  .preprocess(
+    (value) => {
+      if (value == null || value === '') return undefined
+      return Array.isArray(value) ? value : [value]
+    },
+    z.array(z.enum(logTypeValues)).optional()
+  )
   .catch([])
 
 const usageLogsSearchSchema = z.object({
@@ -42,6 +48,12 @@ const usageLogsSearchSchema = z.object({
   token: z.string().optional().catch(''),
   channel: z.string().optional().catch(''),
   group: z.string().optional().catch(''),
+  source: z.enum(['retail', 'enterprise']).optional().catch(undefined),
+  organizationId: z.coerce
+    .string()
+    .regex(/^[1-9][0-9]*$/)
+    .optional()
+    .catch(undefined),
   username: z.string().optional().catch(''),
   requestId: z.string().optional().catch(''),
   upstreamRequestId: z.string().optional().catch(''),
@@ -56,6 +68,18 @@ export const Route = createFileRoute('/_authenticated/usage-logs/$section')({
         to: '/usage-logs/$section',
         params: { section: USAGE_LOGS_DEFAULT_SECTION },
       })
+    }
+    if (splitPlatform) {
+      const user = useAuthStore.getState().auth.user
+      if (
+        !hasPermission(user, 'retail', 'logs') &&
+        !(
+          params.section === 'common' &&
+          hasPermission(user, 'organization', 'logs')
+        )
+      ) {
+        throw redirect({ to: '/403' })
+      }
     }
     // type 仅 common 使用，非 common 时清掉 URL 里的 type
     const hasTypeSearch = Array.isArray(search?.type)

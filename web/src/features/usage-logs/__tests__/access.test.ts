@@ -24,7 +24,7 @@ import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 
 import { resolveLogsViewAccess } from '../components/usage-logs-provider'
-import { fetchLogsByCategory } from '../lib/utils'
+import { buildApiParams, fetchLogsByCategory } from '../lib/utils'
 
 describe('usage log access tier', () => {
   test('keeps users and elevated self views on the self tier', () => {
@@ -36,6 +36,27 @@ describe('usage log access tier', () => {
   test('distinguishes admin and root while viewing all logs', () => {
     assert.equal(resolveLogsViewAccess(ROLE.ADMIN, 'all'), 'admin')
     assert.equal(resolveLogsViewAccess(ROLE.SUPER_ADMIN, 'all'), 'root')
+  })
+
+  test('sends source and organization filters only for authorized views', () => {
+    const query = {
+      page: 2,
+      pageSize: 20,
+      searchParams: {
+        source: 'enterprise',
+        organizationId: 8,
+        username: 'same',
+      },
+    }
+    expect(buildApiParams({ ...query, isAdmin: true })).toMatchObject({
+      source: 'enterprise',
+      organization_id: '8',
+      username: 'same',
+    })
+    const self = buildApiParams({ ...query, isAdmin: false })
+    for (const key of ['source', 'organization_id', 'username']) {
+      expect(self).not.toHaveProperty(key)
+    }
   })
 
   test.each([

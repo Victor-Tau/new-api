@@ -116,8 +116,16 @@ export function CommonLogMobileCard<TData>(props: {
     },
     user: {
       label: t('User'),
-      value: log.username,
-      visible: props.cells.has('user') && !!log.username,
+      value:
+        log.source === 'enterprise'
+          ? [
+              t('Organization #{{id}}', { id: log.organization_id }),
+              log.username || `#${log.user_id}`,
+            ].join(' · ')
+          : log.username,
+      visible:
+        props.cells.has('user') &&
+        (!!log.username || log.source === 'enterprise'),
       sensitive: true,
     },
     channel: {
@@ -389,7 +397,7 @@ export function CommonLogMobileCard<TData>(props: {
                 )}
               </div>
             )}
-            {selectedField === 'user' && (
+            {selectedField === 'user' && log.source !== 'enterprise' && (
               <Button
                 variant='outline'
                 className='min-h-11'

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"gorm.io/gorm"
 )
@@ -235,7 +236,10 @@ func (token *Token) AvailableQuota() int64 {
 
 func SiteTokenByKey(ctx context.Context, key string) (*Token, error) {
 	site := RequestSite(ctx)
-	token, err := GetTokenByKey(key, site != nil && site.Kind == SiteOrganization)
+	if domain.Current() != "" && (site == nil || site.Kind == SitePlatform || !ownsIdentity(site.Kind)) {
+		return nil, ErrSiteMismatch
+	}
+	token, err := GetTokenByKey(key, domain.Current() != "" || site != nil && site.Kind == SiteOrganization)
 	if err != nil {
 		return nil, err
 	}
@@ -488,13 +492,21 @@ func SaveOrganizationToken(ctx context.Context, token *Token, limit *int, status
 }
 
 func (token *Token) Insert() error {
-	var err error
-	err = DB.Create(token).Error
-	return err
+	if domain.Current() != "" {
+		return token.saveRetail(true)
+	}
+	return DB.Create(token).Error
 }
 
 // Update Make sure your token's fields is completed, because this will update non-zero values
 func (token *Token) Update() (err error) {
+	if domain.Current() != "" {
+		return token.saveRetail(false)
+	}
+	return token.updateWithDB(DB)
+}
+
+func (token *Token) updateWithDB(db *gorm.DB) error {
 	if token.OrganizationID != 0 {
 		return ErrSiteMismatch
 	}
@@ -502,7 +514,7 @@ func (token *Token) Update() (err error) {
 	if cacheErr := invalidateTokenCacheForMutation(token.Key); cacheErr != nil {
 		common.SysLog(common.LogText("failed to invalidate token cache before update: %s", cacheErr.Error()))
 	}
-	return DB.Model(token).Where("organization_id = 0").Select("name", "status", "expired_time", "remain_quota", "unlimited_quota",
+	return db.Model(token).Where("organization_id = 0").Select("name", "status", "expired_time", "remain_quota", "unlimited_quota",
 		"model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry", "auto_groups",
 		"allow_user_quota_query").Updates(token).Error
 }

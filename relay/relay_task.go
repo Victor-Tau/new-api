@@ -21,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay/channel"
+	driver "github.com/QuantumNous/new-api/relay/channel/task/jsplugin"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -352,13 +353,17 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	}
 	// The egress request plugins check the body the attempt sends; the
 	// reservation of a stopped attempt is refunded.
-	requestBody, apiErr := requestplugin.TaskEgress(c, info, requestBody)
-	if apiErr != nil {
-		return nil, requestplugin.TaskError(apiErr)
+	if !driver.SiteExecution() {
+		resultBody, apiErr := requestplugin.TaskEgress(c, info, requestBody)
+		if apiErr != nil {
+			return nil, requestplugin.TaskError(apiErr)
+		}
+
+		requestBody = resultBody
 	}
 
 	// 9. 发送请求
-	if enterprise {
+	if enterprise && !driver.SiteExecution() {
 		c.Set("organization_task_pending", true)
 	}
 	resp, err := adaptor.DoRequest(c, info, requestBody)

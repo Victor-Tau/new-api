@@ -1,10 +1,82 @@
 # 部署指南
 
-服务端只发布 Linux amd64 版本。全部配置见[环境变量](./environment-variables.md)。
+1.0.0 使用[四服务 Docker 安装](#四服务-docker-安装)。运行参数见[环境变量](./environment-variables.md)。服务端发布目标为 Linux amd64。
 
-> **首次升级到多站点版本前，先安排维护窗口。** 域名根目录和无站点前缀的接口停止服务。先按[旧版迁移步骤](#从旧版迁移)完成客户端、回调和健康检查切换。已开通企业的数据库不能交给不识别企业归属的旧程序。
+## 四服务 Docker 安装
 
-## Docker
+1.0.0 只支持全新数据库。保留原版数据与配置的独立备份，禁止把旧数据卷、旧连接或整份旧环境文件交给新进程。安装需要 Linux amd64、Docker Compose v2（支持 `up --wait`）、Bash、支持 Ed25519 的 OpenSSL 和已核实的 1.0.0 镜像。示例使用本地镜像名 `new-api:1.0.0`，也可换成已核实的完整镜像摘要。
+
+使用 Release 时下载同一版本的 `install.sh` 和 `new-api-customer-<版本>.tar.gz`，核对发布资产和校验值。运行 `sh install.sh /srv/new-api-1 https://admin.example.com https://user.example.com https://biz.example.com`。安装器验证固定的 Compose 清单并使用该版本的镜像摘要，拉取失败时核对离线镜像包。客户静态包包含 `customer-dist/` 和代理配置示例，只部署在个人、企业前端。
+
+从源码部署时，在仓库根目录运行[安装脚本](../../scripts/domain-stack)。最后三个参数依次为平台、个人、企业的独立 HTTPS 来源，用小写域名，不含路径或尾斜杠。目标目录须尚不存在并位于仓库外。
+
+```bash
+scripts/domain-stack init /srv/new-api-1 new-api:1.0.0 \
+  https://admin.example.com https://user.example.com https://biz.example.com
+cd /srv/new-api-1
+docker compose ps
+curl -fsS http://127.0.0.1:3000/platform/api/status
+curl -fsS http://127.0.0.1:3001/retail/api/site/bootstrap
+```
+
+需要预先调整端口或个人路径时，将 `init` 换成 `prepare`，修改新目录下 `.env` 的 `PLATFORM_PORT`、`RETAIL_PORT`、`ENTERPRISE_PORT` 或 `RETAIL_SITE_PATH`，再从仓库根目录执行 `scripts/domain-stack bootstrap /srv/new-api-1`。保留随机生成的项目名，避免误用其他安装的数据卷。安装程序先核对镜像版本，再启动四个独立的 PostgreSQL 实例，依次执行 `new-api domain-init platform`、`retail` 和 `enterprise` 的初始化命令，并为每个数据库创建受限运行账号。初始化只执行一次。若中途失败，先检查日志和卷状态，保留已有数据和标识，重新准备空库。
+
+[Compose 清单](../../docker-compose.yml)仅把三个公开服务的端口映射到宿主机回环。平台默认为 3000，个人为 3001，企业为 3002。数据库和模型服务不发布端口。先限制管理入口来源，经 HTTPS 访问 `/platform/` 完成初始化。两台外部前端按[客户代理示例](../../deploy/customer-site.conf.example)配置同源转发，远程部署时通过受保护的代理或隧道连接对应的回环端口。保留路径首段、原始编码和 Origin。企业开户后再用实际路径检查企业站。
+
+- 每个服务只读取自己的 `private/<服务>.env` 和专属证书目录。站点的 `private/<服务>/settings.json` 用于独立邮件、支付等配置。部署方需要按实际代理地址收紧代理信任范围。
+- 仅在 `private/relay.env` 中为各渠道添加 `RELAY_UPSTREAM_CHANNEL_<编号>`，例如 `RELAY_UPSTREAM_CHANNEL_1='{"base_url":"https://api.openai.com","key":"替换为实际密钥"}'`。保持上游地址和平台渠道配置完全一致。修改后运行 `docker compose up -d --force-recreate relay`，再在平台发布配置，确认三个订阅方均已回执。紧急禁用编号写在 `private/relay/disabled-channels.json` 数组中。
+- 服务证书有效期为 365 天，使用独立 CA、Ed25519、对应服务 DNS 名和 `spiffe://new-api/<服务>` 身份。到期前安排轮换，签发私钥 `private/admin/ca.key` 离线保管。限制整个安装目录、Docker 管理权限和备份的访问，避免输出含凭据的完整 Compose 配置。
+- 常规启动在安装目录执行 `docker compose up -d`。停写后备份数据库卷、`.env`、`private/` 和 `state/`。企业两库保持同一恢复点，模型服务的 `state/relay/` 包含未确认回执。恢复前核对配对和资金记录，禁止删除归属标识、复用其他站点的数据或执行会删除卷的销毁操作。
+
+## 业务域分库
+
+手动部署也需要四个独立空库。平台、个人和企业进程分别使用自己的 `SQL_DSN`，企业进程另持有企业资料库的 `ORG_SQL_DSN`。可选的 `LOG_SQL_DSN` 也需每个域独享。使用各自的建表账号和独立环境依次运行 `new-api domain-init platform`、`new-api domain-init retail` 和 `new-api domain-init enterprise`。随后改用受限账号，分别运行 `new-api platform`、`new-api retail`、`new-api enterprise` 和 `new-api relay`。权限、证书和启动检查可参考[安装脚本](../../scripts/domain-stack)。
+
+### 企业用户库
+
+企业业务库保存企业、成员、权限和账本，企业资料库只存用户资料版本。开户与资料变更由企业服务写入。两库必须使用不同库名，按同一批次初始化和恢复。配对或有效版本检查失败时，先隔离写入并核对备份。禁止手工删除配对记录或拿空库顶替。
+
+### 请求日志
+
+平台「请求日志」默认合并当前管理员获准查看的全部用户。来源可选个人站或企业站。查询某位同名员工时，先选择企业站并填写企业编号，再输入用户名或请求编号。来源缺失时页面给出提醒，统计仅含可用来源。导出须等到全部选定站点可用。各站独立设置保留和备份策略。企业日志由流水投递，核对未到账费用时以原站账本为准。
+
+### 分域切换验收
+
+在隔离环境使用两家企业、同名个人用户、独立管理员和测试订单。按下表记录请求编号、执行次数、配置版本、资金差额和审计编号。仓库测试只验证对应行为，仍需在目标环境复核第三列。跨域泄露、有效资料缺失、资金差异、重复入账或无法恢复时停止切换。
+
+| 检查项 | 仓库中的验证入口 | 在目标环境核对 |
+| --- | --- | --- |
+| 01 库配对 | [企业资料](../../model/organization_user_test.go)、[分库](../../model/domain_database_test.go) | 缺库、同名和错误配对均拒绝，原标识不变 |
+| 02 管理身份 | [管理接口](../../internal/management/management_test.go) | 管理员完成二次验证，不能登录客户站或申请客户密钥，个人列表、搜索、统计、导出均排除管理员 |
+| 03 运行权限 | [数据库归属](../../model/domain_database_test.go)、[服务身份](../../internal/mesh/mesh_test.go) | 分别使用运行角色核验数据库、网络、文件、队列和备份权限，模型服务没有客户凭据 |
+| 04 跨站请求 | [站点路由](../../router/site_test.go)、[模型执行](../../router/shared_relay_test.go) | 交换会话、密钥及路径后，不能读取、续期、预留或调用上游 |
+| 05 前端隔离 | [客户入口](../../web/src/lib/__tests__/customer-site.test.ts)、[四进程](../../internal/siteapp/process_test.go) | 经两台外部代理验证登录、刷新、SSE、支付和 OAuth 回调，直访后端页面及未知 API 返回 404 |
+| 06 管理权限 | [受限命令](../../internal/management/management_test.go) | 只读角色可查已暂停企业，充值被拒。同号重送只执行一次，内容冲突被拒 |
+| 07 资料生效 | [资料版本](../../model/organization_user_test.go) | 主体提交失败后重启，未提交版本不能登录，有效版本仍可读 |
+| 08 授权与价格 | [合同](../../model/organization_contract_test.go)、[配置](../../internal/publication/publication_test.go)、[禁用](../../internal/sharedrelay/server_test.go) | 撤权、紧急禁用、缺失锁价快照时拒绝执行，历史账务保留原价 |
+| 09 并发资金 | [企业额度](../../model/organization_charge_test.go)、[重复回执](../../model/shared_relay_test.go) | 只够一次预留时只有一笔成功，钱包、成员周期、密钥和流水一致 |
+| 10 中断与任务 | [断流与重放](../../router/shared_relay_test.go) | 不确定用量保留待核对。异步与实时协议分别验证超时、跨月、重复与乱序事件 |
+| 11 单站故障 | [进程重启与补投](../../internal/siteapp/process_test.go) | 分别断开个人库、企业资料库和模型服务，核对另一站可用性、账单查询与未决记录 |
+| 12 成对恢复 | [分库重启](../../model/domain_database_test.go)、[结算补收](../../router/shared_relay_test.go) | 同批恢复企业两库，连续重启两次并重放未确认事件。核对资料、余额、预留、流水、订单和任务，记录恢复点及耗时 |
+
+## 反向代理
+
+- 用同一条规则将所有站点的原始请求路径和查询串透传给网关。例如 Nginx 在 `location /` 内使用不带 URI 部分的 `proxy_pass http://new_api;`，其中 `new_api` 为自行定义的网关上游。不要预先剥离前缀、二次解码、合并路径段或把未知接口改写为首页。保留浏览器的 Host 和 Origin，并正确传递 HTTPS 协议与客户端地址。
+- 控制台 HTML 内含当前站点信息。不要跨路径缓存首页或授权响应，静态资源也须保留站点前缀。代理不得把 Cookie Path 统一重写为 `/`。三个站点使用独立来源，禁止在这些来源托管租户提供的脚本。
+- 在代理外侧验证中文企业路径、等价的 UTF-8 百分号编码、深层刷新和下载。非法路径应被拒绝，未知站点和未开放 API 返回 404。独立 CPR 源服务使用自己的协议路径，勿把控制台前缀转发给上游。
+
+- 关闭响应缓冲，否则流式输出会延迟。
+- 转发 WebSocket 升级请求，Realtime 和 Responses WebSocket 依赖它。
+- 读取超时应大于 `STREAMING_TIMEOUT`（默认 300 秒）。
+- 设置 `TRUSTED_PROXIES` 为代理自身的地址，规则见[可信代理与 IP 限流](../architecture/authentication.md#可信代理与-ip-限流)。
+
+
+
+## 0.8 及以前版本的运维存档
+
+以下单网关命令只供维护旧版部署。新安装请使用上方的四服务流程。
+
+### Docker
 
 每套数据只运行一个网关容器。上游 `calciumion/new-api` 来自 [QuantumNous/new-api](https://github.com/QuantumNous/new-api)，不含本仓库的[定制特性](../architecture/fork-features.md)。已有定制数据的部署请使用本仓库的镜像。
 
@@ -33,14 +105,6 @@ sha256sum -c "$archive.sha256" && docker load -i "$archive"
 也可以使用仓库的 [docker-compose.yml](../../docker-compose.yml)。在同目录的 `.env` 中设置 `SESSION_SECRET`、`POSTGRES_PASSWORD` 和 `REDIS_PASSWORD`，各使用一个独立的随机十六进制字符串，再运行 `docker compose up -d`。该样例跟随稳定版镜像。
 
 主库和独立日志库均只支持 PostgreSQL。使用外部主库时，先创建数据库，在 `.env` 中设置 `SQL_DSN`。移除网关 `environment` 中的内置 `SQL_DSN` 行及 `depends_on` 中的 `postgres` 项，再移除内置 `postgres` 服务，保留已有数据卷。默认日志与主库共用连接池。如要分开存储，先创建独立的日志库，再在 `.env` 中设置 `LOG_SQL_DSN`。两个地址都须以 `postgres://` 或 `postgresql://` 开头，详见[数据库配置](./environment-variables.md#数据库)。
-
-### 企业用户库
-
-开通第一家企业或升级已有企业前，先为本实例创建独立的 PostgreSQL 数据库。各企业共用这个专库。库名须与主库和日志库不同，不能仅更换 schema。纯个人站可留空，此时开通企业会提示配置 `ORG_SQL_DSN`。有企业成员时缺少此配置会中止启动。
-
-使用仓库的 Compose 时，可在项目目录执行 `docker compose exec -T postgres createdb -U root new-api-org` 创建空库。为网关配置有建表和迁移权限的专用账号。在 `.env` 中设置 `ORG_SQL_DSN=postgresql://org_user:password@postgres:5432/new-api-org`，按实际情况替换凭据及主机。仅修改 `.env` 不会改变运行中容器的环境。在线升级前用原镜像执行 `docker compose up -d --no-deps --force-recreate new-api` 让配置生效。
-
-首次启动时网关在主库与企业用户库登记配对标识。部署仍只允许一个网关写入。换库、备份和恢复须停写并对两个库一起操作，另保留独立日志库和配置。每次启动会检查有效资料版本，清理上次未提交或已替换的资料。资料缺失或配对不符时，核对两个库是否来自同一备份，切勿删除配对记录或用空库代替。
 
 ### 站点入口和健康检查
 
@@ -145,27 +209,16 @@ sha256sum -c "$archive.sha256" && docker load -i "$archive"
 
 涉及早期版本时，先核对[更新日志](../../CHANGELOG.md)中的升级和回退限制。例如，v0.2.2 回退至 v0.2.0 需检查未结订单的到账额度，直接换镜像会跳过检查。请核实支付平台结果，等待回调或仅对已确认付款的订单补单。不要将未付款订单标为成功。回退后，原有订单全部处理完毕前不要修改换算倍率。
 
-### 维护者发布
+## 维护者发布
 
 版本记录在 [release/version.json](../../release/version.json)。首次发版在受控环境生成一次 Ed25519 私钥（`openssl genpkey -algorithm ED25519`），将 PEM 保存为 GitHub Actions 的 `RELEASE_SIGNING_KEY`，安全备份并长期复用。私钥不进入仓库或容器。确保 GHCR 软件包与 GitHub Releases 均公开可读。
 
 在最新的 main 上先执行 `scripts/publish --check <tag>`，确认后执行 `scripts/publish <tag>`。脚本归档更新日志，创建提交和标签并原子推送。检查与正式发布应使用相同参数。
 
-- 在线安装的默认最低版本为 v0.4.0，后续发版沿用该起点。只有运行环境或迁移有实际前置要求时才用 `--minimum-version` 指定其他起点。
+- 1.0.0 系列的在线安装最低版本为 v1.0.0。只有运行环境或迁移有实际前置要求时才用 `--minimum-version` 指定其他起点。
 - 旧 Docker 启动进程在每次启动应用时都要求第 1 版签名清单含 `rollback_safe: true`。新发布包保留该字段，保证未就绪时能恢复旧进程。就绪前的迁移和写入需兼容旧应用，破坏性变更应分阶段实施。
 - 新签名字段 `manual_rollback_safe` 默认关闭。仅当最低版本至上一版本的应用能读取新版运行后写入的数据与配置时，才用 `--rollback-safe` 开放手动回退。旧清单缺少此字段时沿用原有回退声明。手动回退权限不影响在线安装。首次引入站点隔离的版本保持 `manual_rollback_safe: false`，发布命令省略 `--rollback-safe`。仅通过新版本迁移测试不足以确认旧程序能安全接管企业数据。
 
 如需先部署再公开正式版，在检查与发布命令中都加入 `--stage`。工作流完成签名后创建草稿，版本镜像可按摘要拉取。校验草稿签名和镜像，完成目标服务器部署与健康检查后，用 `gh api -X PATCH repos/Victor-Tau/new-api/releases/草稿编号 -f tag_name=版本标签 -f name="verified sha256:完整镜像摘要" -F draft=true` 确认，务必显式传递原标签。同一工作流会恢复版本标题、公开 Release 并推进 latest。等待超过一小时或校验失败时保留草稿，请勿确认未通过验收的版本。若工作流已停止，先核对并确认原草稿，再从 main 手动触发 release.yml，填写原 tag 和 resume_digest，复核签名并继续发布原资产。
 
 默认情况下，[发布工作流](../../.github/workflows/release.yml)并行构建前端和 Rust 网关、验证更新策略及 TokenKit。组装任务只接收本次运行中与标签提交一致的组件，下载时校验摘要。工作流只链接一次应用，使用同一个二进制制作 Linux amd64 镜像和在线更新包。校验版本、校验和及签名后，工作流自动创建 GitHub Release，上传安装包和固定镜像摘要的 Compose 配置。只有正式版推进 latest。更换签名密钥后需要先手动更换镜像。
-
-## 反向代理
-
-- 用同一条规则将所有站点的原始请求路径和查询串透传给网关。例如 Nginx 在 `location /` 内使用不带 URI 部分的 `proxy_pass http://new_api;`，其中 `new_api` 为自行定义的网关上游。不要预先剥离前缀、二次解码、合并路径段或把未知接口改写为首页。保留浏览器的 Host 和 Origin，并正确传递 HTTPS 协议与客户端地址。
-- 控制台 HTML 内含当前站点信息。不要跨路径缓存首页或授权响应，静态资源也须保留站点前缀。代理不得把 Cookie Path 统一重写为 `/`。站点共用浏览器来源，禁止在该来源托管租户提供的脚本。
-- 在代理外侧验证中文企业路径、等价的 UTF-8 百分号编码、深层刷新和下载。非法路径应被拒绝，未知站点和未开放 API 返回 404。独立 CPR 源服务使用自己的协议路径，勿把控制台前缀转发给上游。
-
-- 关闭响应缓冲，否则流式输出会延迟。
-- 转发 WebSocket 升级请求，Realtime 和 Responses WebSocket 依赖它。
-- 读取超时应大于 `STREAMING_TIMEOUT`（默认 300 秒）。
-- 设置 `TRUSTED_PROXIES` 为代理自身的地址，规则见[可信代理与 IP 限流](../architecture/authentication.md#可信代理与-ip-限流)。

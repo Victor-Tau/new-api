@@ -9,6 +9,8 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/domain"
+	"github.com/QuantumNous/new-api/internal/publication"
 	"github.com/QuantumNous/new-api/model"
 )
 
@@ -40,7 +42,19 @@ func parseCodexOAuthKey(raw string) (*CodexOAuthKey, error) {
 }
 
 func RefreshCodexChannelCredential(ctx context.Context, channelID int, opts CodexCredentialRefreshOptions) (*CodexOAuthKey, *model.Channel, error) {
-	ch, err := model.GetChannelById(channelID, true)
+	var ch *model.Channel
+	var err error
+	switch domain.Current() {
+	case domain.Relay:
+		lock := model.GetChannelPollingLock(channelID)
+		lock.Lock()
+		defer lock.Unlock()
+		ch, err = publication.RelayCodexChannel(channelID)
+	case "":
+		ch, err = model.GetChannelById(channelID, true)
+	default:
+		return nil, nil, model.ErrChannelKeyChanged
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -91,6 +105,12 @@ func RefreshCodexChannelCredential(ctx context.Context, channelID int, opts Code
 		return nil, nil, err
 	}
 
+	if domain.Current() == domain.Relay {
+		if err := publication.StoreCodexCredential(ch, string(encoded)); err != nil {
+			return nil, nil, err
+		}
+		return oauthKey, ch, nil
+	}
 	if err := model.DB.Model(&model.Channel{}).Where("id = ?", ch.Id).Update("key", string(encoded)).Error; err != nil {
 		return nil, nil, err
 	}

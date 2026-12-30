@@ -133,6 +133,8 @@ jobs:
 
       - name: Build the embedded multi-site console
         run: bun run build
+      - name: Build external customer frontend
+        run: bun run build:customer
 
   tenant-databases:
     name: Tenant migration and isolation (${{ matrix.database }})
@@ -229,35 +231,33 @@ jobs:
           psql "$TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE organization_logs_test'
           go test -v -p 1 -parallel 2 -count=1 -run '^TestOrganizationUserDatabase$' ./model | tee "$RUNNER_TEMP/organization-users.log"
           grep -F -- '--- PASS: TestOrganizationUserDatabase ' "$RUNNER_TEMP/organization-users.log"
+      - name: Verify fresh domain databases, rejection of legacy stores and restart
+        if: matrix.database == 'postgres96' || matrix.database == 'postgres16'
+        env:
+          TEST_DOMAIN_DATABASES: '1'
+        run: |
+          psql "$TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE platform_test'
+          psql "$TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE retail_test'
+          psql "$TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE enterprise_test'
+          go test -v -p 1 -count=1 -run '^TestDomainDatabase$' ./model | tee "$RUNNER_TEMP/domain-database.log"
+          grep -F -- '--- PASS: TestDomainDatabase ' "$RUNNER_TEMP/domain-database.log"
+          go test -v -p 1 -count=1 -run '^TestShared(RelaySite|Socket|Task)Cutover$' ./router | tee "$RUNNER_TEMP/shared-relay.log"
+          grep -F -- '--- PASS: TestSharedRelaySiteCutover ' "$RUNNER_TEMP/shared-relay.log"
+          grep -F -- '--- PASS: TestSharedSocketCutover ' "$RUNNER_TEMP/shared-relay.log"
+          grep -F -- '--- PASS: TestSharedTaskCutover ' "$RUNNER_TEMP/shared-relay.log"
+      - name: Verify four service processes and recovery after relay downtime
+        if: matrix.database == 'postgres16'
+        run: |
+          printf '<html><head></head></html>' > web/dist/index.html
+          export TEST_DOMAIN_BIN_DIR="$RUNNER_TEMP/domain-commands"
+          go build -o "$TEST_DOMAIN_BIN_DIR/" ./cmd/...
+          go test -v -count=1 -run '^TestDomainProcesses$' ./internal/siteapp | tee "$RUNNER_TEMP/domain-processes.log"
+          grep -F -- '--- PASS: TestDomainProcesses ' "$RUNNER_TEMP/domain-processes.log"
       - name: Verify ClickHouse replay deduplication
         if: matrix.database == 'sqlite'
         run: |
           go test -v -p 1 -parallel 2 -count=1 -run '^TestOrganizationLogClickHouseLive$' ./model | tee "$RUNNER_TEMP/mirror.log"
           grep -F -- '--- PASS: TestOrganizationLogClickHouseLive ' "$RUNNER_TEMP/mirror.log"
-      - name: Upgrade v0.5.5, v0.6.1 and v0.7.1 schemas and check recovery before readiness
-        if: matrix.database == 'postgres16'
-        run: |
-          verify_site_release_upgrade() {
-            local version="$1" previous="$2" database="$3" old="$RUNNER_TEMP/previous-$1"
-            test "$(git rev-parse "$version^{}")" = "$previous"
-            mkdir -p "$old/web/dist"
-            git archive "$previous" -- . ':(exclude)model/*_test.go' | tar x -C "$old"
-            touch "$old/web/dist/index.html"
-            cp model/site_release_test.go "$old/model/"
-            psql "$TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c "CREATE DATABASE $database"
-            export TEST_SITE_RELEASE_DSN="${TEST_POSTGRES_DSN/newapi_test/$database}"
-            for phase in seed upgrade recover retry; do
-              tree="$old"
-              if [ "$phase" = upgrade ] || [ "$phase" = retry ]; then tree="$PWD"; fi
-              (cd "$tree" && TEST_SITE_RELEASE_PHASE="$phase" go test -v -p 1 -parallel 2 -count=1 -run '^TestSiteReleaseUpgradePostgres$' ./model) | tee "$RUNNER_TEMP/$version-$phase.log"
-              grep -F -- "--- PASS: TestSiteReleaseUpgradePostgres/$phase " "$RUNNER_TEMP/$version-$phase.log"
-            done
-          }
-          verify_site_release_upgrade v0.5.5 36836af9197dfe7166291aa60b786d9db5eda3d9 site_upgrade_test
-          verify_site_release_upgrade v0.6.1 7ec48c2b1ec7bebf48fc6c0b4866544acd69d67b site_account_upgrade_test
-          psql "$TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE site_org_users_test'
-          psql "$TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE site_org_logs_test'
-          verify_site_release_upgrade v0.7.1 3c83ca9cd794c0879ab88efad723637a3cf5b4de site_org_upgrade_test
 
   transport:
     name: Isolated transport verification

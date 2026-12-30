@@ -90,6 +90,13 @@ func settleUsageQuota(ctx *gin.Context, info *relaycommon.RelayInfo, quota int, 
 		}
 		return quota, nil
 	}
+	if info.SharedAttemptID != "" {
+		if err := postSharedRetailUsage(info, quota); err != nil {
+			logger.LogError(ctx, common.LogText("error settling billing: %s", err.Error()))
+			return 0, map[string]any{"settlement_failure": map[string]any{"expected_quota": quota}}
+		}
+		return quota, nil
+	}
 	var admin map[string]any
 	var combined *BillingSession
 	if session, ok := info.Billing.(*BillingSession); ok && billable && !common.BatchUpdateEnabled && quota > session.GetPreConsumedQuota() {
