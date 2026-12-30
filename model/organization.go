@@ -16,6 +16,7 @@ import (
 var (
 	ErrOrganizationInput = errors.New("invalid organization input")
 	ErrIdentityTaken     = errors.New("identity unavailable")
+	ErrInitialPassword   = errors.New("invalid administrator initial password")
 )
 
 type OrganizationWallet struct {
@@ -39,11 +40,15 @@ type MemberInput struct {
 	LimitQuota  int64  `json:"limit_quota"`
 }
 
+type AdministratorInput struct {
+	MemberInput
+	InitialPassword string `json:"-"`
+}
+
 type ProvisionResult struct {
-	Site            Site
-	Organization    Organization
-	Member          OrganizationMember
-	ActivationToken string `json:"-"`
+	Site         Site
+	Organization Organization
+	Member       OrganizationMember
 }
 
 func validOrganizationText(value string, limit int) bool {
@@ -68,10 +73,10 @@ func ValidateMemberLimit(kind string, quota int64) error {
 
 // createPendingUser avoids the personal registration flow, which issues
 // referral codes, applies email group discounts and credits signup quota.
-func createPendingUser(tx *gorm.DB, input MemberInput) (*User, error) {
+func createPendingUser(tx *gorm.DB, orgID int, input MemberInput, passwordHash string) (*User, error) {
 	user := User{
 		Username: strings.TrimSpace(input.Username), DisplayName: strings.TrimSpace(input.DisplayName),
-		Email: NormalizeEmail(input.Email), AccountType: AccountOrganization,
+		Email: NormalizeEmail(input.Email), AccountType: AccountOrganization, OrganizationID: orgID, Password: passwordHash,
 		Status: common.UserStatusDisabled, Role: common.RoleCommonUser, InvitationDisabled: true,
 	}
 	if user.DisplayName == "" {
@@ -82,24 +87,16 @@ func createPendingUser(tx *gorm.DB, input MemberInput) (*User, error) {
 		return nil, ErrOrganizationInput
 	}
 
-	// Username is the first login lookup, even for an address. Check both
-	// namespaces, including soft-deleted accounts. PostgreSQL shares the lock
-	// used by registration and email binding. SQLite serializes writers.
-	if tx.Dialector.Name() == "postgres" {
-		if err := lockNormalizedEmail(tx, user.Email); err != nil {
-			return nil, err
-		}
-	}
-	query := tx.Unscoped().Model(&User{}).Select("id").Where("username = ?", user.Username)
+	// The caller owns the new organization or holds its row lock. Keep all
+	// aliases, including soft-deleted accounts, inside that organization.
+	identity := tx.Where("username = ?", user.Username)
 	if strings.Contains(user.Username, "@") {
-		query = query.Or("LOWER(email) = ?", NormalizeEmail(user.Username))
+		identity = identity.Or("LOWER(email) = ?", NormalizeEmail(user.Username))
 	}
 	if user.Email != "" {
-		query = query.Or("LOWER(email) = ? OR LOWER(username) = ?", user.Email, user.Email)
+		identity = identity.Or("LOWER(email) = ? OR LOWER(username) = ?", user.Email, user.Email)
 	}
-	if tx.Dialector.Name() == "mysql" {
-		query = lockForUpdate(query)
-	}
+	query := tx.Unscoped().Model(&User{}).Select("id").Where("organization_id = ?", orgID).Where(identity)
 	var existing User
 	if err := query.Take(&existing).Error; err == nil {
 		return nil, ErrIdentityTaken
@@ -116,35 +113,41 @@ func createPendingUser(tx *gorm.DB, input MemberInput) (*User, error) {
 	return &user, nil
 }
 
-// CreatePendingMember runs in the caller's transaction. Do not deliver the
-// single-use credential until the membership, grants and audit all commit.
-func CreatePendingMember(tx *gorm.DB, site *Site, input MemberInput) (*OrganizationMember, string, error) {
+func createPendingMember(tx *gorm.DB, site *Site, input MemberInput, passwordHash string) (*OrganizationMember, error) {
 	if site == nil || site.Kind != SiteOrganization || site.ID <= 0 || site.Status != "active" ||
 		site.OrganizationID == nil || *site.OrganizationID <= 0 {
-		return nil, "", ErrSiteMismatch
+		return nil, ErrSiteMismatch
 	}
 	if input.LimitType == "" {
 		input.LimitType = "monthly"
 	}
 	if err := ValidateMemberLimit(input.LimitType, input.LimitQuota); err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	user, err := createPendingUser(tx, input)
+	user, err := createPendingUser(tx, *site.OrganizationID, input, passwordHash)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	member := OrganizationMember{OrganizationID: *site.OrganizationID, UserID: user.Id, Status: MemberPending,
 		LimitType: input.LimitType, LimitQuota: input.LimitQuota}
 	if err := tx.Create(&member).Error; err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	binding := site.Binding()
-	binding.MemberID = member.ID
-	token, err := IssueMemberActivation(tx, binding)
+	return &member, nil
+}
+
+func createAdministrator(tx *gorm.DB, site *Site, admin AdministratorInput) (*OrganizationMember, error) {
+	if strings.TrimSpace(admin.InitialPassword) == "" || utf8.RuneCountInString(admin.InitialPassword) < 15 {
+		return nil, ErrInitialPassword
+	}
+	hash, err := common.HashAccountPassword(admin.InitialPassword)
+	if errors.Is(err, common.ErrAccountPasswordLength) {
+		return nil, ErrInitialPassword
+	}
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	return &member, token, nil
+	return createPendingMember(tx, site, admin.MemberInput, hash)
 }
 
 var auditCredential = regexp.MustCompile(`(?i)(?:password|token|secret|authorization|recovery[_ -]?code|activation[_ -]?code)\s*[:=]\s*\S+|[a-z0-9_-]{43,}`)
@@ -173,7 +176,7 @@ func requirePlatformActor(tx *gorm.DB, actor Actor) error {
 	return err
 }
 
-func ProvisionOrganization(actor Actor, name, path string, admin MemberInput, routes []string) (*ProvisionResult, error) {
+func ProvisionOrganization(actor Actor, name, path string, admin AdministratorInput, routes []string) (*ProvisionResult, error) {
 	name = strings.TrimSpace(name)
 	if !validOrganizationText(name, 128) {
 		return nil, ErrOrganizationInput
@@ -191,7 +194,7 @@ func ProvisionOrganization(actor Actor, name, path string, admin MemberInput, ro
 		if err := tx.Create(&OrganizationWallet{OrganizationID: orgID}).Error; err != nil {
 			return err
 		}
-		member, token, err := CreatePendingMember(tx, site, admin)
+		member, err := createAdministrator(tx, site, admin)
 		if err != nil {
 			return err
 		}
@@ -201,7 +204,7 @@ func ProvisionOrganization(actor Actor, name, path string, admin MemberInput, ro
 		if err := tx.First(&result.Organization, orgID).Error; err != nil {
 			return err
 		}
-		result.Site, result.Member, result.ActivationToken = *site, *member, token
+		result.Site, result.Member = *site, *member
 		return WriteOrganizationAudit(tx, actor, orgID, orgID, "organization.create", "", strconv.Itoa(member.ID))
 	})
 	if err != nil {
@@ -210,7 +213,7 @@ func ProvisionOrganization(actor Actor, name, path string, admin MemberInput, ro
 	return &result, nil
 }
 
-func ChangeOrganization(actor Actor, orgID int, action string, admin MemberInput) (*ProvisionResult, error) {
+func ChangeOrganization(actor Actor, orgID int, action string, admin AdministratorInput) (*ProvisionResult, error) {
 	if orgID <= 0 {
 		return nil, gorm.ErrRecordNotFound
 	}
@@ -238,12 +241,12 @@ func ChangeOrganization(actor Actor, orgID int, action string, admin MemberInput
 			if err := lockForUpdate(tx).Where("id = ? AND organization_id = ?", *org.AdminMemberID, orgID).Take(&old).Error; err != nil {
 				return err
 			}
-			member, token, err := CreatePendingMember(tx, site, admin)
+			member, err := createAdministrator(tx, site, admin)
 			if err != nil {
 				return err
 			}
 			retiredUser = old.UserID
-			result.Member, result.ActivationToken = *member, token
+			result.Member = *member
 			before, after = strconv.Itoa(old.ID), strconv.Itoa(member.ID)
 			updates["admin_member_id"] = member.ID
 		case "suspend", "resume":

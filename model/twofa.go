@@ -361,12 +361,13 @@ func GetTwoFAStats() (map[string]any, error) {
 	var totalUsers, enabledUsers int64
 
 	// 总用户数
-	if err := DB.Model(&User{}).Count(&totalUsers).Error; err != nil {
+	if err := personalUsers(DB).Model(&User{}).Count(&totalUsers).Error; err != nil {
 		return nil, err
 	}
 
 	// 启用2FA的用户数
-	if err := DB.Model(&TwoFA{}).Where("is_enabled = true").Count(&enabledUsers).Error; err != nil {
+	ids := personalUsers(DB).Model(&User{}).Select("id")
+	if err := DB.Model(&TwoFA{}).Where("is_enabled = true AND user_id IN (?)", ids).Count(&enabledUsers).Error; err != nil {
 		return nil, err
 	}
 

@@ -38,6 +38,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { encryptPassword } from '@/features/auth/lib/password-encryption'
 import { api } from '@/lib/http-client'
+import { accountPasswordSchema } from '@/lib/password-policy'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 export function ActivationDialog({
@@ -78,16 +79,16 @@ export function ActivationDialog({
   )
 }
 
-export function ActivateAccount({ encrypted }: { encrypted: boolean }) {
+export function ActivateAccount(props: {
+  encrypted: boolean
+  passwordChange?: { token: string; close: () => void }
+}) {
   const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(Boolean(props.passwordChange))
   const schema = z
     .object({
       token: z.string().trim().min(1, t('Enter the activation code')).max(128),
-      password: z.string().refine((password) => {
-        const count = Array.from(password).length
-        return count >= 8 && count <= 128
-      }, t('Password must contain between 8 and 128 characters.')),
+      password: accountPasswordSchema,
       confirm: z.string(),
     })
     .refine((values) => values.password === values.confirm, {
@@ -96,15 +97,20 @@ export function ActivateAccount({ encrypted }: { encrypted: boolean }) {
     })
   const form = useForm<z.infer<typeof schema>>({
     resolver: zodResolver(schema),
-    defaultValues: { token: '', password: '', confirm: '' },
+    defaultValues: {
+      token: props.passwordChange?.token ?? '',
+      password: '',
+      confirm: '',
+    },
   })
   const close = () => {
     setOpen(false)
     form.reset()
+    props.passwordChange?.close()
   }
   const submit = form.handleSubmit(async ({ token, password }) => {
     try {
-      const credentials = encrypted
+      const credentials = props.encrypted
         ? await encryptPassword(password)
         : { password }
       const response = await api.post(
@@ -112,59 +118,74 @@ export function ActivateAccount({ encrypted }: { encrypted: boolean }) {
         { token, ...credentials },
         { skipAuthRefresh: true, skipErrorHandler: true }
       )
-      if (requireServerSuccess(response.data)?.success !== true)
+      if (requireServerSuccess(response.data)?.success !== true) {
         throw new Error()
+      }
       close()
       toast.success(t('Account activated. Sign in with your new password.'))
     } catch {
       form.setError('root', {
-        message: t(
-          'Activation failed. Check the code or ask your administrator for a new one.'
-        ),
+        message: props.passwordChange
+          ? t(
+              'Choose a different password. If the request expired, sign in again with your initial password.'
+            )
+          : t(
+              'Activation failed. Check the code or ask your administrator for a new one.'
+            ),
       })
     }
   })
   return (
     <>
-      <Button
-        type='button'
-        variant='outline'
-        className='w-full'
-        onClick={() => setOpen(true)}
-      >
-        {t('Activate organization account')}
-      </Button>
+      {!props.passwordChange && (
+        <Button
+          type='button'
+          variant='outline'
+          className='w-full'
+          onClick={() => setOpen(true)}
+        >
+          {t('Activate organization account')}
+        </Button>
+      )}
       <Dialog
         open={open}
         onOpenChange={(value) => {
           if (!value) close()
         }}
-        title={t('Activate organization account')}
+        title={
+          props.passwordChange
+            ? t('Change initial password')
+            : t('Activate organization account')
+        }
         contentClassName='sm:max-w-md'
-        description={t(
-          'Enter the code from your administrator and choose a password.'
-        )}
+        description={
+          props.passwordChange
+            ? t('Set a password only you know, then sign in with it.')
+            : t('Enter the code from your administrator and choose a password.')
+        }
       >
         <Form {...form}>
           <form onSubmit={submit} className='space-y-4'>
-            <FormField
-              control={form.control}
-              name='token'
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('Activation code')}</FormLabel>
-                  <FormControl>
-                    <Input
-                      autoComplete='one-time-code'
-                      autoCapitalize='none'
-                      spellCheck={false}
-                      {...field}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
+            {!props.passwordChange && (
+              <FormField
+                control={form.control}
+                name='token'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Activation code')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        autoComplete='one-time-code'
+                        autoCapitalize='none'
+                        spellCheck={false}
+                        {...field}
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            )}
             {(['password', 'confirm'] as const).map((name) => (
               <FormField
                 key={name}
@@ -195,7 +216,9 @@ export function ActivateAccount({ encrypted }: { encrypted: boolean }) {
               disabled={form.formState.isSubmitting}
               className='w-full'
             >
-              {t('Activate account')}
+              {props.passwordChange
+                ? t('Change password')
+                : t('Activate account')}
             </Button>
           </form>
         </Form>

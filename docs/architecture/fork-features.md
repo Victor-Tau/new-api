@@ -9,7 +9,7 @@
 | 特性 | 说明 | 主要代码 |
 | --- | --- | --- |
 | [站点与账号](./enterprise-multi-tenancy.md) | 管理入口固定为 `/platform/`，个人站默认为 `/retail/`。企业开户时分配专属路径，登录、激活、模型 Key 和任务均检查站点 | `router/site.go`、`model/site_binding.go`、`web/src/lib/site.ts` |
-| 企业管理 | 企业管理员通过一次性激活码开户，管理本企业员工、分配模型组和消费上限。更换管理员由平台操作 | `router/organization.go`、`model/organization.go`、`model/organization_members.go`、`web/src/features/enterprise/` |
+| 企业管理 | 平台创建或更换企业管理员并设置初始密码。企业管理员首次登录须改密，可在所属企业管理成员、分配模型组和消费上限 | `router/organization.go`、`model/organization.go`、`model/organization_members.go`、`web/src/features/enterprise/` |
 | 合同与报价 | 对外模型清单与渠道白名单共同限定路由。按企业预览并发布浮动价或锁定价版本，支持组倍率和单模型例外 | `model/model_group_routes.go`、`model/organization_contract.go`、`model/contract_price.go` |
 | 企业钱包 | 共享预付余额、成员周期和 Key 在同一事务内预留及结算。主库保留充值、消费、退款、冲正和预留流水 | `service/organization_funding.go`、`model/organization_charge.go`、`model/organization_report.go` |
 

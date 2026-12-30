@@ -226,13 +226,15 @@ func migrateDB() error {
 		common.SysError(common.LogText("failed to migrate options primary key: %s", err.Error()))
 	}
 
+	if err := migrateUserIdentities(DB); err != nil {
+		return fmt.Errorf("migrate user identities: %w", err)
+	}
 	err := DB.AutoMigrate(
 		&Channel{},
 		&CPRGateway{},
 		&RiskRule{},
 		&RiskEvent{},
 		&Token{},
-		&User{},
 		&UserSession{},
 		&AuthFlow{},
 		&ExternalIdentityClaim{},

@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
+	"gorm.io/gorm"
 )
 
 func TestAuthLogoutRejectsRefreshCookieSessionMismatch(t *testing.T) {
@@ -167,7 +168,7 @@ func TestSiteSessionCookieAndCredentialIsolation(t *testing.T) {
 	other := &model.Site{ID: site.ID + 1, Kind: model.SiteRetail, PathKey: []byte("retail"), Status: "active"}
 	_, err := model.ResolveSiteUser(model.DB, &site, user.Id)
 	require.ErrorIs(t, err, model.ErrSiteMismatch)
-	employee := model.User{AccountType: model.AccountOrganization, Username: "employee", Password: "unused", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "employee"}
+	employee := model.User{AccountType: model.AccountOrganization, OrganizationID: org.ID, Username: "employee", Password: "unused", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "employee"}
 	require.NoError(t, model.DB.Create(&employee).Error)
 	member := model.OrganizationMember{OrganizationID: org.ID, UserID: employee.Id, Status: model.MemberActive}
 	require.NoError(t, model.DB.Create(&member).Error)
@@ -218,6 +219,9 @@ func TestSiteSessionCookieAndCredentialIsolation(t *testing.T) {
 
 func TestOrganizationProvisioningHTTP(t *testing.T) {
 	user, identity := setupSecurityEnrollmentTest(t)
+	previousLogin := common.PasswordLoginEnabled
+	t.Cleanup(func() { common.PasswordLoginEnabled = previousLogin })
+	common.PasswordLoginEnabled = true
 	db := model.DB
 	require.NoError(t, db.AutoMigrate(&model.Site{}, &model.Organization{}, &model.OrganizationMember{}, &model.OrganizationMemberGroup{}, &model.OrganizationWallet{}, &model.OrganizationAudit{}, &model.Channel{}))
 	kind := model.SitePlatform
@@ -233,22 +237,56 @@ func TestOrganizationProvisioningHTTP(t *testing.T) {
 			handler(c)
 		})
 	}
-	provision := func(path string) *httptest.ResponseRecorder {
-		raw := `{"name":"Example","path_key":"` + path + `","admin":{"username":"employee1"},"reason":"test"}`
+	const initial = "first sign-in secret"
+	provisionWith := func(path, password string) *httptest.ResponseRecorder {
+		raw := `{"name":"Example","path_key":"` + path + `","admin":{"username":"employee1","password":"` + password + `"},"reason":"test"}`
 		op, err := service.OrganizationOperation(site.ID, 0, 0, "create", []byte(raw))
 		require.NoError(t, err)
 		return request(raw, &site, identity, WriteOrganization, issueSecurityEnrollmentProof(t, identity, op, service.VerificationMethodTwoFA))
 	}
-	require.Equal(t, 409, provision("RETAIL").Code)
+	provision := func(path string) *httptest.ResponseRecorder {
+		return provisionWith(path, initial)
+	}
+	common.PasswordLoginEnabled = false
+	require.Equal(t, http.StatusBadRequest, provision("disabled").Code)
+	common.PasswordLoginEnabled = true
+	common.PasswordLoginEncryptionEnabled = true
+	require.Equal(t, http.StatusBadRequest, provision("unencrypted").Code)
+	common.PasswordLoginEncryptionEnabled = false
+	for _, password := range []string{"", "short", "                  "} {
+		failed := provisionWith("invalid", password)
+		require.Equal(t, http.StatusBadRequest, failed.Code)
+		assert.Equal(t, "ORGANIZATION_INITIAL_PASSWORD_INVALID", gjson.GetBytes(failed.Body.Bytes(), "code").String())
+		_, err := model.SiteByPath(db, "invalid")
+		require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	}
+	checkConflict := func(path, code, message string) {
+		t.Helper()
+		response := provision(path)
+		require.Equal(t, http.StatusConflict, response.Code)
+		result := gjson.ParseBytes(response.Body.Bytes())
+		assert.Equal(t, gjson.False, result.Get("success").Type)
+		assert.Equal(t, code, result.Get("code").String())
+		assert.Equal(t, message, result.Get("message_key").String())
+		assert.Equal(t, message, result.Get("message").String())
+		assert.False(t, result.Get("data").Exists())
+		assert.NotContains(t, response.Body.String(), "employee1")
+	}
+	const pathMessage = "This site path is reserved or already in use. Choose a different path."
+	checkConflict("RETAIL", "ORGANIZATION_SITE_PATH_CONFLICT", pathMessage)
 	response := provision("企业1")
 	require.Equal(t, 200, response.Code, response.Body.String())
 	assert.Contains(t, response.Body.String(), "/%E4%BC%81%E4%B8%9A1/v1")
-	assert.Contains(t, response.Body.String(), "activation_token")
+	assert.NotContains(t, response.Body.String(), "activation_token")
+	assert.NotContains(t, response.Body.String(), initial)
 	assert.NotContains(t, response.Body.String(), "password")
-	require.Equal(t, 409, provision("企业1").Code)
+	checkConflict("企业1", "ORGANIZATION_SITE_PATH_CONFLICT", pathMessage)
+	require.Equal(t, http.StatusOK, provisionWith("企业2", "another enterprise pass").Code)
+	second, err := model.SiteByPath(db, "企业2")
+	require.NoError(t, err)
 	other, err := model.SiteByPath(db, "企业1")
 	require.NoError(t, err)
-	for _, raw := range []string{`{"role":100}`, `{"quota":99}`, `{"organization_id":42}`, `{"balance":100}`, `{}{}`} {
+	for _, raw := range []string{`{"password":"another admin password"}`, `{"role":100}`, `{"quota":99}`, `{"organization_id":42}`, `{"balance":100}`, `{}{}`} {
 		assert.Equal(t, 400, request(raw, other, identity, OrganizationMembers, "").Code)
 	}
 	pat := identity
@@ -331,10 +369,26 @@ func TestOrganizationProvisioningHTTP(t *testing.T) {
 	assert.EqualValues(t, group.ID, item.Get("admin_group_ids.0").Int())
 	assert.False(t, item.Get("activation_token").Exists())
 
-	token := gjson.GetBytes(response.Body.Bytes(), "data.activation_token").String()
+	duplicate := `{"action":"replace_admin","admin":{"username":"employee1","password":"new initial password"},"reason":"test"}`
+	op, err = service.OrganizationOperation(site.ID, orgID, 0, "replace_admin", []byte(duplicate))
+	require.NoError(t, err)
+	conflict := grant(duplicate, issueSecurityEnrollmentProof(t, identity, op, service.VerificationMethodTwoFA), "", identity)
+	require.Equal(t, http.StatusConflict, conflict.Code)
+	assert.Equal(t, "ORGANIZATION_IDENTITY_CONFLICT", gjson.GetBytes(conflict.Body.Bytes(), "code").String())
+	assert.NotContains(t, conflict.Body.String(), "employee1")
+
+	login := func(tenant *model.Site, password string) *httptest.ResponseRecorder {
+		return request(`{"username":"employee1","password":"`+password+`"}`, tenant, service.AuthIdentity{}, Login, "")
+	}
+	assert.False(t, gjson.GetBytes(login(second, initial).Body.Bytes(), "success").Bool())
+	challenge := login(other, initial)
+	require.Equal(t, http.StatusOK, challenge.Code)
+	token := gjson.GetBytes(challenge.Body.Bytes(), "data.activation_token").String()
 	require.NotEmpty(t, token)
-	previous := common.PasswordLoginEncryptionEnabled
-	t.Cleanup(func() { common.PasswordLoginEncryptionEnabled = previous })
+	assert.Empty(t, challenge.Result().Cookies())
+	assert.NotContains(t, challenge.Body.String(), "access_token")
+	assert.NotContains(t, challenge.Body.String(), initial)
+	assert.Contains(t, challenge.Header().Get("Cache-Control"), "no-store")
 	activate := func() bool {
 		result := request(`{"token":"`+token+`","password":"activation test passphrase"}`, other, service.AuthIdentity{}, ActivateOrganizationMember, "")
 		require.Equal(t, http.StatusOK, result.Code)
@@ -347,6 +401,8 @@ func TestOrganizationProvisioningHTTP(t *testing.T) {
 	common.PasswordLoginEncryptionEnabled = false
 	require.True(t, activate())
 	assert.False(t, activate())
+	assert.False(t, gjson.GetBytes(login(other, initial).Body.Bytes(), "success").Bool())
+	assert.NotEmpty(t, gjson.GetBytes(login(other, "activation test passphrase").Body.Bytes(), "data.access_token").String())
 }
 
 func TestOrganizationFinancialHTTPAndExport(t *testing.T) {
@@ -404,7 +460,7 @@ func TestOrganizationFinancialHTTPAndExport(t *testing.T) {
 	var wallet model.OrganizationWallet
 	require.NoError(t, db.Where("organization_id = ?", org.ID).Take(&wallet).Error)
 	assert.EqualValues(t, 21, wallet.Balance)
-	admin := model.User{Username: "finance-admin", Password: "unused", AccountType: model.AccountOrganization,
+	admin := model.User{Username: "finance-admin", Password: "unused", AccountType: model.AccountOrganization, OrganizationID: org.ID,
 		Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AuthVersion: 1}
 	require.NoError(t, db.Omit("AffCode", "VIPLevel").Create(&admin).Error)
 	member := model.OrganizationMember{UserID: admin.Id, OrganizationID: org.ID, Status: model.MemberActive}
@@ -438,7 +494,7 @@ func TestOrganizationFinancialHTTPAndExport(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, missing.Code)
 	tenantB := model.Organization{Name: "not included", Status: "active"}
 	require.NoError(t, db.Create(&tenantB).Error)
-	employeeB := model.User{Username: "other-employee", AccountType: model.AccountOrganization, Password: "unused", AffCode: "other-member"}
+	employeeB := model.User{Username: "other-employee", AccountType: model.AccountOrganization, OrganizationID: tenantB.ID, Password: "unused", AffCode: "other-member"}
 	require.NoError(t, db.Create(&employeeB).Error)
 	memberB := model.OrganizationMember{OrganizationID: tenantB.ID, UserID: employeeB.Id, Status: model.MemberActive}
 	require.NoError(t, db.Create(&memberB).Error)
@@ -465,7 +521,7 @@ func TestOrganizationMemberViewsHTTP(t *testing.T) {
 	require.NoError(t, db.Create(&site).Error)
 	member := func(name string) (model.OrganizationMember, service.AuthIdentity) {
 		t.Helper()
-		u := model.User{Username: name, AccountType: model.AccountOrganization, Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AuthVersion: 1}
+		u := model.User{Username: name, AccountType: model.AccountOrganization, OrganizationID: org.ID, Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AuthVersion: 1}
 		require.NoError(t, db.Omit("AffCode", "VIPLevel").Create(&u).Error)
 		m := model.OrganizationMember{OrganizationID: org.ID, UserID: u.Id, Status: model.MemberActive}
 		require.NoError(t, db.Create(&m).Error)
@@ -592,7 +648,7 @@ func TestFourSiteBrowserSessionIsolation(t *testing.T) {
 			org := model.Organization{Name: current.key, Status: "active"}
 			require.NoError(t, db.Create(&org).Error)
 			site.Kind, site.OrganizationID = model.SiteOrganization, &org.ID
-			user := model.User{Username: current.username, Password: admin.Password, AccountType: model.AccountOrganization,
+			user := model.User{Username: current.username, Password: admin.Password, AccountType: model.AccountOrganization, OrganizationID: org.ID,
 				Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AuthVersion: 1}
 			require.NoError(t, db.Omit("AffCode", "VIPLevel").Create(&user).Error)
 			require.NoError(t, db.Create(&model.OrganizationMember{UserID: user.Id, OrganizationID: org.ID, Status: model.MemberActive}).Error)

@@ -78,8 +78,9 @@ func resolveUserSortOptions(sortOptions []UserSortOptions) UserSortOptions {
 // Otherwise, the sensitive information will be saved on local storage in plain text!
 type User struct {
 	AccountType           string                     `json:"-" gorm:"size:24;not null;default:personal;<-:create"`
+	OrganizationID        int                        `json:"-" gorm:"not null;default:0;<-:create;uniqueIndex:idx_users_org_username,priority:1"`
 	Id                    int                        `json:"id"`
-	Username              string                     `json:"username" gorm:"unique;index" validate:"max=20"`
+	Username              string                     `json:"username" gorm:"index;uniqueIndex:idx_users_org_username,priority:2" validate:"max=20"`
 	Password              string                     `json:"password" gorm:"not null;" validate:"min=8,max=128"`
 	HasPassword           bool                       `json:"-" gorm:"-:all"`
 	OriginalPassword      string                     `json:"original_password" gorm:"-:all"` // this field is only for Password change verification, don't save it to database!
@@ -304,16 +305,14 @@ func generateDefaultSidebarConfigForRole(userRole int) string {
 // CheckUserExistOrDeleted check if user exist or deleted, if not exist, return false, nil, if deleted or exist, return true, nil
 func CheckUserExistOrDeleted(username string, email string) (bool, error) {
 	var user User
-
-	// err := DB.Unscoped().First(&user, "username = ? or email = ?", username, email).Error
-	// check email if empty
-	var err error
+	query := personalUsers(DB.Unscoped())
 	email = NormalizeEmail(email)
 	if email == "" {
-		err = DB.Unscoped().First(&user, "username = ?", username).Error
+		query = query.Where("username = ?", username)
 	} else {
-		err = DB.Unscoped().First(&user, "username = ? or LOWER(email) = ?", username, email).Error
+		query = query.Where("(username = ? OR LOWER(email) = ?)", username, email)
 	}
+	err := query.Select("id").Take(&user).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			// not exist, return false, nil
@@ -334,7 +333,7 @@ func emailQuery(tx *gorm.DB, email string) *gorm.DB {
 	if tx == nil {
 		tx = DB
 	}
-	return tx.Unscoped().Model(&User{}).Where("LOWER(email) = ?", NormalizeEmail(email))
+	return personalUsers(tx.Unscoped()).Model(&User{}).Where("LOWER(email) = ?", NormalizeEmail(email))
 }
 
 func CountUsersByEmail(email string) (int64, error) {
@@ -411,6 +410,10 @@ func GetMaxUserId() int {
 	return user.Id
 }
 
+func personalUsers(tx *gorm.DB) *gorm.DB {
+	return tx.Where("account_type = ? AND organization_id = 0", AccountPersonal)
+}
+
 func GetAllUsers(pageInfo *common.PageInfo, sortOptions ...UserSortOptions) (users []*User, total int64, err error) {
 	// Start transaction
 	tx := DB.Begin()
@@ -424,7 +427,7 @@ func GetAllUsers(pageInfo *common.PageInfo, sortOptions ...UserSortOptions) (use
 	}()
 
 	// Get total count within transaction
-	err = tx.Unscoped().Model(&User{}).Count(&total).Error
+	err = personalUsers(tx.Unscoped()).Model(&User{}).Count(&total).Error
 	if err != nil {
 		tx.Rollback()
 		return nil, 0, err
@@ -432,7 +435,7 @@ func GetAllUsers(pageInfo *common.PageInfo, sortOptions ...UserSortOptions) (use
 
 	// Get paginated users within same transaction
 	order := resolveUserSortOptions(sortOptions)
-	err = order.Apply(tx.Unscoped()).Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Omit("password", "access_token").Find(&users).Error
+	err = order.Apply(personalUsers(tx.Unscoped())).Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Omit("password", "access_token").Find(&users).Error
 	if err != nil {
 		tx.Rollback()
 		return nil, 0, err
@@ -463,7 +466,7 @@ func SearchUsers(keyword string, group string, role *int, status *int, startIdx 
 	}()
 
 	// 构建基础查询
-	query := tx.Unscoped().Model(&User{})
+	query := personalUsers(tx.Unscoped()).Model(&User{})
 
 	// 构建搜索条件
 	likeCondition := "username LIKE ? OR email LIKE ? OR display_name LIKE ?"
@@ -513,6 +516,17 @@ func SearchUsers(keyword string, group string, role *int, status *int, startIdx 
 	}
 
 	return users, total, nil
+}
+
+// GetPersonalUserByID restricts direct management requests to the same
+// account scope as the personal user list, even for a platform root operator.
+func GetPersonalUserByID(id int) (*User, error) {
+	if id <= 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	var user User
+	err := personalUsers(DB).Omit("password", "access_token").First(&user, id).Error
+	return &user, err
 }
 
 func GetUserById(id int, selectAll bool) (*User, error) {
@@ -1092,36 +1106,56 @@ func deleteUserAuthenticationData(tx *gorm.DB, userId int) error {
 	return deleteUserOAuthBindingsByUserId(tx, userId)
 }
 
-// ValidateAndFill check password & user status
-func (user *User) ValidateAndFill() (err error) {
-	// When querying with struct, GORM will only query with non-zero fields,
-	// that means if your field's value is 0, '', false or other zero values,
-	// it won't be used to build query conditions
+// ValidateAndFill is for personal credentials without a tenant context.
+func (user *User) ValidateAndFill() error {
+	_, err := user.ValidateSitePassword(nil)
+	return err
+}
+
+// ValidateSitePassword returns a nonempty, single-use password change token
+// instead of a login for a newly provisioned organization administrator.
+func (user *User) ValidateSitePassword(site *Site) (string, error) {
 	password := user.Password
 	username := strings.TrimSpace(user.Username)
 	if username == "" || password == "" {
-		return ErrUserEmptyCredentials
+		return "", ErrUserEmptyCredentials
 	}
-	// Preserve username lookup semantics; email must identify one exact account.
-	err = DB.Where("username = ?", username).First(user).Error
+	query := personalUsers(DB)
+	if site != nil && site.Kind == SiteOrganization {
+		if site.OrganizationID == nil || *site.OrganizationID <= 0 || site.ID <= 0 {
+			return "", ErrInvalidCredentials
+		}
+		query = DB.Where("account_type = ? AND organization_id = ?", AccountOrganization, *site.OrganizationID)
+	} else if site != nil && (site.OrganizationID != nil || site.Kind != SitePlatform && site.Kind != SiteRetail) {
+		return "", ErrInvalidCredentials
+	}
+	// Keep username precedence, including when the username is an address.
+	var matched User
+	err := query.Session(&gorm.Session{}).Where("username = ?", username).First(&matched).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) && strings.Contains(username, "@") {
-		user.Email = username
-		err = user.FillUserByEmail()
+		var byEmail *User
+		byEmail, err = uniqueUserByEmail(query, username)
+		if err == nil {
+			matched = *byEmail
+		}
 	}
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, ErrEmailNotFound) || errors.Is(err, ErrEmailAmbiguous) {
-			return ErrInvalidCredentials
+			return "", ErrInvalidCredentials
 		}
-		return fmt.Errorf("%w: %v", ErrDatabase, err)
+		return "", fmt.Errorf("%w: %v", ErrDatabase, err)
 	}
-	if user.Password == "" {
-		return ErrInvalidCredentials
+	if matched.Password == "" || !common.ValidatePasswordAndHash(password, matched.Password) {
+		return "", ErrInvalidCredentials
 	}
-	okay := common.ValidatePasswordAndHash(password, user.Password)
-	if !okay || user.Status != common.UserStatusEnabled {
-		return ErrInvalidCredentials
+	if matched.Status == common.UserStatusDisabled && matched.AccountType == AccountOrganization {
+		return startAdministratorPasswordChange(site, &matched)
 	}
-	return nil
+	if matched.Status != common.UserStatusEnabled {
+		return "", ErrInvalidCredentials
+	}
+	*user = matched
+	return "", nil
 }
 
 func (user *User) FillUserById() error {
@@ -1193,12 +1227,16 @@ func IsEmailAlreadyTaken(email string) bool {
 }
 
 func GetUniqueUserByEmail(email string) (*User, error) {
+	return uniqueUserByEmail(personalUsers(DB), email)
+}
+
+func uniqueUserByEmail(query *gorm.DB, email string) (*User, error) {
 	email = NormalizeEmail(email)
 	if email == "" {
 		return nil, ErrEmailNotFound
 	}
 	var candidates []User
-	if err := DB.Where("LOWER(email) = ?", email).Find(&candidates).Error; err != nil {
+	if err := query.Where("LOWER(email) = ?", email).Find(&candidates).Error; err != nil {
 		return nil, err
 	}
 	// Compare normalized emails in Go so accent-insensitive database collations

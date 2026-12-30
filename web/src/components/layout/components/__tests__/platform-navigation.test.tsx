@@ -118,6 +118,9 @@ test('platform admins can open request logs and permitted organizations from the
     '/platform/usage-logs/task'
   )
   expect(screen.getByRole('link', { name: 'Channels' })).toBeVisible()
+  expect(
+    screen.getByRole('link', { name: 'Personal and platform users' })
+  ).toHaveAttribute('href', '/platform/users')
   expect(screen.getByRole('link', { name: 'Security & Access' })).toBeVisible()
   expect(
     screen.queryByRole('link', {

@@ -91,7 +91,7 @@ func Login(c *gin.Context) {
 		Username: username,
 		Password: password,
 	}
-	err = user.ValidateAndFill()
+	changeToken, err := user.ValidateSitePassword(model.RequestSite(c.Request.Context()))
 	if err != nil {
 		switch {
 		case errors.Is(err, model.ErrDatabase):
@@ -105,6 +105,11 @@ func Login(c *gin.Context) {
 		return
 	}
 
+	if changeToken != "" {
+		setAuthNoStore(c)
+		common.ApiSuccess(c, gin.H{"activation_token": changeToken})
+		return
+	}
 	setupLogin(&user, nil, c)
 }
 
@@ -332,9 +337,8 @@ func Register(c *gin.Context) {
 		model.RecordEmailGroupJoin(cleanUser.Id, emailGroup, cleanUser.Email)
 	}
 
-	// 获取插入后的用户ID
-	var insertedUser model.User
-	if err := model.DB.Where("username = ?", cleanUser.Username).First(&insertedUser).Error; err != nil {
+	// Use the ID assigned by the insert. Other sites may have the same username.
+	if cleanUser.Id <= 0 {
 		common.ApiErrorT(c, "User registration failed or user ID retrieval failed")
 		return
 	}
@@ -348,7 +352,7 @@ func Register(c *gin.Context) {
 		}
 		// 生成默认令牌
 		token := model.Token{
-			UserId:             insertedUser.Id, // 使用插入后的用户ID
+			UserId:             cleanUser.Id,
 			Name:               i18n.T(c, i18n.MsgUserDefaultTokenName, map[string]any{"Username": cleanUser.Username}),
 			Key:                key,
 			CreatedTime:        common.GetTimestamp(),
@@ -438,15 +442,29 @@ func canManageTargetRole(myRole int, targetRole int) bool {
 	return myRole == common.RoleRootUser || myRole > targetRole
 }
 
+// A user outside the personal directory must look like any other missing
+// target. Each operation still checks the caller's role and required proof.
+func personalUserForAdmin(c *gin.Context, id int) *model.User {
+	user, err := model.GetPersonalUserByID(id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		common.ApiErrorT(c, "User does not exist")
+		return nil
+	}
+	if err != nil {
+		writeSecurityOperationError(c, err)
+		return nil
+	}
+	return user
+}
+
 func GetUser(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	user, err := model.GetUserById(id, false)
-	if err != nil {
-		common.ApiError(c, err)
+	user := personalUserForAdmin(c, id)
+	if user == nil {
 		return
 	}
 	myRole := c.GetInt("role")
@@ -724,9 +742,8 @@ func UpdateUser(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid input {{error}}", map[string]any{"error": err.Error()})
 		return
 	}
-	originUser, err := model.GetUserById(updatedUser.Id, false)
-	if err != nil {
-		common.ApiError(c, err)
+	originUser := personalUserForAdmin(c, updatedUser.Id)
+	if originUser == nil {
 		return
 	}
 	if updatedUser.Role != common.RoleGuestUser && updatedUser.Role != originUser.Role {
@@ -804,9 +821,8 @@ func AdminClearUserBinding(c *gin.Context) {
 		return
 	}
 
-	user, err := model.GetUserById(id, false)
-	if err != nil {
-		common.ApiError(c, err)
+	user := personalUserForAdmin(c, id)
+	if user == nil {
 		return
 	}
 
@@ -989,9 +1005,8 @@ func DeleteUser(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	originUser, err := model.GetUserById(id, false)
-	if err != nil {
-		common.ApiError(c, err)
+	originUser := personalUserForAdmin(c, id)
+	if originUser == nil {
 		return
 	}
 	myRole := c.GetInt("role")
@@ -1159,13 +1174,8 @@ func ManageUser(c *gin.Context) {
 		manageUserQuota(c, req)
 		return
 	}
-	user := model.User{
-		Id: req.Id,
-	}
-	// Fill attributes
-	model.DB.Unscoped().Where(&user).First(&user)
-	if user.Id == 0 {
-		common.ApiErrorT(c, "User does not exist")
+	user := personalUserForAdmin(c, req.Id)
+	if user == nil {
 		return
 	}
 	myRole := c.GetInt("role")

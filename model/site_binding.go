@@ -35,13 +35,13 @@ func ResolveSiteUser(tx *gorm.DB, site *Site, userID int) (SiteBinding, error) {
 		return SiteBinding{}, ErrSiteMismatch
 	}
 	var user User
-	if err := tx.Select("id", "account_type", "role", "status").First(&user, userID).Error; err != nil {
+	if err := tx.Select("id", "account_type", "organization_id", "role", "status").First(&user, userID).Error; err != nil {
 		return SiteBinding{}, err
 	}
-	if user.Status != common.UserStatusEnabled {
+	b := site.Binding()
+	if user.Status != common.UserStatusEnabled || user.OrganizationID != b.OrganizationID {
 		return SiteBinding{}, ErrSiteMismatch
 	}
-	b := site.Binding()
 	switch site.Kind {
 	case SitePlatform, SiteRetail:
 		if user.AccountType != AccountPersonal || b.OrganizationID != 0 || site.Kind == SitePlatform && user.Role < common.RoleAdminUser {
@@ -103,12 +103,86 @@ func (t *Token) BindToSite(ctx context.Context) error {
 	return nil
 }
 
+// Replace username uniqueness in one transaction. AutoMigrate handles
+// constraints, but PostgreSQL imports can also use standalone unique indexes.
+func migrateUserIdentities(db *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector.Name() != "postgres" {
+			return tx.AutoMigrate(&User{})
+		}
+		var legacy []string
+		if err := tx.Raw(`SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
+			WHERE i.indrelid=to_regclass('users') AND i.indisunique AND NOT i.indisprimary
+			AND i.indnatts=1 AND i.indpred IS NULL AND i.indexprs IS NULL
+			AND pg_get_indexdef(i.indexrelid,1,true)='username'
+			AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conindid=i.indexrelid)`).Scan(&legacy).Error; err != nil {
+			return err
+		}
+		for _, name := range legacy {
+			if err := tx.Migrator().DropIndex(&User{}, name); err != nil {
+				return err
+			}
+		}
+		if err := tx.AutoMigrate(&User{}); err != nil {
+			return err
+		}
+		var valid bool
+		if err := tx.Raw(`SELECT EXISTS (
+			SELECT 1 FROM pg_index WHERE indrelid=to_regclass('users')
+			AND indexrelid=to_regclass('idx_users_org_username') AND indisunique AND indisvalid AND indisready
+			AND indpred IS NULL AND indexprs IS NULL AND indnatts=2
+			AND pg_get_indexdef(indexrelid,1,true)='organization_id' AND pg_get_indexdef(indexrelid,2,true)='username'
+		) AND NOT EXISTS (
+			SELECT 1 FROM pg_index WHERE indrelid=to_regclass('users') AND indisunique
+			AND indnatts=1 AND indpred IS NULL AND pg_get_indexdef(indexrelid,1,true)='username'
+		)`).Row().Scan(&valid); err != nil {
+			return err
+		}
+		if !valid {
+			return errors.New("invalid organization username index idx_users_org_username")
+		}
+		return nil
+	})
+}
+
+// A v0.6.x process restored before readiness can still create members with
+// the column default. Backfill only those rows, never reassign an existing ID.
+// Note: .agents/notes/implemented/architecture/2026-12-30-organization-accounts.md
+func migrateOrganizationAccounts(tx *gorm.DB) error {
+	if err := tx.Exec(`UPDATE users SET organization_id =
+		(SELECT m.organization_id FROM organization_members m WHERE m.user_id = users.id)
+		WHERE account_type = ? AND organization_id = 0
+		AND EXISTS (SELECT 1 FROM organization_members m WHERE m.user_id = users.id)`, AccountOrganization).Error; err != nil {
+		return err
+	}
+	var invalid bool
+	if err := tx.Raw(`SELECT EXISTS (
+		SELECT 1 FROM users u LEFT JOIN organization_members m ON m.user_id = u.id
+		WHERE (u.account_type = ? AND (u.organization_id <= 0 OR m.id IS NULL OR m.organization_id <> u.organization_id))
+		   OR (u.account_type = ? AND (u.organization_id <> 0 OR m.id IS NOT NULL))
+		   OR u.account_type NOT IN (?, ?)
+	) OR EXISTS (
+		SELECT 1 FROM organization_members m
+		LEFT JOIN users u ON u.id = m.user_id LEFT JOIN organizations o ON o.id = m.organization_id
+		WHERE u.id IS NULL OR o.id IS NULL
+	)`, AccountOrganization, AccountPersonal, AccountOrganization, AccountPersonal).Row().Scan(&invalid); err != nil {
+		return err
+	}
+	if invalid {
+		return ErrSiteMismatch
+	}
+	return nil
+}
+
 func migrateSiteBindings(db *gorm.DB) error {
 	var retail Site
 	if err := db.Where("system_key = ?", SiteRetail).Take(&retail).Error; err != nil {
 		return err
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
+		if err := migrateOrganizationAccounts(tx); err != nil {
+			return err
+		}
 		for _, table := range []any{&Token{}, &Task{}} {
 			if err := tx.Model(table).Where("site_id = 0 AND organization_id = 0 AND member_id = 0 AND user_id IN (?)", tx.Model(&User{}).Select("id").Where("account_type = ?", AccountPersonal)).UpdateColumn("site_id", retail.ID).Error; err != nil {
 				return err

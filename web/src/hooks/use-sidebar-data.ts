@@ -163,7 +163,7 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
         icon: Box,
       },
       {
-        title: t('Users'),
+        title: platform ? t('Personal and platform users') : t('Users'),
         url: '/users',
         icon: Users,
       },

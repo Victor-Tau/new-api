@@ -192,7 +192,7 @@ func TestOrganizationKeyCatalogAndSelection(t *testing.T) {
 	require.NoError(t, db.Create(&site).Error)
 	retail := model.SiteRetail
 	require.NoError(t, db.Create(&model.Site{Kind: retail, PathKey: []byte(retail), SystemKey: &retail, Status: "active"}).Error)
-	employee := model.User{AccountType: model.AccountOrganization, Username: "employee", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "VIP0"}
+	employee := model.User{AccountType: model.AccountOrganization, OrganizationID: org.ID, Username: "employee", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "VIP0"}
 	require.NoError(t, db.Create(&employee).Error)
 	member := model.OrganizationMember{UserID: employee.Id, OrganizationID: org.ID, Status: model.MemberActive, LimitQuota: 50000}
 	require.NoError(t, db.Create(&member).Error)

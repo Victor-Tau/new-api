@@ -270,6 +270,9 @@ func exerciseMonthlyUserConsumptionRanking(t *testing.T) {
 		}
 		rows = append(rows, model.QuotaData{UserID: user.Id, Username: username, Quota: quota, CreatedAt: monthStart})
 	}
+	enterprise := model.User{Username: registered.Username, AccountType: model.AccountOrganization, OrganizationID: 1, AffCode: "tenant"}
+	require.NoError(t, model.DB.Create(&enterprise).Error)
+	rows = append(rows, model.QuotaData{UserID: enterprise.Id, Username: enterprise.Username, Quota: 10_000_000, CreatedAt: monthStart})
 	require.NoError(t, model.DB.Create(&rows).Error)
 
 	response := request(http.MethodGet, path, auth.AccessToken, "", http.StatusOK)

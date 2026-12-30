@@ -136,3 +136,39 @@ it('submits an encrypted password once without retrying authentication', async (
   )
   expect(http.post).toHaveBeenCalledTimes(1)
 })
+
+it('opens a password change after initial sign-in and keeps the challenge out of the page', async () => {
+  const user = userEvent.setup()
+  const close = vi.fn()
+  http.post.mockResolvedValueOnce({ data: { success: false } })
+  http.post.mockResolvedValueOnce({ data: { success: true } })
+  render(
+    <ActivateAccount
+      encrypted
+      passwordChange={{ token: 'private-challenge', close }}
+    />
+  )
+  expect(
+    await screen.findByRole('dialog', { name: 'Change initial password' })
+  ).toBeVisible()
+  expect(screen.queryByLabelText('Activation code')).toBeNull()
+  expect(screen.queryByDisplayValue('private-challenge')).toBeNull()
+  await user.type(screen.getByLabelText('New password'), 'new passphrase')
+  await user.type(screen.getByLabelText('Confirm password'), 'new passphrase')
+  const submit = screen.getByRole('button', { name: 'Change password' })
+  await user.click(submit)
+  expect(await screen.findByRole('alert')).toBeVisible()
+  expect(close).not.toHaveBeenCalled()
+  expect(http.post).toHaveBeenCalledTimes(1)
+  expect(http.post).toHaveBeenCalledWith(
+    '/api/organization/activate',
+    {
+      token: 'private-challenge',
+      password_encrypted: 'encrypted',
+      encryption_key_id: 'key',
+    },
+    expect.objectContaining({ skipAuthRefresh: true })
+  )
+  await user.click(submit)
+  await waitFor(() => expect(close).toHaveBeenCalledOnce())
+})

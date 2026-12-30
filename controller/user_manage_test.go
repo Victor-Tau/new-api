@@ -207,6 +207,91 @@ func createQuotaTestOperator(t *testing.T, db *gorm.DB, role int) model.User {
 	return operator
 }
 
+func TestPersonalUserListAndSearchExcludeOrganizationAccounts(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.GrowthEvent{}))
+	users := []model.User{
+		{Username: "shared-personal", AffCode: "personal"},
+		{Username: "shared-admin", AffCode: "admin", AccountType: model.AccountOrganization, OrganizationID: 7},
+		{Username: "shared-former", AffCode: "former", AccountType: model.AccountOrganization, OrganizationID: 8},
+	}
+	require.NoError(t, db.Create(&users).Error)
+	require.NoError(t, db.Delete(&users[2]).Error)
+	for _, tc := range []struct {
+		path    string
+		handler gin.HandlerFunc
+		total   int
+	}{
+		{"/api/user/?page_size=1", GetAllUsers, 1},
+		{"/api/user/search?keyword=shared", SearchUsers, 1},
+		{"/api/user/search?keyword=" + strconv.Itoa(users[1].Id), SearchUsers, 0},
+		{"/api/user/search?status=-1", SearchUsers, 0},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			response := adminUserRequest(http.MethodGet, tc.path, "", "", service.AuthIdentity{UserID: 9999}, common.RoleRootUser, nil, tc.handler)
+			var result struct {
+				Success bool `json:"success"`
+				Data    struct {
+					Total int          `json:"total"`
+					Items []model.User `json:"items"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			require.True(t, result.Success, response.Body.String())
+			assert.Equal(t, tc.total, result.Data.Total)
+			require.Len(t, result.Data.Items, tc.total)
+			if tc.total > 0 {
+				assert.Equal(t, users[0].Id, result.Data.Items[0].Id)
+			}
+		})
+	}
+	require.NoError(t, db.Create(&model.TwoFA{UserId: users[1].Id, IsEnabled: true}).Error)
+	stats, err := model.GetTwoFAStats()
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, stats["total_users"])
+	assert.Zero(t, stats["enabled_users"])
+}
+
+func TestPersonalUserManagementRejectsOrganizationAccounts(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.GrowthEvent{}, &model.UserGrowth{}))
+	user := model.User{
+		Username: "org-admin", AccountType: model.AccountOrganization, OrganizationID: 7,
+		Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: common.BaseVIPGroup,
+	}
+	require.NoError(t, db.Create(&user).Error)
+	identity, proof := manageUserProof(t, db, service.VerificationOperation{
+		Scope: service.VerificationScopeAdminUserManage, Context: []byte(fmt.Sprintf(`{"user_id":%d,"action":"disable"}`, user.Id)),
+	})
+	id := strconv.Itoa(user.Id)
+	for _, tc := range []struct {
+		method, path, body string
+		handler            gin.HandlerFunc
+	}{
+		{http.MethodGet, "/api/user/" + id, "", GetUser},
+		{http.MethodGet, "/api/user/" + id + "/referral", "", GetAdminReferralPermissions},
+		{http.MethodGet, "/api/user/" + id + "/oauth/bindings", "", GetUserOAuthBindingsByAdmin},
+		{http.MethodGet, "/api/subscription/admin/users/" + id + "/subscriptions", "", AdminListUserSubscriptions},
+		{http.MethodDelete, "/api/user/" + id, "", DeleteUser},
+		{http.MethodDelete, "/api/user/" + id + "/2fa", "", AdminDisable2FA},
+		{http.MethodDelete, "/api/user/" + id + "/reset_passkey", "", AdminResetPasskey},
+		{http.MethodPut, "/api/user/", fmt.Sprintf(`{"id":%d,"username":"edited","group":%q}`, user.Id, user.Group), UpdateUser},
+		{http.MethodPut, "/api/user/" + id + "/growth", `{"amount":100}`, AdjustAdminUserGrowth},
+		{http.MethodPost, "/api/user/manage", fmt.Sprintf(`{"id":%d,"action":"add_quota","mode":"add","value":100}`, user.Id), ManageUser},
+		{http.MethodPost, "/api/user/manage", fmt.Sprintf(`{"id":%d,"action":"disable"}`, user.Id), ManageUser},
+	} {
+		response := adminUserRequest(tc.method, tc.path, tc.body, proof, identity, common.RoleRootUser, gin.Params{{Key: "id", Value: id}}, tc.handler)
+		assert.Contains(t, response.Body.String(), `"success":false`, tc.path)
+		assert.Contains(t, response.Body.String(), "User does not exist", tc.path)
+		assert.NotContains(t, response.Body.String(), user.Username, tc.path)
+	}
+	var stored model.User
+	require.NoError(t, db.First(&stored, user.Id).Error)
+	assert.Equal(t, user.Username, stored.Username)
+	assert.Equal(t, common.UserStatusEnabled, stored.Status)
+	assert.Zero(t, stored.Quota)
+}
+
 func TestAdminUserGrowthAdjustment(t *testing.T) {
 	db := setupManageUserTestDB(t)
 	require.NoError(t, db.AutoMigrate(&model.GrowthEvent{}, &model.UserGrowth{}))

@@ -24,9 +24,9 @@ func setupChargeFixture(t *testing.T, balance int64) *chargeFixture {
 	t.Helper()
 	db, actor := setupOrganizationProvisioning(t)
 	require.NoError(t, db.AutoMigrate(&Channel{}, &Option{}, &OrganizationCharge{}, &OrganizationLedger{}, &MemberUsagePeriod{}))
-	tenant, err := ProvisionOrganization(actor, "Acme", "acme", MemberInput{Username: "acmeadmin"}, nil)
+	tenant, err := ProvisionOrganization(actor, "Acme", "acme", testAdmin(MemberInput{Username: "acmeadmin"}), nil)
 	require.NoError(t, err)
-	require.NoError(t, ActivateMember(&tenant.Site, tenant.ActivationToken, "valid passphrase"))
+	require.NoError(t, ActivateMember(&tenant.Site, testAdminToken(t, tenant), "valid passphrase"))
 	f := &chargeFixture{db: db, platform: actor, site: tenant.Site, org: tenant.Organization.ID,
 		admin: Actor{UserID: tenant.Member.UserID, SiteID: tenant.Site.ID, Reason: "assign", RequestID: "member"}}
 	channel := Channel{Models: "X", Type: 1, Key: "never-copy-the-channel-key", Status: common.ChannelStatusEnabled}
@@ -690,7 +690,7 @@ func TestOrganizationReportsAndReconciliation(t *testing.T) {
 	assert.EqualValues(t, 6, r.Consumption)
 	assert.EqualValues(t, 93, r.Closing)
 	assert.EqualValues(t, 5, r.ClosingReserved)
-	_, err = ChangeOrganization(f.platform, f.org, "suspend", MemberInput{})
+	_, err = ChangeOrganization(f.platform, f.org, "suspend", AdministratorInput{})
 	require.NoError(t, err)
 	suspended, err := OrganizationReportAccess(f.db, f.admin, f.org)
 	require.NoError(t, err)

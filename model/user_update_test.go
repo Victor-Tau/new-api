@@ -365,7 +365,7 @@ func TestValidateAndFillRejectsPasswordlessUser(t *testing.T) {
 func TestExactAccountEmailLookup(t *testing.T) {
 	t.Run("postgres", func(t *testing.T) {
 		db := useModelDatabase(t)
-		require.NoError(t, db.Exec("CREATE TABLE users (id integer primary key, username varchar(20), email varchar(80), password varchar(256), status integer, deleted_at timestamp null)").Error)
+		require.NoError(t, db.Exec("CREATE TABLE users (id integer primary key, account_type varchar(24) default 'personal', organization_id integer default 0, username varchar(20), email varchar(80), password varchar(256), status integer, deleted_at timestamp null)").Error)
 		password := "test-lookup-password"
 		hash, err := common.HashAccountPassword(password)
 		require.NoError(t, err)

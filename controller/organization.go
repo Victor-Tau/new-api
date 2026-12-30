@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/middleware"
@@ -34,8 +35,23 @@ func organizationFailure(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, model.ErrInvalidSitePath), errors.Is(err, model.ErrOrganizationInput):
 		c.AbortWithStatus(http.StatusBadRequest)
-	case errors.Is(err, model.ErrSitePathConflict), errors.Is(err, model.ErrIdentityTaken):
-		c.AbortWithStatus(http.StatusConflict)
+	case errors.Is(err, model.ErrInitialPassword), errors.Is(err, common.ErrPasswordLegacyLimit):
+		message := "Enter a password of 15–128 characters that is not all whitespace."
+		if errors.Is(err, common.ErrPasswordLegacyLimit) {
+			message = common.ErrPasswordLegacyLimit.Error()
+		}
+		c.Abort()
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage(message), gin.H{"code": "ORGANIZATION_INITIAL_PASSWORD_INVALID"})
+	case errors.Is(err, model.ErrSitePathConflict):
+		c.Abort()
+		common.ApiErrorStatus(c, http.StatusConflict,
+			common.NewMessage("This site path is reserved or already in use. Choose a different path."),
+			gin.H{"code": "ORGANIZATION_SITE_PATH_CONFLICT"})
+	case errors.Is(err, model.ErrIdentityTaken):
+		c.Abort()
+		common.ApiErrorStatus(c, http.StatusConflict,
+			common.NewMessage("This username or email is already in use. Choose an unused username and use a different email or leave it blank."),
+			gin.H{"code": "ORGANIZATION_IDENTITY_CONFLICT"})
 	case errors.Is(err, model.ErrSiteMismatch):
 		c.AbortWithStatus(http.StatusForbidden)
 	case errors.Is(err, gorm.ErrRecordNotFound):
@@ -162,6 +178,32 @@ func ListOrganizations(c *gin.Context) {
 	common.ApiSuccess(c, items)
 }
 
+// Only platform provisioning accepts a password. MemberChange intentionally
+// embeds the narrower MemberInput so the employee endpoint rejects this field.
+type organizationAdminRequest struct {
+	model.MemberInput
+	Password          string `json:"password"`
+	PasswordEncrypted string `json:"password_encrypted"`
+	EncryptionKeyID   string `json:"encryption_key_id"`
+}
+
+func (r organizationAdminRequest) initialPassword() (string, error) {
+	if common.PasswordLoginEncryptionEnabled {
+		if r.Password != "" || r.PasswordEncrypted == "" || r.EncryptionKeyID == "" {
+			return "", model.ErrInitialPassword
+		}
+		password, err := common.DecryptPassword(r.PasswordEncrypted, r.EncryptionKeyID)
+		if err != nil {
+			return "", model.ErrInitialPassword
+		}
+		return password, nil
+	}
+	if r.PasswordEncrypted != "" || r.EncryptionKeyID != "" {
+		return "", model.ErrInitialPassword
+	}
+	return r.Password, nil
+}
+
 func WriteOrganization(c *gin.Context) {
 	actor, _, ok := organizationActor(c, model.SitePlatform)
 	if !ok {
@@ -172,15 +214,15 @@ func WriteOrganization(c *gin.Context) {
 		return
 	}
 	var request struct {
-		Action        string            `json:"action"`
-		Name          string            `json:"name"`
-		PathKey       string            `json:"path_key"`
-		Admin         model.MemberInput `json:"admin"`
-		AdminMemberID int               `json:"admin_member_id"`
-		GroupIDs      []int             `json:"group_ids"`
-		LimitType     string            `json:"limit_type"`
-		LimitQuota    *int64            `json:"limit_quota"`
-		Reason        string            `json:"reason"`
+		Action        string                   `json:"action"`
+		Name          string                   `json:"name"`
+		PathKey       string                   `json:"path_key"`
+		Admin         organizationAdminRequest `json:"admin"`
+		AdminMemberID int                      `json:"admin_member_id"`
+		GroupIDs      []int                    `json:"group_ids"`
+		LimitType     string                   `json:"limit_type"`
+		LimitQuota    *int64                   `json:"limit_quota"`
+		Reason        string                   `json:"reason"`
 	}
 	body, ok := organizationCommand(c, &request)
 	if !ok {
@@ -194,8 +236,21 @@ func WriteOrganization(c *gin.Context) {
 		c.AbortWithStatus(http.StatusBadRequest)
 		return
 	}
+	provision := request.Action == "create" || request.Action == "replace_admin"
+	if provision {
+		common.OptionMapRWMutex.RLock()
+		enabled := common.PasswordLoginEnabled
+		common.OptionMapRWMutex.RUnlock()
+		if !enabled {
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Password login has been disabled by administrator"))
+			return
+		}
+	} else if request.Admin != (organizationAdminRequest{}) {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
 	if request.Action == "admin_grants" {
-		if request.AdminMemberID <= 0 || request.Admin != (model.MemberInput{}) || request.GroupIDs == nil ||
+		if request.AdminMemberID <= 0 || request.GroupIDs == nil ||
 			request.LimitQuota == nil || model.ValidateMemberLimit(request.LimitType, *request.LimitQuota) != nil {
 			c.AbortWithStatus(http.StatusBadRequest)
 			return
@@ -218,27 +273,34 @@ func WriteOrganization(c *gin.Context) {
 	}
 	var result *model.ProvisionResult
 	var err error
+	admin := model.AdministratorInput{MemberInput: request.Admin.MemberInput}
+	if provision {
+		admin.InitialPassword, err = request.Admin.initialPassword()
+		if err != nil {
+			organizationFailure(c, err)
+			return
+		}
+		if admin.InitialPassword != "" {
+			actor.Reason = strings.ReplaceAll(actor.Reason, admin.InitialPassword, "***")
+		}
+	}
 	if id == 0 {
 		routes, routeErr := activeSiteRoutes()
 		if routeErr != nil {
 			organizationFailure(c, routeErr)
 			return
 		}
-		result, err = model.ProvisionOrganization(actor, request.Name, request.PathKey, request.Admin, routes)
+		result, err = model.ProvisionOrganization(actor, request.Name, request.PathKey, admin, routes)
 	} else if request.Action == "admin_grants" {
 		result, err = model.SetOrganizationAdminGrants(actor, id, request.AdminMemberID, request.LimitType, *request.LimitQuota, request.GroupIDs)
 	} else {
-		result, err = model.ChangeOrganization(actor, id, request.Action, request.Admin)
+		result, err = model.ChangeOrganization(actor, id, request.Action, admin)
 	}
 	if err != nil {
 		organizationFailure(c, err)
 		return
 	}
-	view := organizationView(result.Organization, result.Site)
-	if result.ActivationToken != "" {
-		view["activation_token"] = result.ActivationToken
-	}
-	common.ApiSuccess(c, view)
+	common.ApiSuccess(c, organizationView(result.Organization, result.Site))
 }
 
 func OrganizationMembers(c *gin.Context) {

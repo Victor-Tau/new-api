@@ -8,11 +8,11 @@ Status: implemented
 
 ## Decision
 
-[站点入口](../../../../router/web-router.go)将[已登记的站点](./2026-12-29-site-boundaries.md)写入页面。[浏览器](../../../../web/src/lib/site.ts)以站点 ID 区分存储、刷新锁和通知，用规范化的根路径构造页面和请求地址。管理写入在二次验证前固定请求正文。激活凭据只向本次操作的管理员显示，账号本人在所属企业站输入凭据和新密码。
+[站点入口](../../../../router/web-router.go)将[已登记的站点](./2026-12-29-site-boundaries.md)写入页面。[浏览器](../../../../web/src/lib/site.ts)以站点 ID 区分存储、刷新锁和通知，用规范化的根路径构造页面和请求地址。管理写入在二次验证前固定请求正文。[管理员初始密码](./2026-12-30-organization-accounts.md)和员工激活码只在交接时展示，账号本人在所属企业站设置自己的密码。
 
 平台与个人站共用[侧栏和搜索](../../../../web/src/hooks/use-sidebar-view.ts)。平台忽略个人站的菜单偏好，按[企业权限](../../../../web/src/features/enterprise/lib/platform-navigation.ts)生成独立页面入口。平台请求日志读取所有用户已记录的请求，审计日志另查授权。站点入口关闭了尾斜杠重定向，列表必须按注册路径请求，例如 `/platform/api/log/` 和 `/platform/api/task`。
 
-[数据库矩阵](../../../../.github/workflows/ci.yml)在临时库中验证新表与旧字段升级。旧版发布程序只支持 PostgreSQL，因此另用 v0.5.5 的真实源码初始化 PostgreSQL。当前程序连续启动两次后，旧程序重新启动并写入个人账号、Key 和任务。此时尚未接收企业请求，适用[就绪前恢复规则](./2026-12-28-update-rollback-policy.md)。
+[数据库矩阵](../../../../.github/workflows/ci.yml)在临时库中验证新表与旧字段升级。旧版发布程序只支持 PostgreSQL，因此另用 v0.5.5 和 v0.6.1 的真实源码分别初始化 PostgreSQL。每个版本依次验证建库、升级、恢复旧程序和再次升级，每阶段连续启动两次。恢复时写入个人账号、Key 和任务，v0.6.1 还写入待激活员工，再次升级时核对归属。候选程序此时尚未接收请求，适用[就绪前恢复规则](./2026-12-28-update-rollback-policy.md)。
 
 ## Alternatives considered
 

@@ -13,6 +13,8 @@ const (
 	AuthFlowPurposeMemberActivation = "member_activation"
 	MemberActivationTTL             = 15 * time.Minute
 	memberActivationCooldown        = time.Minute
+	adminInitialPasswordTTL         = 24 * time.Hour
+	adminPasswordIntent             = "initial_password"
 )
 
 var ErrActivationRateLimited = errors.New("member activation rate limited")
@@ -37,12 +39,52 @@ func lockActivationTarget(tx *gorm.DB, binding SiteBinding) (*Organization, *Org
 		return nil, nil, nil, err
 	}
 	var user User
-	if err := lockForUpdate(tx).Select("id", "status", "password").
-		Where("id = ? AND account_type = ? AND role = ?", member.UserID, AccountOrganization, common.RoleCommonUser).
+	if err := lockForUpdate(tx).Select("id", "status", "password", "created_at").
+		Where("id = ? AND account_type = ? AND organization_id = ? AND role = ?", member.UserID, AccountOrganization, org.ID, common.RoleCommonUser).
 		Take(&user).Error; err != nil {
 		return nil, nil, nil, err
 	}
 	return &org, &member, &user, nil
+}
+
+// An initial password never authorizes a session. Only the current pending
+// administrator can exchange it for a short-lived password change.
+func startAdministratorPasswordChange(site *Site, matched *User) (string, error) {
+	if site == nil || site.Kind != SiteOrganization || site.Status != "active" {
+		return "", ErrInvalidCredentials
+	}
+	binding := site.Binding()
+	var member OrganizationMember
+	if err := DB.Select("id").Where("organization_id = ? AND user_id = ? AND status = ?",
+		binding.OrganizationID, matched.Id, MemberPending).Take(&member).Error; err != nil {
+		return "", ErrInvalidCredentials
+	}
+	binding.MemberID = member.ID
+	var token string
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		org, current, user, err := lockActivationTarget(tx, binding)
+		if err != nil || org.AdminMemberID == nil || *org.AdminMemberID != member.ID || current.Status != MemberPending ||
+			user.Id != matched.Id || user.Status != common.UserStatusDisabled || user.Password != matched.Password {
+			return ErrInvalidCredentials
+		}
+		now := time.Now()
+		expires := time.Unix(user.CreatedAt, 0).Add(adminInitialPasswordTTL)
+		if !expires.After(now) {
+			return ErrInvalidCredentials
+		}
+		if limit := now.Add(MemberActivationTTL); expires.After(limit) {
+			expires = limit
+		}
+		token, _, err = createAuthFlowWithTx(tx, AuthFlowCreate{
+			SiteBinding: binding, UserId: user.Id, Purpose: AuthFlowPurposeMemberActivation,
+			Intent: adminPasswordIntent, ExpiresAt: expires,
+		})
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	return token, nil
 }
 
 // IssueMemberActivation runs in the provisioning or resend transaction. Return
@@ -106,7 +148,18 @@ func ActivateMember(site *Site, token, password string) error {
 			return err
 		}
 		if claim.UserId != user.Id || member.Status != MemberPending || user.Status != common.UserStatusDisabled ||
-			user.Password != "" || !claim.ExpiresAt.After(time.Now()) {
+			!claim.ExpiresAt.After(time.Now()) {
+			return ErrAuthFlowInvalid
+		}
+		if claim.Intent == adminPasswordIntent {
+			if org.AdminMemberID == nil || *org.AdminMemberID != member.ID || user.Password == "" ||
+				!time.Unix(user.CreatedAt, 0).Add(adminInitialPasswordTTL).After(time.Now()) {
+				return ErrAuthFlowInvalid
+			}
+			if common.ValidatePasswordAndHash(password, user.Password) {
+				return common.ErrAccountPasswordSame
+			}
+		} else if claim.Intent != "" || user.Password != "" {
 			return ErrAuthFlowInvalid
 		}
 		if _, err := IncrementUserAuthVersionWithTx(tx, user.Id); err != nil {
@@ -173,7 +226,13 @@ func SetMemberEnabled(tx *gorm.DB, binding SiteBinding, enabled bool) error {
 	if _, err := IncrementUserAuthVersionWithTx(tx, user.Id); err != nil {
 		return err
 	}
-	if err := tx.Model(user).Update("status", status).Error; err != nil {
+	updates := map[string]any{"status": status}
+	// A retired pending administrator may later be restored as an employee.
+	// The initial credential must never become a regular employee password.
+	if !enabled && member.Status == MemberPending {
+		updates["password"] = ""
+	}
+	if err := tx.Model(user).Updates(updates).Error; err != nil {
 		return err
 	}
 	if enabled {

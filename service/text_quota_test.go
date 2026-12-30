@@ -2134,7 +2134,7 @@ func TestOrganizationUsageSettlement(t *testing.T) {
 	create(&org)
 	site := model.Site{Kind: model.SiteOrganization, PathKey: []byte("usage"), OrganizationID: &org.ID, Status: "active"}
 	create(&site)
-	user := model.User{Username: "employee", AccountType: model.AccountOrganization, Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Quota: 314}
+	user := model.User{Username: "employee", AccountType: model.AccountOrganization, OrganizationID: org.ID, Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Quota: 314}
 	create(&user)
 	member := model.OrganizationMember{UserID: user.Id, OrganizationID: org.ID, Status: model.MemberActive, LimitQuota: 500}
 	create(&member)

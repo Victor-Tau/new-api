@@ -17,7 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { isAxiosError } from 'axios'
 import { useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -29,22 +30,32 @@ import { StaticDataTable } from '@/components/data-table'
 import { Dialog } from '@/components/dialog'
 import { EmptyState } from '@/components/empty-state'
 import { MultiSelect } from '@/components/multi-select'
+import { PasswordInput } from '@/components/password-input'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Form,
   FormControl,
+  FormDescription,
   FormField,
   FormItem,
   FormLabel,
   FormMessage,
 } from '@/components/ui/form'
+import { encryptPassword } from '@/features/auth/lib/password-encryption'
+import {
+  handleServerError,
+  markServerErrorHandled,
+} from '@/lib/handle-server-error'
+import { getServerErrorMessage } from '@/lib/server-error-message'
+import { statusQueryOptions } from '@/lib/status-query'
 
-import { ActivationDialog } from './activation'
 import { getEnterprise, useEnterpriseWrite } from './api'
 import type { Versions } from './lib/contract'
 import {
   adminSchema,
+  generateInitialPassword,
   modelGroupsPath,
   type ModelGroup,
   grantsSchema,
@@ -65,6 +76,12 @@ import {
 type Selection =
   | { action: 'create' }
   | {
+      action: 'credentials'
+      org: Organization
+      username: string
+      password: string
+    }
+  | {
       action: 'replace_admin' | 'addresses' | 'status' | 'admin_grants'
       org: Organization
     }
@@ -73,7 +90,6 @@ export function Organizations(props: { rows: Organization[] }) {
   const { t } = useTranslation()
   const { can } = usePlatform()
   const [selection, setSelection] = useState<Selection>()
-  const [token, setToken] = useState('')
   const close = () => setSelection(undefined)
 
   return (
@@ -184,7 +200,9 @@ export function Organizations(props: { rows: Organization[] }) {
             <AdministratorForm
               org={'org' in selection ? selection.org : undefined}
               close={close}
-              activate={setToken}
+              onCreated={(org, username, password) =>
+                setSelection({ action: 'credentials', org, username, password })
+              }
             />
           )}
           {selection?.action === 'status' && (
@@ -193,8 +211,19 @@ export function Organizations(props: { rows: Organization[] }) {
           {selection?.action === 'admin_grants' && (
             <AdministratorAccess org={selection.org} close={close} />
           )}
-          {token && (
-            <ActivationDialog token={token} onClose={() => setToken('')} />
+          {selection?.action === 'credentials' && (
+            <Dialog
+              open
+              title={t('Administrator sign-in details')}
+              description={t(
+                'Share these details privately. The initial password is shown only here, expires in 24 hours and must be changed at first sign-in.'
+              )}
+              onOpenChange={(open) => {
+                if (!open) close()
+              }}
+            >
+              <Addresses org={selection.org} credentials={selection} />
+            </Dialog>
           )}
         </>
       )}
@@ -204,13 +233,22 @@ export function Organizations(props: { rows: Organization[] }) {
 
 function Addresses(props: {
   org: Pick<Organization, 'login_url' | 'base_url' | 'root_url'>
+  credentials?: { username: string; password: string }
 }) {
   const { t } = useTranslation()
-  const links = [
-    [t('Login URL'), props.org.login_url, t('Copy login URL')],
-    [t('Site root URL'), props.org.root_url, t('Copy site root URL')],
-    [t('OpenAI Base URL'), props.org.base_url, t('Copy OpenAI Base URL')],
-  ]
+  const links = [[t('Login URL'), props.org.login_url, t('Copy login URL')]]
+  if (props.credentials) {
+    links.push([
+      t('Administrator username'),
+      props.credentials.username,
+      t('Copy username'),
+    ])
+  } else {
+    links.push(
+      [t('Site root URL'), props.org.root_url, t('Copy site root URL')],
+      [t('OpenAI Base URL'), props.org.base_url, t('Copy OpenAI Base URL')]
+    )
+  }
   return (
     <dl className='grid gap-2 rounded-lg border p-3'>
       {links.map(([label, url, copy]) => (
@@ -222,6 +260,26 @@ function Addresses(props: {
           </dd>
         </div>
       ))}
+      {props.credentials && (
+        <div className='grid gap-1'>
+          <dt className='text-muted-foreground text-xs'>
+            {t('Initial password')}
+          </dt>
+          <dd className='flex min-w-0 items-center gap-2'>
+            <PasswordInput
+              readOnly
+              autoComplete='off'
+              className='min-w-0 flex-1'
+              aria-label={t('Initial password')}
+              value={props.credentials.password}
+            />
+            <CopyButton
+              value={props.credentials.password}
+              aria-label={t('Copy initial password')}
+            />
+          </dd>
+        </div>
+      )}
     </dl>
   )
 }
@@ -253,16 +311,18 @@ function Limits(props: { type: string; quota: string }) {
 function AdministratorForm(props: {
   org?: Organization
   close: () => void
-  activate: (code: string) => void
+  onCreated: (org: Organization, username: string, password: string) => void
 }) {
   const { t } = useTranslation()
   const { saved } = usePlatform()
+  const client = useQueryClient()
   const write = useEnterpriseWrite()
   const schema = adminSchema(!props.org)
   const form = useForm<z.infer<typeof schema>>({
     resolver: zodResolver(schema),
     defaultValues: {
       username: '',
+      password: '',
       display_name: '',
       email: '',
       name: '',
@@ -277,49 +337,119 @@ function AdministratorForm(props: {
     name: ['path_key', 'limit_type', 'limit_quota'],
   })
   const key = siteSegment(path)
-  const root = window.location.origin + '/' + encodeURIComponent(key) + '/'
+  const root = `${window.location.origin}/${encodeURIComponent(key)}/`
   const title = props.org
     ? t('Replace administrator')
     : t('Create organization')
+  function generatePassword() {
+    try {
+      form.setValue('password', generateInitialPassword(), {
+        shouldDirty: true,
+        shouldValidate: true,
+      })
+    } catch {
+      form.setError('password', {
+        message: t(
+          'Secure password generation is unavailable. Enter a password manually.'
+        ),
+      })
+    }
+  }
+
   const submit = useMutation({
     retry: false,
     gcTime: 0,
-    mutationFn: async (values: z.infer<typeof schema>) => {
-      const admin = {
-        username: values.username,
-        email: values.email,
-        display_name: values.display_name,
-        limit_type: values.limit_type,
-        limit_quota:
-          values.limit_type === 'unlimited' ? 0 : Number(values.limit_quota),
+    networkMode: 'always',
+    meta: { errorToast: false },
+    mutationFn: async (values: Omit<z.infer<typeof schema>, 'password'>) => {
+      // Neither mutation variables nor Axios errors may retain the password.
+      const password = form.getValues('password')
+      try {
+        const status = await client.fetchQuery(statusQueryOptions)
+        const encrypted = status?.password_login_encryption_enabled
+        if (typeof encrypted !== 'boolean') {
+          throw new Error(t('Invalid server response'))
+        }
+        const credentials = encrypted
+          ? await encryptPassword(password)
+          : { password }
+        const admin = {
+          ...credentials,
+          username: values.username,
+          email: values.email,
+          display_name: values.display_name,
+          limit_type: values.limit_type,
+          limit_quota:
+            values.limit_type === 'unlimited' ? 0 : Number(values.limit_quota),
+        }
+        const command = { admin, reason: values.reason }
+        const result = props.org
+          ? await write<Organization>(
+              'patch',
+              `${organizationsPath}/${props.org.id}`,
+              { ...command, action: 'replace_admin' },
+              { action: 'replace_admin', organizationID: props.org.id }
+            )
+          : await write<Organization>(
+              'post',
+              organizationsPath,
+              {
+                ...command,
+                action: 'create',
+                name: values.name,
+                path_key: siteSegment(values.path_key),
+              },
+              { action: 'create', organizationID: 0 }
+            )
+        props.onCreated(result, values.username, password)
+      } catch (error) {
+        handleFailure(error, values.email)
+        throw new Error(
+          t('The change could not be saved. Check the details and try again.')
+        )
       }
-      const command = { admin, reason: values.reason }
-      const result = props.org
-        ? await write<Organization & { activation_token: string }>(
-            'patch',
-            organizationsPath + '/' + props.org.id,
-            { ...command, action: 'replace_admin' },
-            { action: 'replace_admin', organizationID: props.org.id }
-          )
-        : await write<Organization & { activation_token: string }>(
-            'post',
-            organizationsPath,
-            {
-              ...command,
-              action: 'create',
-              name: values.name,
-              path_key: siteSegment(values.path_key),
-            },
-            { action: 'create', organizationID: 0 }
-          )
-      // Keep the one-time code outside the query and mutation caches.
-      props.activate(result.activation_token)
     },
-    onSuccess: () => {
-      props.close()
-      saved()
-    },
+    onSuccess: saved,
   })
+
+  function handleFailure(error: unknown, email: string) {
+    const response = isAxiosError<{ code?: string }>(error)
+      ? error.response
+      : undefined
+    const code = response?.status === 409 ? response.data?.code : undefined
+    if (
+      response?.status === 400 &&
+      response.data?.code === 'ORGANIZATION_INITIAL_PASSWORD_INVALID'
+    ) {
+      form.setError('password', {
+        type: 'server',
+        message: getServerErrorMessage(error),
+      })
+    } else if (code === 'ORGANIZATION_SITE_PATH_CONFLICT' && !props.org) {
+      form.setError('path_key', {
+        type: 'server',
+        message: getServerErrorMessage(error),
+      })
+    } else if (code === 'ORGANIZATION_IDENTITY_CONFLICT') {
+      if (email) {
+        form.setError('root.identity', {
+          type: 'server',
+          message: getServerErrorMessage(error),
+        })
+      } else {
+        form.setError('username', {
+          type: 'server',
+          message: t(
+            'This username is already in use. Choose a different username.'
+          ),
+        })
+      }
+    } else {
+      handleServerError(error)
+      return
+    }
+    markServerErrorHandled(error)
+  }
   return (
     <Form {...form}>
       <WriteDialog
@@ -336,7 +466,9 @@ function AdministratorForm(props: {
               )
             : undefined
         }
-        onSubmit={form.handleSubmit((values) => submit.mutate(values))}
+        onSubmit={form.handleSubmit(({ password: _password, ...values }) =>
+          submit.mutate(values)
+        )}
       >
         {!props.org && (
           <>
@@ -352,15 +484,64 @@ function AdministratorForm(props: {
             {key && (
               <Addresses
                 org={{
-                  login_url: root + 'sign-in',
+                  login_url: `${root}sign-in`,
                   root_url: root,
-                  base_url: root + 'v1',
+                  base_url: `${root}v1`,
                 }}
               />
             )}
           </>
         )}
-        <PlatformField name='username' label={t('Administrator username')} />
+        <PlatformField
+          name='username'
+          label={t('Administrator username')}
+          input={{
+            autoComplete: 'off',
+            autoCapitalize: 'none',
+            spellCheck: false,
+          }}
+          hint={t(
+            'The username and email must be unique within this organization.'
+          )}
+        />
+        <FormField
+          control={form.control}
+          name='password'
+          render={({ field }) => (
+            <FormItem className='min-w-0'>
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <FormLabel>{t('Initial password')}</FormLabel>
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='outline'
+                  onClick={generatePassword}
+                >
+                  {t('Generate strong password')}
+                </Button>
+              </div>
+              <div className='flex min-w-0 items-center gap-2'>
+                <FormControl>
+                  <PasswordInput
+                    {...field}
+                    className='min-w-0 flex-1'
+                    autoComplete='new-password'
+                  />
+                </FormControl>
+                {field.value && (
+                  <CopyButton
+                    value={field.value}
+                    aria-label={t('Copy initial password')}
+                  />
+                )}
+              </div>
+              <FormDescription>
+                {t('Use 15–128 characters or generate a strong password.')}
+              </FormDescription>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
         <div className='grid gap-4 sm:grid-cols-2'>
           <PlatformField
             name='display_name'
@@ -372,6 +553,13 @@ function AdministratorForm(props: {
             input={{ type: 'email' }}
           />
         </div>
+        {form.formState.errors.root?.identity?.message && (
+          <Alert variant='destructive'>
+            <AlertDescription>
+              {form.formState.errors.root.identity.message}
+            </AlertDescription>
+          </Alert>
+        )}
         <Limits type={type} quota={quota} />
       </WriteDialog>
     </Form>
@@ -391,7 +579,7 @@ function AdministratorAccess(props: { org: Organization; close: () => void }) {
     retry: false,
     queryFn: async () => {
       const versions = await getEnterprise<Versions>(
-        organizationsPath + '/' + org.id + '/contracts'
+        `${organizationsPath}/${org.id}/contracts`
       )
       const allowed = new Set(
         versions.current.groups
@@ -401,7 +589,7 @@ function AdministratorAccess(props: { org: Organization; close: () => void }) {
       const groups = await getEnterprise<ModelGroup[]>(modelGroupsPath)
       return groups
         .filter((g) => g.enabled && allowed.has(g.id))
-        .map((g) => ({ value: String(g.id), label: g.name + ' · #' + g.id }))
+        .map((g) => ({ value: String(g.id), label: `${g.name} · #${g.id}` }))
     },
   })
   const options = contracted.data
@@ -423,7 +611,7 @@ function AdministratorAccess(props: { org: Organization; close: () => void }) {
     mutationFn: (values: z.infer<typeof grantsSchema>) =>
       write(
         'patch',
-        organizationsPath + '/' + org.id,
+        `${organizationsPath}/${org.id}`,
         {
           action: 'admin_grants',
           admin_member_id: org.admin_member_id,
@@ -448,7 +636,7 @@ function AdministratorAccess(props: { org: Organization; close: () => void }) {
     <Form {...form}>
       <WriteDialog
         title={t('Administrator access')}
-        description={org.name + ' · #' + org.admin_member_id}
+        description={`${org.name} · #${org.admin_member_id}`}
         pending={submit.isPending}
         submit={t('Save')}
         close={props.close}
@@ -503,7 +691,7 @@ function ServiceStatus(props: { org: Organization; close: () => void }) {
     mutationFn: (reason: string) =>
       write(
         'patch',
-        organizationsPath + '/' + props.org.id,
+        `${organizationsPath}/${props.org.id}`,
         { action, reason },
         { action, organizationID: props.org.id }
       ),

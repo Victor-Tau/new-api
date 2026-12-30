@@ -11,7 +11,6 @@ import (
 	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
 )
 
 type Verify2FARequest struct {
@@ -182,13 +181,8 @@ func AdminDisable2FA(c *gin.Context) {
 	}
 
 	// 检查目标用户权限
-	targetUser, err := model.GetUserById(userId, false)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		common.ApiErrorT(c, "User does not exist")
-		return
-	}
-	if err != nil {
-		writeSecurityOperationError(c, err)
+	targetUser := personalUserForAdmin(c, userId)
+	if targetUser == nil {
 		return
 	}
 

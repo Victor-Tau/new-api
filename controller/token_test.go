@@ -832,7 +832,7 @@ func TestOrganizationKeyEditPreservesSettlement(t *testing.T) {
 	require.NoError(t, db.Create(&org).Error)
 	site := model.Site{OrganizationID: &org.ID, Kind: model.SiteOrganization, PathKey: []byte("customer"), Status: "active"}
 	require.NoError(t, db.Create(&site).Error)
-	user := model.User{Username: "key-owner", AccountType: model.AccountOrganization, Status: common.UserStatusEnabled, Role: common.RoleCommonUser}
+	user := model.User{Username: "key-owner", AccountType: model.AccountOrganization, OrganizationID: org.ID, Status: common.UserStatusEnabled, Role: common.RoleCommonUser}
 	require.NoError(t, db.Create(&user).Error)
 	member := model.OrganizationMember{OrganizationID: org.ID, UserID: user.Id, Status: model.MemberActive}
 	require.NoError(t, db.Create(&member).Error)
@@ -955,7 +955,7 @@ func TestOrganizationBillingShowsOnlyKeyUsage(t *testing.T) {
 	require.NoError(t, db.Create(&org).Error)
 	site := model.Site{Kind: model.SiteOrganization, PathKey: []byte("acme"), OrganizationID: &org.ID, Status: "active"}
 	require.NoError(t, db.Create(&site).Error)
-	user := model.User{Username: "employee", AccountType: model.AccountOrganization, Status: common.UserStatusEnabled, Role: common.RoleCommonUser, Quota: 212121, UsedQuota: 939393}
+	user := model.User{Username: "employee", AccountType: model.AccountOrganization, OrganizationID: org.ID, Status: common.UserStatusEnabled, Role: common.RoleCommonUser, Quota: 212121, UsedQuota: 939393}
 	require.NoError(t, db.Create(&user).Error)
 	member := model.OrganizationMember{OrganizationID: org.ID, UserID: user.Id, Status: model.MemberActive}
 	require.NoError(t, db.Create(&member).Error)

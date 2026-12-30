@@ -386,6 +386,9 @@ func AdminListUserSubscriptions(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid user ID")
 		return
 	}
+	if personalUserForAdmin(c, userId) == nil {
+		return
+	}
 	subs, err := model.GetAllUserSubscriptions(userId)
 	if err != nil {
 		common.ApiError(c, err)
@@ -460,6 +463,9 @@ func AdminResetUserSubscriptionsByPlan(c *gin.Context) {
 	}
 	if req.PlanId <= 0 {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if personalUserForAdmin(c, userId) == nil {
 		return
 	}
 	advanceResetTime := resolveAdvanceResetTime(req.AdvanceResetTime)

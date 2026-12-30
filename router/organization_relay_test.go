@@ -63,7 +63,7 @@ func newOrganizationRelay(t *testing.T, upstream string, auto bool, balance int6
 	site := model.Site{Kind: model.SiteOrganization, PathKey: []byte("acme"), OrganizationID: &org.ID, Status: "active"}
 	require.NoError(t, db.Create(&site).Error)
 	require.NoError(t, db.Create(&model.OrganizationWallet{OrganizationID: org.ID, Balance: balance}).Error)
-	user := model.User{AccountType: model.AccountOrganization, Username: "employee", Role: common.RoleCommonUser,
+	user := model.User{AccountType: model.AccountOrganization, OrganizationID: org.ID, Username: "employee", Role: common.RoleCommonUser,
 		Status: common.UserStatusEnabled, Group: "VIP5", Quota: 9100, UsedQuota: 31, Setting: `{"billing_preference":"subscription_first"}`}
 	require.NoError(t, db.Create(&user).Error)
 	now := time.Now().Unix()

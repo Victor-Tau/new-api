@@ -65,7 +65,7 @@ func ListMembers(actor Actor, site *Site, memberID, offset, limit int) ([]Member
 		orgID := *site.OrganizationID
 		query := tx.Model(&User{}).
 			Select("m.id, users.username, users.display_name, m.status, m.limit_type, m.limit_quota, m.version, (users.id = ?) AS admin", actor.UserID).
-			Joins("JOIN organization_members m ON m.user_id = users.id").
+			Joins("JOIN organization_members m ON m.user_id = users.id AND m.organization_id = users.organization_id").
 			Where("m.organization_id = ? AND users.account_type = ? AND users.role = ?", orgID, AccountOrganization, common.RoleCommonUser)
 		if memberID != 0 {
 			query = query.Where("m.id = ?", memberID)
@@ -185,7 +185,7 @@ func ManageMembers(actor Actor, site *Site, action string, targetID int, input M
 		var members []OrganizationMember
 		if len(ids) > 0 {
 			// Resolve the complete set before making any change or invalidating a cache.
-			accounts := employeeAccounts(tx, actor)
+			accounts := employeeAccounts(tx, actor, orgID)
 			if err := lockForUpdate(tx).Where("organization_id = ? AND id IN ? AND user_id IN (?)", orgID, ids, accounts).
 				Order("id").Find(&members).Error; err != nil {
 				return err
@@ -200,11 +200,16 @@ func ManageMembers(actor Actor, site *Site, action string, targetID int, input M
 			}
 		}
 		if action == "create_member" {
-			member, token, err := CreatePendingMember(tx, site, input.MemberInput)
+			member, err := createPendingMember(tx, site, input.MemberInput, "")
 			if err != nil {
 				return err
 			}
-			activation = token
+			binding := site.Binding()
+			binding.MemberID = member.ID
+			activation, err = IssueMemberActivation(tx, binding)
+			if err != nil {
+				return err
+			}
 			members = append(members, *member)
 		}
 		for _, member := range members {
@@ -389,7 +394,7 @@ func ListMemberKeys(actor Actor, site *Site, memberID int) ([]MemberKeyView, err
 		orgID := *site.OrganizationID
 		var member OrganizationMember
 		if err := tx.Where("organization_id = ? AND id = ? AND user_id IN (?)",
-			orgID, memberID, employeeAccounts(tx, actor)).Take(&member).Error; err != nil {
+			orgID, memberID, employeeAccounts(tx, actor, orgID)).Take(&member).Error; err != nil {
 			return err
 		}
 		var tokens []Token
@@ -412,9 +417,9 @@ func ListMemberKeys(actor Actor, site *Site, memberID int) ([]MemberKeyView, err
 	return keys, nil
 }
 
-func employeeAccounts(tx *gorm.DB, actor Actor) *gorm.DB {
-	return tx.Model(&User{}).Select("id").Where("account_type = ? AND role = ? AND id <> ?",
-		AccountOrganization, common.RoleCommonUser, actor.UserID)
+func employeeAccounts(tx *gorm.DB, actor Actor, orgID int) *gorm.DB {
+	return tx.Model(&User{}).Select("id").Where("account_type = ? AND organization_id = ? AND role = ? AND id <> ?",
+		AccountOrganization, orgID, common.RoleCommonUser, actor.UserID)
 }
 
 // Only a platform operator can change the administrator's own permissions.

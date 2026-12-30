@@ -53,6 +53,7 @@ import {
 } from '@/features/auth/passkey/assertion'
 import { PasskeyDomainSelector } from '@/features/auth/passkey/components/passkey-domain-selector'
 import type { AuthFormProps } from '@/features/auth/types'
+import { ActivateAccount } from '@/features/enterprise/activation'
 import { useStatus } from '@/hooks/use-status'
 import { handleServerError } from '@/lib/handle-server-error'
 import { isPasskeySupported as detectPasskeySupport } from '@/lib/passkey'
@@ -69,6 +70,7 @@ export function UserAuthForm({
 }: AuthFormProps) {
   const { t } = useTranslation()
   const [isLoading, setIsLoading] = useState(false)
+  const [passwordChangeToken, setPasswordChangeToken] = useState('')
   const [wechatCode, setWeChatCode] = useState('')
   const [agreedToLegal, setAgreedToLegal] = useState(false)
   const [passkeySupported, setPasskeySupported] = useState(false)
@@ -178,6 +180,14 @@ export function UserAuthForm({
 
       if (res.success) {
         form.setValue('password', '')
+        if (
+          siteKind === 'organization' &&
+          res.data &&
+          'activation_token' in res.data
+        ) {
+          setPasswordChangeToken(res.data.activation_token)
+          return
+        }
         if (await handleLoginResult(res.data, redirectTo)) {
           toast.success(t('Welcome back!'))
         }
@@ -419,6 +429,16 @@ export function UserAuthForm({
 
         {!hasAlternativeLogin && alternativeLoginMethods}
       </form>
+
+      {passwordChangeToken && (
+        <ActivateAccount
+          encrypted={passwordLoginEncryptionEnabled}
+          passwordChange={{
+            token: passwordChangeToken,
+            close: () => setPasswordChangeToken(''),
+          }}
+        />
+      )}
 
       {hasWeChatLogin && (
         <Dialog

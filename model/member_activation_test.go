@@ -19,8 +19,6 @@ func TestMemberActivationAndRevocation(t *testing.T) {
 	common.RedisEnabled = false
 	t.Cleanup(func() { common.RedisEnabled = previous })
 
-	user := User{AccountType: AccountOrganization, Username: "new-member", Status: common.UserStatusDisabled, Role: common.RoleCommonUser}
-	require.NoError(t, db.Create(&user).Error)
 	var site, other *Site
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 		var err error
@@ -31,6 +29,8 @@ func TestMemberActivationAndRevocation(t *testing.T) {
 		other, err = createOrganizationSite(tx, "Second", "second", nil)
 		return err
 	}))
+	user := User{AccountType: AccountOrganization, OrganizationID: *site.OrganizationID, Username: "new-member", Status: common.UserStatusDisabled, Role: common.RoleCommonUser}
+	require.NoError(t, db.Create(&user).Error)
 	member := OrganizationMember{OrganizationID: *site.OrganizationID, UserID: user.Id, Status: MemberPending}
 	require.NoError(t, db.Create(&member).Error)
 	binding := SiteBinding{SiteID: site.ID, OrganizationID: member.OrganizationID, MemberID: member.ID}
@@ -134,7 +134,7 @@ func TestManageMembersRejectsForeignTargetsAndSelfEscalation(t *testing.T) {
 	fixture := func(name string) (*Site, Actor, OrganizationMember) {
 		site, err := createOrganizationSite(db, name, name, nil)
 		require.NoError(t, err)
-		user := User{AccountType: AccountOrganization, Username: name + "-admin", AffCode: name,
+		user := User{AccountType: AccountOrganization, OrganizationID: *site.OrganizationID, Username: name + "-admin", AffCode: name,
 			Role: common.RoleCommonUser, Status: common.UserStatusEnabled}
 		require.NoError(t, db.Create(&user).Error)
 		admin := OrganizationMember{OrganizationID: *site.OrganizationID, UserID: user.Id, Status: MemberActive}
@@ -236,7 +236,7 @@ func TestManageMembersRejectsForeignTargetsAndSelfEscalation(t *testing.T) {
 
 func TestOrganizationAdminGrantRequiresCurrentTarget(t *testing.T) {
 	db, actor := setupOrganizationProvisioning(t)
-	o, err := ProvisionOrganization(actor, "Acme", "acme", MemberInput{Username: "owner"}, nil)
+	o, err := ProvisionOrganization(actor, "Acme", "acme", testAdmin(MemberInput{Username: "owner"}), nil)
 	require.NoError(t, err)
 	grant := func(who Actor, target int, groups []int) error {
 		_, err := SetOrganizationAdminGrants(who, o.Organization.ID, target, "cumulative", 120, groups)
@@ -246,14 +246,14 @@ func TestOrganizationAdminGrantRequiresCurrentTarget(t *testing.T) {
 	require.ErrorIs(t, grant(orgActor, o.Member.ID, []int{}), ErrSiteMismatch)
 	require.ErrorIs(t, grant(actor, o.Member.ID, []int{7}), ErrOrganizationInput)
 	require.NoError(t, grant(actor, o.Member.ID, []int{}))
-	require.NoError(t, ActivateMember(&o.Site, o.ActivationToken, "valid owner password"))
+	require.NoError(t, ActivateMember(&o.Site, testAdminToken(t, o), "valid owner password"))
 	var user User
 	require.NoError(t, db.First(&user, o.Member.UserID).Error)
 	require.NoError(t, grant(actor, o.Member.ID, []int{}))
 	previousVersion := user.AuthVersion
 	require.NoError(t, db.First(&user, user.Id).Error)
 	assert.Greater(t, user.AuthVersion, previousVersion)
-	_, err = ChangeOrganization(actor, o.Organization.ID, "replace_admin", MemberInput{Username: "new-owner"})
+	_, err = ChangeOrganization(actor, o.Organization.ID, "replace_admin", testAdmin(MemberInput{Username: "new-owner"}))
 	require.NoError(t, err)
 	require.ErrorIs(t, grant(actor, o.Member.ID, []int{}), gorm.ErrRecordNotFound)
 	var count int64

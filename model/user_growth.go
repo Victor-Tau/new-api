@@ -151,7 +151,7 @@ func AdjustUserGrowth(userID, operatorRole int, amount decimal.Decimal) (UserGro
 
 	var originalGroup string
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		user, err := lockUserForGrowth(tx, userID)
+		user, err := lockUserForGrowth(personalUsers(tx), userID)
 		if err != nil {
 			return err
 		}
@@ -326,7 +326,7 @@ func RefreshUserGrowths(includeExpiry bool, requireSuccess bool) error {
 	var failure error
 	for cursor := 0; ; {
 		ids := make([]int, 0, growthBatchSize)
-		query := DB.Model(&User{}).
+		query := personalUsers(DB).Model(&User{}).
 			Joins("LEFT JOIN user_growth ON user_growth.user_id = users.id").
 			Where("users.id > ?", cursor)
 		conditions := "user_growth.config_version <> ? OR user_growth.tier_pending = ?"
@@ -365,7 +365,7 @@ func migrateUserVIPLevels() error {
 	}
 	for cursor := 0; ; {
 		var users []User
-		if err := DB.Unscoped().Select("id", "group").Where("id > ?", cursor).Order("id").Limit(growthBatchSize).Find(&users).Error; err != nil {
+		if err := personalUsers(DB.Unscoped()).Select("id", "group").Where("id > ?", cursor).Order("id").Limit(growthBatchSize).Find(&users).Error; err != nil {
 			return err
 		}
 		if err := DB.Transaction(func(tx *gorm.DB) error {
@@ -436,7 +436,7 @@ func InitializeUserGrowth() error {
 	for cursor := 0; ; {
 		var ids []int
 		events := DB.Model(&GrowthEvent{}).Select("1").Where("growth_events.user_id = users.id")
-		err := DB.Model(&User{}).Where("users.id > ? AND (users.vip_level > 0 OR EXISTS (?))", cursor, events).
+		err := personalUsers(DB).Model(&User{}).Where("users.id > ? AND (users.vip_level > 0 OR EXISTS (?))", cursor, events).
 			Order("users.id").Limit(growthBatchSize).Pluck("users.id", &ids).Error
 		if err != nil {
 			return err

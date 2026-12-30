@@ -84,11 +84,11 @@ func TestOrganizationCandidates(t *testing.T) {
 	db, actor := setupOrganizationProvisioning(t)
 	require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}, &OrganizationContract{}, &ContractGroup{}, &Option{}))
 	require.NoError(t, db.Create(&Option{Key: "ModelPrice", Value: `{"X":1,"Y":2}`}).Error)
-	one, err := ProvisionOrganization(actor, "First", "first", MemberInput{Username: "u1", LimitQuota: 1000}, nil)
+	one, err := ProvisionOrganization(actor, "First", "first", testAdmin(MemberInput{Username: "u1", LimitQuota: 1000}), nil)
 	require.NoError(t, err)
-	two, err := ProvisionOrganization(actor, "Second", "second", MemberInput{Username: "u2"}, nil)
+	two, err := ProvisionOrganization(actor, "Second", "second", testAdmin(MemberInput{Username: "u2"}), nil)
 	require.NoError(t, err)
-	require.NoError(t, ActivateMember(&one.Site, one.ActivationToken, "valid passphrase"))
+	require.NoError(t, ActivateMember(&one.Site, testAdminToken(t, one), "valid passphrase"))
 	userID, memberID, orgID := one.Member.UserID, one.Member.ID, one.Organization.ID
 	now := time.Now().Unix()
 	contract := OrganizationContract{OrganizationID: orgID, Version: 1, Status: "published", Mode: "floating", EffectiveAt: now - 60, ExpiresAt: now + 3600}
@@ -182,7 +182,7 @@ func TestOrganizationCandidates(t *testing.T) {
 	denied("Y")
 	require.NoError(t, db.Model(&contract).Update("expires_at", now+3600).Error)
 	require.Len(t, list(key.Id, "Y", ""), 1)
-	_, err = ChangeOrganization(actor, orgID, "suspend", MemberInput{})
+	_, err = ChangeOrganization(actor, orgID, "suspend", AdministratorInput{})
 	require.NoError(t, err)
 	denied("Y")
 }
@@ -190,9 +190,9 @@ func TestOrganizationCandidates(t *testing.T) {
 func TestContractExpressionAndLegacySnapshots(t *testing.T) {
 	db, actor := setupOrganizationProvisioning(t)
 	require.NoError(t, db.AutoMigrate(&Channel{}, &Option{}))
-	account, err := ProvisionOrganization(actor, "Pricing", "pricing-test", MemberInput{Username: "pricing-test", LimitQuota: 1000}, nil)
+	account, err := ProvisionOrganization(actor, "Pricing", "pricing-test", testAdmin(MemberInput{Username: "pricing-test", LimitQuota: 1000}), nil)
 	require.NoError(t, err)
-	require.NoError(t, ActivateMember(&account.Site, account.ActivationToken, "test pricing access"))
+	require.NoError(t, ActivateMember(&account.Site, testAdminToken(t, account), "test pricing access"))
 	channel := Channel{Type: 1, Key: "unused", Models: "tier,flat", Status: common.ChannelStatusEnabled}
 	require.NoError(t, db.Create(&channel).Error)
 	group, err := SaveModelGroup(actor, ModelGroupSpec{

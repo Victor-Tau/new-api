@@ -68,7 +68,7 @@ export interface BindEmailPayload {
 export interface LoginResponse {
   success: boolean
   message: string
-  data?: LoginResult
+  data?: LoginResult | { activation_token: string }
 }
 
 export interface Login2FAResponse {

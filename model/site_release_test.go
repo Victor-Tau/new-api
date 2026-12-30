@@ -13,21 +13,22 @@ import (
 )
 
 // Note: .agents/notes/implemented/architecture/2026-12-29-site-cutover.md
-// CI copies only this file to the v0.5.5 tree. Use shared startup APIs and
-// SQL so the seed binary neither imports nor emulates the new site's models.
+// CI copies this file to both release trees. Only startup APIs and SQL are
+// shared so each release creates and reopens its own schema.
 func TestSiteReleaseUpgradePostgres(t *testing.T) {
 	phase := os.Getenv("TEST_SITE_RELEASE_PHASE")
 	if phase == "" {
 		t.Skip("requires the isolated cross-release PostgreSQL job")
 	}
 	require.Equal(t, "true", os.Getenv("GITHUB_ACTIONS"))
-	require.Contains(t, []string{"seed", "upgrade", "recover"}, phase)
+	require.Contains(t, []string{"seed", "upgrade", "recover", "retry"}, phase)
 	dsn := os.Getenv("TEST_SITE_RELEASE_DSN")
 	u, err := url.Parse(dsn)
 	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") ||
-		(u.Hostname() != "127.0.0.1" && u.Hostname() != "::1") || u.Path != "/site_upgrade_test" ||
+		(u.Hostname() != "127.0.0.1" && u.Hostname() != "::1") ||
+		(u.Path != "/site_upgrade_test" && u.Path != "/site_account_upgrade_test") ||
 		u.Fragment != "" || (u.RawQuery != "" && u.RawQuery != "sslmode=disable") {
-		t.Fatal("TEST_SITE_RELEASE_DSN must select the dedicated loopback site_upgrade_test database")
+		t.Fatal("TEST_SITE_RELEASE_DSN must select a dedicated loopback site upgrade database")
 	}
 	port, err := strconv.Atoi(u.Port())
 	if err != nil || port < 1 || port > 65535 || port == 3000 {
@@ -56,33 +57,98 @@ func TestSiteReleaseUpgradePostgres(t *testing.T) {
 				require.Equal(t, "postgres", DB.Dialector.Name())
 				var database, version string
 				require.NoError(t, DB.Raw("SELECT current_database(), version()").Row().Scan(&database, &version))
-				require.Equal(t, "site_upgrade_test", database)
-				t.Logf("%s startup %d on %s", phase, boot+1, version)
-				if phase == "seed" {
-					require.False(t, DB.Migrator().HasTable("sites"))
-					require.False(t, DB.Migrator().HasColumn("users", "account_type"))
-					if boot == 0 {
-						seedSiteReleaseRows(t)
+				require.Equal(t, u.Path, "/"+database)
+				t.Logf("%s %s startup %d on %s", database, phase, boot+1, version)
+				if database == "site_account_upgrade_test" {
+					checkAccountReleaseRows(t, phase, boot)
+				} else {
+					if phase == "seed" {
+						require.False(t, DB.Migrator().HasTable("sites"))
+						require.False(t, DB.Migrator().HasColumn("users", "account_type"))
+						if boot == 0 {
+							seedSiteReleaseRows(t)
+						}
 					}
+					verifySiteReleaseRows(t, phase != "seed")
 				}
-				verifySiteReleaseRows(t, phase != "seed")
 				if phase == "recover" && boot == 0 {
-					// No enterprise traffic was admitted. Verify that the old application
-					// can still write a personal user, credential and task after migration.
+					// The new version has not served traffic. The old application
+					// must still be able to write a personal user, credential and task.
 					var id int
 					require.NoError(t, DB.Raw("INSERT INTO users(username,password,aff_code) VALUES ('recovery-user','','recover') RETURNING id").Row().Scan(&id))
 					require.NoError(t, DB.Exec(`INSERT INTO tokens (user_id,"key") VALUES (?, 'recovery-key')`, id).Error)
 					require.NoError(t, DB.Exec("INSERT INTO tasks (task_id,user_id) VALUES ('recovery-task',?)", id).Error)
 				}
-				if phase == "recover" {
+				if phase == "recover" || phase == "retry" {
 					var total int
 					require.NoError(t, DB.Raw(`SELECT count(*) FROM users u JOIN tasks j ON u.id=j.user_id JOIN tokens k ON u.id=k.user_id
-       WHERE u.username='recovery-user' AND j.task_id='recovery-task' AND k."key"='recovery-key'`).Row().Scan(&total))
+       WHERE u.username='recovery-user' AND u.organization_id=0 AND j.task_id='recovery-task' AND k."key"='recovery-key'`).Row().Scan(&total))
 					require.Equal(t, 1, total)
 				}
 			}()
 		}
 	})
+}
+
+func checkAccountReleaseRows(t *testing.T, phase string, boot int) {
+	t.Helper()
+	count := func(expected int, query string) {
+		t.Helper()
+		var actual int
+		require.NoError(t, DB.Raw(query).Row().Scan(&actual))
+		require.Equal(t, expected, actual, query)
+	}
+	const globalUsername = `SELECT count(*) FROM pg_index WHERE indrelid='users'::regclass
+		AND indisunique AND indnatts=1 AND pg_get_indexdef(indexrelid,1,true)='username'`
+	if phase == "seed" {
+		require.False(t, DB.Migrator().HasColumn("users", "organization_id"))
+		count(1, globalUsername)
+		if boot == 0 {
+			var orgID int
+			require.NoError(t, DB.Raw("INSERT INTO organizations (name,status) VALUES ('Existing','active') RETURNING id").Row().Scan(&orgID))
+			require.NoError(t, DB.Exec("INSERT INTO sites(kind,path_key,organization_id,status) VALUES ('organization',?,?,'active')", []byte("existing"), orgID).Error)
+			require.NoError(t, DB.Exec("INSERT INTO organization_wallets(organization_id) VALUES (?)", orgID).Error)
+			require.NoError(t, DB.Exec(`INSERT INTO users(username,password,account_type,email,status) VALUES
+				('consumer','','personal','personal@example.com',?),
+				('owner','','organization','owner@example.com',?),
+				('employee','','organization','employee@example.com',?)`,
+				common.UserStatusEnabled, common.UserStatusEnabled, common.UserStatusDisabled).Error)
+			require.NoError(t, DB.Exec(`INSERT INTO organization_members(organization_id,user_id,status)
+				SELECT ?,id,CASE WHEN username='owner' THEN 'active' ELSE 'pending' END FROM users WHERE account_type='organization'`, orgID).Error)
+			require.NoError(t, DB.Exec(`UPDATE organizations SET admin_member_id=(
+				SELECT m.id FROM organization_members m JOIN users u ON m.user_id=u.id WHERE u.username='owner') WHERE id=?`, orgID).Error)
+		}
+	}
+	count(1, "SELECT count(*) FROM users WHERE account_type='personal' AND username='consumer' AND email='personal@example.com'")
+	count(2, `SELECT count(*) FROM organization_members m JOIN users u ON u.id=m.user_id JOIN organizations o ON o.id=m.organization_id
+		WHERE u.account_type='organization' AND o.name='Existing' AND
+		((m.id=o.admin_member_id AND u.username='owner' AND m.status='active') OR
+		(m.id<>o.admin_member_id AND u.username='employee' AND m.status='pending'))`)
+	if phase == "seed" {
+		return
+	}
+	count(1, "SELECT count(*) FROM users WHERE username='consumer' AND organization_id=0")
+	count(2, `SELECT count(*) FROM organization_members m JOIN users u ON u.id=m.user_id
+		WHERE u.username IN ('owner','employee') AND u.organization_id=m.organization_id AND u.organization_id>0`)
+	if phase == "recover" && boot == 0 {
+		// v0.6.1 records ownership only in organization_members.
+		require.NoError(t, DB.Exec(`WITH added AS (
+			INSERT INTO users(username,password,account_type,status) VALUES ('new-employee','','organization',?) RETURNING id)
+			INSERT INTO organization_members(organization_id,user_id,status)
+			SELECT o.id,added.id,'pending' FROM organizations o CROSS JOIN added WHERE o.name='Existing'`, common.UserStatusDisabled).Error)
+	}
+	if phase == "recover" || phase == "retry" {
+		count(1, `SELECT count(*) FROM organization_members m JOIN users u ON u.id=m.user_id
+			WHERE u.username='new-employee' AND u.account_type='organization' AND m.status='pending'`)
+	}
+	if phase == "upgrade" || phase == "retry" {
+		count(0, `SELECT count(*) FROM organization_members m JOIN users u ON u.id=m.user_id
+			WHERE u.organization_id IS DISTINCT FROM m.organization_id`)
+		count(0, globalUsername)
+		count(1, `SELECT count(*) FROM pg_index WHERE indrelid='users'::regclass AND indexrelid=to_regclass('idx_users_org_username')
+			AND indisvalid AND indisunique AND indpred IS NULL AND indnatts=2
+			AND pg_get_indexdef(indexrelid,1,true)='organization_id' AND pg_get_indexdef(indexrelid,2,true)='username'`)
+	}
 }
 
 func seedSiteReleaseRows(t *testing.T) {

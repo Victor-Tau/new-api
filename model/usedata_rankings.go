@@ -36,7 +36,7 @@ func GetUserConsumptionRanking(ctx context.Context, startTime, endTime int64, li
 		Having("SUM(quota) > 0")
 
 	var rows []UserConsumptionRankingRow
-	err := DB.WithContext(ctx).Model(&User{}).
+	err := personalUsers(DB.WithContext(ctx)).Model(&User{}).
 		Select("users.id AS user_id, users.username, users.vip_level, users.setting, totals.total_quota").
 		Joins("JOIN (?) AS totals ON totals.user_id = users.id", totals).
 		Order("totals.total_quota DESC").

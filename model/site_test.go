@@ -137,6 +137,43 @@ func TestSiteBindingUpgrade(t *testing.T) {
 	require.NoError(t, err)
 	_, err = ValidateSiteToken(WithSite(t.Context(), platform), key.Key)
 	assert.ErrorIs(t, err, ErrSiteMismatch)
+
+	// Do not guess ownership for an orphan or silently move a user across tenants.
+	orphan := User{Username: "orphan", AccountType: AccountOrganization, AffCode: "orphan"}
+	require.NoError(t, db.Create(&orphan).Error)
+	require.ErrorIs(t, migrateSiteBindings(db), ErrSiteMismatch)
+	org, err := createOrganizationSite(db, "First", "first", nil)
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&OrganizationMember{OrganizationID: *org.OrganizationID, UserID: orphan.Id}).Error)
+	require.NoError(t, migrateSiteBindings(db))
+	require.NoError(t, db.Exec("UPDATE users SET organization_id = ? WHERE id = ?", *org.OrganizationID+1, orphan.Id).Error)
+	require.ErrorIs(t, migrateSiteBindings(db), ErrSiteMismatch)
+	require.NoError(t, db.First(&orphan, orphan.Id).Error)
+	assert.Equal(t, *org.OrganizationID+1, orphan.OrganizationID)
+}
+
+func TestOrganizationUsernameIndexMigration(t *testing.T) {
+	db := testdb.Open(t)
+	if db.Dialector.Name() != "postgres" {
+		t.Skip("PostgreSQL imported indexes")
+	}
+	require.NoError(t, migrateUserIdentities(db))
+	require.NoError(t, db.Exec("DROP INDEX idx_users_org_username").Error)
+	require.NoError(t, db.Exec("CREATE UNIQUE INDEX imported_username ON users(username)").Error)
+	require.NoError(t, db.Exec("CREATE INDEX idx_users_org_username ON users(email)").Error)
+	require.Error(t, migrateUserIdentities(db))
+	require.True(t, db.Migrator().HasIndex(&User{}, "imported_username"))
+	require.NoError(t, db.Exec("DROP INDEX idx_users_org_username").Error)
+	for range 2 {
+		require.NoError(t, migrateUserIdentities(db))
+	}
+	assert.False(t, db.Migrator().HasIndex(&User{}, "imported_username"))
+	create := func(orgID int) error {
+		return db.Omit("AffCode").Create(&User{AccountType: AccountOrganization, OrganizationID: orgID, Username: "alice"}).Error
+	}
+	require.NoError(t, create(1))
+	require.NoError(t, create(2))
+	require.Error(t, create(2))
 }
 
 func setupOrganizationProvisioning(t *testing.T) (*gorm.DB, Actor) {
@@ -154,20 +191,104 @@ func setupOrganizationProvisioning(t *testing.T) (*gorm.DB, Actor) {
 	return db, Actor{UserID: root.Id, SiteID: platform.ID, Reason: "onboarding", RequestID: "request-1"}
 }
 
+const testInitialPassword = "first login only 2026"
+
+func testAdmin(input MemberInput) AdministratorInput {
+	return AdministratorInput{MemberInput: input, InitialPassword: testInitialPassword}
+}
+
+func testAdminToken(t *testing.T, result *ProvisionResult) string {
+	t.Helper()
+	var user User
+	require.NoError(t, DB.First(&user, result.Member.UserID).Error)
+	login := User{Username: user.Username, Password: testInitialPassword}
+	token, err := login.ValidateSitePassword(&result.Site)
+	require.NoError(t, err)
+	require.NotEmpty(t, token)
+	return token
+}
+
+func TestOrganizationScopedLoginAndInitialPassword(t *testing.T) {
+	db, actor := setupOrganizationProvisioning(t)
+	input := testAdmin(MemberInput{Username: "root", Email: "ROOT@example.com"})
+	first, err := ProvisionOrganization(actor, "First", "first", input, nil)
+	require.NoError(t, err)
+	input.InitialPassword = "separate password for second"
+	second, err := ProvisionOrganization(actor, "Second", "second", input, nil)
+	require.NoError(t, err)
+	require.NotEqual(t, first.Member.UserID, second.Member.UserID)
+	personal, err := GetUniqueUserByEmail(input.Email)
+	require.NoError(t, err)
+	assert.Equal(t, actor.UserID, personal.Id)
+	require.NoError(t, ResetUserPasswordByEmail(input.Email, "personal only password"))
+	for _, result := range []*ProvisionResult{first, second} {
+		var user User
+		require.NoError(t, db.First(&user, result.Member.UserID).Error)
+		assert.False(t, common.ValidatePasswordAndHash("personal only password", user.Password))
+	}
+	for _, duplicate := range []MemberInput{{Username: "root"}, {Username: "new-user", Email: input.Email}, {Username: input.Email}} {
+		_, err = ChangeOrganization(actor, first.Organization.ID, "replace_admin", testAdmin(duplicate))
+		require.ErrorIs(t, err, ErrIdentityTaken)
+	}
+	login := func(site *Site, name, password string) (string, error) {
+		u := User{Username: name, Password: password}
+		return u.ValidateSitePassword(site)
+	}
+	for _, site := range []*Site{nil, &second.Site} {
+		_, err = login(site, "root", testInitialPassword)
+		assert.ErrorIs(t, err, ErrInvalidCredentials)
+	}
+	token, err := login(&first.Site, input.Email, testInitialPassword)
+	require.NoError(t, err)
+	require.NotEmpty(t, token)
+	require.Error(t, ActivateMember(&second.Site, token, "my new password"))
+	require.ErrorIs(t, ActivateMember(&first.Site, token, testInitialPassword), common.ErrAccountPasswordSame)
+	require.NoError(t, ActivateMember(&first.Site, token, "my new password"))
+	require.ErrorIs(t, ActivateMember(&first.Site, token, "not accepted"), ErrAuthFlowConsumed)
+	_, err = login(&first.Site, "root", testInitialPassword)
+	require.ErrorIs(t, err, ErrInvalidCredentials)
+	for _, name := range []string{"root", input.Email} {
+		token, err = login(&first.Site, name, "my new password")
+		require.NoError(t, err)
+		assert.Empty(t, token)
+	}
+	owner := Actor{SiteID: first.Site.ID, UserID: first.Member.UserID}
+	rows, err := ListMembers(owner, &first.Site, 0, 0, 20)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.True(t, rows[0].Admin)
+	assert.Equal(t, first.Member.ID, rows[0].ID)
+	_, err = ProvisionOrganization(owner, "Third", "third", input, nil)
+	require.ErrorIs(t, err, ErrSiteMismatch)
+	oldToken, err := login(&second.Site, "root", input.InitialPassword)
+	require.NoError(t, err)
+	require.NotEmpty(t, oldToken)
+	require.NoError(t, db.Model(&User{}).Where("id = ?", second.Member.UserID).UpdateColumn("created_at", time.Now().Add(-25*time.Hour).Unix()).Error)
+	_, err = login(&second.Site, "root", input.InitialPassword)
+	require.ErrorIs(t, err, ErrInvalidCredentials)
+	require.Error(t, ActivateMember(&second.Site, oldToken, "new admin secret"))
+	_, err = ChangeOrganization(actor, second.Organization.ID, "replace_admin", testAdmin(MemberInput{Username: "new-owner"}))
+	require.NoError(t, err)
+	var previous User
+	require.NoError(t, db.First(&previous, second.Member.UserID).Error)
+	assert.Empty(t, previous.Password)
+	assert.Equal(t, common.UserStatusDisabled, previous.Status)
+}
+
 func TestProvisionOrganizationConcurrentPathAndRollback(t *testing.T) {
 	db, actor := setupOrganizationProvisioning(t)
 	for _, path := range []string{"retail", "PLATFORM", "api", "vendor"} {
-		_, err := ProvisionOrganization(actor, "Reserved", path, MemberInput{Username: "reserved"}, []string{"/vendor/create"})
+		_, err := ProvisionOrganization(actor, "Reserved", path, testAdmin(MemberInput{Username: "reserved"}), []string{"/vendor/create"})
 		require.ErrorIs(t, err, ErrSitePathConflict)
 	}
-	for _, admin := range []MemberInput{{Username: "root"}, {Username: "new-user", Email: " ROOT@EXAMPLE.COM "}} {
-		result, err := ProvisionOrganization(actor, "Duplicate", "other", admin, nil)
-		require.ErrorIs(t, err, ErrIdentityTaken)
-		assert.Nil(t, result)
+	for _, password := range []string{"", "short", strings.Repeat(" ", 20), strings.Repeat("a", 129)} {
+		input := AdministratorInput{MemberInput: MemberInput{Username: "owner"}, InitialPassword: password}
+		_, err := ProvisionOrganization(actor, "Invalid", "other", input, nil)
+		require.ErrorIs(t, err, ErrInitialPassword)
 	}
 	bad := actor
 	bad.RequestID = ""
-	_, err := ProvisionOrganization(bad, "Rollback", "other", MemberInput{Username: "unused"}, nil)
+	_, err := ProvisionOrganization(bad, "Rollback", "other", testAdmin(MemberInput{Username: "unused"}), nil)
 	require.ErrorIs(t, err, ErrOrganizationInput)
 
 	type outcome struct {
@@ -180,7 +301,7 @@ func TestProvisionOrganizationConcurrentPathAndRollback(t *testing.T) {
 		go func() {
 			<-start
 			input := MemberInput{Username: []string{"account-a", "account-b"}[i], Email: "admin@example.com", LimitQuota: 500}
-			result, err := ProvisionOrganization(actor, "Acme", path, input, nil)
+			result, err := ProvisionOrganization(actor, "Acme", path, testAdmin(input), nil)
 			results <- outcome{result, err}
 		}()
 	}
@@ -200,7 +321,7 @@ func TestProvisionOrganizationConcurrentPathAndRollback(t *testing.T) {
 	assert.Equal(t, "甲-a", string(result.Site.PathKey))
 	assert.Equal(t, MemberPending, result.Member.Status)
 	assert.EqualValues(t, 500, result.Member.LimitQuota)
-	assert.NotEmpty(t, result.ActivationToken)
+	assert.Equal(t, result.Organization.ID, *result.Site.OrganizationID)
 	var user User
 	require.NoError(t, db.First(&user, result.Member.UserID).Error)
 	assert.Equal(t, AccountOrganization, user.AccountType)
@@ -208,14 +329,15 @@ func TestProvisionOrganizationConcurrentPathAndRollback(t *testing.T) {
 	assert.Equal(t, common.RoleCommonUser, user.Role)
 	assert.Zero(t, user.Quota)
 	assert.True(t, user.InvitationDisabled)
-	assert.Empty(t, user.Password)
+	assert.Equal(t, result.Organization.ID, user.OrganizationID)
+	assert.True(t, common.ValidatePasswordAndHash(testInitialPassword, user.Password))
 	assert.Empty(t, user.AffCode)
 	var wallet OrganizationWallet
 	require.NoError(t, db.First(&wallet, result.Organization.ID).Error)
 	assert.Zero(t, wallet.Balance)
 	assert.Zero(t, wallet.Reserved)
 	for table, want := range map[any]int64{&User{}: 2, &Site{}: 3, &Organization{}: 1, &OrganizationMember{}: 1,
-		&OrganizationWallet{}: 1, &OrganizationAudit{}: 1, &AuthFlow{}: 1, &OrganizationMemberGroup{}: 0} {
+		&OrganizationWallet{}: 1, &OrganizationAudit{}: 1, &AuthFlow{}: 0, &OrganizationMemberGroup{}: 0} {
 		var count int64
 		require.NoError(t, db.Model(table).Count(&count).Error)
 		assert.Equal(t, want, count, "%T", table)
@@ -224,24 +346,25 @@ func TestProvisionOrganizationConcurrentPathAndRollback(t *testing.T) {
 	require.NoError(t, db.First(&audit).Error)
 	raw, err := common.Marshal([]any{audit, result})
 	require.NoError(t, err)
-	assert.NotContains(t, string(raw), result.ActivationToken)
+	assert.NotContains(t, string(raw), testInitialPassword)
+	assert.NotContains(t, string(raw), user.Password)
 	assert.NotContains(t, string(raw), user.Email)
 }
 
 func TestChangeOrganizationAdminAndSuspension(t *testing.T) {
 	db, actor := setupOrganizationProvisioning(t)
-	one, err := ProvisionOrganization(actor, "First", "first", MemberInput{Username: "first-user"}, nil)
+	one, err := ProvisionOrganization(actor, "First", "first", testAdmin(MemberInput{Username: "first-user"}), nil)
 	require.NoError(t, err)
-	two, err := ProvisionOrganization(actor, "Second", "second", MemberInput{Username: "other-user"}, nil)
+	two, err := ProvisionOrganization(actor, "Second", "second", testAdmin(MemberInput{Username: "other-user"}), nil)
 	require.NoError(t, err)
 	id := one.Organization.ID
 	wrong := actor
 	wrong.SiteID = two.Site.ID
-	_, err = ChangeOrganization(wrong, id, "suspend", MemberInput{})
+	_, err = ChangeOrganization(wrong, id, "suspend", AdministratorInput{})
 	require.ErrorIs(t, err, ErrSiteMismatch)
-	_, err = ChangeOrganization(actor, id, "replace_admin", MemberInput{Username: "other-user"})
+	_, err = ChangeOrganization(actor, id, "replace_admin", testAdmin(MemberInput{Username: "first-user"}))
 	require.ErrorIs(t, err, ErrIdentityTaken)
-	require.NoError(t, ActivateMember(&one.Site, one.ActivationToken, "valid password"))
+	require.NoError(t, ActivateMember(&one.Site, testAdminToken(t, one), "valid password"))
 	_, err = ResolveSiteUser(db, &one.Site, one.Member.UserID)
 	require.NoError(t, err)
 	_, err = ResolveSiteUser(db, &two.Site, one.Member.UserID)
@@ -254,7 +377,7 @@ func TestChangeOrganizationAdminAndSuspension(t *testing.T) {
 	key := Token{SiteID: one.Site.ID, OrganizationID: id, MemberID: one.Member.ID, UserId: one.Member.UserID, Key: "departed"}
 	require.NoError(t, db.Create(&key).Error)
 	actor.Reason = "handover"
-	replacement, err := ChangeOrganization(actor, id, "replace_admin", MemberInput{Username: "next-user"})
+	replacement, err := ChangeOrganization(actor, id, "replace_admin", testAdmin(MemberInput{Username: "next-user"}))
 	require.NoError(t, err)
 	require.NotNil(t, replacement.Organization.AdminMemberID)
 	assert.Equal(t, replacement.Member.ID, *replacement.Organization.AdminMemberID)
@@ -267,18 +390,19 @@ func TestChangeOrganizationAdminAndSuspension(t *testing.T) {
 	require.NoError(t, db.First(&key).Error)
 	assert.Equal(t, UserSessionStatusRevoked, session.Status)
 	assert.Equal(t, common.TokenStatusDisabled, key.Status)
-	paused, err := ChangeOrganization(actor, id, "suspend", MemberInput{})
+	token := testAdminToken(t, replacement)
+	paused, err := ChangeOrganization(actor, id, "suspend", AdministratorInput{})
 	require.NoError(t, err)
 	assert.Equal(t, "suspended", paused.Organization.Status)
 	assert.Equal(t, "suspended", paused.Site.Status)
-	require.Error(t, ActivateMember(&paused.Site, replacement.ActivationToken, "valid password"))
-	resumed, err := ChangeOrganization(actor, id, "resume", MemberInput{})
+	require.Error(t, ActivateMember(&paused.Site, token, "valid password"))
+	resumed, err := ChangeOrganization(actor, id, "resume", AdministratorInput{})
 	require.NoError(t, err)
 	assert.Equal(t, "active", resumed.Organization.Status)
 	assert.Equal(t, "active", resumed.Site.Status)
 	assert.Greater(t, resumed.Organization.PolicyVersion, paused.Organization.PolicyVersion)
 	assert.Equal(t, one.Site.ID, resumed.Site.ID)
-	require.NoError(t, ActivateMember(&resumed.Site, replacement.ActivationToken, "valid password"))
+	require.NoError(t, ActivateMember(&resumed.Site, token, "valid password"))
 	var untouched Organization
 	require.NoError(t, db.First(&untouched, two.Organization.ID).Error)
 	assert.Equal(t, two.Organization, untouched)
@@ -379,6 +503,8 @@ func TestSiteSchemaMatrix(t *testing.T) {
 			require.NoError(t, db.Create(&task).Error)
 			require.NoError(t, db.Create(&OrganizationWallet{OrganizationID: orgID, Balance: 400, Reserved: 15}).Error)
 			start()
+			require.NoError(t, db.First(&user, user.Id).Error)
+			assert.Equal(t, orgID, user.OrganizationID)
 			stored, err := SiteByPath(db, path)
 			require.NoError(t, err)
 			assert.Equal(t, tenant, stored)
@@ -553,6 +679,8 @@ func verifySiteDDL(t *testing.T, db, logs *gorm.DB) {
 		}
 	}
 	require.True(t, m.HasColumn(&User{}, "account_type"))
+	require.True(t, m.HasColumn(&User{}, "organization_id"))
+	require.True(t, m.HasIndex(&User{}, "idx_users_org_username"))
 	require.True(t, m.HasColumn(&Token{}, "reserved_quota"))
 	require.True(t, m.HasColumn(&Task{}, "organization_charge_id"))
 	columns, err := m.ColumnTypes(&Site{})

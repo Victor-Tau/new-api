@@ -427,9 +427,8 @@ func AdminResetPasskey(c *gin.Context) {
 		return
 	}
 
-	user := &model.User{Id: id}
-	if err := user.FillUserById(); err != nil {
-		writeSecurityOperationError(c, err)
+	user := personalUserForAdmin(c, id)
+	if user == nil {
 		return
 	}
 	myRole := c.GetInt("role")

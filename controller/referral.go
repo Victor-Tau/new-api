@@ -103,9 +103,8 @@ func referralUserForAdmin(c *gin.Context) *model.User {
 		writeAccountStatusError(c, http.StatusBadRequest, "Invalid parameters")
 		return nil
 	}
-	user, err := model.GetUserById(id, false)
-	if err != nil {
-		common.ApiError(c, err)
+	user := personalUserForAdmin(c, id)
+	if user == nil {
 		return nil
 	}
 	if !canManageTargetRole(c.GetInt("role"), user.Role) {
@@ -166,7 +165,7 @@ func UpdateAdminReferralPermissions(c *gin.Context) {
 		return
 	}
 	if result.RowsAffected == 0 {
-		current, err := model.GetUserById(user.Id, false)
+		current, err := model.GetPersonalUserByID(user.Id)
 		if err != nil || current.Role != user.Role {
 			writeAccountStatusError(c, http.StatusForbidden, "No permission to access users of same or higher level")
 			return

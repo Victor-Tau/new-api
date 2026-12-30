@@ -480,9 +480,8 @@ func GetUserOAuthBindingsByAdmin(c *gin.Context) {
 		return
 	}
 
-	targetUser, err := model.GetUserById(userId, false)
-	if err != nil {
-		common.ApiError(c, err)
+	targetUser := personalUserForAdmin(c, userId)
+	if targetUser == nil {
 		return
 	}
 
@@ -555,9 +554,8 @@ func UnbindCustomOAuthByAdmin(c *gin.Context) {
 		return
 	}
 
-	targetUser, err := model.GetUserById(userId, false)
-	if err != nil {
-		common.ApiError(c, err)
+	targetUser := personalUserForAdmin(c, userId)
+	if targetUser == nil {
 		return
 	}
 

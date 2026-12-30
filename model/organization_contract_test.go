@@ -26,9 +26,9 @@ func TestContractFloatingAndLocked(t *testing.T) {
 	}
 	x, y := group("codex", "X"), group("claude", "Y")
 	create := func(name string) *ProvisionResult {
-		o, err := ProvisionOrganization(actor, name, name, MemberInput{Username: name, LimitQuota: 5000}, nil)
+		o, err := ProvisionOrganization(actor, name, name, testAdmin(MemberInput{Username: name, LimitQuota: 5000}), nil)
 		require.NoError(t, err)
-		require.NoError(t, ActivateMember(&o.Site, o.ActivationToken, "long enough secret"))
+		require.NoError(t, ActivateMember(&o.Site, testAdminToken(t, o), "long enough secret"))
 		for _, g := range []int{x.ID, y.ID} {
 			require.NoError(t, db.Create(&OrganizationMemberGroup{OrganizationID: o.Organization.ID, MemberID: o.Member.ID, ModelGroupID: g}).Error)
 		}

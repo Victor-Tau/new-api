@@ -27,7 +27,9 @@ import {
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import * as encryption from '@/features/auth/lib/password-encryption'
 import { ROLE } from '@/lib/roles'
+import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
 import * as api from '../api'
@@ -82,11 +84,15 @@ function page(
   options: {
     readonly?: boolean
     empty?: boolean
+    encrypted?: boolean
     section?: PlatformSection
   } = {}
 ) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  client.setQueryData(STATUS_QUERY_KEY, {
+    password_login_encryption_enabled: options.encrypted ?? false,
   })
   const read = vi
     .spyOn(api, 'getEnterprise')
@@ -136,7 +142,7 @@ function page(
       <PlatformConsole section={options.section ?? 'organizations'} />
     </QueryClientProvider>
   )
-  return { user: userEvent.setup(), write, read }
+  return { user: userEvent.setup(), write, read, client }
 }
 
 test('a read-only operator can copy the login address without loading contracts or editing organizations', async () => {
@@ -162,8 +168,9 @@ test('opening pricing without contract access does not load any enterprise data'
   expect(read).not.toHaveBeenCalled()
 })
 
-test('opening an organization rejects reserved paths and previews the canonical URL before submission', async () => {
-  const { user, write } = page({ empty: true })
+test('creating an organization checks the path and shows the generated sign-in details only until dismissed', async () => {
+  const { user, write, client } = page({ empty: true })
+  write.mockResolvedValueOnce(org)
   await user.click(
     await screen.findByRole('button', { name: 'Create organization' })
   )
@@ -171,6 +178,19 @@ test('opening an organization rejects reserved paths and previews the canonical 
   const input = dialog.getByLabelText('Site path')
   await user.type(dialog.getByLabelText('Organization name'), 'Acme')
   await user.type(dialog.getByLabelText('Administrator username'), 'alice')
+  await user.click(
+    dialog.getByRole('button', { name: 'Generate strong password' })
+  )
+  const password = dialog.getByLabelText<HTMLInputElement>('Initial password')
+  expect(password).toHaveAttribute('type', 'password')
+  const generated = password.value
+  expect(generated).toHaveLength(24)
+  await user.click(dialog.getByRole('button', { name: 'Show password' }))
+  expect(password).toHaveAttribute('type', 'text')
+  await user.click(
+    dialog.getByRole('button', { name: 'Copy initial password' })
+  )
+  expect(await navigator.clipboard.readText()).toBe(generated)
   await user.type(dialog.getByLabelText('Reason'), 'Order 132')
   for (const reserved of ['Retail', 'platform', '../escape']) {
     fireEvent.change(input, { target: { value: reserved } })
@@ -191,12 +211,215 @@ test('opening an organization rejects reserved paths and previews the canonical 
       expect.objectContaining({
         name: 'Acme',
         path_key: 'acme-企业',
-        admin: expect.objectContaining({ username: 'alice', limit_quota: 0 }),
+        admin: expect.objectContaining({
+          username: 'alice',
+          password: generated,
+          limit_quota: 0,
+        }),
       }),
       { organizationID: 0, action: 'create' }
     )
   )
+  const handover = within(
+    await screen.findByRole('dialog', { name: 'Administrator sign-in details' })
+  )
+  expect(handover.getByText('alice')).toBeVisible()
+  expect(handover.getByText(org.login_url)).toBeVisible()
+  expect(handover.getByLabelText('Initial password')).toHaveAttribute(
+    'type',
+    'password'
+  )
+  expect(handover.getByLabelText('Initial password')).toHaveValue(generated)
+  await user.click(handover.getByRole('button', { name: 'Copy username' }))
+  expect(await navigator.clipboard.readText()).toBe('alice')
+  await user.click(
+    handover.getByRole('button', { name: 'Copy initial password' })
+  )
+  expect(await navigator.clipboard.readText()).toBe(generated)
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByDisplayValue(generated)).toBeNull())
+  expect(window.location.href).not.toContain(generated)
+  expect(
+    JSON.stringify(
+      client
+        .getMutationCache()
+        .getAll()
+        .map((m) => m.state)
+    )
+  ).not.toContain(generated)
 })
+
+test('replacing an administrator rejects invalid initial passwords and sends only the encrypted password when required', async () => {
+  const { user, write } = page({ encrypted: true })
+  const encrypted = {
+    password_encrypted: 'ciphertext',
+    encryption_key_id: 'key-id',
+  }
+  const encrypt = vi
+    .spyOn(encryption, 'encryptPassword')
+    .mockResolvedValue(encrypted)
+  write.mockResolvedValueOnce(org)
+  const row = await screen.findByRole('row', { name: /Acme/ })
+  await user.click(
+    within(row).getByRole('button', { name: 'Replace administrator' })
+  )
+  const dialog = within(await screen.findByRole('dialog'))
+  await user.type(dialog.getByLabelText('Administrator username'), 'alice')
+  await user.type(dialog.getByLabelText('Reason'), 'Handover')
+  const password = dialog.getByLabelText('Initial password')
+  const submit = dialog.getByRole('button', { name: 'Replace administrator' })
+  for (const value of ['', '12345678901234', ' '.repeat(20), 'x'.repeat(129)]) {
+    fireEvent.change(password, { target: { value } })
+    await user.click(submit)
+    await waitFor(() =>
+      expect(password).toHaveAttribute('aria-invalid', 'true')
+    )
+    expect(write).not.toHaveBeenCalled()
+    expect(encrypt).not.toHaveBeenCalled()
+  }
+  const value = ' personal passphrase '
+  fireEvent.change(password, { target: { value } })
+  await user.click(submit)
+  await screen.findByRole('dialog', { name: 'Administrator sign-in details' })
+  expect(encrypt).toHaveBeenCalledWith(value)
+  expect(write).toHaveBeenCalledWith(
+    'patch',
+    `${path}/7`,
+    expect.objectContaining({ admin: expect.objectContaining(encrypted) }),
+    { action: 'replace_admin', organizationID: 7 }
+  )
+  expect(write.mock.calls[0][2].admin).not.toHaveProperty('password')
+  expect(screen.getByLabelText('Initial password')).toHaveValue(value)
+})
+
+test('a failed password generator preserves the manual value and encryption failure never falls back to plaintext', async () => {
+  const { user, write } = page({ encrypted: true })
+  const row = await screen.findByRole('row', { name: /Acme/ })
+  await user.click(
+    within(row).getByRole('button', { name: 'Replace administrator' })
+  )
+  const dialog = within(await screen.findByRole('dialog'))
+  const password = dialog.getByLabelText('Initial password')
+  const value = 'a manual passphrase'
+  await user.type(dialog.getByLabelText('Administrator username'), 'alice')
+  await user.type(dialog.getByLabelText('Reason'), 'Handover')
+  await user.type(password, value)
+  vi.spyOn(crypto, 'getRandomValues').mockImplementationOnce(() => {
+    throw new Error('unavailable')
+  })
+  await user.click(
+    dialog.getByRole('button', { name: 'Generate strong password' })
+  )
+  expect(password).toHaveValue(value)
+  expect(password).toHaveAttribute('aria-invalid', 'true')
+  const encrypt = vi
+    .spyOn(encryption, 'encryptPassword')
+    .mockRejectedValue(new Error('unavailable'))
+  const submit = dialog.getByRole('button', { name: 'Replace administrator' })
+  await user.click(submit)
+  await waitFor(() => expect(encrypt).toHaveBeenCalledWith(value))
+  await waitFor(() => expect(submit).toBeEnabled())
+  expect(write).not.toHaveBeenCalled()
+  expect(password).toHaveValue(value)
+})
+
+const identityConflict =
+  'This username or email is already in use. Choose an unused username and use a different email or leave it blank.'
+
+test.each([
+  {
+    code: 'ORGANIZATION_INITIAL_PASSWORD_INVALID',
+    email: '',
+    field: 'Initial password',
+    message:
+      'Enter a password of 15–128 characters that is not all whitespace.',
+  },
+  {
+    code: 'ORGANIZATION_SITE_PATH_CONFLICT',
+    email: '',
+    field: 'Site path',
+    message:
+      'This site path is reserved or already in use. Choose a different path.',
+  },
+  {
+    code: 'ORGANIZATION_IDENTITY_CONFLICT',
+    email: '',
+    field: 'Administrator username',
+    message: 'This username is already in use. Choose a different username.',
+  },
+  {
+    code: 'ORGANIZATION_IDENTITY_CONFLICT',
+    email: 'alice@example.com',
+    field: '',
+    message: identityConflict,
+  },
+])(
+  'provisioning an administrator shows $code inline with email "$email" and preserves the form without retrying',
+  async ({ code, email, field, message }) => {
+    const replace = code === 'ORGANIZATION_IDENTITY_CONFLICT'
+    const action = replace ? 'Replace administrator' : 'Create organization'
+    const { user, write, client } = page({ empty: !replace })
+    const status = code === 'ORGANIZATION_INITIAL_PASSWORD_INVALID' ? 400 : 409
+    const password = 'private passphrase'
+    write.mockRejectedValueOnce({
+      isAxiosError: true,
+      config: { data: { admin: { password } } },
+      message: `Request failed with status code ${status}`,
+      response: {
+        status,
+        data: {
+          success: false,
+          code,
+          message_key:
+            code === 'ORGANIZATION_IDENTITY_CONFLICT'
+              ? identityConflict
+              : message,
+        },
+      },
+    })
+    const source = replace
+      ? within(await screen.findByRole('row', { name: /Acme/ }))
+      : screen
+    await user.click(await source.findByRole('button', { name: action }))
+    const dialog = within(await screen.findByRole('dialog'))
+    const inputs = {
+      ...(replace ? {} : { 'Organization name': 'Acme', 'Site path': 'acme' }),
+      'Administrator username': 'alice',
+      'Initial password': password,
+      'Email (optional)': email,
+      Reason: 'Order 132',
+    }
+    for (const [label, value] of Object.entries(inputs)) {
+      if (!value) continue
+      fireEvent.change(dialog.getByLabelText(label), { target: { value } })
+    }
+    const submit = dialog.getByRole('button', { name: action })
+    await user.click(submit)
+    expect(await dialog.findByText(message)).toBeVisible()
+    if (field) {
+      expect(dialog.getByLabelText(field)).toHaveAttribute(
+        'aria-invalid',
+        'true'
+      )
+    } else {
+      expect(dialog.getByRole('alert')).toHaveTextContent(message)
+      expect(dialog.getByLabelText('Administrator username')).toBeValid()
+    }
+    for (const [label, value] of Object.entries(inputs)) {
+      expect(dialog.getByLabelText(label)).toHaveValue(value)
+    }
+    await waitFor(() => expect(submit).toBeEnabled())
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(
+      JSON.stringify(
+        client
+          .getMutationCache()
+          .getAll()
+          .map((m) => m.state)
+      )
+    ).not.toContain(password)
+  }
+)
 
 test('a zero ratio stays free and editing a model exception invalidates the preview before independent publication', async () => {
   const { user, write } = page({ section: 'pricing' })
