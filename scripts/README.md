@@ -8,7 +8,7 @@
 | 截取个人日志及管理员列表、时间线和传输面板 | [`usage-log-screenshots.mjs`](./usage-log-screenshots.mjs) | 准备 `web/dist`、Chrome、中文字体和 `playwright-core` 后，从仓库根执行 `node scripts/usage-log-screenshots.mjs`。仅使用合成数据，桌面和移动端截图输出到 `screenshots/` |
 | 测量真实上游响应时间 | [`time_test.sh`](./time_test.sh) | `./scripts/time_test.sh <domain> <key> <count> [<model>]` 会真实调用上游并计费 |
 | 在临时 PostgreSQL 上运行测试 | [`with-test-postgres.sh`](./with-test-postgres.sh) | 仅供 GitHub 托管 Linux 运行器调用，自动清理隔离的容器与网络。普通单测可在命令前加 `--tmpfs` 将临时数据放在内存中 |
-| 复现 CI 根模块测试分片 | [`test-go-shard.py`](./test-go-shard.py) | 按[本地验证](../docs/deployment/local-development.md#go)准备嵌入页和隔离的 PostgreSQL，从仓库根目录运行 `python3 scripts/test-go-shard.py 1 16`。传入从 1 开始的序号和 [CI](../.github/workflows/ci.yml) 中的分片总数。完整静态检查单独运行 `GOWORK=off go vet ./...` |
+| 复现 CI 根模块测试分片 | [`test-go-shard.py`](./test-go-shard.py) | 按[本地验证](../docs/deployment/local-development.md#go)准备嵌入页和隔离的 PostgreSQL，从仓库根目录运行 `python3 scripts/test-go-shard.py 1 14`。传入从 1 开始的序号和 [CI](../.github/workflows/ci.yml) 中的分片总数。完整静态检查单独运行 `GOWORK=off go vet ./...` |
 | 验证中转性能与逐笔对账 | [`relay_load.sh`](./relay_load.sh) | 本地使用模拟上游和临时数据库 |
 
 `time_test.sh` 依赖 `curl`、`awk` 和 `bc`。测试本站时，`<domain>` 填域名和站点前缀，例如 `user.example.com/retail`。省略协议和尾斜杠。脚本会追加 `/v1/chat/completions` 并通过 HTTPS 请求，默认模型为 `gpt-3.5-turbo`。输出包含各次请求的状态码和耗时，以及平均值和标准差。

@@ -3,7 +3,15 @@
 # for the duration of one command, never on a Docker host interface.
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true ]]
-grep -Ex 'Cpus_allowed_list:[[:space:]]*0-1' /proc/self/status
+cpus=0,1
+storage=()
+if [[ ${1:-} == --tmpfs ]]; then
+  shift
+  storage=(--tmpfs /var/lib/postgresql/data:rw,size=2g)
+  cpus=$(awk '/^Cpus_allowed_list:/ {print $2}' /proc/self/status)
+else
+  grep -Ex 'Cpus_allowed_list:[[:space:]]*0-1' /proc/self/status
+fi
 proxy=/usr/lib/systemd/systemd-socket-proxyd
 test -x "$proxy"
 network=$(docker network create --internal "test-db-$GITHUB_RUN_ID-$RANDOM")
@@ -17,14 +25,9 @@ cleanup() {
   echo "Removed PostgreSQL test container and internal network"
 }
 trap cleanup EXIT
-storage=()
-if [[ ${1:-} == --tmpfs ]]; then
-  shift
-  storage=(--tmpfs /var/lib/postgresql/data:rw,size=2g)
-fi
-container=$(docker run --rm --cpuset-cpus=0,1 --network "$network" "${storage[@]}" -d \
+container=$(docker run --rm --cpuset-cpus="$cpus" --network "$network" "${storage[@]}" -d \
   -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=transport_test "postgres:${TEST_POSTGRES_VERSION:-16}")
-docker inspect -f '{{.HostConfig.CpusetCpus}}' "$container" | grep -x '0,1'
+docker inspect -f '{{.HostConfig.CpusetCpus}}' "$container" | grep -Fx "$cpus"
 timeout 120 bash -c 'until docker exec "$1" pg_isready -h127.0.0.1 -U postgres; do sleep 1; done' _ "$container"
 docker exec "$container" postgres --version
 docker exec "$container" createdb -U postgres cpr_rollback
