@@ -10,17 +10,24 @@ Status: implemented
 
 [站点入口](../../../../router/web-router.go)将[已登记的站点](./2026-12-29-site-boundaries.md)写入页面。[浏览器](../../../../web/src/lib/site.ts)以站点 ID 区分存储、刷新锁和通知，用规范化的根路径构造页面和请求地址。管理写入在二次验证前固定请求正文。激活凭据只向本次操作的管理员显示，账号本人在所属企业站输入凭据和新密码。
 
+平台与个人站共用[侧栏和搜索](../../../../web/src/hooks/use-sidebar-view.ts)。平台忽略个人站的菜单偏好，按[企业权限](../../../../web/src/features/enterprise/lib/platform-navigation.ts)生成独立页面入口。平台请求日志读取所有用户已记录的请求，审计日志另查授权。站点入口关闭了尾斜杠重定向，列表必须按注册路径请求，例如 `/platform/api/log/` 和 `/platform/api/task`。
+
 [数据库矩阵](../../../../.github/workflows/ci.yml)在临时库中验证新表与旧字段升级。旧版发布程序只支持 PostgreSQL，因此另用 v0.5.5 的真实源码初始化 PostgreSQL。当前程序连续启动两次后，旧程序重新启动并写入个人账号、Key 和任务。此时尚未接收企业请求，适用[就绪前恢复规则](./2026-12-28-update-rollback-policy.md)。
 
 ## Alternatives considered
 
 - 让客户端根据首段路径推定站点可以减少页面注入。中文编码、保留路径和配置变化会产生两套站点判断。
 - 只创建一份模拟旧表便于跨库重复运行，但无法验证旧版应用对迁移结果的实际读写行为。
+- 顶栏只列管理员分组能腾出横向空间，但会漏掉常规分组的日志。原样套用个人站菜单又会引入平台无法访问的钱包、密钥和个人查询。
 
 ## Consequences
+
+企业管理页可以直接收藏，新增页面时须同时更新服务端页面清单。平台没有个人日志切换入口，个人记录仍在个人站查看。
 
 旧地址和已失效的会话需要切换。就绪后写入的企业记录超出旧版识别范围，保持禁止手动回退。测试用 MySQL 和 SQLite 限于验证路径，线上连接只接受 PostgreSQL。
 
 ## Verification
+
+[平台导航测试](../../../../web/src/components/layout/components/__tests__/platform-navigation.test.tsx)覆盖不同权限、折叠和窄屏选择。[日志接口测试](../../../../web/src/features/usage-logs/__tests__/access.test.ts)核对管理员与个人查询路径。[站点分发测试](../../../../router/site_test.go)检查企业管理页仅在平台可直接打开。
 
 [站点会话测试](../../../../web/src/lib/__tests__/site-session.test.ts)覆盖同源站点消息隔离。[企业工作台测试](../../../../web/src/features/enterprise/__tests__/site-management.test.tsx)检查请求内容绑定和激活。[表结构测试](../../../../model/site_test.go)核对重复迁移、独立日志、唯一性和旧数据。[发布版测试](../../../../model/site_release_test.go)只在隔离的 PostgreSQL 工作流中执行。真实浏览器和部署代理仍须在开通企业前联调。

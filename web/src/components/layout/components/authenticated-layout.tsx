@@ -40,23 +40,32 @@ export function AuthenticatedLayout(props: AuthenticatedLayoutProps) {
   const signedIn = useAuthStore((s) => !!s.auth.user)
   // Unmount pages on sign-out, otherwise their queries refetch and toast "Session expired!" / "invalid access token"
   if (!signedIn) return null
-  if (siteKind !== 'retail')
+  if (siteKind === 'organization') {
     return <EnterpriseWorkspace>{props.children}</EnterpriseWorkspace>
+  }
 
   return (
     <LayoutProvider>
       <SearchProvider>
         <SidebarProvider defaultOpen={defaultOpen} className='flex-col'>
           <SkipToMain />
-          <AppHeader />
-          <div className='flex min-h-0 w-full flex-1'>
+          <AppHeader
+            showTopNav={siteKind === 'retail'}
+            showNotifications={siteKind === 'retail'}
+          />
+          <div
+            className={cn(
+              'flex min-h-0 w-full flex-1',
+              siteKind === 'platform' && 'lg:[--sidebar-width:15rem]'
+            )}
+          >
             <AppSidebar />
             <SidebarInset
               id='content'
               className={cn(
                 '@container/content',
                 'h-[calc(100svh-var(--app-header-height,0px))]',
-                'min-h-0 overflow-hidden',
+                'min-h-0 min-w-0 overflow-hidden',
                 'peer-data-[variant=inset]:h-[calc(100svh-var(--app-header-height,0px)-(var(--spacing)*4))]'
               )}
             >

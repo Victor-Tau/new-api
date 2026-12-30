@@ -44,8 +44,16 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import type { SidebarBadges, SidebarData } from '@/components/layout/types'
+import type {
+  NavGroup,
+  SidebarBadges,
+  SidebarData,
+} from '@/components/layout/types'
+import { getPlatformSections } from '@/features/enterprise/lib/platform-navigation'
+import { hasPermission } from '@/lib/admin-permissions'
 import { ROLE } from '@/lib/roles'
+import { siteKind } from '@/lib/site'
+import { useAuthStore } from '@/stores/auth-store'
 
 /**
  * Root navigation groups for the application sidebar.
@@ -56,166 +64,181 @@ import { ROLE } from '@/lib/roles'
 export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
   const { t } = useTranslation()
 
-  return {
-    navGroups: [
+  const user = useAuthStore((state) => state.auth.user)
+  const platform = siteKind === 'platform'
+  const chat: NavGroup = {
+    id: 'chat',
+    title: t('Chat'),
+    items: [
       {
-        id: 'chat',
+        title: t('Playground'),
+        url: '/playground',
+        icon: FlaskConical,
+      },
+      {
         title: t('Chat'),
-        items: [
-          {
-            title: t('Playground'),
-            url: '/playground',
-            icon: FlaskConical,
-          },
-          {
-            title: t('Chat'),
-            icon: MessageSquare,
-            type: 'chat-presets',
-          },
-        ],
-      },
-      {
-        id: 'general',
-        title: t('General'),
-        items: [
-          {
-            title: t('Overview'),
-            url: '/dashboard/overview',
-            icon: Activity,
-          },
-          {
-            title: t('Dashboard'),
-            url: '/dashboard/models',
-            icon: LayoutDashboard,
-          },
-          {
-            title: t('API Keys'),
-            url: '/keys',
-            icon: Key,
-          },
-          {
-            title: t('Usage Logs'),
-            url: '/usage-logs/common',
-            icon: FileText,
-          },
-          {
-            title: t('Audit Logs'),
-            url: '/usage-logs/audit',
-            icon: ClipboardList,
-          },
-          {
-            title: t('Task Logs'),
-            url: '/usage-logs/task',
-            activeUrls: ['/usage-logs/drawing'],
-            configUrls: ['/usage-logs/drawing', '/usage-logs/task'],
-            icon: ListTodo,
-          },
-        ],
-      },
-      {
-        id: 'personal',
-        title: t('Personal'),
-        items: [
-          {
-            title: t('Wallet'),
-            url: '/wallet',
-            icon: Wallet,
-          },
-          {
-            title: t('Invoices'),
-            url: '/invoices',
-            icon: Receipt,
-            badge: badges.invoices,
-          },
-          {
-            title: t('Profile'),
-            url: '/profile',
-            icon: User,
-          },
-          {
-            title: t('Security & Access'),
-            url: '/security',
-            icon: ShieldCheck,
-          },
-        ],
-      },
-      {
-        id: 'admin',
-        title: t('Admin'),
-        items: [
-          {
-            title: t('Channels'),
-            url: '/channels',
-            icon: Radio,
-          },
-          {
-            title: t('Models'),
-            url: '/models/metadata',
-            icon: Box,
-          },
-          {
-            title: t('Users'),
-            url: '/users',
-            icon: Users,
-          },
-          {
-            title: t('Risk audit'),
-            url: '/risk-audit',
-            icon: ShieldAlert,
-            requiredRole: ROLE.SUPER_ADMIN,
-          },
-          {
-            title: t('Redemption Codes'),
-            url: '/redemption-codes',
-            icon: Ticket,
-          },
-          {
-            title: t('Invoice management'),
-            url: '/invoice-management',
-            icon: FileCheck,
-            requiredRole: ROLE.ADMIN,
-            badge: badges.invoiceManagement,
-          },
-          {
-            title: t('Subscriptions'),
-            url: '/subscriptions',
-            icon: CreditCard,
-          },
-          {
-            title: t('System Info'),
-            url: '/system-info',
-            icon: ServerCog,
-            requiredRole: ROLE.SUPER_ADMIN,
-          },
-          {
-            title: t('Rust gateways'),
-            url: '/cpr-gateways',
-            icon: Network,
-            requiredRole: ROLE.SUPER_ADMIN,
-          },
-          {
-            title: t('Plugins'),
-            url: '/task-plugins',
-            icon: PlugZap,
-            requiredRole: ROLE.SUPER_ADMIN,
-          },
-          {
-            title: t('Request processing'),
-            url: '/request-processing',
-            icon: Workflow,
-            requiredRole: ROLE.SUPER_ADMIN,
-          },
-          {
-            title: t('System Settings'),
-            url: '/system-settings/site',
-            activeUrls: ['/system-settings'],
-            icon: Settings,
-            requiredRole: ROLE.SUPER_ADMIN,
-            // Model pricing lives in System Settings.
-            badge: badges.modelPricing,
-          },
-        ],
+        icon: MessageSquare,
+        type: 'chat-presets',
       },
     ],
   }
+  const general: NavGroup = {
+    id: 'general',
+    title: t('General'),
+    items: [
+      {
+        title: t('Overview'),
+        url: '/dashboard/overview',
+        icon: Activity,
+      },
+      {
+        title: t('Dashboard'),
+        url: '/dashboard/models',
+        activeUrls: ['/dashboard/flow', '/dashboard/users'],
+        icon: LayoutDashboard,
+      },
+      {
+        title: t('API Keys'),
+        url: '/keys',
+        icon: Key,
+      },
+      {
+        title: platform ? t('Request logs') : t('Usage Logs'),
+        url: '/usage-logs/common',
+        icon: FileText,
+      },
+      {
+        title: t('Audit Logs'),
+        url: '/usage-logs/audit',
+        icon: ClipboardList,
+      },
+      {
+        title: t('Task Logs'),
+        url: '/usage-logs/task',
+        activeUrls: ['/usage-logs/drawing'],
+        configUrls: ['/usage-logs/drawing', '/usage-logs/task'],
+        icon: ListTodo,
+      },
+    ],
+  }
+  const personal: NavGroup = {
+    id: 'personal',
+    title: t('Personal'),
+    items: [
+      {
+        title: t('Wallet'),
+        url: '/wallet',
+        icon: Wallet,
+      },
+      {
+        title: t('Invoices'),
+        url: '/invoices',
+        icon: Receipt,
+        badge: badges.invoices,
+      },
+      {
+        title: t('Profile'),
+        url: '/profile',
+        icon: User,
+      },
+      {
+        title: t('Security & Access'),
+        url: '/security',
+        icon: ShieldCheck,
+      },
+    ],
+  }
+  const admin: NavGroup = {
+    id: 'admin',
+    title: t('Admin'),
+    items: [
+      {
+        title: t('Channels'),
+        url: '/channels',
+        icon: Radio,
+      },
+      {
+        title: t('Models'),
+        url: '/models/metadata',
+        icon: Box,
+      },
+      {
+        title: t('Users'),
+        url: '/users',
+        icon: Users,
+      },
+      {
+        title: t('Risk audit'),
+        url: '/risk-audit',
+        icon: ShieldAlert,
+        requiredRole: ROLE.SUPER_ADMIN,
+      },
+      {
+        title: t('Redemption Codes'),
+        url: '/redemption-codes',
+        icon: Ticket,
+      },
+      {
+        title: t('Invoice management'),
+        url: '/invoice-management',
+        icon: FileCheck,
+        requiredRole: ROLE.ADMIN,
+        badge: badges.invoiceManagement,
+      },
+      {
+        title: t('Subscriptions'),
+        url: '/subscriptions',
+        icon: CreditCard,
+      },
+      {
+        title: t('System Info'),
+        url: '/system-info',
+        icon: ServerCog,
+        requiredRole: ROLE.SUPER_ADMIN,
+      },
+      {
+        title: t('Rust gateways'),
+        url: '/cpr-gateways',
+        icon: Network,
+        requiredRole: ROLE.SUPER_ADMIN,
+      },
+      {
+        title: t('Plugins'),
+        url: '/task-plugins',
+        icon: PlugZap,
+        requiredRole: ROLE.SUPER_ADMIN,
+      },
+      {
+        title: t('Request processing'),
+        url: '/request-processing',
+        icon: Workflow,
+        requiredRole: ROLE.SUPER_ADMIN,
+      },
+      {
+        title: t('System Settings'),
+        url: '/system-settings/site',
+        activeUrls: ['/system-settings'],
+        icon: Settings,
+        requiredRole: ROLE.SUPER_ADMIN,
+        // Model pricing lives in System Settings.
+        badge: badges.modelPricing,
+      },
+    ],
+  }
+  if (!platform) return { navGroups: [chat, general, personal, admin] }
+
+  general.items = general.items.filter((item) => {
+    if (item.url === '/keys' || item.url === '/dashboard/overview') return false
+    if (item.url === '/usage-logs/audit') {
+      return hasPermission(user, 'audit', 'read')
+    }
+    return true
+  })
+  const enterprise: NavGroup = {
+    id: 'enterprise',
+    title: t('Organizations'),
+    items: getPlatformSections(t, user),
+  }
+  personal.items = personal.items.filter((item) => item.url === '/security')
+  return { navGroups: [general, enterprise, admin, personal] }
 }

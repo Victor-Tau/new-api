@@ -30,27 +30,12 @@ import { afterEach, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
+import * as site from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
+import { UsageLogs } from '../..'
 import { usageLogSchema } from '../../data/schema'
-import { UsageLogsProvider, useUsageLogsContext } from '../usage-logs-provider'
-import { UsageLogsTable } from '../usage-logs-table'
-
-function LogsFixture() {
-  const { viewScope, setViewScope } = useUsageLogsContext()
-  return (
-    <>
-      <button
-        type='button'
-        onClick={() => setViewScope(viewScope === 'all' ? 'self' : 'all')}
-      >
-        Switch scope
-      </button>
-      <UsageLogsTable logCategory='common' />
-    </>
-  )
-}
 
 async function renderLogs(props: {
   role: number
@@ -83,7 +68,7 @@ async function renderLogs(props: {
         all_subscriptions: [{ subscription: { status: 'expired' } }],
       }
     } else if (
-      url.startsWith('/api/log?') ||
+      url.startsWith('/api/log/?') ||
       url.startsWith('/api/log/self?')
     ) {
       data = { items: records, total: records.length }
@@ -99,7 +84,7 @@ async function renderLogs(props: {
   const logs = createRoute({
     getParentRoute: () => auth,
     path: '/usage-logs/$section',
-    component: LogsFixture,
+    component: UsageLogs,
     validateSearch: (search: Record<string, unknown>) => search,
   })
   const router = createRouter({
@@ -111,9 +96,7 @@ async function renderLogs(props: {
   })
   render(
     <QueryClientProvider client={client}>
-      <UsageLogsProvider>
-        <RouterProvider router={router} />
-      </UsageLogsProvider>
+      <RouterProvider router={router} />
     </QueryClientProvider>
   )
   await screen.findAllByText('$0.01')
@@ -177,6 +160,26 @@ test('shows both source icons for a user with an active subscription', async () 
   expect(screen.getByRole('img', { name: 'Subscription' })).toBeVisible()
 })
 
+test('platform admins can export all request logs without switching to personal records', async () => {
+  vi.spyOn(site, 'siteKind', 'get').mockReturnValue('platform')
+  await renderLogs({
+    role: ROLE.ADMIN,
+    enabledPlans: [true],
+    activeSubscription: false,
+  })
+
+  expect(screen.getByRole('heading', { name: 'Request logs' })).toBeVisible()
+  expect(screen.getByText('All users')).toBeVisible()
+  expect(
+    screen.queryByRole('tab', { name: 'Only Mine' })
+  ).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Export' })).toBeVisible()
+  expect(api.get).toHaveBeenCalledWith(expect.stringMatching(/^\/api\/log\/\?/))
+  expect(api.get).not.toHaveBeenCalledWith(
+    expect.stringContaining('/api/log/self')
+  )
+})
+
 test('uses personal subscriptions when an admin switches to only-self view', async () => {
   const user = userEvent.setup()
   const client = await renderLogs({
@@ -186,11 +189,11 @@ test('uses personal subscriptions when an admin switches to only-self view', asy
   })
   expect(screen.getByRole('img', { name: 'Wallet' })).toBeVisible()
 
-  await user.click(screen.getByRole('button', { name: 'Switch scope' }))
+  await user.click(screen.getByRole('tab', { name: 'Only Mine' }))
   await waitFor(() => expect(client.isFetching()).toBe(0))
   expect(screen.queryByRole('img', { name: 'Wallet' })).not.toBeInTheDocument()
   expect(screen.getByRole('img', { name: 'Subscription' })).toBeVisible()
 
-  await user.click(screen.getByRole('button', { name: 'Switch scope' }))
+  await user.click(screen.getByRole('tab', { name: 'All' }))
   expect(await screen.findByRole('img', { name: 'Wallet' })).toBeVisible()
 })

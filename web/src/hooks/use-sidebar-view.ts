@@ -31,6 +31,7 @@ import { useModelPricingIssueBadge } from '@/features/system-settings/models/pri
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
+import { siteKind } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { useSidebarConfig } from './use-sidebar-config'
@@ -57,7 +58,7 @@ export function useSidebarView(): ResolvedSidebarView {
   const pathname = useLocation({ select: (l) => l.pathname })
   const userRole = useAuthStore((s) => s.auth.user?.role)
   const modelPricingBadge = useModelPricingIssueBadge()
-  const counts = useInvoiceCounts()
+  const counts = useInvoiceCounts(siteKind === 'retail')
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const badges: SidebarBadges = {
     modelPricing: modelPricingBadge,

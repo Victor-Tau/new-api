@@ -31,6 +31,7 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import * as api from '../api'
+import type { PlatformSection } from '../lib/platform-navigation'
 import { PlatformConsole } from '../platform'
 
 const org = {
@@ -77,14 +78,20 @@ afterEach(() => {
   useAuthStore.getState().auth.reset()
 })
 
-function page(options: { readonly?: boolean; empty?: boolean } = {}) {
+function page(
+  options: {
+    readonly?: boolean
+    empty?: boolean
+    section?: PlatformSection
+  } = {}
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
   const read = vi
     .spyOn(api, 'getEnterprise')
     .mockImplementation(async (url) => {
-      if (url === path)
+      if (url === path) {
         return options.empty
           ? []
           : [
@@ -97,8 +104,9 @@ function page(options: { readonly?: boolean; empty?: boolean } = {}) {
                 status: 'suspended',
               },
             ]
+      }
       if (url === '/api/admin/model-groups') return [group]
-      if (url.endsWith('/reconciliation'))
+      if (url.endsWith('/reconciliation')) {
         return {
           balanced: url.endsWith('/8/reconciliation'),
           opening: 0,
@@ -111,22 +119,21 @@ function page(options: { readonly?: boolean; empty?: boolean } = {}) {
           consumption: 0,
           reserved_delta: 0,
         }
+      }
       if (url.endsWith('/contracts')) return { current: terms, latest: terms }
       throw new Error('Unexpected request')
     })
   const write = vi.fn().mockResolvedValue({})
   vi.spyOn(api, 'useEnterpriseWrite').mockReturnValue(write)
-  useAuthStore
-    .getState()
-    .auth.setUser({
-      id: 1,
-      username: 'staff',
-      role: options.readonly ? ROLE.ADMIN : ROLE.SUPER_ADMIN,
-      permissions: { admin_permissions: { organization: { read: true } } },
-    })
+  useAuthStore.getState().auth.setUser({
+    id: 1,
+    username: 'staff',
+    role: options.readonly ? ROLE.ADMIN : ROLE.SUPER_ADMIN,
+    permissions: { admin_permissions: { organization: { read: true } } },
+  })
   render(
     <QueryClientProvider client={client}>
-      <PlatformConsole />
+      <PlatformConsole section={options.section ?? 'organizations'} />
     </QueryClientProvider>
   )
   return { user: userEvent.setup(), write, read }
@@ -134,16 +141,25 @@ function page(options: { readonly?: boolean; empty?: boolean } = {}) {
 
 test('a read-only operator can copy the login address without loading contracts or editing organizations', async () => {
   const { user, read } = page({ readonly: true })
-  const row = (await screen.findByText('Acme')).closest('tr')!
+  const row = await screen.findByRole('row', { name: /Acme/ })
   expect(
     screen.queryByRole('button', { name: 'Create organization' })
   ).toBeNull()
-  expect(screen.queryByRole('tab', { name: 'Pricing matrix' })).toBeNull()
   await user.click(within(row).getByRole('button', { name: 'Site addresses' }))
   const dialog = within(await screen.findByRole('dialog'))
   await user.click(dialog.getByRole('button', { name: 'Copy login URL' }))
   expect(await navigator.clipboard.readText()).toBe(org.login_url)
   expect(read.mock.calls.every(([url]) => url === path)).toBe(true)
+})
+
+test('opening pricing without contract access does not load any enterprise data', async () => {
+  const { read } = page({ readonly: true, section: 'pricing' })
+  expect(
+    await screen.findByText(
+      'You do not have permission to perform this action.'
+    )
+  ).toBeVisible()
+  expect(read).not.toHaveBeenCalled()
 })
 
 test('opening an organization rejects reserved paths and previews the canonical URL before submission', async () => {
@@ -165,8 +181,8 @@ test('opening an organization rejects reserved paths and previews the canonical 
     expect(write).not.toHaveBeenCalled()
   }
   fireEvent.change(input, { target: { value: 'AcME-企业' } })
-  const root = window.location.origin + '/acme-%E4%BC%81%E4%B8%9A/'
-  expect(dialog.getByText(root + 'v1')).toBeVisible()
+  const root = `${window.location.origin}/acme-%E4%BC%81%E4%B8%9A/`
+  expect(dialog.getByText(`${root}v1`)).toBeVisible()
   await user.click(dialog.getByRole('button', { name: 'Create organization' }))
   await waitFor(() =>
     expect(write).toHaveBeenCalledWith(
@@ -183,8 +199,7 @@ test('opening an organization rejects reserved paths and previews the canonical 
 })
 
 test('a zero ratio stays free and editing a model exception invalidates the preview before independent publication', async () => {
-  const { user, write } = page()
-  await user.click(await screen.findByRole('tab', { name: 'Pricing matrix' }))
+  const { user, write } = page({ section: 'pricing' })
   await user.click(
     await screen.findByRole('button', { name: 'Acme · Chat · 0×' })
   )
@@ -203,7 +218,7 @@ test('a zero ratio stays free and editing a model exception invalidates the prev
   await dialog.findByRole('button', { name: 'Publish contract' })
   expect(write).toHaveBeenCalledWith(
     'post',
-    path + '/7/contracts/preview',
+    `${path}/7/contracts/preview`,
     expect.objectContaining({
       expected_version: 2,
       groups: [{ model_group_id: 4, enabled: true, ratio: 0, position: 0 }],
@@ -218,7 +233,7 @@ test('a zero ratio stays free and editing a model exception invalidates the prev
   await waitFor(() =>
     expect(write).toHaveBeenLastCalledWith(
       'post',
-      path + '/7/contracts/publish',
+      `${path}/7/contracts/publish`,
       expect.objectContaining({
         expected_version: 2,
         preview_hash: 'v3',
@@ -231,7 +246,7 @@ test('a zero ratio stays free and editing a model exception invalidates the prev
 
 test('administrator grants bind the proof to the current administrator and preserve the existing limits', async () => {
   const { user, write } = page()
-  const row = (await screen.findByText('Acme')).closest('tr')!
+  const row = await screen.findByRole('row', { name: /Acme/ })
   await user.click(
     within(row).getByRole('button', { name: 'Administrator access' })
   )
@@ -241,7 +256,7 @@ test('administrator grants bind the proof to the current administrator and prese
   await waitFor(() =>
     expect(write).toHaveBeenCalledWith(
       'patch',
-      path + '/7',
+      `${path}/7`,
       {
         action: 'admin_grants',
         admin_member_id: 12,
@@ -256,8 +271,7 @@ test('administrator grants bind the proof to the current administrator and prese
 })
 
 test('a reversal requires an original credit and a separate business reference', async () => {
-  const { user, write } = page()
-  await user.click(await screen.findByRole('tab', { name: 'Billing' }))
+  const { user, write } = page({ section: 'billing' })
   await user.click(
     await screen.findByRole('button', { name: 'Reverse credit' })
   )
@@ -275,7 +289,7 @@ test('a reversal requires an original credit and a separate business reference',
   await waitFor(() =>
     expect(write).toHaveBeenCalledWith(
       'post',
-      path + '/7/reversals',
+      `${path}/7/reversals`,
       {
         operation_id: 'adjust-1',
         reference: 'payment-1',
@@ -288,8 +302,7 @@ test('a reversal requires an original credit and a separate business reference',
 })
 
 test('saving a zero-priced model group preserves its version and sends an empty channel allowlist explicitly', async () => {
-  const { user, write } = page()
-  await user.click(await screen.findByRole('tab', { name: 'Model groups' }))
+  const { user, write } = page({ section: 'model-groups' })
   await user.click(await screen.findByRole('button', { name: 'Edit' }))
   const dialog = within(await screen.findByRole('dialog'))
   expect(dialog.getByLabelText('Group code')).toHaveAttribute('readonly')
@@ -315,11 +328,10 @@ test('saving a zero-priced model group preserves its version and sends an empty 
 })
 
 test('choosing a suspended organization still loads its own reconciliation', async () => {
-  const { user, read } = page()
-  await user.click(await screen.findByRole('tab', { name: 'Billing' }))
+  const { user, read } = page({ section: 'billing' })
   await screen.findByText('Balance mismatch')
   await user.selectOptions(screen.getByLabelText('Organization'), '8')
   expect(await screen.findByText('Balanced')).toBeVisible()
   expect(screen.queryByText('Balance mismatch')).toBeNull()
-  expect(read).toHaveBeenCalledWith(path + '/8/reconciliation', {})
+  expect(read).toHaveBeenCalledWith(`${path}/8/reconciliation`, {})
 })

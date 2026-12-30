@@ -21,8 +21,8 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
+import { SectionPageLayout } from '@/components/layout/components/section-page-layout'
 import { LoadingState } from '@/components/loading-state'
-import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -34,6 +34,10 @@ import {
   type Organization,
   type ModelGroup,
 } from './lib/platform'
+import {
+  getPlatformSections,
+  type PlatformSection,
+} from './lib/platform-navigation'
 import { OrganizationPage } from './organization-ui'
 import { Billing } from './platform-billing'
 import { PricingMatrix } from './platform-contracts'
@@ -41,23 +45,38 @@ import { usePlatform } from './platform-form'
 import { ModelGroups } from './platform-model-groups'
 import { Organizations } from './platform-organizations'
 
-export function PlatformConsole() {
+export function PlatformConsole(props: { section: PlatformSection }) {
+  const { t } = useTranslation()
   const user = useAuthStore((s) => s.auth.user)
-  return user ? <PlatformTabs key={user.id} /> : null
+  if (!user) return null
+  const section = getPlatformSections(t, user).find(
+    (item) => item.id === props.section
+  )
+  if (!section) {
+    return (
+      <ErrorState
+        title={t('You do not have permission to perform this action.')}
+      />
+    )
+  }
+  return (
+    <SectionPageLayout>
+      <SectionPageLayout.Title>{section.title}</SectionPageLayout.Title>
+      <SectionPageLayout.Content>
+        <PlatformContent
+          key={`${user.id}:${section.id}`}
+          section={section.id}
+        />
+      </SectionPageLayout.Content>
+    </SectionPageLayout>
+  )
 }
 
-function PlatformTabs() {
-  const { t } = useTranslation()
+function PlatformContent({ section }: { section: PlatformSection }) {
   const platform = usePlatform()
-  const read = platform.can('read')
-  const pricing = read && platform.channels && platform.can('contract_read')
-  const billing =
-    read &&
-    ['credit', 'reverse', 'refund', 'reconcile', 'billing_read'].some(
-      platform.can
-    )
   const [page, setPage] = useState(1)
-  const [tab, setTab] = useState(read ? 'organizations' : 'groups')
+  const needSites = section !== 'model-groups'
+  const needGroups = section === 'model-groups' || section === 'pricing'
   const sites = useQuery({
     queryKey: [...platform.key, 'sites', page],
     queryFn: () =>
@@ -65,93 +84,52 @@ function PlatformTabs() {
         p: page,
         page_size: pageSize,
       }),
-    enabled: read && tab !== 'groups',
+    enabled: needSites,
     gcTime: 0,
   })
   const groups = useQuery({
     queryKey: [...platform.key, 'groups'],
     queryFn: () => getEnterprise<ModelGroup[]>(modelGroupsPath),
-    enabled: platform.channels && (tab === 'groups' || tab === 'pricing'),
+    enabled: needGroups,
     gcTime: 0,
   })
-  const needSites = read && tab !== 'groups'
-  const needGroups =
-    platform.channels && (tab === 'groups' || tab === 'pricing')
-  const failed = (needSites && sites.isError) || (needGroups && groups.isError)
-  const pending =
-    (needSites && sites.isPending) || (needGroups && groups.isPending)
-
-  if (!read && !platform.channels)
+  if ((needSites && sites.isError) || (needGroups && groups.isError)) {
     return (
       <ErrorState
-        title={t('You do not have permission to perform this action.')}
+        description={getServerErrorMessage(sites.error ?? groups.error)}
+        onRetry={() => {
+          if (needSites) void sites.refetch()
+          if (needGroups) void groups.refetch()
+        }}
       />
     )
+  }
+  if ((needSites && sites.isPending) || (needGroups && groups.isPending)) {
+    return <LoadingState />
+  }
   return (
-    <Tabs
-      value={tab}
-      onValueChange={(next) => setTab(String(next))}
-      className='min-w-0 gap-4'
-    >
-      <div className='min-w-0 overflow-x-auto border-b'>
-        <TabsList variant='line' aria-label={t('Platform administration')}>
-          {read && (
-            <TabsTrigger value='organizations'>
-              {t('Organizations')}
-            </TabsTrigger>
-          )}
-          {platform.channels && (
-            <TabsTrigger value='groups'>{t('Model groups')}</TabsTrigger>
-          )}
-          {pricing && (
-            <TabsTrigger value='pricing'>{t('Pricing matrix')}</TabsTrigger>
-          )}
-          {billing && <TabsTrigger value='billing'>{t('Billing')}</TabsTrigger>}
-        </TabsList>
-      </div>
-      {failed && (
-        <ErrorState
-          description={getServerErrorMessage(sites.error ?? groups.error)}
-          onRetry={() => {
-            if (needSites) void sites.refetch()
-            if (needGroups) void groups.refetch()
-          }}
-        />
+    <div className='flex min-w-0 flex-col gap-4'>
+      {section === 'organizations' && sites.data && (
+        <Organizations rows={sites.data} />
       )}
-      {pending && !failed && <LoadingState />}
-      {!pending && !failed && (
-        <>
-          {read && sites.data && (
-            <TabsContent value='organizations'>
-              <Organizations rows={sites.data} />
-            </TabsContent>
-          )}
-          {platform.channels && groups.data && (
-            <TabsContent value='groups'>
-              <ModelGroups rows={groups.data} />
-            </TabsContent>
-          )}
-          {pricing && sites.data && groups.data && (
-            <TabsContent value='pricing'>
-              <PricingMatrix organizations={sites.data} groups={groups.data} />
-            </TabsContent>
-          )}
-          {billing && sites.data && (
-            <TabsContent value='billing'>
-              <Billing key={page} organizations={sites.data} />
-            </TabsContent>
-          )}
-          {needSites &&
-            sites.data &&
-            (page > 1 || sites.data.length === pageSize) && (
-              <OrganizationPage
-                page={page}
-                rows={sites.data.length}
-                onChange={setPage}
-              />
-            )}
-        </>
+      {section === 'model-groups' && groups.data && (
+        <ModelGroups rows={groups.data} />
       )}
-    </Tabs>
+      {section === 'pricing' && sites.data && groups.data && (
+        <PricingMatrix organizations={sites.data} groups={groups.data} />
+      )}
+      {section === 'billing' && sites.data && (
+        <Billing key={page} organizations={sites.data} />
+      )}
+      {needSites &&
+        sites.data &&
+        (page > 1 || sites.data.length === pageSize) && (
+          <OrganizationPage
+            page={page}
+            rows={sites.data.length}
+            onChange={setPage}
+          />
+        )}
+    </div>
   )
 }

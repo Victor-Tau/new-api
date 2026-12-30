@@ -46,6 +46,7 @@ import {
   SidebarMenuSubItem,
   useSidebar,
 } from '@/components/ui/sidebar'
+import { siteKind } from '@/lib/site'
 
 import { checkIsActive } from '../lib/url-utils'
 import type {
@@ -122,14 +123,21 @@ function NavBadge({ children }: { children: ReactNode }) {
  */
 function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
   const { isMobile, setOpenMobile } = useSidebar()
+  const active = checkIsActive(href, item)
   return (
     <SidebarMenuItem>
       <SidebarMenuButton
-        isActive={checkIsActive(href, item)}
+        isActive={active}
+        className={
+          siteKind === 'platform'
+            ? 'h-11 gap-3 rounded-lg px-3 data-active:font-semibold md:h-9 [&_svg]:size-[1.125rem] group-data-[collapsible=icon]:[&_svg]:size-4'
+            : undefined
+        }
         tooltip={item.title}
         render={
           <Link
             to={item.url}
+            aria-current={active ? 'page' : undefined}
             preload={isMobile ? false : undefined}
             onClick={() => setOpenMobile(false)}
           />

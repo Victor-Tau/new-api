@@ -17,11 +17,21 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { useTranslation } from 'react-i18next'
 
-import { Sidebar, SidebarContent, SidebarRail } from '@/components/ui/sidebar'
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarHeader,
+  SidebarRail,
+  SidebarTrigger,
+  useSidebar,
+} from '@/components/ui/sidebar'
 import { useLayout } from '@/context/layout-provider'
 import { useSidebarView } from '@/hooks/use-sidebar-view'
 import { MOTION_TRANSITION, MOTION_VARIANTS } from '@/lib/motion'
+import { siteKind } from '@/lib/site'
+import { cn } from '@/lib/utils'
 
 import { NavGroup } from './nav-group'
 import { SidebarViewHeader } from './sidebar-view-header'
@@ -44,17 +54,34 @@ import { SidebarViewHeader } from './sidebar-view-header'
  * in the registry; this component requires no changes.
  */
 export function AppSidebar() {
+  const { t } = useTranslation()
+  const { isMobile } = useSidebar()
   const { collapsible, variant } = useLayout()
   const { key, view, navGroups } = useSidebarView()
   const shouldReduce = useReducedMotion()
 
   return (
     <Sidebar collapsible={collapsible} variant={variant}>
+      {siteKind === 'platform' && isMobile && (
+        <SidebarHeader className='border-sidebar-border flex-row items-center justify-between border-b py-1 ps-4'>
+          <span className='truncate text-sm font-semibold'>
+            {t('Platform administration')}
+          </span>
+          <SidebarTrigger className='size-11' aria-label={t('Close menu')} />
+        </SidebarHeader>
+      )}
       {view && <SidebarViewHeader view={view} />}
 
-      <SidebarContent className='py-2'>
+      <SidebarContent
+        className={cn(
+          'py-2',
+          siteKind === 'platform' &&
+            'bg-muted/30 group-data-[collapsible=icon]:overflow-x-hidden group-data-[collapsible=icon]:overflow-y-auto'
+        )}
+      >
         <AnimatePresence mode='wait' initial={false}>
-          <motion.div
+          <motion.nav
+            aria-label={t('Sidebar')}
             key={key}
             initial={
               shouldReduce ? false : MOTION_VARIANTS.sidebarSlide.initial
@@ -67,7 +94,7 @@ export function AppSidebar() {
             {navGroups.map((props) => (
               <NavGroup key={props.id || props.title} {...props} />
             ))}
-          </motion.div>
+          </motion.nav>
         </AnimatePresence>
       </SidebarContent>
 

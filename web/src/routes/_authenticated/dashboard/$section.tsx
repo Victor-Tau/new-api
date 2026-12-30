@@ -24,17 +24,33 @@ import {
   DASHBOARD_DEFAULT_SECTION,
 } from '@/features/dashboard/section-registry'
 import { EnterpriseDashboard } from '@/features/enterprise/dashboard'
+import { isPlatformSection } from '@/features/enterprise/lib/platform-navigation'
 import { siteKind } from '@/lib/site'
 
 export const Route = createFileRoute('/_authenticated/dashboard/$section')({
   beforeLoad: ({ params }) => {
-    const validSections = DASHBOARD_SECTION_IDS as unknown as string[]
-    if (!validSections.includes(params.section)) {
+    const section = params.section
+    if (siteKind === 'platform' && isPlatformSection(section)) return
+    if (
+      !DASHBOARD_SECTION_IDS.some((id) => id === section) ||
+      (siteKind === 'platform' && section === 'overview')
+    ) {
       throw redirect({
         to: '/dashboard/$section',
-        params: { section: DASHBOARD_DEFAULT_SECTION },
+        params: {
+          section:
+            siteKind === 'platform' ? 'models' : DASHBOARD_DEFAULT_SECTION,
+        },
+        replace: true,
       })
     }
   },
-  component: siteKind === 'retail' ? Dashboard : EnterpriseDashboard,
+  component: function DashboardPage() {
+    const { section } = Route.useParams()
+    if (siteKind === 'organization') return <EnterpriseDashboard />
+    if (siteKind === 'platform' && isPlatformSection(section)) {
+      return <EnterpriseDashboard key={section} section={section} />
+    }
+    return <Dashboard />
+  },
 })

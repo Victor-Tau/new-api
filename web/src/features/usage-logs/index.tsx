@@ -22,9 +22,11 @@ import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
 import type { NavGroup } from '@/components/layout/types'
+import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { CacheStatsDialog } from '@/features/system-settings/general/channel-affinity/cache-stats-dialog'
 import { useSidebarConfig } from '@/hooks/use-sidebar-config'
+import { siteKind } from '@/lib/site'
 
 import { UserInfoDialog } from './components/dialogs/user-info-dialog'
 import {
@@ -126,10 +128,15 @@ function UsageLogsContent() {
     <>
       <SectionPageLayout fixedContent>
         <SectionPageLayout.Title>
-          {t(pageMeta.titleKey)}
+          {siteKind === 'platform' && activeCategory === 'common'
+            ? t('Request logs')
+            : t(pageMeta.titleKey)}
         </SectionPageLayout.Title>
         <SectionPageLayout.Actions>
-          {canManageScope && (
+          {siteKind === 'platform' && canManageScope && (
+            <Badge variant='secondary'>{t('All users')}</Badge>
+          )}
+          {siteKind !== 'platform' && canManageScope && (
             <Tabs value={viewScope} onValueChange={handleViewScopeChange}>
               <TabsList>
                 <TabsTrigger value='all'>{t('All')}</TabsTrigger>

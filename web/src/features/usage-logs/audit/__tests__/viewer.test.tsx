@@ -34,6 +34,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import en from '@/i18n/locales/en.json'
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
+import * as site from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { AuditLogs } from '..'
@@ -623,6 +624,56 @@ it.each([1, 10])(
       screen.queryByRole('tablist', { name: 'View scope' })
     ).not.toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: 'All' })).not.toBeInTheDocument()
+  }
+)
+
+it.each([false, true])(
+  'denies platform audits without requesting personal records when the grant is missing or revoked (initial grant=%s)',
+  async (read) => {
+    vi.spyOn(site, 'siteKind', 'get').mockReturnValue('platform')
+    useAuthStore.getState().auth.setUser({
+      id: 1,
+      username: 'admin',
+      role: 10,
+      permissions: { admin_permissions: { audit: { read } } },
+    })
+    const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/api/audit') {
+        throw new AxiosError(
+          'Forbidden',
+          'ERR_BAD_REQUEST',
+          undefined,
+          undefined,
+          {
+            status: 403,
+          } as AxiosResponse
+        )
+      }
+      return { data: { success: false } }
+    })
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    render(
+      <QueryClientProvider client={client}>
+        <AuditLogs />
+      </QueryClientProvider>
+    )
+    expect(
+      screen.queryByRole('tab', { name: 'Only Mine' })
+    ).not.toBeInTheDocument()
+    expect(
+      await screen.findByText(
+        'You do not have permission to perform this action.'
+      )
+    ).toBeInTheDocument()
+    if (read) {
+      expect(get).toHaveBeenCalledWith('/api/audit', expect.anything())
+      await waitFor(() => expect(get).toHaveBeenCalledWith('/api/user/self'))
+    } else {
+      expect(get).not.toHaveBeenCalled()
+    }
+    expect(get).not.toHaveBeenCalledWith('/api/audit/self', expect.anything())
   }
 )
 

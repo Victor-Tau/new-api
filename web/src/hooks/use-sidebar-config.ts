@@ -20,6 +20,7 @@ import { useMemo } from 'react'
 
 import type { NavGroup, NavItem } from '@/components/layout/types'
 import { useStatus } from '@/hooks/use-status'
+import { siteKind } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
 type SidebarSectionConfig = {
@@ -297,6 +298,8 @@ export function useSidebarConfig(navGroups: NavGroup[]): NavGroup[] {
   )
 
   const userConfig = useMemo(() => {
+    // Platform operators cannot edit retail sidebar preferences here.
+    if (siteKind === 'platform') return null
     // If the backend marks the user as unable to configure the sidebar
     // (e.g. root accounts), skip the user overlay entirely — a stale
     // historical sidebar_modules value from a previous role would otherwise
@@ -335,6 +338,7 @@ export function useIsSidebarModuleVisible(url: string): boolean {
     status?.SidebarModulesAdmin as string | null | undefined
   )
   const userConfig =
+    siteKind === 'platform' ||
     auth?.user?.permissions?.sidebar_settings === false
       ? null
       : parseUserSidebarConfig(auth?.user?.sidebar_modules)

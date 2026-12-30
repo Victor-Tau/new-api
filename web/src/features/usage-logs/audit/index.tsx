@@ -20,6 +20,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ErrorState } from '@/components/error-state'
 import { SectionPageLayout } from '@/components/layout'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { getUserProfile } from '@/features/profile/api'
@@ -29,6 +30,7 @@ import {
   hasPermission,
 } from '@/lib/admin-permissions'
 import { ROLE } from '@/lib/roles'
+import { siteKind } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { AuditLogViewer } from './components/audit-log-viewer'
@@ -87,11 +89,20 @@ export function AuditLogs() {
       // Keep the denied scope closed when refreshing capabilities fails.
     }
   }, [queryClient, userId])
+
+  if (siteKind === 'platform' && effectiveScope === 'self') {
+    return (
+      <ErrorState
+        title={t('You do not have permission to perform this action.')}
+      />
+    )
+  }
+
   return (
     <SectionPageLayout fixedContent>
       <SectionPageLayout.Title>{t('Audit Logs')}</SectionPageLayout.Title>
       <SectionPageLayout.Actions>
-        {canReadAll && !accessRevoked && (
+        {siteKind !== 'platform' && canReadAll && !accessRevoked && (
           <Tabs
             value={scope}
             onValueChange={(value) =>

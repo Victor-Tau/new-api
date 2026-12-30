@@ -80,6 +80,13 @@ func TestSiteDispatch(t *testing.T) {
 		assert.Equal(t, 200, rec.Code, path)
 		assert.Equal(t, "console", rec.Body.String(), path)
 	}
+	for _, section := range []string{"organizations", "model-groups", "pricing", "billing"} {
+		path := "/dashboard/" + section
+		assert.Equal(t, "console", request("GET", "/platform"+path).Body.String(), path)
+		for _, site := range []string{"/retail", "/acme"} {
+			assert.Equal(t, http.StatusNotFound, request("GET", site+path).Code, site+path)
+		}
+	}
 	for _, path := range []string{"/", "/v1/models", "/unknown/", "/retail/retail/", "/retail/retail/v1/models", "/retail/platform/", "/retail/api/setup", "/retail/api/unknown", "/retail/api/missing", "/retail/assets/missing.js", "/retail/invalid", "/platform/v1/models", "/平台/", "/acme/v1/responses/compact", "/acme/custom", "/platform/custom", "/retail/api/user/2", "/retail/v1/models/"} {
 		rec := request("GET", path)
 		assert.Equal(t, http.StatusNotFound, rec.Code, path)

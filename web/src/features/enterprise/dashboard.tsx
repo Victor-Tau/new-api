@@ -23,33 +23,33 @@ import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
-import { siteKind } from '@/lib/site'
 
 import { EnterpriseVerification } from './api'
+import type { PlatformSection } from './lib/platform-navigation'
 
-const Workspace =
-  siteKind === 'organization'
-    ? lazy(() =>
-        import('./organization').then((module) => ({
-          default: module.OrganizationConsole,
-        }))
-      )
-    : lazy(() =>
-        import('./platform').then((module) => ({
-          default: module.PlatformConsole,
-        }))
-      )
+const OrganizationConsole = lazy(() =>
+  import('./organization').then((module) => ({
+    default: module.OrganizationConsole,
+  }))
+)
+const PlatformConsole = lazy(() =>
+  import('./platform').then((module) => ({ default: module.PlatformConsole }))
+)
 
-export function EnterpriseDashboard() {
+export function EnterpriseDashboard(props: { section?: PlatformSection }) {
   const { t } = useTranslation()
   const verification = useSecureVerification()
   return (
     <EnterpriseVerification value={verification.requestVerification}>
-      <div className='mx-auto min-h-0 w-full max-w-screen-2xl flex-1 overflow-y-auto px-4 py-6 sm:px-6 lg:px-10'>
-        <Suspense fallback={<p role='status'>{t('Loading...')}</p>}>
-          <Workspace />
-        </Suspense>
-      </div>
+      <Suspense fallback={<p role='status'>{t('Loading...')}</p>}>
+        {props.section ? (
+          <PlatformConsole section={props.section} />
+        ) : (
+          <div className='mx-auto min-h-0 w-full max-w-screen-2xl flex-1 overflow-y-auto px-4 py-6 sm:px-6 lg:px-10'>
+            <OrganizationConsole />
+          </div>
+        )}
+      </Suspense>
       <SecureVerificationDialog {...verification.dialogProps} />
     </EnterpriseVerification>
   )

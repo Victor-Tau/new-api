@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
-import { LogOut, Menu, ShieldCheck } from 'lucide-react'
+import { LogOut, ShieldCheck } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -28,49 +28,10 @@ import { SignOutDialog } from '@/components/sign-out-dialog'
 import { SkipToMain } from '@/components/skip-to-main'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { LayoutProvider } from '@/context/layout-provider'
 import { SearchProvider } from '@/context/search-provider'
-import { useSidebarData } from '@/hooks/use-sidebar-data'
-import { ROLE } from '@/lib/roles'
-import { siteKind, siteRoot } from '@/lib/site'
-import { useAuthStore } from '@/stores/auth-store'
-
-function AdministrationMenu() {
-  const { t } = useTranslation()
-  const role = useAuthStore((s) => s.auth.user?.role ?? ROLE.GUEST)
-  const { navGroups } = useSidebarData()
-  const items =
-    navGroups
-      .find((group) => group.id === 'admin')
-      ?.items.filter(
-        (item) => item.url && role >= (item.requiredRole ?? ROLE.ADMIN)
-      ) ?? []
-  if (!items.length) return null
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={<Button size='sm' variant='outline' aria-label={t('Admin')} />}
-      >
-        <Menu />
-        <span className='hidden sm:inline'>{t('Admin')}</span>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align='end'>
-        {items.map((item) => (
-          <DropdownMenuItem key={item.url} render={<Link to={item.url} />}>
-            {item.title}
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  )
-}
+import { siteRoot } from '@/lib/site'
 
 export function EnterpriseWorkspace({ children }: { children?: ReactNode }) {
   const { t } = useTranslation()
@@ -96,13 +57,10 @@ export function EnterpriseWorkspace({ children }: { children?: ReactNode }) {
                 params={{ section: 'overview' }}
                 className='hover:text-primary truncate rounded-md px-2 py-1 text-sm font-semibold'
               >
-                {siteKind === 'platform'
-                  ? t('Platform administration')
-                  : decodeURIComponent(siteRoot.slice(1, -1))}
+                {decodeURIComponent(siteRoot.slice(1, -1))}
               </Link>
             </nav>
             <div className='flex shrink-0 items-center gap-1'>
-              {siteKind === 'platform' && <AdministrationMenu />}
               <Button
                 variant='ghost'
                 size='sm'
