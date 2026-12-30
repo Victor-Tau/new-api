@@ -116,5 +116,8 @@ jobs:
           tar -cf tokenkit.tar tokenkit/rust/target/release/libtokenkit.a
       - name: Prime Go dependencies with the release profile
         if: ${{ !inputs.tag && steps.go.outputs.cache-hit != 'true' }}
-        run: make warm-linux-amd64
+        run: |
+          mkdir -p web/dist
+          touch web/dist/index.html
+          make warm-linux-amd64
       - *upload

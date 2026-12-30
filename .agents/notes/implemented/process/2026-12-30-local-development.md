@@ -12,6 +12,8 @@ Status: implemented
 
 [前端构建](../../../../web/rsbuild.config.ts)按部署位置分别生成两个目录。平台将 `web/dist` 嵌入程序，从站点前缀加载资源。个人与企业各自托管 `web/customer-dist`，资源相对本站根路径加载。客户开发服务器的内置代理只覆盖部分个人站接口，企业路径和来源隔离要通过实际的同源代理验证。
 
+[邮件插图](../../../../web/email_assets.go)和[平台控制台](../../../../web/console.go)属于同一个 Go 包。即使测试只经服务层引用邮件，也需要匹配 `dist` 的嵌入文件。后端、多库、传输验证和[依赖预热](../../../../.github/workflows/release-parts.yml)各自从干净检出创建空的 `web/dist/index.html`。正式组装只接收同次工作流的真实前端产物，仍检查两个入口页非空。
+
 获授权推送后，按提交 SHA 核对 [CI](../../../../.github/workflows/ci.yml) 的多库结果。[发布工作流](../../../../.github/workflows/release.yml) 在同一次运行中构建、签名和发布正式版。开发机无需持有发布密钥。
 
 ## Alternatives considered
