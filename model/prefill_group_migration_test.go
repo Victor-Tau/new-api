@@ -242,21 +242,20 @@ WHERE schemaname = current_schema()
 			assert.Contains(t, strings.ToLower(targetIndexDefinition), "unique index")
 			assert.Contains(t, strings.ToLower(targetIndexDefinition), "where (deleted_at is null)")
 
+			replacement := PrefillGroup{Name: original.Name, Type: original.Type, Items: JSONValue(`[]`)}
+			if test.name == "non_conflicting_indexes_are_preserved" {
+				// The preserved (name, lower(type)) index also covers deleted rows.
+				// Vary type so only the active name should block this replacement.
+				replacement.Type = "tag"
+			}
 			duplicateError := tx.Transaction(func(duplicateTx *gorm.DB) error {
-				return duplicateTx.Create(&PrefillGroup{
-					Name:  original.Name,
-					Type:  "model",
-					Items: JSONValue(`[]`),
-				}).Error
+				duplicate := replacement
+				return duplicateTx.Create(&duplicate).Error
 			})
 			require.Error(t, duplicateError)
 
 			require.NoError(t, tx.Delete(&original).Error)
-			require.NoError(t, tx.Create(&PrefillGroup{
-				Name:  original.Name,
-				Type:  "model",
-				Items: JSONValue(`[]`),
-			}).Error)
+			require.NoError(t, tx.Create(&replacement).Error)
 
 			var totalRows int64
 			require.NoError(t, tx.Unscoped().Model(&PrefillGroup{}).Count(&totalRows).Error)
