@@ -1,4 +1,5 @@
-# Use a prebuilt new-api image from GitHub Actions. See docs/deployment/local-development.md.
+# Build with make dev-api-rebuild or tag an existing image as new-api-dev:local.
+# See docs/deployment/local-development.md.
 #   docker compose -f docker-compose.dev.yml up -d --no-build
 #
 # Stop:

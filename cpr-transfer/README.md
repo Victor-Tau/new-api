@@ -4,7 +4,7 @@
 
 ## 隔离验证
 
-使用支持 Rust 2024 的稳定工具链、C 编译器和 OpenSSL 命令行。在 GitHub 托管的临时 Linux 运行器上单独导出本目录并限制全部验证进程使用同一组两个可用核心。以下示例假定可用 CPU 为 0 和 1。
+使用支持 Rust 2024 的稳定工具链、C 编译器和 OpenSSL 命令行。在本地 Linux 的本目录执行 `cargo test --locked`。要复现 [CI](../.github/workflows/ci.yml) 的两核限制，可按以下示例将进程绑定到 CPU 0 和 1。
 
 ```sh
 taskset -c 0,1 bash -euc '
@@ -24,7 +24,7 @@ taskset -c 0,1 bash -euc '
 taskset -c 0,1 target/debug/cpr-transfer --config deploy/transfer.json
 ```
 
-若验证流程只执行了单元测试，可在同一 GitHub 托管环境执行 `taskset -c 0,1 cargo build --locked -j 2`。不需要其他项目的源码或环境变量。不要把私钥放入代码目录。示例 [systemd 单元](deploy/cpr-transfer.service) 适用于专用测试机，默认仅允许回环网络。进程以非特权账号运行，限制 CPU、内存、交换空间及核心转储。在使用前核实目标主机支持所列 cgroup 和网络限制。
+若验证流程只执行了单元测试，可在同一隔离环境执行 `taskset -c 0,1 cargo build --locked -j 2`。不需要其他项目的源码或环境变量。不要把私钥放入代码目录。示例 [systemd 单元](deploy/cpr-transfer.service) 适用于专用测试机，默认仅允许回环网络。进程以非特权账号运行，限制 CPU、内存、交换空间及核心转储。在使用前核实目标主机支持所列 cgroup 和网络限制。
 
 | 配置 | 含义 |
 | --- | --- |

@@ -97,8 +97,8 @@ console output cannot be redacted by the host.
 
 A fixture case is `{name?, hook, member?, args, expected?, expectedError?}`.
 Keep deterministic cases for every exported hook, its main error branch, batch
-behavior, renderers, usage, and content requests. Run these commands on a
-GitHub-hosted Actions runner with the `new-api` binary on `PATH`.
+behavior, renderers, usage, and content requests. Run these commands locally with the
+`new-api` binary on `PATH`.
 
 ```sh
 new-api plugin lint plugin.js

@@ -15,11 +15,11 @@ export RELEASE_VERSION RELEASE_COMMIT RELEASE_TIME
 
 all: build-all-web start-api
 
-# These targets compile source, including development servers and Go tests.
+# Keep release assembly and cache warming in GitHub Actions.
 .PHONY: require-actions warm-linux-amd64 assemble-linux-amd64
-build-web build-tokenkit-rust build-cpr-gateway build-linux-amd64 warm-linux-amd64 assemble-linux-amd64 start-api dev-api-rebuild dev-web test: | require-actions
+build-linux-amd64 warm-linux-amd64 assemble-linux-amd64: | require-actions
 require-actions:
-	@test "$$GITHUB_ACTIONS" = true || { echo "Push your branch and use GitHub Actions. See docs/deployment/local-development.md." >&2; exit 1; }
+	@test "$$GITHUB_ACTIONS" = true || { echo "Release targets require GitHub Actions. See docs/deployment/local-development.md." >&2; exit 1; }
 
 build-web:
 	@echo "Building web frontend..."
@@ -77,7 +77,7 @@ dev-web:
 	@cd $(WEB_DIR) && bun install
 	@cd $(WEB_DIR) && bun run dev -- --host 0.0.0.0 --port $(DEV_WEB_PORT)
 
-dev: require-actions dev-api dev-web
+dev: dev-api dev-web
 
 # The main package embeds the ignored web/dist output and is covered after build-web.
 test:

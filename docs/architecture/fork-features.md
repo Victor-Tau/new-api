@@ -85,5 +85,5 @@
 ## 构建与语言
 
 - 服务端二进制和容器镜像只发布 Linux amd64。
-- 所有编译均在 GitHub 托管的 Actions 运行器上完成。[CI](../../.github/workflows/ci.yml) 和 [CPR 验证](../../.github/workflows/cpr.yml) 只做检查，不发布或部署。正式服务端构建和发布由[同一工作流](../../.github/workflows/release.yml)完成，见[发布流程](../deployment/deployment.md#维护者发布)。
+- 开发时优先[本地编译和测试](../deployment/local-development.md#本地验证)，推送后由 GitHub Actions 完成多库验证。[CI](../../.github/workflows/ci.yml) 和 [CPR 验证](../../.github/workflows/cpr.yml) 只做检查，不发布或部署。正式服务端构建和发布由[同一工作流](../../.github/workflows/release.yml)完成，见[发布流程](../deployment/deployment.md#维护者发布)。
 - 控制台和后端只保留英语和简体中文。

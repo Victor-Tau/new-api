@@ -139,7 +139,7 @@ Linux amd64 发布构建启用 [TokenKit 原生计数](../../tokenkit/README.md#
 
 ## 复测仓库已有的微基准
 
-以下命令仅供 [GitHub Actions](../deployment/local-development.md) 的 Linux 运行器执行。文本计数基准见 [TokenKit 开发说明](../../tokenkit/README.md#开发)。
+可在本地 Linux 上复测。为便于与两核数据比较，以下示例将进程限制在 CPU 0 和 1。文本计数基准见 [TokenKit 开发说明](../../tokenkit/README.md#开发)。
 
 ```bash
 export GOWORK=off CGO_ENABLED=0 GIN_MODE=release GOMAXPROCS=2 GOMEMLIMIT=512MiB

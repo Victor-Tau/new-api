@@ -3,19 +3,19 @@
 | 任务 | 入口 | 注意事项 |
 | --- | --- | --- |
 | 检查版本并推送发布标签 | [`publish`](./publish) | 先执行 `scripts/publish --check <tag>`，再按[发布流程](../docs/deployment/deployment.md#维护者发布)操作 |
-| 截取个人日志及管理员列表、时间线和传输面板 | [`usage-log-screenshots.mjs`](./usage-log-screenshots.mjs) | GitHub 托管运行器准备 `web/dist`、Chrome、中文字体和 `playwright-core` 后，从仓库根执行 `node scripts/usage-log-screenshots.mjs`。仅使用合成数据，桌面和移动端截图输出到 `screenshots/` |
+| 截取个人日志及管理员列表、时间线和传输面板 | [`usage-log-screenshots.mjs`](./usage-log-screenshots.mjs) | 准备 `web/dist`、Chrome、中文字体和 `playwright-core` 后，从仓库根执行 `node scripts/usage-log-screenshots.mjs`。仅使用合成数据，桌面和移动端截图输出到 `screenshots/` |
 | 测量真实上游响应时间 | [`time_test.sh`](./time_test.sh) | `./scripts/time_test.sh <domain> <key> <count> [<model>]` 会真实调用上游并计费 |
 | 在临时 PostgreSQL 上运行测试 | [`with-test-postgres.sh`](./with-test-postgres.sh) | 仅供 GitHub 托管 Linux 运行器调用，自动清理隔离的容器与网络 |
-| 验证中转性能与逐笔对账 | [`relay_load.sh`](./relay_load.sh) | 使用模拟上游和临时数据库，仅在 [GitHub Actions](../docs/deployment/local-development.md) 运行 |
+| 验证中转性能与逐笔对账 | [`relay_load.sh`](./relay_load.sh) | 本地使用模拟上游和临时数据库 |
 
 `time_test.sh` 依赖 `curl`、`awk` 和 `bc`。域名不带协议前缀，脚本通过 HTTPS 请求 `/v1/chat/completions`，默认模型为 `gpt-3.5-turbo`。输出包含各次请求的状态码和耗时，以及平均值和标准差。
 
 ## 中转负载测试
 
-将以下步骤放入 GitHub Actions 工作流并推送分支。Linux 运行器需要非 root 用户、Go、支持 `jit=off` 的 PostgreSQL 服务端和配套客户端工具（如 PostgreSQL 16）、`redis-server`、`redis-cli` 和 `taskset`。
+在本地 Linux 的仓库根目录执行。需要非 root 用户、Go、支持 `jit=off` 的 PostgreSQL 服务端和配套客户端工具（如 PostgreSQL 16）、`redis-server`、`redis-cli` 和 `taskset`。
 
 ```bash
-./scripts/relay_load.sh > "$RUNNER_TEMP/relay-results.jsonl"
+./scripts/relay_load.sh
 ```
 
 脚本用临时目录和 Unix 套接字启动独立的 PostgreSQL 和 Redis，网关与模拟上游只监听回环地址。脚本及子进程共用最多两个逻辑 CPU，退出时清理临时实例和数据。
@@ -50,5 +50,5 @@
 
 ## 其他工具
 
-- [`electron/build.sh`](../electron/build.sh) 可由 GitHub 托管任务在 `electron/` 目录单独调用。[现有 Windows 工作流](../.github/workflows/electron-build.yml)直接运行 `npm run build:win` 打包。
+- [`electron/build.sh`](../electron/build.sh) 可在本地 `electron/` 目录执行。[现有 Windows 工作流](../.github/workflows/electron-build.yml)直接运行 `npm run build:win` 打包。
 - [`web/scripts/`](../web/scripts/) 提供前端翻译同步、版权头和格式化工具，由 `web/package.json` 的脚本调用。

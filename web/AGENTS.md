@@ -193,7 +193,7 @@
 - 测试必须保护真实用户行为、稳定 API 契约或明确回归路径；禁止为了覆盖率添加 smoke、sleep/timing、随机输入、日志输出或只证明代码运行的测试。
 - 新增或大幅重写测试时优先使用 Vitest 与 React Testing Library 的标准断言和查询方式，避免手写通用断言辅助函数；只有表达项目特定业务不变量时才抽取测试 helper。
 - 清理测试时先合并重复场景、删除不明不白的实现细节断言；若旧测试间接覆盖了真实契约，需替换为更小、更直接的行为测试。
-- 推送提交后，在 GitHub Actions 中运行受影响的测试、`bun check -b` 和涉及文件的 lint。核对对应提交的运行结果后才能声明测试通过。
+- 在 `web/` 目录优先本地执行 `bun check -b`、`bun run test` 和涉及文件的 lint。获授权推送后，另行核对 [CI](../.github/workflows/ci.yml) 的提交 SHA 和结果。
 
 ### 3.15 依赖管理
 
@@ -202,7 +202,7 @@
 
 ### 3.16 构建与部署
 
-遵循[仓库远程编译规则](../AGENTS.md#remote-builds-only-mandatory)。先将提交推送到 GitHub，所有编译、类型检查和测试均在 GitHub 托管的 Actions 运行器上执行。本机和服务器禁止执行会编译源代码的命令，包括启动 Rsbuild 开发服务器。下列编译命令仅用于工作流。正式服务端构建与发布由[同一工作流](../.github/workflows/release.yml)完成。CI 和 CPR 验证只检查提交，不发布。
+遵循[本地开发与持续集成约定](../AGENTS.md#本地开发与持续集成)。本地可启动 Rsbuild 开发服务器、构建前端并验证产物。正式服务端构建与发布由[同一工作流](../.github/workflows/release.yml)完成。CI 和 CPR 验证只检查提交，不发布。
 
 - 使用 Rsbuild，配置见 `rsbuild.config.ts`；脚本以 `package.json` 为准（如 `bun run dev`、`bun run build`、`bun check -b`、`bun run lint`、`bun run format`），包管理见 [3.15 依赖管理](#315-依赖管理)。
 - 代码分割与懒加载策略见 [3.4 性能](#34-性能)；资源使用合适格式与压缩，环境变量用 `.env` 且以 `VITE_` 前缀，不在代码中硬编码。

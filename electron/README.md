@@ -2,13 +2,15 @@
 
 This directory contains the Electron wrapper for New API, providing a native desktop application with system tray support for Windows, macOS, and Linux.
 
-## Remote builds
+## Development builds
 
-Push the source branch to GitHub. In **Actions → Build Electron App → Run workflow**, select the pushed branch. Confirm the run uses the expected commit, then download the `windows-build` artifact and extract the installer.
+For a local build, run `bash build.sh` from this directory with Bun, Go, Node.js, and npm installed. The [build script](./build.sh) builds the web console, embeds it in the gateway, and packages the app for the host platform. See the [development guide](../docs/deployment/local-development.md) for gateway and web checks.
 
-The [Electron workflow](../.github/workflows/electron-build.yml) embeds the frontend in the Go binary and produces Windows development artifacts only. The [packaging configuration](./package.json) copies `../new-api.exe` to `bin/new-api.exe` on Windows. The macOS and Linux targets expect `../new-api` and require a corresponding GitHub-hosted build job.
+### Windows artifacts on GitHub Actions
 
-All compilation and packaging must run in GitHub Actions. For the standalone gateway and its embedded web console, use the [remote build guide](../docs/deployment/local-development.md).
+After an authorized push, open GitHub Actions. In **Actions → Build Electron App → Run workflow**, select the pushed branch. Confirm the run uses the expected commit, then download the `windows-build` artifact and extract the installer.
+
+The [Electron workflow](../.github/workflows/electron-build.yml) embeds the frontend in the Go binary and produces Windows development artifacts only. The [packaging configuration](./package.json) copies `../new-api.exe` to `bin/new-api.exe` on Windows. The macOS and Linux targets expect `../new-api`.
 
 ## Configuration
 

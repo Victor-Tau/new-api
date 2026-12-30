@@ -92,7 +92,7 @@ New API 是用 Go 编写的 AI API 网关：对外提供统一的模型接口，
 | `internal/cprgateway/remote.sh` | `internal/cprgateway/ssh.go` |
 | `internal/cprgateway/dist/cpr-transfer` | `internal/cprgateway/package.go`，仅在启用 `cpr_gateway` 构建标签时嵌入 |
 
-`web/dist` 不进入 Git。[GitHub Actions](../deployment/local-development.md) 先编译前端，再将产物嵌入网关。仅检查后端时，CI 在运行器上创建占位文件。
+`web/dist` 不进入 Git。[本地开发](../deployment/local-development.md#本地验证)和发布时先编译前端，再将产物嵌入网关。仅检查后端时可沿用 CI 的占位文件。
 
 ## 版本号
 

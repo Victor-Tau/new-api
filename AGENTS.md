@@ -2,10 +2,10 @@
 
 本仓库基于 [QuantumNous/new-api](https://github.com/QuantumNous/new-api) 二次开发。保留项目名称、作者署名、[上游许可声明](NOTICE)与模块路径。删代码或合并上游前查阅[定制特性](docs/architecture/fork-features.md)。回复简洁，说明验证结果与未完成项。
 
-## Remote builds only (mandatory)
+## 本地开发与持续集成
 
-- 本地仅编辑、静态检查和使用预编译工具。所有编译、测试、基准、类型检查、开发服务器及镜像构建都在推送后由 GitHub 托管的 Actions 执行，禁止本地、容器内或自托管运行器代编译。
-- 仅推送已获授权的分支。用 [CI](.github/workflows/ci.yml) 或 [CPR 验证](.github/workflows/cpr.yml) 检查对应提交，确认 SHA 和各项结果。验证不发布、不部署。详见[开发指南](docs/deployment/local-development.md)。
+- 开发时优先在本地编译、检查类型和运行单元测试。按改动范围验证 Go 各模块、Rust 和前端，命令见[开发指南](docs/deployment/local-development.md#本地验证)。
+- 仅推送已获授权的分支。推送后由 GitHub Actions 的 [CI](.github/workflows/ci.yml) 完成最终多库验证，按需运行 [CPR 验证](.github/workflows/cpr.yml)。核对提交 SHA 和各项结果，分开报告本地与远程验证。CI 和 CPR 验证不发布、不部署。
 - 正式服务端构建和发布必须在[同一工作流](.github/workflows/release.yml)完成。按[维护者发布流程](docs/deployment/deployment.md#维护者发布)，从已同步的 main 运行 `scripts/publish --check <tag>` 和 `scripts/publish <tag>`，原子推送 main 与注释标签。只发布 Linux amd64 单实例 Docker 版。核对版本、签名、校验和、镜像及安装包。不得移动标签、覆盖已发布版本或泄露密钥。正式版默认支持在线升级。就绪前的迁移须允许恢复旧进程。仅在验证升级后的数据和配置可由旧版读取时使用 `--rollback-safe` 开放手动回退。
 
 ## 后端

@@ -178,7 +178,7 @@ For production, use the [Compose configuration](./docker-compose.yml) with Postg
 └── Dockerfile.dev, docker-compose.dev.yml, makefile
 ```
 
-All compilation runs on GitHub-hosted runners. [CI](./.github/workflows/ci.yml) and [CPR verification](./.github/workflows/cpr.yml) check changes without publishing. The [release workflow](./.github/workflows/release.yml) builds and publishes the server in the same run. The [development guide](./docs/deployment/local-development.md) (中文) explains how to run CI, verify the commit, and download the prebuilt application. Read [AGENTS.md](./AGENTS.md) before contributing.
+Build, type-check, and test locally first. The [development guide](./docs/deployment/local-development.md) (中文) covers Go, Rust, and the web console. After an authorized push, check the commit SHA and results in [CI](./.github/workflows/ci.yml) for the full database matrix and in [CPR verification](./.github/workflows/cpr.yml) when applicable. Only the [release workflow](./.github/workflows/release.yml) builds and publishes official server releases. Read [AGENTS.md](./AGENTS.md) before contributing.
 
 To merge upstream changes, add the original project as a remote:
 
@@ -195,7 +195,7 @@ Start with the [documentation index](./docs/README.md). Guides under `docs/` are
 | Topic | Document |
 | --- | --- |
 | Architecture | [Overview](./docs/architecture/overview.md) · [Relay performance](./docs/architecture/relay-performance.md) · [Enterprise sites](./docs/architecture/enterprise-multi-tenancy.md) · [Fork features](./docs/architecture/fork-features.md) · [Authentication and sessions](./docs/architecture/authentication.md) |
-| Deployment | [Deployment](./docs/deployment/deployment.md) · [Environment variables](./docs/deployment/environment-variables.md) · [Development and remote builds](./docs/deployment/local-development.md) · [BT Panel](./docs/deployment/bt-panel.md) |
+| Deployment | [Deployment](./docs/deployment/deployment.md) · [Environment variables](./docs/deployment/environment-variables.md) · [Local development and CI](./docs/deployment/local-development.md) · [BT Panel](./docs/deployment/bt-panel.md) |
 | Usage | [API endpoints](./docs/guides/api-endpoints.md) · [Channel settings](./docs/guides/channel-settings.md) · OpenAPI: [management](./docs/openapi/api.json), [relay](./docs/openapi/relay.json) |
 | Extensions | [Task plugins](./pluginkit/README.md) · [Task Plugin API v1](./pluginkit/v1.md) · [RelayKit](./relaykit/README.md) · [TokenKit](./tokenkit/README.md) · [Desktop app](./electron/README.md) |
 | Development | [AGENTS.md](./AGENTS.md) · [Documentation and decisions](./.agents/rules/documentation.md) · [Frontend conventions](./web/AGENTS.md) |
