@@ -4,6 +4,10 @@
 
 布尔值使用 `true` 或 `false`。标注“仅 `true`”的变量只认小写的 `true`。
 
+## 本机测试
+
+`TEST_LOCAL_MATRIX=1` 只用于[本机隔离测试](./local-development.md#企业站验证)，默认关闭。配合 `TEST_MYSQL_DSN` 使用临时 MySQL 库，或配合 `TEST_ORGANIZATION_DATABASES=1` 和 `TEST_POSTGRES_DSN` 运行三库测试。仅使用回环地址和专用 `newapi_test`，测试账号须能创建并清理临时数据库或 schema。不要写入部署配置。
+
 ## 分域运行
 
 先按[业务域分库](./deployment.md#业务域分库)准备空库，隔离账号、网络、日志、目录和备份。每个服务只运行一个实例。统一程序使用子命令或 `NEW_API_SERVICE` 指定角色。两者同时设置时必须一致。独立命令见下表。

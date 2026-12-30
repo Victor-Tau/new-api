@@ -24,7 +24,7 @@ Status: implemented
 
 常规构建中，[邮件插图](../../../../web/email_assets.go)和[平台控制台](../../../../web/console.go)属于同一个 Go 包。仅测试后端时也要有 `web/dist/index.html` 占位。正式发布用相同的构建标签、PGO 配置和架构预热 `./internal/siteapp`。启用 `release_bundle` 后，[独立资源包](../../../../internal/releasebundle/assets.go)集中嵌入前端和网关，两个原有包只引用其中的数据。替换资源时不再触发服务和控制器的重编译。预热只生成包缓存，[最终组装](../../../../makefile)检查真实入口和可执行文件后替换占位，再用同一套参数完成一次静态链接。
 
-[组件工作流](../../../../.github/workflows/release-parts.yml)按目标分开构建两套前端，使用独立检出避免并发改写路由文件。标签构建和无标签演练都让[组装任务](../../../../.github/actions/assemble-linux/action.yml)同时启动，等待本次运行、相同提交的三个链接输入并检查下载摘要。客户站由外部托管，发布任务单独取其静态包。签名发布依赖所有组件、更新策略测试和组装成功，重新校验下载的程序。空标签的演练没有签名和发布步骤。
+[组件工作流](../../../../.github/workflows/release-parts.yml)按目标分开构建两套前端，使用独立检出避免并发改写路由文件。标签构建和无标签演练都让[组装任务](../../../../.github/actions/assemble-linux/action.yml)同时启动，等待本次运行、相同提交的三个链接输入并检查下载摘要。客户站由外部托管，发布任务单独取其静态包。更新策略、TokenKit 对照和数据库矩阵属于测试阶段。选择本机时，显式设置 `TEST_LOCAL_MATRIX=1` 启用[隔离 MySQL 测试](../../../../internal/testdb/mysql.go)和[企业三库测试](../../../../model/organization_user_test.go)，保留回环地址与专用数据库校验。签名发布依赖所有组件和组装成功，重新校验下载的程序。空标签的演练没有签名和发布步骤。
 
 选择远程测试时，在获授权的分支上按提交 SHA 核对 [CI](../../../../.github/workflows/ci.yml) 的多库结果。[发布工作流](../../../../.github/workflows/release.yml) 在同一次运行中构建、签名和发布正式版。开发机无需持有发布密钥。
 

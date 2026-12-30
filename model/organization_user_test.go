@@ -24,7 +24,7 @@ func TestOrganizationUserDatabase(t *testing.T) {
 	if os.Getenv("TEST_ORGANIZATION_DATABASES") != "1" {
 		t.Skip("requires the three PostgreSQL databases created by the tenant matrix")
 	}
-	require.Equal(t, "true", os.Getenv("GITHUB_ACTIONS"))
+	require.True(t, testdb.MatrixEnabled(), "use isolated databases in CI or with TEST_LOCAL_MATRIX=1")
 	base, err := url.Parse(os.Getenv("TEST_POSTGRES_DSN"))
 	require.NoError(t, err)
 	require.Equal(t, "/newapi_test", base.Path)

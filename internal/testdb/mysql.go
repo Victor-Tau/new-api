@@ -14,12 +14,18 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-// The CI service permits creating a new database for every fixture. Neither
+// MatrixEnabled requires an explicit opt-in outside GitHub Actions.
+// Each fixture still checks its own database name and loopback connection.
+func MatrixEnabled() bool {
+	return os.Getenv("GITHUB_ACTIONS") == "true" || os.Getenv("TEST_LOCAL_MATRIX") == "1"
+}
+
+// The disposable service permits creating a new database for every fixture. Neither
 // the default database nor a database supplied by the application is dropped.
 func mysqlSchema(dsn string) (string, func() error, error) {
 	u, err := url.Parse(dsn)
-	if err != nil || os.Getenv("GITHUB_ACTIONS") != "true" || u.Path != "/newapi_test" {
-		return "", nil, errors.New("TEST_MYSQL_DSN must select the CI newapi_test database")
+	if err != nil || !MatrixEnabled() || u.Path != "/newapi_test" {
+		return "", nil, errors.New("TEST_MYSQL_DSN requires an isolated newapi_test database in CI or TEST_LOCAL_MATRIX=1")
 	}
 	admin, err := connectMySQL(dsn)
 	if err != nil {

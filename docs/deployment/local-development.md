@@ -55,13 +55,14 @@ TEST_POSTGRES_DSN='postgres://127.0.0.1:5432/newapi_test?sslmode=disable' make t
 
 ### Rust
 
-使用支持 Rust 2024 的稳定工具链、C 编译器和 OpenSSL 命令行。在 Linux 上检查[独立网关](../../cpr-transfer/README.md)和 [TokenKit](../../tokenkit/README.md#rust-分词)。重建静态库后再运行 Go 对照测试。
+使用支持 Rust 2024 的稳定工具链、C 编译器和 OpenSSL 命令行。在 Linux 上检查[独立网关](../../cpr-transfer/README.md)和 [TokenKit](../../tokenkit/README.md#rust-分词)。重建静态库后再运行 Go 对照测试。发布前在所选测试环境验证更新策略与 TokenKit，发布工作流只构建组件和校验成品。
 
 ```bash
 (cd cpr-transfer && cargo test --locked)
 (cd tokenkit/rust && cargo test --locked)
 make build-tokenkit-rust
-(cd tokenkit && CGO_ENABLED=1 GOWORK=off go test -tags tokenkit_rust -count=1 ./...)
+GOWORK=off go test -count=1 ./internal/update
+(cd tokenkit && CGO_ENABLED=1 GOWORK=off go test -tags tokenkit_rust,netgo,osusergo -ldflags '-extldflags=-static' -count=1 ./...)
 ```
 
 ### 文档
@@ -86,7 +87,7 @@ gh run watch RUN_ID --exit-status
 **无论选择哪种测试方式，正式服务端构建、签名与 GitHub Release 发布都在同一发布工作流中完成。** 按[维护者发布流程](./deployment.md#维护者发布)准备新版本。不得发布本地开发产物。CI 和 CPR 验证不发布、不部署。
 
 1. 在已与远端同步的 `main` 上核对变更和更新日志。用相同选项依次执行 `scripts/publish --check <tag>` 和 `scripts/publish <tag>`，由脚本原子推送发布提交与新标签。
-2. [Release (Linux amd64)](../../.github/workflows/release.yml) 并行构建平台前端、客户前端、Rust 网关和 TokenKit，同步检查更新策略并准备 Go 依赖。组装任务下载同次运行中同一提交的平台前端、网关和原生库，校验下载摘要后静态链接。全部任务通过后，发布任务校验程序摘要，用它制作镜像、更新包和离线安装包。客户静态文件与代理示例单独打包。
+2. [Release (Linux amd64)](../../.github/workflows/release.yml) 并行构建平台前端、客户前端、Rust 网关和 TokenKit，同时准备 Go 依赖。组装任务下载同次运行中同一提交的平台前端、网关和原生库，校验下载摘要后静态链接。全部任务通过后，发布任务校验程序摘要，用它制作镜像、更新包和离线安装包。客户静态文件与代理示例单独打包。
 3. 工作流完成校验和签名后默认直接发布。使用 `--stage` 时，先按维护者发布流程验收草稿。核对 GitHub Release、镜像摘要、签名和安装文件。失败时检查运行日志，不得移动已有标签或覆盖已发布的版本。
 
 主分支的 Go 源码、构建规则或依赖清单变更后，[依赖预热](../../.github/workflows/release-parts.yml)会准备 Cargo 和 Go 缓存。标签可读取主分支缓存。无需等待预热完成即可发版，缓存未命中时会从源码构建。发布时始终根据目标提交重新生成前端和网关，并写入该版本的提交号、构建时间及更新验签公钥。
@@ -142,10 +143,13 @@ chmod +x "new-api-$tag" &&
 
 [CI](../../.github/workflows/ci.yml) 在 PostgreSQL 9.6 和 16 上检验空库初始化、拒绝旧库、重复启动、独立日志、预留和权限。四进程测试还会验证相同编号的个人与企业用户日志、单站离线和配置重投。SQLite、MySQL 和 ClickHouse 用于部分模块测试，生产主库和独立日志库使用 PostgreSQL。矩阵中的旧表升级测试只覆盖模块行为，1.0.0 [拒绝接管旧库](./deployment.md#从旧版迁移)。
 
+本机测试 MySQL 时，使用专用临时实例的回环地址和随机端口，将 `TEST_MYSQL_DSN` 指向 `newapi_test`，用 `TEST_LOCAL_MATRIX=1 go test -count=1 -run '^TestSiteSchemaMatrix$' ./model` 验证。仅在测试命令中设置[本机隔离测试开关](./environment-variables.md#本机测试)。
+
 本地复核时，在专用 PostgreSQL 16 实例创建 `newapi_test`、`platform_test`、`retail_test`、`enterprise_test`、`organization_users_test`、`organization_logs_test` 六个空库。使用能在这些库中创建和清理 schema、创建和切换临时角色的测试账号。停止同实例其他测试，备好上文的非空嵌入页后，从仓库根目录运行以下命令。核对每个目标用例输出 `PASS`，跳过的用例不计入验证。
 
 ```bash
 export TEST_POSTGRES_DSN='postgres://127.0.0.1:5432/newapi_test?sslmode=disable'
+TEST_LOCAL_MATRIX=1 TEST_ORGANIZATION_DATABASES=1 go test -v -count=1 -run '^TestOrganizationUserDatabase$' ./model
 TEST_DOMAIN_DATABASES=1 go test -v -count=1 -run '^TestDomainDatabase$' ./model
 TEST_DOMAIN_DATABASES=1 go test -v -count=1 -run '^TestShared(RelaySite|Socket|Task)Cutover$' ./router
 export TEST_DOMAIN_BIN_DIR="$PWD/build/domain-commands"
