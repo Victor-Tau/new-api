@@ -81,13 +81,13 @@ function SettingsPageFrame(props: SettingsPageFrameProps) {
         actionsContainer={actionsContainer}
         titleStatusContainer={titleStatusContainer}
       >
-        <SectionPageLayout>
+        <SectionPageLayout stackActionsOnMobile>
           <SectionPageLayout.Breadcrumb>
             {props.breadcrumb}
           </SectionPageLayout.Breadcrumb>
           <SectionPageLayout.Title>
-            <span className='inline-flex max-w-full min-w-0 items-center gap-2 align-middle'>
-              <span className='truncate'>{props.title}</span>
+            <span className='inline-flex max-w-full min-w-0 flex-wrap items-center gap-2 align-middle'>
+              <span className='wrap-anywhere'>{props.title}</span>
               <span
                 ref={setTitleStatusContainer}
                 className='inline-flex min-w-0 shrink-0 items-center'
@@ -162,7 +162,10 @@ export function SettingsPage<
           value={retail ? 'retail' : 'platform'}
           onValueChange={(value) => setPersonal(value === 'retail')}
         >
-          <TabsList aria-label={t('View scope')}>
+          <TabsList
+            className='group-data-horizontal/tabs:min-h-11 sm:group-data-horizontal/tabs:min-h-9'
+            aria-label={t('View scope')}
+          >
             <TabsTrigger value='platform'>{t('Platform')}</TabsTrigger>
             <TabsTrigger value='retail'>{t('Personal users')}</TabsTrigger>
           </TabsList>

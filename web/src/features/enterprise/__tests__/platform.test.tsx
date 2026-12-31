@@ -92,6 +92,8 @@ function page(
     organizationRead?: boolean
     firstContract?: boolean
     legacyModels?: string[]
+    channelRead?: boolean
+    publication?: () => unknown
     members?: (path: string, page: number) => unknown
   } = {}
 ) {
@@ -145,13 +147,18 @@ function page(
         ]
       }
       if (url === '/api/option/publication') {
+        if (options.publication) return options.publication()
         return {
           expected_version: 4,
           checksum: 'digest',
-          latest: { expires_at: 0 },
+          latest: {
+            expires_at: Math.floor(Date.now() / 1000) + 600,
+            checksum: 'older',
+          },
           delivery: [{ target: 'enterprise', applied_at: 0, status: 409 }],
           draft: [
             { target: 'relay', channels: [{ id: 6 }] },
+            { target: 'enterprise', channels: [{ id: 6 }] },
             { target: 'retail', groups: [{ ...group, retail_default: true }] },
           ],
         }
@@ -215,6 +222,7 @@ function page(
     permissions: {
       admin_permissions: {
         organization: { read: options.organizationRead ?? true },
+        channel: { read: options.channelRead ?? false },
       },
     },
   })
@@ -754,6 +762,74 @@ test('a reversal requires an original credit and a separate business reference',
   )
 })
 
+test('a read-only operator expands a draft by keyboard without loading the matrix or seeing write actions', async () => {
+  vi.spyOn(selectedSite, 'splitPlatform', 'get').mockReturnValue(true)
+  const { user, read } = page({
+    section: 'model-groups',
+    readonly: true,
+    channelRead: true,
+  })
+  const summary = await screen.findByRole('button', {
+    name: /Chat/,
+    expanded: false,
+  })
+  expect(summary).toHaveTextContent('Enabled')
+  expect(summary).toHaveTextContent('Models 1 · Channels 1')
+  expect(screen.queryByText('chat-mini')).toBeNull()
+  expect(
+    screen.queryByRole('button', {
+      name: /Edit|Create model group|Review configuration/,
+    })
+  ).toBeNull()
+  summary.focus()
+  await user.keyboard('{Enter}')
+  expect(summary).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.getByText('Model allowlist')).toBeVisible()
+  expect(screen.getByText('#6')).toBeVisible()
+  expect(screen.getByText('Open to personal users by default')).toBeVisible()
+  await user.keyboard(' ')
+  expect(summary).toHaveAttribute('aria-expanded', 'false')
+  expect(summary).toHaveFocus()
+  expect(read).not.toHaveBeenCalledWith('/api/admin/model-groups/matrix')
+  expect(read).not.toHaveBeenCalledWith('/api/option/publication')
+})
+
+test('a new draft only saves its chosen channels, without publishing', async () => {
+  const { user, write } = page({ section: 'model-groups' })
+  await user.click(
+    await screen.findByRole('button', { name: 'Create model group' })
+  )
+  const dialog = within(await screen.findByRole('dialog'))
+  await user.type(dialog.getByLabelText('Group code'), 'support')
+  await user.type(dialog.getByLabelText('Display name'), 'Support')
+  await dialog.findByRole('option', { name: 'Vendor A' })
+  await user.selectOptions(dialog.getByLabelText('Vendor'), '8')
+  await user.click(dialog.getByRole('switch', { name: 'Enabled' }))
+  const picker = dialog.getByLabelText('Search by channel name or ID')
+  await user.click(picker)
+  await user.type(picker, '9')
+  await user.click(await screen.findByRole('option', { name: /Backup/ }))
+  expect(await dialog.findByText(/#9 · Backup/)).toBeVisible()
+  await user.type(dialog.getByLabelText('Reason'), 'New service')
+  await user.click(dialog.getByRole('button', { name: 'Save draft' }))
+  await waitFor(() =>
+    expect(write).toHaveBeenCalledWith(
+      'post',
+      '/api/admin/model-groups',
+      expect.objectContaining({
+        version: 0,
+        channel_ids: [9],
+        vendor_id: 8,
+        enabled: true,
+        retail_default: false,
+        public: false,
+      }),
+      { action: 'model_group', organizationID: 0, targetID: 0 }
+    )
+  )
+  expect(write).toHaveBeenCalledTimes(1)
+})
+
 test('saving a permission group preserves its vendor and removes all channels without setting a price', async () => {
   const { user, write } = page({ section: 'model-groups' })
   await user.click(await screen.findByRole('button', { name: 'Edit' }))
@@ -771,7 +847,7 @@ test('saving a permission group preserves its vendor and removes all channels wi
   await user.type(picker, 'Primary')
   await user.click(await screen.findByRole('option', { name: /Primary/ }))
   await user.type(dialog.getByLabelText('Reason'), 'Route retired')
-  await user.click(dialog.getByRole('button', { name: 'Save' }))
+  await user.click(dialog.getByRole('button', { name: 'Save draft' }))
   await waitFor(() =>
     expect(write).toHaveBeenCalledWith(
       'put',
@@ -799,7 +875,7 @@ test('the first vendor assignment keeps just the old models from that vendor', a
   await dialog.findByRole('option', { name: 'Vendor A' })
   await user.selectOptions(dialog.getByLabelText('Vendor'), '8')
   await user.type(dialog.getByLabelText('Reason'), 'Migrate')
-  await user.click(dialog.getByRole('button', { name: 'Save' }))
+  await user.click(dialog.getByRole('button', { name: 'Save draft' }))
   await waitFor(() =>
     expect(write).toHaveBeenCalledWith(
       'put',
@@ -822,7 +898,7 @@ test('a legacy group with no matching model needs an explicit selection before s
   await user.selectOptions(vendor, '8')
   await user.selectOptions(vendor, '9')
   await user.type(dialog.getByLabelText('Reason'), 'Migrate')
-  const save = dialog.getByRole('button', { name: 'Save' })
+  const save = dialog.getByRole('button', { name: 'Save draft' })
   await user.click(save)
   expect(
     await dialog.findByText('Select at least one target model')
@@ -859,10 +935,25 @@ test('choosing a suspended organization still loads its own reconciliation', asy
 test('a platform root confirms the reviewed configuration and can see a failed subscription', async () => {
   vi.spyOn(selectedSite, 'splitPlatform', 'get').mockReturnValue(true)
   const { user, write } = page({ section: 'model-groups' })
-  expect(await screen.findByText(/enterprise.*409/)).toBeInTheDocument()
+  const publication = await screen.findByRole('button', {
+    name: /Published configuration/,
+    expanded: false,
+  })
+  expect(publication).toHaveTextContent('Unpublished changes')
+  expect(publication).toHaveTextContent('Expires within 2 hours')
+  expect(publication).toHaveTextContent('Failed')
+  expect(screen.queryByText('Expires at')).toBeNull()
+  await user.click(publication)
+  expect(screen.getByText('Expires at')).toBeVisible()
+  expect(screen.getByText(/409/)).toBeVisible()
+  await user.click(publication)
+  expect(publication).toHaveAttribute('aria-expanded', 'false')
   await user.click(screen.getByRole('button', { name: 'Review configuration' }))
   const confirm = within(await screen.findByRole('alertdialog'))
-  expect(confirm.getByText(/"id": 6/)).toBeInTheDocument()
+  await user.click(
+    confirm.getByRole('button', { name: 'Configuration details' })
+  )
+  expect(confirm.getByText(/"id": 6/)).toBeVisible()
   expect(await confirm.findByText(/Grant to 3 users/)).toBeVisible()
   expect(write).not.toHaveBeenCalled()
   await user.click(confirm.getByRole('button', { name: 'Publish' }))
@@ -885,4 +976,100 @@ test('the vendor matrix distinguishes free routes from denied models and opens t
   expect(screen.getByText('No access')).toBeVisible()
   await user.click(screen.getByRole('button', { name: /Chat · chat-mini/ }))
   expect(await screen.findByLabelText('Group code')).toHaveValue('chat')
+})
+
+test('expired configuration stays visible after every service acknowledges the unchanged draft', async () => {
+  vi.spyOn(selectedSite, 'splitPlatform', 'get').mockReturnValue(true)
+  page({
+    section: 'model-groups',
+    publication: () => ({
+      checksum: 'same',
+      expected_version: 6,
+      latest: { checksum: 'same', expires_at: 1 },
+      draft: ['retail', 'enterprise', 'relay'].map((target) => ({
+        target,
+        channels: null,
+      })),
+      delivery: ['retail', 'enterprise', 'relay'].map((target) => ({
+        target,
+        status: 200,
+        applied_at: 1,
+      })),
+    }),
+  })
+  const summary = await screen.findByRole('button', {
+    name: /Published configuration/,
+    expanded: false,
+  })
+  expect(summary).toHaveTextContent('Expired')
+  expect(summary).not.toHaveTextContent('Unpublished changes')
+  expect(summary).not.toHaveTextContent('Applied')
+})
+
+test('initial publication failure offers a retry and does not hide drafts', async () => {
+  vi.spyOn(selectedSite, 'splitPlatform', 'get').mockReturnValue(true)
+  const publication = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('Unavailable'))
+    .mockResolvedValue({
+      checksum: 'first',
+      expected_version: 0,
+      latest: { expires_at: 0, checksum: '' },
+      draft: [],
+      delivery: [],
+    })
+  const { user } = page({ section: 'model-groups', publication })
+  expect(
+    await screen.findByText('Could not load publication status')
+  ).toBeVisible()
+  expect(screen.getByRole('button', { name: /Chat/ })).toBeVisible()
+  await user.click(
+    screen.getByRole('button', { name: 'Refresh configuration' })
+  )
+  expect(await screen.findByText('Not published')).toBeVisible()
+  expect(screen.queryByText('Applied')).toBeNull()
+})
+
+test('refreshing receipts marks the current version applied only after the final service confirms', async () => {
+  vi.spyOn(selectedSite, 'splitPlatform', 'get').mockReturnValue(true)
+  const expires = Math.floor(Date.now() / 1000) + 86400
+  const snapshot = {
+    checksum: 'active',
+    expected_version: 7,
+    latest: { checksum: 'active', expires_at: expires },
+    draft: ['retail', 'enterprise', 'relay'].map((target) => ({
+      target,
+      channels: [],
+    })),
+  }
+  const earlier = [
+    { target: 'retail', status: 200, applied_at: 100 },
+    { target: 'enterprise', status: 200, applied_at: 101 },
+  ]
+  const publication = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ...snapshot,
+      delivery: [...earlier, { target: 'relay', status: 0, applied_at: 0 }],
+    })
+    .mockResolvedValue({
+      ...snapshot,
+      delivery: [...earlier, { target: 'relay', status: 200, applied_at: 102 }],
+    })
+  const { user, write } = page({ section: 'model-groups', publication })
+  const status = await screen.findByRole('button', {
+    name: /Published configuration/,
+    expanded: false,
+  })
+  expect(status).toHaveTextContent('Pending')
+  expect(status).not.toHaveTextContent('Applied')
+  await user.click(status)
+  expect(screen.getByText('Version v7')).toBeVisible()
+  await user.click(
+    screen.getByRole('button', { name: 'Refresh configuration' })
+  )
+  await waitFor(() => expect(status).toHaveTextContent('Applied'))
+  expect(status).not.toHaveTextContent('Pending')
+  expect(screen.getByText('Model services')).toBeVisible()
+  expect(write).not.toHaveBeenCalled()
 })

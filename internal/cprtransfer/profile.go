@@ -79,27 +79,51 @@ func Resolve(name, origin string) (*Profile, error) {
 func resolve(name, origin string, managed bool) (*Profile, error) {
 	profiles.Lock()
 	defer profiles.Unlock()
-	b, err := os.ReadFile(os.Getenv("CPR_TRANSFER_PROFILES_FILE"))
-	var manifest struct {
-		Profiles map[string]config `json:"profiles"`
-	}
-	if err != nil || len(b) > 1<<20 || name == "" || common.Unmarshal(b, &manifest) != nil {
-		return nil, ErrProfile
-	}
-	cfg, ok := manifest.Profiles[name]
-	if !ok {
-		return nil, ErrUnknownProfile
+	var cfg config
+	var b, ca, cert, key []byte
+	if installed != nil {
+		p, ok := installed.Profiles[name]
+		if !ok {
+			return nil, ErrUnknownProfile
+		}
+		cfg = p.config
+		ca, cert, key = []byte(p.CAPEM), []byte(p.CertPEM), []byte(p.KeyPEM)
+		b, _ = common.Marshal(cfg)
+	} else {
+		var err error
+		b, err = os.ReadFile(os.Getenv("CPR_TRANSFER_PROFILES_FILE"))
+		var manifest struct {
+			Profiles map[string]config `json:"profiles"`
+		}
+		if err != nil || len(b) > 1<<20 || name == "" || common.Unmarshal(b, &manifest) != nil {
+			return nil, ErrProfile
+		}
+		var ok bool
+		cfg, ok = manifest.Profiles[name]
+		if !ok {
+			return nil, ErrUnknownProfile
+		}
+		for k, v := range profiles.current {
+			if _, exists := manifest.Profiles[k]; !exists {
+				v.Direct.CloseIdleConnections()
+				v.private.CloseIdleConnections()
+				delete(profiles.current, k)
+			}
+		}
+		if ca, err = os.ReadFile(cfg.CA); err != nil {
+			return nil, ErrProfile
+		}
+		if cert, err = os.ReadFile(cfg.Cert); err != nil {
+			return nil, ErrProfile
+		}
+		if key, err = os.ReadFile(cfg.Key); err != nil {
+			return nil, ErrProfile
+		}
 	}
 	if !managed && cfg.Origin != origin {
 		return nil, ErrOrigin
 	}
-	if cfg.Origin == cfg.Transfer || (cfg.MaxRawMiB != nil && !validRawMiB(*cfg.MaxRawMiB)) {
-		return nil, ErrProfile
-	}
-	ca, e1 := os.ReadFile(cfg.CA)
-	cert, e2 := os.ReadFile(cfg.Cert)
-	key, e3 := os.ReadFile(cfg.Key)
-	if e1 != nil || e2 != nil || e3 != nil {
+	if cfg.Origin == cfg.Transfer || cfg.MaxRawMiB != nil && !validRawMiB(*cfg.MaxRawMiB) {
 		return nil, ErrProfile
 	}
 	id := targetID(cfg, ca, cert)
@@ -131,12 +155,9 @@ func resolve(name, origin string, managed bool) (*Profile, error) {
 	}
 	p.Direct = p.originEndpoint.client(false)
 	p.private = p.transferEndpoint.client(true)
-	for k, v := range profiles.current {
-		if _, exists := manifest.Profiles[k]; !exists || k == name {
-			v.Direct.CloseIdleConnections()
-			v.private.CloseIdleConnections()
-			delete(profiles.current, k)
-		}
+	if old != nil {
+		old.Direct.CloseIdleConnections()
+		old.private.CloseIdleConnections()
 	}
 	profiles.current[name] = p
 	return p, nil

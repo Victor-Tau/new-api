@@ -25,6 +25,8 @@ import { z } from 'zod'
 /** User status: 1 = enabled, 2 = disabled, 3+ = other states */
 export const userStatusSchema = z.number()
 export type UserStatus = z.infer<typeof userStatusSchema>
+const discountSource = z.enum(['manual', 'VIP', 'student'])
+export type DiscountSource = z.infer<typeof discountSource>
 
 export const userSchema = z.object({
   version: z.number().int().positive().optional(),
@@ -45,6 +47,7 @@ export const userSchema = z.object({
   effective_groups: z.record(z.string(), z.string()).optional(),
   review_permissions: z.boolean().optional(),
   active_discounts: z.array(z.string()).optional(),
+  discount_sources: z.record(z.string(), discountSource).optional(),
   price_group: z.string().optional(),
   model_count: z.number().optional(),
   growth_amount: z.number().optional(),

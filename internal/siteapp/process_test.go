@@ -27,6 +27,7 @@ import (
 	"github.com/QuantumNous/new-api/internal/mesh"
 	"github.com/QuantumNous/new-api/internal/meshtest"
 	"github.com/QuantumNous/new-api/internal/publication"
+	"github.com/QuantumNous/new-api/internal/serviceconfig"
 	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -76,7 +77,7 @@ func TestDomainProcesses(t *testing.T) {
 
 func TestDemoBrowser(t *testing.T) {
 	if os.Getenv("TEST_DEMO_BROWSER") != "1" {
-		t.Skip("requires an embedded platform build and local Playwright")
+		t.Skip("requires platform and customer builds and local Playwright")
 	}
 	testDomainProcesses(t, true)
 }
@@ -177,10 +178,11 @@ func testDomainProcesses(t *testing.T, browser bool) {
 	}
 	var runBrowser func(string)
 	if browser {
-		runBrowser = demoBrowser(t, platform, platformDB, stores)
+		runBrowser = demoBrowser(t, platform, retail, platformDB, stores)
 	}
 	var baseVersion int64
-	if previous != "" {
+	// Only pre-removal databases contain the retired plugin tables.
+	if previous != "" && platformDB.Migrator().HasTable("task_plugins") {
 		baseVersion = 7
 		seedPreviousRelease(t, services, stores, platformDB, baseVersion)
 	}
@@ -263,6 +265,7 @@ func testDomainProcesses(t *testing.T, browser bool) {
 		return
 	}
 	start(domain.Relay)
+	configureRelay(t, platformDB, previous != "")
 	waitFor(baseVersion+1, 3)
 	require.FileExists(t, filepath.Join(relay.dir, "policy.json"))
 	platform.stop(t)
@@ -447,7 +450,9 @@ func midjourneyFixture(t *testing.T, platform *gorm.DB, relay, retail *process, 
 		}
 	}))
 	t.Cleanup(upstream.Close)
-	relay.env = append(relay.env, `RELAY_UPSTREAM_CHANNEL_77={"type":2,"allow_http":true,"base_url":"`+upstream.URL+`","key":"mj-upstream-test"}`)
+	if os.Getenv("TEST_PREVIOUS_DOMAIN_INIT") != "" {
+		relay.env = append(relay.env, `RELAY_UPSTREAM_CHANNEL_77={"type":2,"allow_http":true,"base_url":"`+upstream.URL+`","key":"old-fixture"}`)
+	}
 	require.NoError(t, platform.Create(&model.Channel{Id: 77, Type: constant.ChannelTypeMidjourney, Status: common.ChannelStatusEnabled, Name: "mj", BaseURL: &upstream.URL, Group: "VIP0", Models: "mj_imagine"}).Error)
 	group := model.ModelGroup{Code: "VIP0", Name: "Midjourney", Enabled: true, BaseRatio: 1}
 	require.NoError(t, platform.Create(&group).Error)
@@ -557,4 +562,61 @@ func seedPreviousRelease(t *testing.T, services map[string]*process, stores map[
 			require.EqualValues(t, 1, n)
 		})
 	}
+}
+
+// The platform has already authorized this command. Exercise the full TLS
+// boundary, local custody, a configuration restart and actual user calls.
+func configureRelay(t *testing.T, db *gorm.DB, legacy bool) {
+	var channel model.Channel
+	require.NoError(t, db.First(&channel, 77).Error)
+	draft := publication.RelayDraft(channel)
+	send := func(cmd map[string]any, channel bool, out any) bool {
+		body := map[string]any{"command": cmd}
+		if channel {
+			body["draft"] = draft
+		}
+		raw, err := common.Marshal(body)
+		require.NoError(t, err)
+		resp, err := mesh.Do(t.Context(), domain.Relay, "/configuration/service", raw)
+		if err != nil {
+			return false
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			return false
+		}
+		data, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.NotContains(t, string(data), "mj-upstream-test")
+		return common.Unmarshal(data, out) == nil
+	}
+	var state publication.CredentialState
+	inspect := map[string]any{"service": "relay", "channel_id": 77, "action": "inspect"}
+	require.Eventually(t, func() bool { return send(inspect, true, &state) }, 20*time.Second, 150*time.Millisecond)
+	if legacy {
+		require.Equal(t, "environment", state.Source)
+	} else {
+		require.Equal(t, "missing", state.Source)
+	}
+	require.True(t, send(map[string]any{"service": "relay", "channel_id": 77, "revision": state.Revision, "action": "replace", "credential": map[string]any{"allow_http": true, "keys": []string{"mj-upstream-test"}}}, true, &state))
+	require.Equal(t, "managed", state.Source)
+	var settings serviceconfig.Status
+	read := map[string]any{"service": "relay", "action": "inspect"}
+	require.True(t, send(read, false, &settings))
+	require.True(t, send(map[string]any{"service": "relay", "action": "save", "revision": settings.Revision, "changes": map[string]string{"RELAY_TIMEOUT": "47"}}, false, &settings))
+	require.Equal(t, "saved", settings.Phase)
+	require.True(t, send(map[string]any{"service": "relay", "action": "restart", "revision": settings.Revision}, false, &settings))
+	require.Eventually(t, func() bool {
+		if !send(read, false, &settings) || settings.Phase != "active" {
+			return false
+		}
+		for _, field := range settings.Fields {
+			if field.Name == "RELAY_TIMEOUT" {
+				return field.Managed && field.Value == "47"
+			}
+		}
+		return false
+	}, 25*time.Second, 200*time.Millisecond)
+	require.True(t, send(inspect, true, &state))
+	require.Equal(t, 1, state.Count)
 }

@@ -62,6 +62,7 @@ export function AuthenticatedLayout(props: AuthenticatedLayoutProps) {
             <AppSidebar />
             <SidebarInset
               id='content'
+              tabIndex={-1}
               className={cn(
                 '@container/content',
                 'h-[calc(100svh-var(--app-header-height,0px))]',

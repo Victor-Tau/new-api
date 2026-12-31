@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { StaticDataTable } from '@/components/data-table'
@@ -25,38 +25,39 @@ import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { MultiSelect } from '@/components/multi-select'
 import { Button } from '@/components/ui/button'
+import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { useMatrix, type MatrixRow } from '@/features/enterprise/lib/use-matrix'
+import type { useMatrix, MatrixRow } from '@/features/enterprise/lib/use-matrix'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
 
-import type { Rate } from './retail-policy'
+import { validMultiplier, type Rate } from './retail-policy'
 import { RateInput } from './retail-rates'
 
-export function RetailComparison(props: {
-  rates: Rate[]
+export function RetailBatchOverrides(props: {
+  rows: MatrixRow[]
   rate: Rate
   onChange: (rate: Rate) => void
 }) {
   const { t } = useTranslation()
+  const id = useId()
   const [level, setLevel] = useState<'vendors' | 'models'>('models')
   const [targets, setTargets] = useState<string[]>([])
   const [value, setValue] = useState(1)
-  const matrix = useMatrix()
-  if (matrix.isPending) return <LoadingState />
-  if (matrix.isError) {
-    return <ErrorState onRetry={() => void matrix.refetch()} />
-  }
-  const vendors = new Map(
-    matrix.data.map((row) => [String(row.vendor_id), row.vendor])
-  )
-  const options =
-    level === 'vendors'
-      ? Array.from(vendors, ([value, label]) => ({ value, label }))
-      : matrix.data.map((row) => ({
-          value: row.model,
-          label: row.model,
-          hint: row.vendor,
-        }))
+  const options = useMemo(() => {
+    if (level === 'models') {
+      return props.rows.map((row) => ({
+        value: row.model,
+        label: row.model,
+        hint: row.vendor,
+      }))
+    }
+    const vendors = new Map(
+      props.rows
+        .filter((row) => row.vendor_id > 0)
+        .map((row) => [String(row.vendor_id), row.vendor])
+    )
+    return Array.from(vendors, ([value, label]) => ({ value, label }))
+  }, [level, props.rows])
   function apply(remove: boolean) {
     const next = { ...props.rate[level] }
     for (const key of targets) {
@@ -66,6 +67,72 @@ export function RetailComparison(props: {
     props.onChange({ ...props.rate, [level]: next })
     setTargets([])
   }
+  return (
+    <div className='bg-muted/50 grid gap-3 rounded-xl p-4'>
+      <h3 className='text-sm font-medium'>{t('Batch overrides')}</h3>
+      <div className='grid min-w-0 gap-2 sm:grid-cols-[auto_minmax(0,1fr)]'>
+        <NativeSelect
+          aria-label={t('Override level')}
+          value={level}
+          onChange={(e) => {
+            setLevel(e.target.value === 'vendors' ? 'vendors' : 'models')
+            setTargets([])
+          }}
+        >
+          <NativeSelectOption value='models'>{t('Models')}</NativeSelectOption>
+          <NativeSelectOption value='vendors'>
+            {t('Vendors')}
+          </NativeSelectOption>
+        </NativeSelect>
+        <Label className='sr-only' htmlFor={id}>
+          {level === 'models' ? t('Models') : t('Vendors')}
+        </Label>
+        <MultiSelect
+          id={id}
+          selected={targets}
+          onChange={setTargets}
+          options={options}
+          allowCreate={false}
+          maxVisibleChips={4}
+        />
+      </div>
+      <div className='flex flex-wrap items-end gap-2'>
+        <RateInput
+          value={value}
+          onChange={setValue}
+          label={t('Multiplier')}
+          max={10000}
+        />
+        <Button
+          type='button'
+          disabled={!targets.length || !validMultiplier(value, 10000)}
+          onClick={() => apply(false)}
+        >
+          {t('Apply to selection')}
+        </Button>
+        <Button
+          type='button'
+          variant='outline'
+          disabled={!targets.length}
+          onClick={() => apply(true)}
+        >
+          {t('Restore inheritance')}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+export function RetailComparison(props: {
+  rates: Rate[]
+  matrix: ReturnType<typeof useMatrix>
+}) {
+  const { t } = useTranslation()
+  const matrix = props.matrix
+  if (matrix.isPending) return <LoadingState />
+  if (matrix.isError) {
+    return <ErrorState onRetry={() => void matrix.refetch()} />
+  }
   const money = (value: number) =>
     formatBillingCurrencyFromUSD(value, { digitsSmall: 10, digitsLarge: 6 })
   const quote = (row: MatrixRow, rate: Rate) => {
@@ -74,6 +141,7 @@ export function RetailComparison(props: {
       : undefined
     const vendor = rate.vendors?.[row.vendor_id]
     const ratio = model ?? vendor ?? rate.global
+    if (!validMultiplier(ratio, 10000)) return t('Invalid multiplier')
     let rule = t('Inherited global rate')
     if (model !== undefined) rule = t('Model override')
     else if (vendor !== undefined) rule = t('Inherited vendor rate')
@@ -88,61 +156,6 @@ export function RetailComparison(props: {
   }
   return (
     <div className='grid min-w-0 gap-4'>
-      <div className='bg-muted/50 grid gap-3 rounded-xl p-4'>
-        <h3 className='text-sm font-medium'>
-          {t('Batch overrides')} · {props.rate.name}
-        </h3>
-        <div className='grid min-w-0 gap-2 sm:grid-cols-[auto_1fr]'>
-          <NativeSelect
-            aria-label={t('Override level')}
-            value={level}
-            onChange={(e) => {
-              setLevel(e.target.value === 'vendors' ? 'vendors' : 'models')
-              setTargets([])
-            }}
-          >
-            <NativeSelectOption value='models'>
-              {t('Models')}
-            </NativeSelectOption>
-            <NativeSelectOption value='vendors'>
-              {t('Vendors')}
-            </NativeSelectOption>
-          </NativeSelect>
-          <MultiSelect
-            selected={targets}
-            onChange={setTargets}
-            options={options}
-            allowCreate={false}
-            maxVisibleChips={4}
-          />
-        </div>
-        <div className='flex flex-wrap items-end gap-2'>
-          <RateInput
-            value={value}
-            onChange={setValue}
-            label={t('Multiplier')}
-            max={10000}
-          />
-          <Button
-            type='button'
-            disabled={
-              !targets.length ||
-              !(value === 0 || (value >= 0.000001 && value <= 10000))
-            }
-            onClick={() => apply(false)}
-          >
-            {t('Apply to selection')}
-          </Button>
-          <Button
-            type='button'
-            variant='outline'
-            disabled={!targets.length}
-            onClick={() => apply(true)}
-          >
-            {t('Restore inheritance')}
-          </Button>
-        </div>
-      </div>
       <h3 className='font-medium'>{t('Compare price lists')}</h3>
       <p className='text-muted-foreground text-sm'>
         {t(

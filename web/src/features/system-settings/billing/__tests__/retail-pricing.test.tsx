@@ -24,6 +24,7 @@ import {
   waitFor,
   within,
 } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { useState, type ReactNode } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -43,7 +44,8 @@ const sample = {
     { name: 'VIP1', global: 0.95 },
     { name: 'student', global: 0.8 },
   ],
-  customers: { '41': { price: 'sale' }, '42': { price: 'sale' } },
+  used_prices: ['sale'],
+  used_discounts: [],
 }
 function Fixture(props: { children: ReactNode }) {
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
@@ -82,17 +84,26 @@ function setup(children: ReactNode) {
   const put = vi
     .spyOn(api, 'put')
     .mockResolvedValue({ data: { success: true } })
-  render(<Fixture>{children}</Fixture>)
-  return put
+  const { rerender } = render(<Fixture>{children}</Fixture>)
+  return {
+    put,
+    rerender: (child: ReactNode) => rerender(<Fixture>{child}</Fixture>),
+  }
 }
 afterEach(() => vi.restoreAllMocks())
 
-it('preserves assignment when adding model and vendor overrides', async () => {
-  const put = setup(<RetailPricingSection raw={JSON.stringify(sample)} />)
-  fireEvent.change(screen.getByLabelText('Price group'), {
-    target: { value: 'sale' },
-  })
+function card(name: string) {
+  return screen.getByRole('button', { name: new RegExp(name) })
+}
+
+it('sends only the price rules and version when adding model and vendor overrides', async () => {
+  const { put } = setup(<RetailPricingSection raw={JSON.stringify(sample)} />)
+  expect(screen.queryByLabelText('User ID')).toBeNull()
+  expect(card('sale')).toHaveAttribute('aria-expanded', 'false')
+  expect(card('sale')).toHaveTextContent('×0.1')
+  fireEvent.click(card('sale'))
   const sale = within(screen.getByRole('group', { name: 'sale' }))
+  expect(sale.queryByRole('button', { name: 'Remove group' })).toBeNull()
   await sale.findByRole('option', { name: 'Claude' })
   fireEvent.change(sale.getByLabelText('Vendor'), { target: { value: '77' } })
   fireEvent.click(sale.getByRole('button', { name: 'Add vendor' }))
@@ -108,7 +119,7 @@ it('preserves assignment when adding model and vendor overrides', async () => {
   const body = put.mock.calls[0][1] as { key: string; value: string }
   expect(body.key).toBe('RetailPricing')
   expect(JSON.parse(body.value)).toEqual({
-    ...sample,
+    version: sample.version,
     prices: [
       sample.prices[0],
       { ...sample.prices[1], vendors: { 77: 0.25 }, models: { opus: 0.2 } },
@@ -116,36 +127,37 @@ it('preserves assignment when adding model and vendor overrides', async () => {
   })
 })
 
-it('changes one customer order without changing global order or granting membership', async () => {
-  const put = setup(
-    <RetailPricingSection raw={JSON.stringify(sample)} discounts />
+it('keeps discounts in application order until explicitly moved and saves only global rules', async () => {
+  const { put } = setup(
+    <RetailPricingSection
+      raw={JSON.stringify({ ...sample, used_discounts: ['VIP1'] })}
+      discounts
+    />
   )
-  fireEvent.change(screen.getByLabelText('User ID'), {
-    target: { value: '41' },
+  expect(screen.queryByLabelText('User ID')).toBeNull()
+  fireEvent.click(card('student'))
+  fireEvent.click(card('VIP1'))
+  expect(card('student')).toHaveAttribute('aria-expanded', 'true')
+  const vip = within(screen.getByRole('group', { name: 'VIP1' }))
+  expect(vip.queryByRole('button', { name: 'Remove group' })).toBeNull()
+  expect(vip.getByRole('button', { name: 'Move up' })).toBeDisabled()
+  const student = within(screen.getByRole('group', { name: 'student' }))
+  fireEvent.change(student.getByLabelText('Global multiplier'), {
+    target: { value: '0.7' },
   })
-  expect(screen.getByRole('switch', { name: 'student' })).not.toBeChecked()
-  const moves = screen.getAllByRole('button', { name: 'Move up' })
-  const last = moves.at(-1)
-  if (!last) throw new Error('Missing order controls')
-  fireEvent.click(last)
-  expect(screen.getByText('Custom order')).toBeVisible()
-  fireEvent.change(screen.getByLabelText('User ID'), {
-    target: { value: '42' },
-  })
-  expect(screen.getByText('Global order')).toBeVisible()
+  fireEvent.click(student.getByRole('button', { name: 'Move up' }))
+  expect(student.getByRole('button', { name: 'Move up' })).toBeDisabled()
+  expect(student.getByLabelText('Global multiplier')).toHaveValue(0.7)
   fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
   await waitFor(() => expect(put).toHaveBeenCalledOnce())
   const body = put.mock.calls[0][1] as { value: string }
   expect(JSON.parse(body.value)).toEqual({
-    ...sample,
-    customers: {
-      ...sample.customers,
-      41: { price: 'sale', order: ['student', 'VIP1'] },
-    },
+    version: sample.version,
+    discounts: [{ name: 'student', global: 0.7 }, sample.discounts[0]],
   })
 })
 
-it('keeps student eligibility automatic, including when customizing order', () => {
+it('protects automatic email discounts against removal', () => {
   setup(
     <RetailPricingSection
       raw={JSON.stringify(sample)}
@@ -153,22 +165,97 @@ it('keeps student eligibility automatic, including when customizing order', () =
       discounts
     />
   )
-  fireEvent.change(screen.getByLabelText('User ID'), {
-    target: { value: '41' },
+  expect(card('student')).toHaveTextContent('Automatic')
+  fireEvent.click(card('student'))
+  expect(screen.queryByRole('button', { name: 'Remove group' })).toBeNull()
+})
+
+it.each([
+  [false, 'Add price group'],
+  [true, 'Add discount group'],
+] as const)(
+  'creates a focused draft only after confirming the name (discounts = %s)',
+  async (discounts, label) => {
+    const user = userEvent.setup()
+    const { put } = setup(
+      <RetailPricingSection
+        raw={JSON.stringify({ ...sample, discounts: [] })}
+        discounts={discounts}
+      />
+    )
+    const add = screen.getByRole('button', { name: label })
+    await user.click(add)
+    expect(screen.getByLabelText('Group name')).toHaveFocus()
+    await user.type(screen.getByLabelText('Group name'), 'trial')
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(add).toHaveFocus()
+    expect(screen.queryByText('trial')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled()
+    await user.click(add)
+    const input = screen.getByLabelText('Group name')
+    await user.type(input, discounts ? 'vip1' : 'default')
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByRole('button', { name: 'Add group' })).toBeDisabled()
+    await user.clear(input)
+    await user.type(input, 'trial{Enter}')
+    expect(card('trial')).toHaveAttribute('aria-expanded', 'true')
+    const global = screen.getByLabelText('Global multiplier')
+    expect(global).toHaveFocus()
+    expect(global).toHaveValue(1)
+    expect(put).not.toHaveBeenCalled()
+  }
+)
+
+it('returns to an invalid override inside a collapsed discount group on save', async () => {
+  const { put } = setup(
+    <RetailPricingSection raw={JSON.stringify(sample)} discounts />
+  )
+  fireEvent.click(card('VIP1'))
+  fireEvent.change(screen.getByLabelText('Model name'), {
+    target: { value: 'opus' },
   })
-  expect(screen.getByText('student · Automatic')).toBeVisible()
-  expect(screen.queryByRole('switch', { name: 'student' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Add model' }))
+  const input = screen.getByLabelText('opus')
+  fireEvent.change(input, { target: { value: '0' } })
+  expect(input).toHaveAttribute('aria-invalid', 'true')
+  fireEvent.click(card('VIP1'))
+  expect(card('VIP1')).toHaveTextContent('Invalid multiplier')
+  await waitFor(() => expect(input).not.toBeVisible())
+  fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+  expect(card('VIP1')).toHaveAttribute('aria-expanded', 'true')
+  await waitFor(() => expect(input).toHaveFocus())
+  expect(input).toBeVisible()
+  expect(put).not.toHaveBeenCalled()
+})
+
+it('does not overwrite an unsaved draft or submit it against a newer version', () => {
+  const { put, rerender } = setup(
+    <RetailPricingSection raw={JSON.stringify(sample)} />
+  )
+  fireEvent.click(card('sale'))
+  fireEvent.change(screen.getByLabelText('Global multiplier'), {
+    target: { value: '0.25' },
+  })
+  rerender(
+    <RetailPricingSection raw={JSON.stringify({ ...sample, version: 6 })} />
+  )
+  expect(screen.getByLabelText('Global multiplier')).toHaveValue(0.25)
+  expect(screen.getByRole('alert')).toHaveTextContent(/changed/)
+  expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: 'Reset' }))
+  expect(card('sale')).toHaveTextContent('×0.1')
+  expect(put).not.toHaveBeenCalled()
 })
 
 it('keeps invalid saved policy read-only and sends no update', () => {
-  const put = setup(<RetailPricingSection raw='{}' />)
+  const { put } = setup(<RetailPricingSection raw='{}' />)
   expect(screen.getByRole('alert')).toHaveTextContent('Failed to load settings')
   expect(screen.queryByRole('button', { name: 'Save Changes' })).toBeNull()
   expect(put).not.toHaveBeenCalled()
 })
 
 it('saves stacking and amount discounts independently of consumption pricing', async () => {
-  const put = setup(
+  const { put } = setup(
     <TopUpDiscountSection
       settings={{
         TopupGroupRatio: '{"VIP1":0.99}',
@@ -197,9 +284,10 @@ it('saves stacking and amount discounts independently of consumption pricing', a
 })
 
 it('applies a zero override to one list without affecting another list', async () => {
-  const put = setup(<RetailPricingSection raw={JSON.stringify(sample)} />)
-  const group = screen.getByLabelText('Price group')
-  fireEvent.change(group, { target: { value: 'sale' } })
+  const { put } = setup(<RetailPricingSection raw={JSON.stringify(sample)} />)
+  const user = userEvent.setup()
+  card('sale').focus()
+  await user.keyboard('{Enter}')
   expect(await screen.findByText('Compare price lists')).toBeVisible()
   fireEvent.change(screen.getByLabelText('Model name'), {
     target: { value: 'opus' },
@@ -207,10 +295,18 @@ it('applies a zero override to one list without affecting another list', async (
   fireEvent.click(screen.getByRole('button', { name: 'Add model' }))
   fireEvent.change(screen.getByLabelText('opus'), { target: { value: '0' } })
   expect(screen.getByText(/^Model override ·/)).toHaveTextContent('×0')
-  fireEvent.change(group, { target: { value: 'default' } })
-  expect(screen.queryByLabelText('opus')).toBeNull()
-  fireEvent.change(group, { target: { value: 'sale' } })
-  expect(screen.getByLabelText('opus')).toHaveValue(0)
+  fireEvent.change(screen.getByLabelText('Model name'), {
+    target: { value: 'draft' },
+  })
+  fireEvent.click(card('default'))
+  expect(card('sale')).toHaveAttribute('aria-expanded', 'true')
+  fireEvent.click(card('sale'))
+  expect(card('sale')).toHaveAttribute('aria-expanded', 'false')
+  expect(card('default')).toHaveAttribute('aria-expanded', 'true')
+  fireEvent.click(card('sale'))
+  const sale = within(screen.getByRole('group', { name: 'sale' }))
+  expect(sale.getByLabelText('opus')).toHaveValue(0)
+  expect(sale.getByLabelText('Model name')).toHaveValue('draft')
   fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
   await waitFor(() => expect(put).toHaveBeenCalledOnce())
   const body = put.mock.calls[0][1] as { value: string }
@@ -218,4 +314,31 @@ it('applies a zero override to one list without affecting another list', async (
     sample.prices[0],
     { ...sample.prices[1], models: { opus: 0 } },
   ])
+})
+
+it('retains a batch selection on collapse and restores inheritance for only that group', async () => {
+  const user = userEvent.setup()
+  setup(<RetailPricingSection raw={JSON.stringify(sample)} />)
+  fireEvent.click(card('sale'))
+  const models = await screen.findByLabelText('Models')
+  await user.click(models)
+  await user.click(await screen.findByRole('option', { name: /opus/ }))
+  await user.keyboard('{Escape}')
+  fireEvent.change(screen.getByLabelText('Multiplier'), {
+    target: { value: '0.23' },
+  })
+  fireEvent.click(card('sale'))
+  fireEvent.click(card('default'))
+  fireEvent.click(card('sale'))
+  const sale = within(screen.getByRole('region', { name: /sale/ }))
+  expect(sale.getByLabelText('Multiplier')).toHaveValue(0.23)
+  fireEvent.click(sale.getByRole('button', { name: 'Apply to selection' }))
+  expect(screen.getByText(/^Model override ·/)).toHaveTextContent('×0.23')
+  expect(screen.getByText(/^Inherited global rate ·/)).toHaveTextContent('×1')
+  await user.click(models)
+  await user.click(await screen.findByRole('option', { name: /opus/ }))
+  await user.keyboard('{Escape}')
+  fireEvent.click(sale.getByRole('button', { name: 'Restore inheritance' }))
+  expect(screen.queryByText(/^Model override ·/)).toBeNull()
+  expect(screen.getAllByText(/^Inherited global rate ·/)).toHaveLength(2)
 })

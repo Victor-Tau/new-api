@@ -53,7 +53,9 @@ afterEach(() => {
   useAuthStore.getState().auth.reset()
 })
 
-async function renderUsers(initialEntry = '/users/') {
+const partner = 'manual-partner-'.repeat(8)
+
+async function renderUsers(initialEntry = '/users/', discounts = true) {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/user/access/options') {
       return {
@@ -86,7 +88,10 @@ async function renderUsers(initialEntry = '/users/') {
               effective_groups: { premium: 'Premium' },
               price_group: 'sale',
               model_count: 2,
-              active_discounts: ['VIP1'],
+              active_discounts: discounts ? [partner, 'VIP1', 'campus'] : [],
+              discount_sources: discounts
+                ? { [partner]: 'manual', VIP1: 'VIP', campus: 'student' }
+                : {},
             },
           ],
           total: 1,
@@ -211,4 +216,26 @@ it('combines the effective price and permission filters and ignores the legacy g
     screen.getByRole('columnheader', { name: 'Price group' })
   ).toBeVisible()
   expect(screen.getByText('Premium')).toBeVisible()
+})
+
+it('lists every discount group in application order and shows where each came from', async () => {
+  await renderUsers()
+  expect(
+    screen.getByRole('columnheader', { name: 'Discount groups' })
+  ).toBeVisible()
+  const groups = within(
+    screen.getByRole('list', { name: 'Discount groups' })
+  ).getAllByRole('listitem')
+  expect(groups).toHaveLength(3)
+  expect(within(groups[0]).getByText(partner)).toHaveClass('wrap-anywhere')
+  expect(groups[0]).toHaveTextContent('Manual assignment')
+  expect(groups[1]).toHaveTextContent('VIP1')
+  expect(groups[1]).toHaveTextContent('Automatic VIP')
+  expect(groups[2]).toHaveTextContent('campus')
+  expect(groups[2]).toHaveTextContent('Automatic student discount')
+})
+
+it('shows None when the account has no eligible discounts', async () => {
+  await renderUsers('/users/', false)
+  expect(screen.getByRole('cell', { name: 'None' })).toBeVisible()
 })

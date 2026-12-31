@@ -24,6 +24,7 @@ import type { CustomOAuthBinding } from '@/lib/oauth'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type {
+  DiscountSource,
   User,
   GetUsersParams,
   GetUsersResponse,
@@ -300,14 +301,16 @@ export type AccessOptions = {
   version: number
   groups: { code: string; name: string; retail_default: boolean }[]
   prices: string[]
-  discounts: { name: string; source: 'manual' | 'VIP' | 'student' }[]
+  discounts: { name: string; source: DiscountSource }[]
 }
 export type AccessDetail = {
+  version: number
   grants: string[] | null
   preferences: { excluded?: string[]; closed?: boolean; inherited?: string[] }
   effective_groups: Record<string, string>
   price_group: string
   active_discounts: string[]
+  discount_sources: Record<string, DiscountSource>
   order: string[] | null
   review: boolean
   preview: {

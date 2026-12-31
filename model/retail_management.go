@@ -56,7 +56,7 @@ func (c RetailChange) Valid() bool {
 	case "clear", "defaults":
 		return len(c.Values) == 0
 	case "order":
-		return len(c.Values) <= 48
+		return len(c.IDs) == 1 && len(c.Values) <= 48
 	case "grant", "exclude", "inherit", "discount_add", "discount_remove":
 		return len(c.Values) > 0
 	}
@@ -73,22 +73,29 @@ func (p *RetailPricing) Customer(id int) RetailCustomer {
 }
 
 func DiscountSource(name string) string {
+	return emailGroupSettings.Load().discountSource(name)
+}
+
+func (rules *EmailGroupSettings) discountSource(name string) string {
 	if _, _, vip := common.SplitUserGroup(name); vip {
 		return "VIP"
 	}
-	if emailGroupSettings.Load().automaticDiscount(name) {
+	if rules.automaticDiscount(name) {
 		return "student"
 	}
 	return "manual"
 }
 
-func (p *RetailPricing) ActiveDiscounts(user User) []string {
-	rates := p.rates(user)
+func (p *RetailPricing) ActiveDiscounts(user User) ([]string, map[string]string) {
+	rules := emailGroupSettings.Load()
+	rates := p.ratesWithRules(user, rules)
 	names := []string{}
+	sources := map[string]string{}
 	for _, r := range rates[1:] {
 		names = append(names, r.Name)
+		sources[r.Name] = rules.discountSource(r.Name)
 	}
-	return names
+	return names, sources
 }
 
 func (c RetailChange) updatePricing() error {
@@ -123,15 +130,7 @@ func (c RetailChange) updatePricing() error {
 		}
 		p.Customers[id] = a
 	}
-	raw, err := common.Marshal(p)
-	if err != nil {
-		return err
-	}
-	checked, err := parseRetailPricing(string(raw))
-	if err != nil {
-		return err
-	}
-	return saveRetailPricingLocked(checked)
+	return saveRetailPricingLocked(&p)
 }
 
 func changeMembership(old, values []string, add bool) []string {

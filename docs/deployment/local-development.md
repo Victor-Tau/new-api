@@ -161,9 +161,12 @@ go test -v -count=1 -run '^TestDomainProcesses$' ./internal/siteapp
 
 复核[上一版升级](./deployment.md#从-v111-升级)时，在 v1.1.1 源码目录构建独立的 `go build -o /tmp/new-api-previous-init ./cmd/domain-init`，回到新版目录设置 `TEST_PREVIOUS_DOMAIN_INIT=/tmp/new-api-previous-init` 后再次运行 TestDomainProcesses 和 TestDemoBrowser。测试使用旧版建库并写入旧配置、派发记录和预留标记，再启动同一套新版进程。只用本地隔离测试库。
 
-管理员可在平台顶栏打开「用户测试 Demo」。B 端需要企业目录读取权限，填已登记的企业路径与测试账号。C 端需要个人用户读取权限，填已创建的个人测试账号。操作写入真实客户库，请只用测试账号。测试密钥使用自动分组，额度为零，一小时后过期。请为测试账号授予有效模型权限组，企业账号还须有生效的合同与成员授权。切换企业前先退出测试账号。测试会话在访问令牌过期或平台重启时结束。
+管理员可在平台顶栏打开「用户测试 Demo」。操作写入真实客户库，请只用测试账号。
 
-浏览器联调沿用上述隔离库与测试目录。将 `NODE_PATH` 设置为本机含 `playwright-core` 的 `node_modules` 目录，`TEST_CHROMIUM` 设置为 Chromium 可执行文件绝对路径。先在 `web/` 执行 `bun run build`，再在仓库根目录执行以下命令。测试通过回环 HTTPS 入口加载内嵌控制台，无须部署 `web/customer-dist`。
+- 「C 端（个人）」需要个人用户读取权限。点击后在新标签页打开[完整个人站](../../deploy/customer-site.conf.example)，原管理页面保留。个人站使用自身的登录状态。若浏览器已有个人会话，先核对账号，必要时退出并改用测试账号。模型、令牌、调试、日志、钱包和个人设置按站点开关和账号权限展示。密钥沿用个人站设置。若入口提示重试，检查个人站的 HTTPS 来源、已登记路径、平台到个人站的内部连接及客户静态包部署。
+- 「B 端（企业）」需要企业目录读取权限。在管理页面填已登记的企业路径与测试账号。企业账号须有生效的合同与成员授权。测试密钥使用自动分组，额度为零，一小时后过期。切换企业前先退出测试账号。测试会话在访问令牌过期或平台重启时结束。
+
+浏览器联调沿用上述隔离库与测试目录。将 `NODE_PATH` 设置为本机含 `playwright-core` 的 `node_modules` 目录，`TEST_CHROMIUM` 设置为 Chromium 可执行文件绝对路径。先在 `web/` 执行 `bun run build` 和 `bun run build:customer`，再在仓库根目录执行以下命令。测试通过两个独立的回环 HTTPS 来源加载内嵌控制台和 `web/customer-dist`，无需另起代理。
 
 ```bash
 go build -o "$TEST_DOMAIN_BIN_DIR/" ./cmd/platform ./cmd/enterprise ./cmd/retail ./cmd/domain-init

@@ -70,7 +70,7 @@ func allowed(from, to, path string) bool {
 	switch from {
 	case domain.Platform:
 		return site && (strings.HasPrefix(path, "/management/") || path == "/demo/request") ||
-			(site || to == domain.Relay) && path == "/configuration/apply" ||
+			(site || to == domain.Relay) && (path == "/configuration/apply" || path == "/configuration/service") ||
 			to == domain.Relay && path == "/configuration/channel"
 	case domain.Retail, domain.Enterprise:
 		return to == domain.Relay && strings.HasPrefix(path, "/relay/")

@@ -18,17 +18,16 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery } from '@tanstack/react-query'
+import { Plus } from 'lucide-react'
 import { useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import type { z } from 'zod'
 
-import { StaticDataTable } from '@/components/data-table'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { MultiSelect } from '@/components/multi-select'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Form,
@@ -42,12 +41,18 @@ import {
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
+import {
+  SettingsControlGroup,
+  SettingsSwitchItem,
+  SettingsSwitchContent,
+} from '@/features/system-settings/components/settings-form-layout'
 import { ROLE } from '@/lib/roles'
 import { splitPlatform } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getEnterprise, useEnterpriseWrite } from './api'
 import { groupSchema, modelGroupsPath, type ModelGroup } from './lib/platform'
+import { ModelGroupCard } from './model-group-card'
 import { PermissionMatrix } from './permission-matrix'
 import { PlatformField, usePlatform, WriteDialog } from './platform-form'
 import { PlatformPublication } from './platform-publication'
@@ -60,86 +65,49 @@ export function ModelGroups(props: { rows: ModelGroup[] }) {
   return (
     <div className='grid min-w-0 gap-4'>
       {root && splitPlatform && <PlatformPublication />}
-      {manageChannels && (
-        <Button className='justify-self-start' onClick={() => setDraft('new')}>
-          {t('Create model group')}
-        </Button>
-      )}
       <Tabs defaultValue='groups' className='grid min-w-0 gap-4'>
-        <TabsList className='rounded-xl'>
-          <TabsTrigger value='groups'>{t('Permission groups')}</TabsTrigger>
-          <TabsTrigger value='models'>{t('Permission matrix')}</TabsTrigger>
+        <div className='flex flex-wrap items-center justify-between gap-3'>
+          <h3 className='font-semibold'>{t('Group drafts')}</h3>
+          {manageChannels && (
+            <Button
+              className='min-h-11 sm:min-h-9'
+              onClick={() => setDraft('new')}
+            >
+              <Plus aria-hidden='true' />
+              {t('Create model group')}
+            </Button>
+          )}
+        </div>
+        <TabsList
+          aria-label={t('Group drafts')}
+          className='w-full max-w-full rounded-xl group-data-horizontal/tabs:h-auto sm:w-fit'
+        >
+          <TabsTrigger
+            value='groups'
+            className='min-h-11 whitespace-normal sm:min-h-9 sm:flex-none sm:px-4 sm:whitespace-nowrap'
+          >
+            {t('Permission groups')}
+          </TabsTrigger>
+          <TabsTrigger
+            value='models'
+            className='min-h-11 whitespace-normal sm:min-h-9 sm:flex-none sm:px-4 sm:whitespace-nowrap'
+          >
+            {t('Permission matrix')}
+          </TabsTrigger>
         </TabsList>
-        <TabsContent value='groups' className='min-w-0'>
-          <StaticDataTable
-            data={props.rows}
-            getRowKey={(g) => g.id}
-            emptyContent={<EmptyState title={t('No model groups')} />}
-            columns={[
-              { id: 'id', header: t('ID'), cell: (g) => g.id },
-              {
-                id: 'group',
-                header: t('Model group'),
-                cell: (g) => (
-                  <div className='grid gap-1'>
-                    <strong>{g.name}</strong>
-                    <code>{g.code}</code>
-                    {g.retail_default && (
-                      <Badge variant='outline'>{t('Open by default')}</Badge>
-                    )}
-                    {g.public && (
-                      <Badge variant='outline'>{t('Show to visitors')}</Badge>
-                    )}
-                  </div>
-                ),
-              },
-              {
-                id: 'status',
-                header: t('Status'),
-                cell: (g) => (
-                  <Badge variant={g.enabled ? 'secondary' : 'outline'}>
-                    {g.enabled ? t('Enabled') : t('Disabled')}
-                  </Badge>
-                ),
-              },
-              {
-                id: 'vendor',
-                header: t('Vendor'),
-                cell: (g) =>
-                  g.vendor_name ?? (g.vendor_id ? `#${g.vendor_id}` : '—'),
-              },
-              {
-                id: 'models',
-                header: t('Models'),
-                cellClassName: 'max-w-xs',
-                cell: (g) => g.models.join(', ') || '—',
-              },
-              {
-                id: 'channels',
-                header: t('Channel IDs'),
-                cellClassName: 'max-w-xs',
-                cell: (g) => g.channel_ids.join(', ') || '—',
-              },
-              {
-                id: 'edit',
-                header: t('Version'),
-                cell: (g) => (
-                  <div className='flex items-center gap-2'>
-                    v{g.version}{' '}
-                    {manageChannels && (
-                      <Button
-                        variant='outline'
-                        size='sm'
-                        onClick={() => setDraft(g)}
-                      >
-                        {t('Edit')}
-                      </Button>
-                    )}
-                  </div>
-                ),
-              },
-            ]}
-          />
+        <TabsContent value='groups' keepMounted className='min-w-0'>
+          {props.rows.length === 0 && (
+            <EmptyState title={t('No model groups')} />
+          )}
+          <div className='grid min-w-0 gap-3'>
+            {props.rows.map((group) => (
+              <ModelGroupCard
+                key={group.id}
+                group={group}
+                edit={manageChannels ? setDraft : undefined}
+              />
+            ))}
+          </div>
         </TabsContent>
         <TabsContent value='models' className='min-w-0'>
           <PermissionMatrix
@@ -201,7 +169,7 @@ function GroupEditor(props: { group?: ModelGroup; close: () => void }) {
       blacklist: current?.blacklist ?? [],
       enabled: current?.enabled ?? false,
       retail_default: current?.retail_default ?? false,
-      channel_ids: current?.channel_ids.map(String) ?? [],
+      channel_ids: current?.channel_ids?.map(String) ?? [],
       reason: '',
     },
   })
@@ -232,7 +200,10 @@ function GroupEditor(props: { group?: ModelGroup; close: () => void }) {
     <Form {...form}>
       <WriteDialog
         title={current ? t('Edit model group') : t('Create model group')}
-        submit={t('Save')}
+        description={t(
+          'Save a draft, then review and publish the global configuration to apply it.'
+        )}
+        submit={t('Save draft')}
         close={props.close}
         pending={submit.isPending}
         onSubmit={form.handleSubmit((values) => submit.mutate(values))}
@@ -244,61 +215,42 @@ function GroupEditor(props: { group?: ModelGroup; close: () => void }) {
             input={{ readOnly: !!current }}
           />
           <PlatformField name='name' label={t('Display name')} />
-          <FormField
-            control={form.control}
-            name='retail_default'
-            render={({ field }) => (
-              <FormItem className='bg-muted/50 col-span-full flex items-center justify-between gap-4 rounded-xl p-3'>
-                <div className='grid gap-1'>
-                  <FormLabel>
-                    {t('Open to personal users by default')}
-                  </FormLabel>
-                  <FormDescription>
-                    {t(
-                      'Applies after publication. Visitor visibility is separate.'
-                    )}
-                  </FormDescription>
-                </div>
-                <FormControl>
-                  <Switch
-                    checked={field.value}
-                    onCheckedChange={field.onChange}
-                  />
-                </FormControl>
-              </FormItem>
-            )}
-          />
-          <FormField
-            control={form.control}
-            name='public'
-            render={({ field }) => (
-              <FormItem>
-                <FormLabel>{t('Show to visitors')}</FormLabel>
-                <FormControl>
-                  <Switch
-                    checked={field.value}
-                    onCheckedChange={field.onChange}
-                  />
-                </FormControl>
-              </FormItem>
-            )}
-          />
-          <FormField
-            control={form.control}
-            name='enabled'
-            render={({ field }) => (
-              <FormItem>
-                <FormLabel>{t('Enabled')}</FormLabel>
-                <FormControl>
-                  <Switch
-                    checked={field.value}
-                    onCheckedChange={field.onChange}
-                  />
-                </FormControl>
-              </FormItem>
-            )}
-          />
         </div>
+        <SettingsControlGroup className='space-y-0 divide-y py-0'>
+          {(
+            [
+              ['enabled', t('Enabled')],
+              ['retail_default', t('Open to personal users by default')],
+              ['public', t('Show to visitors')],
+            ] as const
+          ).map(([name, label]) => (
+            <FormField
+              key={name}
+              control={form.control}
+              name={name}
+              render={({ field }) => (
+                <SettingsSwitchItem className='min-h-11'>
+                  <SettingsSwitchContent>
+                    <FormLabel>{label}</FormLabel>
+                    {name === 'retail_default' && (
+                      <FormDescription>
+                        {t(
+                          'Applies after publication. Visitor visibility is separate.'
+                        )}
+                      </FormDescription>
+                    )}
+                  </SettingsSwitchContent>
+                  <FormControl>
+                    <Switch
+                      checked={field.value}
+                      onCheckedChange={field.onChange}
+                    />
+                  </FormControl>
+                </SettingsSwitchItem>
+              )}
+            />
+          ))}
+        </SettingsControlGroup>
         {choices.isPending && <LoadingState />}
         {choices.isError && (
           <ErrorState onRetry={() => void choices.refetch()} />

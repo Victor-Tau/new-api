@@ -55,7 +55,7 @@ export function EnterpriseWorkspace({ children }: { children?: ReactNode }) {
               <Link
                 to='/dashboard/$section'
                 params={{ section: 'overview' }}
-                className='hover:text-primary truncate rounded-md px-2 py-1 text-sm font-semibold'
+                className='hover:text-primary truncate rounded-md px-2 py-3 text-sm font-semibold md:py-1'
               >
                 {decodeURIComponent(siteRoot.slice(1, -1))}
               </Link>
@@ -64,6 +64,7 @@ export function EnterpriseWorkspace({ children }: { children?: ReactNode }) {
               <Button
                 variant='ghost'
                 size='sm'
+                className='min-h-11 min-w-11 sm:min-h-9'
                 aria-label={t('Security & Access')}
                 render={<Link to='/security' />}
               >
@@ -77,6 +78,7 @@ export function EnterpriseWorkspace({ children }: { children?: ReactNode }) {
               <Button
                 variant='ghost'
                 size='icon'
+                className='size-11 sm:size-9'
                 aria-label={t('Sign out')}
                 onClick={() => setSignOut(true)}
               >
@@ -86,6 +88,7 @@ export function EnterpriseWorkspace({ children }: { children?: ReactNode }) {
           </header>
           <main
             id='content'
+            tabIndex={-1}
             className='@container/content flex min-h-0 flex-1 flex-col overflow-hidden'
           >
             {children ?? <AnimatedOutlet />}

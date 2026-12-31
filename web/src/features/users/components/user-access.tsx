@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { SlidersHorizontal } from 'lucide-react'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -43,6 +43,7 @@ import {
   type AccessOptions,
 } from '../api'
 import type { User } from '../types'
+import { DiscountGroups } from './discount-groups'
 import { QuotePreview } from './quote-preview'
 import { useUsers } from './users-provider'
 
@@ -127,11 +128,17 @@ function AccessEditor({ users }: { users: User[] }) {
       await changeAccess(change, proof.proof_token)
       return true
     },
-    onSuccess: async (saved) => {
+    onSuccess: async (saved, change) => {
       if (!saved) return
       toast.success(t('Changes saved'))
+      if (change.version !== undefined) {
+        void client.invalidateQueries({ queryKey: ['system-options'] })
+      }
       triggerRefresh()
       await client.invalidateQueries({ queryKey: ['user-access'] })
+    },
+    onSettled: (_, error) => {
+      if (error) return client.invalidateQueries({ queryKey: ['user-access'] })
     },
   })
   if (options.isError) {
@@ -140,6 +147,7 @@ function AccessEditor({ users }: { users: User[] }) {
   if (!options.data) return <LoadingState />
   const d = detail.data
   const o = options.data
+  const stale = d && d.version !== o.version
   const actions: Record<string, string> = {}
   if (accounts) {
     Object.assign(actions, {
@@ -155,8 +163,8 @@ function AccessEditor({ users }: { users: User[] }) {
       price: t('Change price group'),
       discount_add: t('Add manual discounts'),
       discount_remove: t('Remove manual discounts'),
-      order: t('Discount order'),
     })
+    if (id > 0) actions.order = t('Discount order')
   }
   const change = (action: string, values: string[], token_id?: number) => {
     const version = [
@@ -188,13 +196,30 @@ function AccessEditor({ users }: { users: User[] }) {
         {id > 0 && detail.isPending && <LoadingState />}
         {detail.isError && <ErrorState onRetry={() => void detail.refetch()} />}
         {d && <CurrentAccess options={o} detail={d} />}
+        {stale && !detail.isFetching && !options.isFetching && (
+          <div
+            role='alert'
+            className='flex flex-wrap items-center justify-between gap-2'
+          >
+            {t('The settings changed since this run.')}
+            <Button
+              type='button'
+              variant='outline'
+              onClick={() =>
+                void client.invalidateQueries({ queryKey: ['user-access'] })
+              }
+            >
+              {t('Refresh')}
+            </Button>
+          </div>
+        )}
         {Object.keys(actions).length > 0 && (
           <ChangeForm
             key={o.version}
             actions={actions}
             options={o}
             detail={d}
-            disabled={mutation.isPending || (id > 0 && !d)}
+            disabled={mutation.isPending || (id > 0 && !d) || !!stale}
             change={change}
           />
         )}
@@ -252,11 +277,6 @@ function CurrentAccess({
     if (d.effective_groups[code]) return t('Open by default')
     return t('No access')
   }
-  const discounts = d.active_discounts.map((name) => {
-    const kind = options.discounts.find((r) => r.name === name)?.source
-    if (kind === 'student') return `${name} · ${t('Student discount')}`
-    return kind === 'VIP' ? `${name} · ${t('Automatic')}` : name
-  })
   return (
     <div className='grid gap-3 text-sm'>
       {d.review && (
@@ -267,15 +287,16 @@ function CurrentAccess({
         </p>
       )}
       <dl className='bg-muted/50 divide-y rounded-xl px-4'>
-        {[
-          [t('Price group'), d.price_group],
-          [t('Active discounts'), discounts.join(' → ') || '—'],
-        ].map(([k, v]) => (
-          <div key={k} className='flex justify-between gap-4 py-3'>
-            <dt>{k}</dt>
-            <dd className='min-w-0 text-right break-words'>{v}</dd>
-          </div>
-        ))}
+        <div className='flex justify-between gap-4 py-3'>
+          <dt className='shrink-0'>{t('Price group')}</dt>
+          <dd className='min-w-0 text-right wrap-anywhere'>{d.price_group}</dd>
+        </div>
+        <div className='flex flex-wrap justify-between gap-2 py-3'>
+          <dt>{t('Discount groups')}</dt>
+          <dd className='min-w-0'>
+            <DiscountGroups account={d} />
+          </dd>
+        </div>
       </dl>
       <h3 className='font-medium'>{t('Permission groups')}</h3>
       <dl className='divide-y rounded-xl border px-4'>
@@ -317,21 +338,32 @@ function ChangeForm(props: {
   const [action, setAction] = useState('')
   const [values, select] = useState<string[]>([])
   const { options: o } = props
-  const choices = action.startsWith('discount')
+  const groupId = useId()
+  const active = props.detail?.active_discounts
+  const discount = action.startsWith('discount')
+  const groupLabel = discount ? t('Discount groups') : t('Permission groups')
+  const choices = discount
     ? o.discounts
         .filter((d) => d.source === 'manual')
+        .filter(
+          (d) =>
+            !active ||
+            active.includes(d.name) === (action === 'discount_remove')
+        )
         .map((d) => ({ value: d.name, label: d.name }))
     : o.groups.map((g) => ({ value: g.code, label: `${g.name} · ${g.code}` }))
   const noValues = ['clear', 'defaults'].includes(action)
   const order = action === 'order'
   const sorted = [
     ...values,
-    ...o.discounts.map((d) => d.name).filter((name) => !values.includes(name)),
+    ...o.discounts
+      .map((d) => d.name)
+      .filter((name) => active?.includes(name) && !values.includes(name)),
   ]
   return (
     <fieldset
       disabled={props.disabled}
-      className='bg-muted/50 grid gap-3 rounded-xl p-4'
+      className='bg-muted/50 grid min-w-0 gap-3 rounded-xl p-4'
     >
       <Label>{t('Change one setting')}</Label>
       <NativeSelect
@@ -376,12 +408,21 @@ function ChangeForm(props: {
           </p>
           {sorted.map((name, i) => (
             <div key={name} className='flex items-center justify-between gap-2'>
-              <span>{name}</span>
+              <span className='min-w-0 wrap-anywhere'>
+                {name}
+                {!active?.includes(name) && (
+                  <span className='text-muted-foreground'>
+                    {' '}
+                    · {t('Not currently eligible')}
+                  </span>
+                )}
+              </span>
               <Button
                 type='button'
                 size='sm'
                 variant='outline'
                 disabled={!i}
+                aria-label={t('Move {{group}} up', { group: name })}
                 onClick={() => {
                   const next = [...sorted]
                   next.splice(i - 1, 0, ...next.splice(i, 1))
@@ -398,18 +439,28 @@ function ChangeForm(props: {
         </>
       )}
       {action && !order && !noValues && action !== 'price' && (
-        <MultiSelect
-          options={choices}
-          allowCreate={false}
-          selected={values}
-          onChange={select}
-        />
+        <>
+          <Label htmlFor={groupId}>{groupLabel}</Label>
+          <MultiSelect
+            id={groupId}
+            placeholder={groupLabel}
+            disabled={props.disabled}
+            options={choices}
+            allowCreate={false}
+            selected={values}
+            onChange={select}
+          />
+        </>
       )}
       {action && (
         <Button
           type='button'
           variant={action === 'clear' ? 'destructive' : 'default'}
-          disabled={props.disabled || (!noValues && !order && !values.length)}
+          disabled={
+            props.disabled ||
+            (!noValues && !order && !values.length) ||
+            (order && !values.length && !props.detail?.order?.length)
+          }
           onClick={() => props.change(action, values)}
         >
           {props.actions[action]}

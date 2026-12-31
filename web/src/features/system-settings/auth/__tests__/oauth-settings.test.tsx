@@ -113,6 +113,22 @@ beforeEach(async () => {
 })
 
 describe('OAuth settings saves', () => {
+  it('wraps the provider selector into two rows on mobile and exposes each tab to the keyboard', async () => {
+    await renderSettings()
+    const user = userEvent.setup()
+    const tabs = screen.getByRole('tablist')
+    expect(tabs).toHaveClass(
+      'grid-cols-3',
+      'sm:grid-cols-6',
+      'group-data-horizontal/tabs:h-auto'
+    )
+    screen.getByRole('tab', { name: 'GitHub' }).focus()
+    await user.keyboard('{ArrowRight}{ArrowRight}{ArrowRight}{Enter}')
+    expect(
+      screen.getByRole('tab', { name: 'Telegram', selected: true })
+    ).toHaveFocus()
+  })
+
   it.each([
     [false, 'provider.example.com/discovery'],
     [true, 'provider.example.com/discovery'],

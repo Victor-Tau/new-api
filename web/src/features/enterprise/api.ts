@@ -34,6 +34,8 @@ interface ProofRequest {
   action: string
   organizationID: number
   targetID?: number
+  description?: string
+  signal?: AbortSignal
 }
 
 interface Result<T> {
@@ -42,8 +44,9 @@ interface Result<T> {
   message?: string
 }
 function unwrap<T>(result: Result<T>) {
-  if (requireServerSuccess(result)?.success !== true)
+  if (requireServerSuccess(result)?.success !== true) {
     throw new Error(t('Invalid server response'))
+  }
   return result.data
 }
 
@@ -67,8 +70,9 @@ export async function exportEnterprise(
     disableDuplicate: true,
     responseType: 'blob',
   })
-  if (!result.data.type.startsWith('text/csv'))
+  if (!result.data.type.startsWith('text/csv')) {
     throw new Error(t('Invalid server response'))
+  }
   const href = URL.createObjectURL(result.data)
   const a = document.createElement('a')
   a.href = href
@@ -114,10 +118,14 @@ export function useEnterpriseWrite() {
       if (proof) {
         if (!verify) throw new Error(t('Verification unavailable'))
         await getFreshAuthHeaders()
+        const operation = await enterpriseOperation(proof, raw)
+        proof.signal?.throwIfAborted()
         const receipt = await verify({
-          ...(await enterpriseOperation(proof, raw)),
+          ...operation,
           title: t('Confirm this change'),
+          description: proof.description,
         })
+        proof.signal?.throwIfAborted()
         if (!receipt) throw new Error(t('Verification cancelled'))
         headers['X-Security-Proof'] = receipt.proof_token
       }

@@ -23,7 +23,7 @@ import { hasPermission } from '@/lib/admin-permissions'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { createServerError } from '@/lib/server-error-message'
-import { splitPlatform } from '@/lib/site'
+import { retailRoot, splitPlatform } from '@/lib/site'
 import type { AuthUser } from '@/stores/auth-store'
 
 export const sides = ['enterprise', 'retail'] as const
@@ -45,6 +45,26 @@ export function allowed(user: AuthUser | null, side: Side) {
 }
 
 export class CustomerExpired extends Error {}
+
+export async function personalSite() {
+  const { data } = await api.get<{ success: boolean; data?: { url: string } }>(
+    '/api/demo/retail',
+    { disableDuplicate: true }
+  )
+  const target = data.data?.url
+  if (data.success !== true || typeof target !== 'string') {
+    throw createServerError(data)
+  }
+  const url = new URL(target)
+  if (
+    url.protocol !== 'https:' ||
+    url.origin === window.location.origin ||
+    target !== url.origin + retailRoot
+  ) {
+    throw new Error(t('Invalid parameters'))
+  }
+  return target
+}
 
 type Input = {
   action:

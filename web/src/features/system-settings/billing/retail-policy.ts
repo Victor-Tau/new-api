@@ -18,34 +18,49 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+export function validMultiplier(value: number, max: number) {
+  return (value === 0 && max > 1) || (value >= 0.000001 && value <= max)
+}
+
 function rateSchema(discount: boolean) {
-  const scale = z
+  const number = z
     .number()
-    .min(0.000001)
-    .max(discount ? 1 : 10000)
-  const number = discount ? scale : z.union([z.literal(0), scale])
+    .refine((n) => validMultiplier(n, discount ? 1 : 10000))
+  const name = z
+    .string()
+    .trim()
+    .min(1)
+    .refine((n) => [...n].length <= 128)
   return z.object({
-    name: z.string().trim().min(1).max(128),
+    name,
     global: number,
-    models: z.record(z.string().trim().min(1).max(128), number).optional(),
+    models: z.record(name, number).optional(),
     vendors: z.record(z.string().regex(/^[1-9]\d*$/), number).optional(),
   })
 }
 const policySchema = z.object({
-  version: z.number().int().nonnegative().optional(),
+  version: z.number().int().nonnegative(),
   prices: z.array(rateSchema(false)).min(1),
   discounts: z.array(rateSchema(true)).max(48),
-  customers: z.record(
-    z.string(),
-    z.object({
-      price: z.string(),
-      discounts: z.array(z.string()).optional(),
-      order: z.array(z.string()).optional(),
-    })
-  ),
+  used_prices: z.array(z.string()),
+  used_discounts: z.array(z.string()),
 })
 export type Policy = z.infer<typeof policySchema>
 export type Rate = Policy['prices'][number]
+export const isVipName = (name: string) => /^VIP[0-5]$/.test(name)
+
+// Match SplitUserGroup. Only canonical, standalone VIP levels can name a discount.
+export function validDiscountName(name: string) {
+  return isVipName(name) || !/^VIP[0-5](?:$|[-－—_·].)/i.test(name)
+}
+
+export function validRate(rate: Rate, discount: boolean) {
+  return [
+    rate.global,
+    ...Object.values(rate.vendors ?? {}),
+    ...Object.values(rate.models ?? {}),
+  ].every((value) => validMultiplier(value, discount ? 1 : 10000))
+}
 
 export function studentDiscountGroups(rules?: string): string[] {
   if (!rules) return []
@@ -54,7 +69,7 @@ export function studentDiscountGroups(rules?: string): string[] {
       .object({ rules: z.array(z.object({ group: z.string() })).nullable() })
       .parse(JSON.parse(rules))
     return (settings.rules ?? []).map((rule) =>
-      rule.group.replace(/^VIP[0-5]-/, '')
+      rule.group.replace(/^VIP[0-5][-－—_·](?=.)/i, '')
     )
   } catch {
     return []

@@ -39,6 +39,7 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 import { USER_STATUS, USER_STATUSES, isUserDeleted } from '../constants'
 import type { User } from '../types'
 import { DataTableRowActions } from './data-table-row-actions'
+import { DiscountGroups } from './discount-groups'
 import { UserQuotaCell } from './user-quota-cell'
 
 export function useUsersColumns(): ColumnDef<User>[] {
@@ -203,7 +204,12 @@ export function useUsersColumns(): ColumnDef<User>[] {
                 <span className='text-muted-foreground'>{t('No access')}</span>
               )}
               {names.map(([code, name]) => (
-                <Badge key={code} variant='secondary' title={code}>
+                <Badge
+                  key={code}
+                  variant='secondary'
+                  title={code}
+                  className='h-auto max-w-full wrap-anywhere whitespace-normal'
+                >
                   {name}
                 </Badge>
               ))}
@@ -221,14 +227,19 @@ export function useUsersColumns(): ColumnDef<User>[] {
         header: t('Price group'),
         accessorKey: 'price_group',
         enableSorting: false,
-        cell: ({ row }) => row.original.price_group ?? '—',
+        cell: ({ row }) => (
+          <span className='block max-w-xs wrap-anywhere whitespace-normal'>
+            {row.original.price_group ?? '—'}
+          </span>
+        ),
         meta: { mobileOrder: 31 },
       },
       {
         id: 'discounts',
-        header: t('Active discounts'),
+        header: t('Discount groups'),
         enableSorting: false,
-        cell: ({ row }) => row.original.active_discounts?.join(' → ') || '—',
+        cell: ({ row }) => <DiscountGroups account={row.original} />,
+        size: 220,
         meta: { mobileOrder: 32 },
       },
       {

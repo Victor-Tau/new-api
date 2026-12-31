@@ -51,6 +51,9 @@ func DomainRouter(engine *gin.Engine, owner string, assets WebAssets) http.Handl
 	if owner == domain.Platform {
 		SetAdministratorRouter(engine)
 		group := engine.Group("/api/option/publication", middleware.DisableCache(), middleware.RootAuth())
+		config := engine.Group("/api/option/service-config", middleware.DisableCache(), middleware.RootAuth())
+		config.GET("", controller.ServiceConfiguration)
+		config.POST("", middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("service-config"), controller.ServiceConfiguration)
 		group.GET("", inspectPolicy)
 		group.POST("", middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimit(), publishPolicy)
 		SetWebRouter(engine, assets)

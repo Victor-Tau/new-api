@@ -295,13 +295,16 @@ func TestRetailPricingAndDiscountOrder(t *testing.T) {
 		p.Version = retailPricing.Load().Version
 		raw, err := common.Marshal(p)
 		require.NoError(t, err)
-		require.NoError(t, UpdateOption(RetailPricingOption, string(raw)))
+		require.NoError(t, UpdateOptionsBulk(map[string]string{RetailPricingOption: string(raw)}))
 	}
 	save()
 	price, err := RetailQuoteForUser(user.Id, "opus")
 	require.NoError(t, err)
 	require.Len(t, price.Steps, 3)
 	assert.Equal(t, .076, price.Ratio)
+	names, sources := CurrentRetailPricing().ActiveDiscounts(user)
+	assert.Equal(t, []string{"VIP1", "student"}, names)
+	assert.Equal(t, map[string]string{"VIP1": "VIP", "student": "student"}, sources)
 	assert.Equal(t, "model", price.Steps[0].Source)
 	assert.Equal(t, "vendor", price.Steps[2].Source)
 	prices := []Pricing{{ModelName: "opus"}, {ModelName: "fable"}, {ModelName: "unlisted"}}
@@ -338,11 +341,17 @@ func TestRetailPricingAndDiscountOrder(t *testing.T) {
 	assert.Equal(t, .06, next.Ratio)
 	require.NoError(t, db.First(&user).Error)
 	assert.Equal(t, "VIP1", user.Group)
+	names, sources = CurrentRetailPricing().ActiveDiscounts(user)
+	assert.Equal(t, []string{"VIP2"}, names)
+	assert.Equal(t, map[string]string{"VIP2": "VIP"}, sources)
 	p.Customers[user.Id] = RetailCustomer{Price: "default", Discounts: []string{"extra"}}
 	save()
 	next, err = RetailQuoteForUser(user.Id, "opus")
 	require.NoError(t, err)
 	assert.Equal(t, .42, next.Ratio)
+	names, sources = CurrentRetailPricing().ActiveDiscounts(user)
+	assert.Equal(t, []string{"VIP2", "extra"}, names)
+	assert.Equal(t, map[string]string{"VIP2": "VIP", "extra": "manual"}, sources)
 	guest, err := RetailQuoteForUser(0, "opus")
 	require.NoError(t, err)
 	assert.Equal(t, 1., guest.Ratio)
@@ -350,13 +359,13 @@ func TestRetailPricingAndDiscountOrder(t *testing.T) {
 	p.Customers[user.Id] = RetailCustomer{Price: "sale", Discounts: []string{"VIP1"}}
 	raw, err := common.Marshal(p)
 	require.NoError(t, err)
-	require.Error(t, UpdateOption(RetailPricingOption, string(raw)))
+	require.Error(t, UpdateOptionsBulk(map[string]string{RetailPricingOption: string(raw)}))
 	for _, bad := range []string{
 		`{"prices":[{"name":"default","global":1}],"discounts":[{"name":"bad","global":1.1}],"customers":{}}`,
 		`{"prices":[{"name":"default","global":-1}],"discounts":[],"customers":{}}`,
 		`{"prices":[{"name":"default","global":1}],"discounts":[],"customers":{"2":{"price":"unknown"}}}`,
 	} {
-		require.Error(t, UpdateOption(RetailPricingOption, bad))
+		require.Error(t, UpdateOptionsBulk(map[string]string{RetailPricingOption: bad}))
 	}
 }
 
@@ -396,7 +405,21 @@ func TestRetailMigrationFreezesLegacyDefaultRoute(t *testing.T) {
 	require.NoError(t, db.First(&user).Error)
 	require.NotNil(t, user.GetSetting().PermissionGroups)
 	assert.Equal(t, []string{"opus"}, *user.GetSetting().PermissionGroups)
-	require.NoError(t, UpdateOption(RetailPricingOption, old))
 	require.Error(t, UpdateOption(RetailPricingOption, old))
-	assert.Error(t, UpdateOption(RetailPricingOption, `{"version":1,"prices":[{"name":"default"}],"discounts":[],"customers":{}}`))
+	rules, err := common.Marshal(map[string]any{"version": 0, "prices": CurrentRetailPricing().Prices})
+	require.NoError(t, err)
+	require.NoError(t, UpdateOption(RetailPricingOption, string(rules)))
+	require.Error(t, UpdateOption(RetailPricingOption, string(rules)))
+	for _, bad := range []string{
+		`{"version":1,"prices":[{"name":"default"}]}`,
+		`{"version":1,"prices":[]}`,
+		`{"version":1,"prices":[{"name":"default","global":1}],"discounts":[]}`,
+		`{"version":1,"discounts":[],"customers":{}}`,
+		`{"version":1,"discounts":null}`,
+		`{"discounts":[]}`,
+	} {
+		assert.Error(t, UpdateOption(RetailPricingOption, bad), bad)
+	}
+	assert.Equal(t, int64(1), CurrentRetailPricing().Version)
+	assert.Equal(t, "legacy-VIP1-student", CurrentRetailPricing().Customer(user.Id).Price)
 }

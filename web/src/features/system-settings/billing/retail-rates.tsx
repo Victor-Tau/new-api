@@ -17,10 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import { FieldError } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
@@ -28,7 +29,7 @@ import { getVendors } from '@/features/models/api'
 import { vendorsQueryKeys } from '@/features/models/lib'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
-import type { Rate } from './retail-policy'
+import { validMultiplier, type Rate } from './retail-policy'
 
 export function RateInput(props: {
   label: string
@@ -36,11 +37,19 @@ export function RateInput(props: {
   max?: number
   onChange: (value: number) => void
 }) {
+  const { t } = useTranslation()
+  const id = useId()
+  const invalid =
+    props.max !== undefined && !validMultiplier(props.value, props.max)
   return (
-    <Label className='grid min-w-0 gap-2'>
-      <span className='break-all'>{props.label}</span>
+    <div className='grid min-w-0 gap-2'>
+      <Label htmlFor={id} className='break-all'>
+        {props.label}
+      </Label>
       <Input
-        aria-label={props.label}
+        id={id}
+        aria-invalid={invalid}
+        aria-describedby={invalid ? `${id}-error` : undefined}
         type='number'
         min={props.max === 1 ? 0.000001 : 0}
         max={props.max}
@@ -49,7 +58,14 @@ export function RateInput(props: {
         required
         onChange={(e) => props.onChange(e.target.valueAsNumber)}
       />
-    </Label>
+      {invalid && (
+        <FieldError id={`${id}-error`}>
+          {props.max === 1
+            ? t('Use a multiplier from 0.000001 to 1.')
+            : t('Use zero or a multiplier from 0.000001 to 10,000.')}
+        </FieldError>
+      )}
+    </div>
   )
 }
 
@@ -65,7 +81,8 @@ export function RetailRates(props: {
   const [vendor, setVendor] = useState('')
   const [model, setModel] = useState('')
   const vendorsQuery = useQuery({
-    queryKey: vendorsQueryKeys.list(),
+    queryKey: vendorsQueryKeys.list({ page_size: 1000 }),
+    staleTime: 60_000,
     queryFn: async () =>
       requireServerSuccess(await getVendors({ page_size: 1000 })),
   })
@@ -79,10 +96,8 @@ export function RetailRates(props: {
     props.onChange({ ...rate, [field]: map })
   }
   return (
-    <fieldset className='space-y-3 rounded-lg border p-3'>
-      <legend className='max-w-full px-1 text-sm font-medium break-all'>
-        {rate.name}
-      </legend>
+    <fieldset className='grid min-w-0 gap-3'>
+      <legend className='sr-only'>{rate.name}</legend>
       <div className='flex flex-wrap items-end justify-between gap-2'>
         <RateInput
           label={t('Global multiplier')}
@@ -152,7 +167,7 @@ export function RetailRates(props: {
             aria-label={t('Vendor')}
             value={vendor}
             onChange={(e) => setVendor(e.target.value)}
-            className='w-full'
+            className='w-full min-w-0'
           >
             <NativeSelectOption value=''>{t('Vendor')}</NativeSelectOption>
             {vendors.map((v) => (
@@ -168,7 +183,7 @@ export function RetailRates(props: {
           <Button
             type='button'
             variant='outline'
-            disabled={!vendor}
+            disabled={!vendor || Object.hasOwn(rate.vendors ?? {}, vendor)}
             onClick={() => {
               change('vendors', vendor, rate.global)
               setVendor('')

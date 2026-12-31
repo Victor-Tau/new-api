@@ -14,11 +14,13 @@ Status: implemented
 
 平台与个人站共用[侧栏和搜索](../../../../web/src/hooks/use-sidebar-view.ts)。平台忽略个人站的菜单偏好，按[企业权限](../../../../web/src/features/enterprise/lib/platform-navigation.ts)生成独立页面入口。[企业用户列表](./2026-12-30-organization-database.md)与企业账务共用企业选择控件，切换时重置成员分页。[平台请求日志](./2026-12-30-platform-request-logs.md)按权限读取两站用户的记录，审计日志另查授权。站点入口关闭了尾斜杠重定向，列表必须按注册路径请求，例如 `/platform/api/log/` 和 `/platform/api/task`。
 
+[个人密钥](../../../../web/src/features/keys/api.ts)的列表、创建和更新请求使用 `/api/token/`，详情和单项删除使用 `/api/token/:id`。编号后多带一个斜杠会使删除请求无法匹配[已登记路由](../../../../router/api-router.go)。[确认删除用例](../../../../web/src/features/keys/components/__tests__/api-key-listing.test.tsx)核对请求路径，[浏览器联调](../../../../scripts/demo-browser.mjs)对照详情与删除地址，刷新后复核列表。
+
 [平台根导航](../../../../web/src/hooks/use-sidebar-data.ts)依次展示数据日志、B端管理、C端管理、模型服务、平台管理和系统设置，隐藏没有获授权入口的栏目。请求日志任一来源的查看权限可打开系统架构。个人站的日志权限另控制分析看板和任务日志。平台的[头像菜单](../../../../web/src/components/profile-dropdown.tsx)保留安全与访问，避免菜单配置隐藏管理员绑定验证方式的入口。
 
 [平台管理员目录](../../../../web/src/features/users/components/administrators.tsx)独立于个人用户列表。超级管理员按用户名和状态分页检索平台账号，授权与启停沿用一次性验证。账号恢复继续使用平台登录页的邮箱验证流程。[业务页](../../../../web/src/features/system-settings/billing/business-sections.tsx)按业务归属展示会员管理和两种定价。旧书签重定向到新路由，仍要求超级管理员。邀请返利管理沿用超级管理员权限、原配置和支付合规校验，入口归个人用户管理。业务页与系统设置共用配置读取、校验和保存逻辑，发布流程见[管理命令](./2026-12-30-management-commands.md)。
 
-平台顶栏的[用户测试 Demo](./2026-12-31-user-demo.md)沿用管理员页面守卫。客户站登录只影响当前测试端。
+平台顶栏的[用户测试 Demo](./2026-12-31-user-demo.md)沿用管理员页面守卫。个人站在新标签页中使用自己的登录状态，企业测试会话由平台单独保管。
 
 平台的公开站点配置没有运行版本，健康探针只返回服务状态。[在线更新](../../../../web/src/features/system-update/use-system-update.ts)和弹窗共用[管理员更新状态](../../../../controller/system_update.go)的 `version`。顶栏提醒、维护页、最低版本判断和下载操作随同一份状态刷新。检查发布列表时同步刷新运行版本，只有打开弹窗才轮询进度。未托管时展示四服务手动升级说明。已托管但不可用时说明签名要求。读取失败时隐藏安装操作。
 

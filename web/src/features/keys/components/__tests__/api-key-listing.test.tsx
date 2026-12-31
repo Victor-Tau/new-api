@@ -51,6 +51,7 @@ import {
 import { apiKeySchema, type ApiKey } from '../../types'
 import { ApiKeyQuotaCell } from '../api-key-quota-cell'
 import { useApiKeysColumns } from '../api-keys-columns'
+import { ApiKeysDeleteDialog } from '../api-keys-delete-dialog'
 import { ApiKeysProvider } from '../api-keys-provider'
 import { ApiKeysTable } from '../api-keys-table'
 
@@ -295,6 +296,7 @@ function KeysPage() {
   return (
     <ApiKeysProvider>
       <ApiKeysTable />
+      <ApiKeysDeleteDialog />
       <Toaster />
     </ApiKeysProvider>
   )
@@ -410,6 +412,21 @@ it.each([
     expect(post).not.toHaveBeenCalled()
   }
 )
+
+it('deletes only the confirmed key using the registered item route', async () => {
+  const remove = vi
+    .spyOn(api, 'delete')
+    .mockResolvedValue({ data: { success: true } })
+  await renderKeysPage()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  await user.click(screen.getByRole('menuitem', { name: 'Delete' }))
+  const confirmation = await screen.findByRole('alertdialog')
+  expect(confirmation).toHaveTextContent(key.name)
+  expect(remove).not.toHaveBeenCalled()
+  await user.click(within(confirmation).getByRole('button', { name: 'Delete' }))
+  expect(remove).toHaveBeenCalledExactlyOnceWith('/api/token/7')
+})
 
 it('keeps expired status when the server refuses reactivation', async () => {
   const { put, post } = await renderKeysPage(3)

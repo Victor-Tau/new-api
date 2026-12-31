@@ -4,6 +4,30 @@
 
 布尔值使用 `true` 或 `false`。标注“仅 `true`”的变量只认小写的 `true`。
 
+## 后台配置入口
+
+超级管理员在「系统设置 → 运维 → 系统维护 → 服务配置」选择平台、个人站、企业站或模型服务。按下表搜索参数原名。选择有配置的服务后，可以分别核对部署值、后台覆盖值和待生效项。密钥和连接串只显示配置状态。不要在普通文本框内填写秘密。
+
+1. 修改一个参数并保存，通过二次验证。可继续保存同一服务的其他修改。若版本冲突，请刷新后核对，不要直接覆盖他人修改。
+2. 核对待生效项和目标服务。**重启服务**会短暂中断该服务，原站负责的结算和回执需在重启后复核。切换期间只刷新状态，未确认结果前不要重复提交。
+3. 确认显示「已生效」并核对新值。启动检查失败时会恢复之前配置。可修改失败项再次保存、重启，或放弃全部待生效项。重置单项后重启会恢复该项的部署值或默认值。不要在服务升级期间重启。
+4. 站点参数用 `site.` 加键名。启动时依次加载数据库设置、原站 JSON 文件、后台覆盖。已由后台接管的项要改回普通设置页维护，先重置该项并重启。首次使用 Resend 时先配置密钥、发件人并重启，再切换发送方式。
+
+| 所属范围 | 后台入口和生效方式 |
+| --- | --- |
+| 模型、供应商、权限组、渠道、基准价格、注册开关 | 平台「模型服务」及系统设置。保存草稿后到「模型权限组」核对发布预览、三方回执和到期时间 |
+| 个人站授权、唯一价目组、折扣、会员和优惠 | 「C 端管理」。用户归属在用户管理，计价规则在对应配置页，保存后对新请求生效 |
+| 企业账号、合同、钱包、用量 | 「B 端管理」。企业站执行，合同先预览、发布，账务按原流水核对 |
+| 三站邮件和 Turnstile | 目标服务的 `site.EmailProvider`、`site.ResendApiKey`、`site.ResendFrom`、`site.SMTP*`、`site.Turnstile*`。保留[文件允许的全部键](../../model/published_policy.go) |
+| 个人站文件配置 | 个人站的 `site.Email*`、`site.Pay*`、`site.Epay*`、`site.Price`、`site.MinTopUp`、`site.TopupGroupRatio`、`site.GroupRatio`、`site.GroupGroupRatio`、`site.GitHub*`、`site.Stripe*`、`site.Creem*` |
+| 运行参数 | 按[服务清单](../../internal/serviceconfig/catalog.go)和下文变量名在目标服务编辑。适用于语言、日志、可信代理、会话限制、密码算法、连接池、消费日志队列、缓存时长、请求及流式限制、速率、定时检查、元数据、通知和统计。日志子目录以 `--log-dir` 查找。保存后重启 |
+| 渠道凭据和应急开关 | 「模型服务 → 渠道配置」在模型服务上直接更换、撤销、禁用、恢复和测试。无需重启。部署独立禁用名单仍有否决权 |
+| CPR 专属传输 | 平台与模型服务各自的 `CPR_TRANSFER_PROFILES`，保存后重启对应服务。远端管理沿用「私有网关」和运维预先登记的 SSH 身份。仅类型 65 使用 |
+| 安装身份与拓扑 | [标准安装器](./deployment.md#四服务-docker-安装)生成角色、站点路径、服务证书、工作目录、数据库、密钥及监听与互联配置。后台只报告绑定状态。宿主端口、证书轮换、SSH 信任清单、数据库迁移和外部代理仍由运维管理，不能从公开 HTTP 接口替换服务身份或指定任意文件 |
+| 构建、测试及固定约束 | `--help`、`--version` 是单次命令。构建、测试变量和已停用的选项不参与运行配置。强制开启的安全校验、账务回执和分域禁用项不提供绕过开关 |
+
+只需按服务设置有变化的项目。普通选项、渠道草稿和服务配置有各自的生效方式。后台删除覆盖不会删除原部署文件。备份和恢复须包含[各域状态目录](./deployment.md#在线升级)。
+
 ## 本机测试
 
 `TEST_LOCAL_MATRIX=1` 只用于[本机隔离测试](./local-development.md#企业站验证)，默认关闭。配合 `TEST_ORGANIZATION_DATABASES=1` 和 `TEST_POSTGRES_DSN` 运行三库测试。仅使用回环地址和专用 `newapi_test`，测试账号须能创建并清理临时数据库或 schema。不要写入部署配置。
@@ -32,20 +56,20 @@
 | `SITE_SETTINGS_FILE` | 可选，只读 JSON 对象。值均为字符串。各域可独立设置邮件和 Turnstile，个人站还可配置 GitHub OAuth、支付和分组。仅接受[允许的键](../../model/published_policy.go)，启动时读取，更新后重启。示例为 `{"SMTPServer":"smtp.example.com","SMTPPort":"587","SMTPStartTLSEnabled":"true"}`。限制文件读取权限 |
 | `RELAY_STATE_DIR` | 模型服务的持久目录，预先创建并仅授予模型服务读写。包含配置与按域分开的最小回执。不得删除待确认回执 |
 | `RELAY_DISABLED_CHANNELS_FILE` | 模型服务可选的本地紧急禁用名单。指向只读 JSON 文件，使用正整数渠道编号数组，如 `[8,12]`。空名单为 `[]`。文件限 64 KiB，已配置但缺失、过大或解析失败时拒绝所有新调用。使用同目录临时文件原子替换，无需重启 |
-| `RELAY_UPSTREAM_CHANNEL_<ID>` | 模型服务按渠道读取 JSON 凭据，如 `RELAY_UPSTREAM_CHANNEL_8`。`base_url` 须与平台发布的实际地址逐字一致，平台留空时也须填入该类型的默认地址。轮换后重建容器并核对[配置状态](#渠道和回执) |
+| `RELAY_UPSTREAM_CHANNEL_<ID>` | 模型服务按渠道读取 JSON 凭据，如 `RELAY_UPSTREAM_CHANNEL_8`。`base_url` 须与平台发布的实际地址逐字一致，平台留空时也须填入该类型的默认地址。仅在后台接管前作为回退来源。通过环境轮换时重建容器并核对[配置状态](#渠道和回执) |
 | `NEW_API_WEB_TARGET` | 构建变量，`bun run build:customer` 自动设为 `customer`。客户静态产物不放入管理服务的内嵌目录 |
 
 ### 本地构建和接入
 
 先在 `web` 目录执行 `bun install --frozen-lockfile`、`bun run build`、`bun run build:customer`。在仓库根目录执行 `go build -o ./build/ ./cmd/...`。仅平台链接 `web/dist` 控制台，客户前端服务器分别部署 `web/customer-dist`。保留原始路径和编码，参考[客户代理示例](../../deploy/customer-site.conf.example)。客户页面向本站 `GET /{site}/api/site/bootstrap` 取站点配置，未知路径及未登记企业拒绝加载。模型客户端把 `/{site}/v1` 作为 Base URL。前端主机、反向代理及内网路由需另行部署。
 
-首次仅向安装人员开放平台，引导创建超级管理员，进入安全设置完成二次验证和邮箱绑定。用平台维护渠道草稿和模型组。上游凭据由模型服务单独配置。超级管理员在模型组页核对版本、定价与允许的渠道后确认发布，在三方回执均已生效后再开放客户调用。发布前请预演企业合同和关键模型的可用性。快照有效期为 **24 小时**，到期前须再次发布。不同版本、过期配置及未知执行结果均禁止自动重发。
+首次仅向安装人员开放平台，引导创建超级管理员，进入安全设置完成二次验证和邮箱绑定。用平台维护渠道草稿和模型组。在[渠道编辑页](../guides/channel-settings.md)把上游凭据交给模型服务。超级管理员在模型组页核对版本、定价与允许的渠道后确认发布，在三方回执均已生效后再开放客户调用。发布前请预演企业合同和关键模型的可用性。快照有效期为 **24 小时**，到期前须再次发布。不同版本、过期配置及未知执行结果均禁止自动重发。
 
-`GET /platform/api/option/publication` 返回草稿、摘要、最新版本及分发状态。查询参数 `rollback_to` 可指定需要恢复的历史版本。向同一路径 POST 预览中的 `expected_version`、`checksum` 和可选 `rollback_to`，使用与请求正文绑定的 `publish_policy` 二次验证凭据。回退产生更高版本。最新版本每五秒重送未确认事件。无法联系接收方时，平台无法保证立即撤销其旧授权。紧急停用时在模型服务本地禁用对应渠道。申请方案和执行前均会核对名单，历史版本回退也不能解除禁用。未配置名单时隔离上游或停止执行。确认新版本一致后再放行。已发送的请求仍需核对用量。
+`GET /platform/api/option/publication` 返回草稿、摘要、最新版本及分发状态。查询参数 `rollback_to` 可指定需要恢复的历史版本。向同一路径 POST 预览中的 `expected_version`、`checksum` 和可选 `rollback_to`，使用与请求正文绑定的 `publish_policy` 二次验证凭据。回退产生更高版本。最新版本每五秒重送未确认事件。无法联系接收方时，平台无法保证立即撤销其旧授权。紧急停用时可在渠道编辑页禁用，模型服务失联时使用独立的本地禁用名单。申请方案和执行前均会核对名单，历史版本回退也不能解除禁用。未配置名单时隔离上游或停止执行。确认新版本一致后再放行。已发送的请求仍需核对用量。
 
 ### 渠道和回执
 
-执行端使用原有渠道适配器。先在平台登记渠道类型、地址、模型、分组和规则，再按编号向模型服务提供凭据。类型 1 可省略 `type`，其他类型须明确指定。CPR 示例中 `cpr_profile` 须与渠道设置及本地可用配置一致。平台与模型服务分别通过 `CPR_TRANSFER_PROFILES_FILE` 指向只读配置文件，客户站无需此文件。示例只展示字段，凭据需另行注入。
+执行端使用原有渠道适配器。先保存渠道类型、地址和模型，再在编辑页提供凭据，最后在权限组关联渠道并发布。旧部署仍可按以下格式注入凭据。类型 1 可省略 `type`，其他类型须明确指定。CPR 示例中 `cpr_profile` 须与渠道设置及本地可用配置一致。平台和模型服务仍可分别通过 `CPR_TRANSFER_PROFILES_FILE` 读取部署清单。改用后台时，在两端分别填写完整的 `CPR_TRANSFER_PROFILES` JSON，沿用[清单结构](../../deploy/cpr-profiles.example.json)，将 `ca_file`、`cert_file`、`key_file` 改为 `ca_pem`、`cert_pem`、`key_pem` 并填写对应的 PEM 内容，换行使用 JSON 转义。每端使用各自的身份。核对别名和私网目标后重启，未列出的别名不会从旧文件补入。客户站无需此项。示例只展示字段，凭据需另行注入。
 
 ```dotenv
 RELAY_UPSTREAM_CHANNEL_8='{"type":1,"base_url":"https://api.openai.com","keys":["<key-1>","<key-2>"],"multi_key_mode":"polling","disabled":[1]}'
@@ -58,7 +82,7 @@ RELAY_UPSTREAM_CHANNEL_9='{"type":65,"base_url":"https://gateway.example.org","k
 
 ## 必须关注
 
-1.0.0 只支持[空库安装](./deployment.md#业务域分库)。禁止携带旧版 `PLATFORM_SQL_DSN`、`RETAIL_SQL_DSN`、`ENTERPRISE_SQL_DSN`。初始化账号与运行账号分开，安装后只给服务提供运行凭据。默认 Compose 通过各自的 `env_file` 和 `environment` 注入环境，后者优先。修改环境变量后需重建对应容器。
+首次安装只支持[空库安装](./deployment.md#业务域分库)。禁止携带旧版 `PLATFORM_SQL_DSN`、`RETAIL_SQL_DSN`、`ENTERPRISE_SQL_DSN`。初始化账号与运行账号分开，安装后只给服务提供运行凭据。默认 Compose 通过各自的 `env_file` 和 `environment` 注入环境，后者优先。修改环境变量后需重建对应容器。
 
 平台安装入口为 `/platform/`，健康检查为 `GET /platform/api/status`。个人站默认入口为 `/retail/`，个人 OpenAI Base URL 为 `https://user.example.com/retail/v1`。更换域名时同步调整客户端、OAuth 和支付回调，核对[站点入口和健康检查](./deployment.md#站点入口和健康检查)。
 

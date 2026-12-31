@@ -3,7 +3,6 @@ package publication
 import (
 	"fmt"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 
@@ -184,9 +183,13 @@ func ResolveChannel(c Channel) (*model.Channel, error) {
 	if c.ID <= 0 || c.CredentialRef != fmt.Sprintf("CHANNEL_%d", c.ID) || !validType(c.Type) || c.Routing != nil {
 		return nil, errInvalid
 	}
-	var secret credential
-	if common.DecodeStrictJSON(strings.NewReader(os.Getenv("RELAY_UPSTREAM_"+c.CredentialRef)), &secret) != nil {
-		return nil, errInvalid
+	slot, err := readSlot(c.ID)
+	if err != nil {
+		return nil, err
+	}
+	secret, err := slot.secret(c.ID)
+	if err != nil {
+		return nil, err
 	}
 	return resolveCredential(c, secret)
 }

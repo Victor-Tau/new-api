@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
+import { Menu, X } from 'lucide-react'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -26,6 +27,13 @@ import { NotificationPopover } from '@/components/notification-popover'
 import { ProfileDropdown } from '@/components/profile-dropdown'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
+import {
+  Sheet,
+  SheetContent,
+  SheetClose,
+  SheetTitle,
+  SheetTrigger,
+} from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
 import { SystemUpdateAction } from '@/features/system-update/system-update-action'
 import { useNotifications } from '@/hooks/use-notifications'
@@ -128,13 +136,6 @@ export function PublicHeader(props: PublicHeaderProps) {
     window.addEventListener('scroll', onScroll, { passive: true })
     return () => window.removeEventListener('scroll', onScroll)
   }, [])
-
-  useEffect(() => {
-    document.body.style.overflow = mobileOpen ? 'hidden' : ''
-    return () => {
-      document.body.style.overflow = ''
-    }
-  }, [mobileOpen])
 
   useEffect(() => {
     if (!authPromptTarget) return
@@ -265,6 +266,7 @@ export function PublicHeader(props: PublicHeaderProps) {
                   <Link
                     key={`${link.title}:${link.href}`}
                     to={link.href}
+                    aria-current={isActive ? 'page' : undefined}
                     title={t(link.title)}
                     disabled={link.disabled}
                     onClick={(event) => handleNavLinkClick(event, link)}
@@ -316,117 +318,109 @@ export function PublicHeader(props: PublicHeaderProps) {
               {showAuthButtons && !loading && isAuthenticated && (
                 <ProfileDropdown />
               )}
-              <Button
-                type='button'
-                variant='ghost'
-                size='icon'
-                className='size-9'
-                onClick={() => setMobileOpen((v) => !v)}
-                aria-label={t('Toggle navigation menu')}
-              >
-                <div className='relative size-4'>
-                  <span
-                    className={cn(
-                      'absolute inset-x-0 block h-[1.5px] origin-center rounded-full bg-current transition-all duration-300',
-                      mobileOpen ? 'top-[7px] rotate-45' : 'top-[3px]'
-                    )}
-                  />
-                  <span
-                    className={cn(
-                      'absolute inset-x-0 top-[7px] block h-[1.5px] rounded-full bg-current transition-all duration-300',
-                      mobileOpen ? 'scale-x-0 opacity-0' : 'opacity-100'
-                    )}
-                  />
-                  <span
-                    className={cn(
-                      'absolute inset-x-0 block h-[1.5px] origin-center rounded-full bg-current transition-all duration-300',
-                      mobileOpen ? 'top-[7px] -rotate-45' : 'top-[11px]'
-                    )}
-                  />
-                </div>
-              </Button>
+              <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
+                <SheetTrigger
+                  render={
+                    <Button
+                      type='button'
+                      variant='ghost'
+                      size='icon'
+                      className='size-11'
+                      aria-label={t('Toggle navigation menu')}
+                    />
+                  }
+                >
+                  <Menu aria-hidden='true' />
+                </SheetTrigger>
+                <SheetContent
+                  showCloseButton={false}
+                  className='w-[min(22rem,92vw)] gap-3 p-4'
+                >
+                  <div className='flex items-center justify-between gap-2'>
+                    <SheetTitle className='min-w-0 wrap-anywhere'>
+                      {displaySiteName}
+                    </SheetTitle>
+                    <div className='flex shrink-0 items-center'>
+                      {showLanguageSwitcher && <LanguageSwitcher />}
+                      <SheetClose
+                        render={
+                          <Button
+                            type='button'
+                            variant='ghost'
+                            className='size-11'
+                            size='icon'
+                            aria-label={t('Close menu')}
+                          />
+                        }
+                      >
+                        <X aria-hidden='true' />
+                      </SheetClose>
+                    </div>
+                  </div>
+                  <nav
+                    className='flex min-h-0 flex-col gap-1 overflow-y-auto overscroll-contain p-1'
+                    aria-label={t('Site navigation')}
+                  >
+                    {links.map((link) => {
+                      const isActive = pathname === link.href
+                      const linkClassName = cn(
+                        'flex min-h-11 shrink-0 items-center rounded-xl px-3 py-2 text-base font-medium wrap-anywhere hover:bg-muted',
+                        isActive && 'bg-muted font-semibold',
+                        link.disabled && 'pointer-events-none opacity-50'
+                      )
+                      if (link.external) {
+                        return (
+                          <a
+                            key={`${link.title}:${link.href}`}
+                            href={link.href}
+                            target='_blank'
+                            rel='noopener noreferrer'
+                            aria-disabled={link.disabled}
+                            tabIndex={link.disabled ? -1 : undefined}
+                            onClick={(event) =>
+                              handleNavLinkClick(event, link, true)
+                            }
+                            className={linkClassName}
+                          >
+                            {t(link.title)}
+                          </a>
+                        )
+                      }
+                      return (
+                        <Link
+                          key={`${link.title}:${link.href}`}
+                          to={link.href}
+                          disabled={link.disabled}
+                          aria-current={isActive ? 'page' : undefined}
+                          onClick={(event) =>
+                            handleNavLinkClick(event, link, true)
+                          }
+                          className={linkClassName}
+                        >
+                          {t(link.title)}
+                        </Link>
+                      )
+                    })}
+                  </nav>
+                  {showAuthButtons && (
+                    <Button
+                      className='mt-auto min-h-11'
+                      render={
+                        <Link
+                          to={isAuthenticated ? '/dashboard' : '/sign-in'}
+                          onClick={() => setMobileOpen(false)}
+                        />
+                      }
+                    >
+                      {isAuthenticated ? t('Go to Dashboard') : t('Sign in')}
+                    </Button>
+                  )}
+                </SheetContent>
+              </Sheet>
             </div>
           </nav>
         </div>
       </header>
-
-      {/* Mobile full-screen overlay */}
-      <div
-        className={cn(
-          'bg-background/98 fixed inset-0 z-40 backdrop-blur-2xl transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] lg:pointer-events-none lg:hidden',
-          mobileOpen
-            ? 'pointer-events-auto opacity-100'
-            : 'pointer-events-none opacity-0'
-        )}
-      >
-        <div className='flex h-full flex-col justify-between px-8 pt-20 pb-10'>
-          <nav className='flex flex-col gap-1'>
-            {links.map((link, i) => {
-              const isActive = pathname === link.href
-              const linkClassName = cn(
-                'flex items-center gap-3 py-3 text-base font-medium tracking-tight transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]',
-                mobileOpen
-                  ? 'translate-y-0 opacity-100'
-                  : 'translate-y-4 opacity-0',
-                isActive ? 'text-foreground' : 'text-muted-foreground',
-                link.disabled && 'pointer-events-none opacity-50'
-              )
-              const transitionStyle = {
-                transitionDelay: mobileOpen ? `${100 + i * 50}ms` : '0ms',
-              }
-              if (link.external) {
-                return (
-                  <a
-                    key={`${link.title}:${link.href}`}
-                    href={link.href}
-                    target='_blank'
-                    rel='noopener noreferrer'
-                    aria-disabled={link.disabled}
-                    tabIndex={link.disabled ? -1 : undefined}
-                    onClick={(event) => handleNavLinkClick(event, link, true)}
-                    className={linkClassName}
-                    style={transitionStyle}
-                  >
-                    {t(link.title)}
-                  </a>
-                )
-              }
-              return (
-                <Link
-                  key={`${link.title}:${link.href}`}
-                  to={link.href}
-                  disabled={link.disabled}
-                  onClick={(event) => handleNavLinkClick(event, link, true)}
-                  className={linkClassName}
-                  style={transitionStyle}
-                >
-                  {t(link.title)}
-                </Link>
-              )
-            })}
-          </nav>
-
-          <div
-            className={cn(
-              'flex flex-col gap-3 transition-all duration-500',
-              mobileOpen
-                ? 'translate-y-0 opacity-100'
-                : 'translate-y-4 opacity-0'
-            )}
-            style={{ transitionDelay: mobileOpen ? '250ms' : '0ms' }}
-          >
-            {showAuthButtons && (
-              <Link
-                to={isAuthenticated ? '/dashboard' : '/sign-in'}
-                onClick={() => setMobileOpen(false)}
-                className='bg-foreground text-background inline-flex h-10 items-center justify-center rounded-lg text-sm font-medium transition-opacity hover:opacity-90 active:opacity-80'
-              >
-                {isAuthenticated ? t('Go to Dashboard') : t('Sign in')}
-              </Link>
-            )}
-          </div>
-        </div>
-      </div>
 
       <Dialog
         open={!!authPromptTarget}

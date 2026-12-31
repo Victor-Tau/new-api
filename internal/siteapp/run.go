@@ -21,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/internal/management"
 	"github.com/QuantumNous/new-api/internal/mesh"
 	"github.com/QuantumNous/new-api/internal/publication"
+	"github.com/QuantumNous/new-api/internal/serviceconfig"
 	"github.com/QuantumNous/new-api/internal/update"
 	"github.com/QuantumNous/new-api/internal/userdemo"
 	"github.com/QuantumNous/new-api/logger"
@@ -114,7 +115,10 @@ func load(owner string) error {
 }
 
 func Run(owner string, assets router.WebAssets) error {
-	domain.Set(owner)
+	return serviceconfig.Launch(owner, func() error { return run(owner, assets) })
+}
+
+func run(owner string, assets router.WebAssets) error {
 	common.InitEnv()
 	gin.SetMode(gin.ReleaseMode)
 	if err := initialize(owner); err != nil {
@@ -144,6 +148,7 @@ func Run(owner string, assets router.WebAssets) error {
 		mux.Handle(userdemo.Path, userdemo.Customer(owner, public))
 		sub := http.NewServeMux()
 		management.Register(sub)
+		controller.RegisterServiceConfiguration(mux)
 		mux.Handle("/management/", publication.Hold(sub))
 		if err := publication.Register(mux); err != nil {
 			return err
@@ -187,6 +192,9 @@ func Run(owner string, assets router.WebAssets) error {
 	}
 	if owner != domain.Platform {
 		perfmetrics.Init()
+	}
+	if err := serviceconfig.Ready(); err != nil {
+		return err
 	}
 	controller.RegisterScheduledSystemTasks()
 	service.StartSystemTaskRunner()

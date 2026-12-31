@@ -206,6 +206,14 @@ func (hosts Hosts) Prepared() []string {
 	if _, err := user.LookupId(strconv.Itoa(os.Getuid())); err != nil {
 		return ready
 	}
+	if _, managed := cprtransfer.ManagedProfile(""); managed {
+		for _, name := range hosts.Names() {
+			if ok, _ := cprtransfer.ManagedProfile(name); ok && readable(hosts[name].key) {
+				ready = append(ready, name)
+			}
+		}
+		return ready
+	}
 	return hosts.preparedProfiles(os.Getenv("CPR_TRANSFER_PROFILES_FILE"))
 }
 

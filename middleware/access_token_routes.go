@@ -44,7 +44,6 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/demo/enterprise":                            accessTokenSessionRule,
 	"POST /api/demo/enterprise":                           accessTokenSessionRule,
 	"GET /api/demo/retail":                                accessTokenSessionRule,
-	"POST /api/demo/retail":                               accessTokenSessionRule,
 	"GET /api/admin/model-groups/channels":                accessTokenSessionRule,
 	"GET /api/admin/model-groups/matrix":                  accessTokenSessionRule,
 	"GET /api/user/access/options":                        accessTokenSessionRule,

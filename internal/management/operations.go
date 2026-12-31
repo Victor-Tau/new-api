@@ -229,7 +229,7 @@ func users(tx *gorm.DB, q UserQuery) (*common.PageInfo, error) {
 		row["effective_groups"] = access.Groups
 		_, row["review_permissions"] = model.RetailPreferences(settings)
 		row["price_group"] = policy.Customer(u.Id).Price
-		row["active_discounts"] = policy.ActiveDiscounts(*u)
+		row["active_discounts"], row["discount_sources"] = policy.ActiveDiscounts(*u)
 		row["model_count"] = len(access.Models(available))
 		items = append(items, row)
 	}

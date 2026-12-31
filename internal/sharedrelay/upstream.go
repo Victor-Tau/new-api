@@ -35,15 +35,16 @@ func credential(channel publication.Channel) (*upstream, error) {
 	if channel.ID <= 0 || channel.Type != constant.ChannelTypeOpenAI || channel.CredentialRef != ref {
 		return nil, errInvalid
 	}
-	var target upstream
-	base := channel.BaseURL
-	if base == "" {
-		base = "https://api.openai.com"
-	}
-	if common.UnmarshalJsonStr(os.Getenv("RELAY_UPSTREAM_"+ref), &target) != nil ||
-		target.Key == "" || strings.ContainsAny(target.Key, " \r\n\t") || common.ContainsRetiredCredential(target.Key) || target.BaseURL != base {
+	row, err := publication.ResolveChannel(channel)
+	if err != nil {
 		return nil, errInvalid
 	}
+	key, _, keyErr := row.GetNextEnabledKey()
+	if keyErr != nil {
+		return nil, errInvalid
+	}
+	base := row.GetBaseURL()
+	target := upstream{BaseURL: base, Key: key}
 	u, err := url.Parse(base)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return nil, errInvalid
@@ -80,6 +81,10 @@ func executionChannel(snapshot *publication.Snapshot, c Candidate) (*model.Chann
 // rollback. Read it at both admission points so an outstanding plan cannot
 // override a local revocation. An unusable configured list blocks new calls.
 func ChannelAllowed(id int) bool {
+	return publication.ChannelEnabled(id) && LocallyAllowed(id)
+}
+
+func LocallyAllowed(id int) bool {
 	path := os.Getenv("RELAY_DISABLED_CHANNELS_FILE")
 	if path == "" {
 		return true

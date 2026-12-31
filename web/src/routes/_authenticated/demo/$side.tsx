@@ -20,7 +20,7 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 import { isAxiosError } from 'axios'
 
 import { UserDemo } from '@/features/user-demo'
-import { allowed, sides } from '@/features/user-demo/api'
+import { allowed, personalSite, sides } from '@/features/user-demo/api'
 import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
@@ -33,6 +33,14 @@ export const Route = createFileRoute('/_authenticated/demo/$side')({
       throw redirect({ to: '/403' })
     }
     try {
+      // Old personal demo bookmarks go through the same permission check.
+      if (side === 'retail') {
+        throw redirect({
+          href: await personalSite(),
+          reloadDocument: true,
+          replace: true,
+        })
+      }
       const result = await api.get(`/api/demo/${side}`, {
         disableDuplicate: true,
       })

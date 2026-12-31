@@ -24,7 +24,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterAll, afterEach, expect, test, vi } from 'vitest'
 
@@ -37,6 +37,8 @@ import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { AuthenticatedLayout } from '../authenticated-layout'
+import { PublicHeader } from '../public-header'
+import { SectionPageLayout } from '../section-page-layout'
 
 vi.hoisted(() => {
   window.__NEW_API_SITE__ = {
@@ -56,10 +58,10 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-async function openPlatform(role: number) {
-  const get = vi
-    .spyOn(api, 'get')
-    .mockResolvedValue({ data: { success: true, data: [] } })
+async function openPlatform(role: number, showPublicHeader = false) {
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    data: { success: true, data: url === '/api/notice' ? '' : [] },
+  }))
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -74,7 +76,14 @@ async function openPlatform(role: number) {
     permissions: { admin_permissions: { organization: { read: true } } },
     sidebar_modules: JSON.stringify({ console: { log: false } }),
   })
-  const root = createRootRoute({ component: () => <AuthenticatedLayout /> })
+  const root = createRootRoute({
+    component: () =>
+      showPublicHeader ? (
+        <PublicHeader siteName='Test site' showNotifications={false} />
+      ) : (
+        <AuthenticatedLayout />
+      ),
+  })
   const page = createRoute({ getParentRoute: () => root, path: '$' })
   const dashboard = createRoute({
     getParentRoute: () => root,
@@ -105,6 +114,13 @@ test('platform admins can open request logs and permitted organizations from the
     name: 'Toggle Sidebar',
     expanded: true,
   })
+  expect(screen.getByRole('link', { name: 'Skip to Main' })).toHaveAttribute(
+    'href',
+    '#content'
+  )
+  const main = screen.getByRole('main')
+  expect(main).toHaveAttribute('id', 'content')
+  expect(main).toHaveAttribute('tabindex', '-1')
   await user.keyboard('{Control>}b{/Control}')
   expect(toggle).toHaveAttribute('aria-expanded', 'false')
   await user.click(toggle)
@@ -179,7 +195,7 @@ test('on a narrow screen the sidebar opens on demand and closes after choosing a
   await user.click(toggle)
   const pricing = await screen.findByRole('link', { name: 'Pricing matrix' })
   expect(toggle).toHaveAttribute('aria-expanded', 'true')
-  expect(pricing).toHaveClass('h-11')
+  expect(pricing).toHaveClass('min-h-11', 'h-auto')
   expect(pricing).toHaveAttribute('href', '/platform/dashboard/pricing')
   expect(
     screen.getByRole('link', { name: 'Model permission groups' })
@@ -204,4 +220,46 @@ test('platform security stays in the account menu even when personal navigation 
     await screen.findByRole('menuitem', { name: 'Security & Access' })
   )
   await waitFor(() => expect(router.state.location.pathname).toBe('/security'))
+})
+
+// Note: .agents/notes/implemented/testing/2026-12-31-console-layout.md
+test('a long section title wraps without displacing the primary action', () => {
+  const title = 'Long section name '.repeat(4).trim()
+  render(
+    <SectionPageLayout stackActionsOnMobile fixedContent>
+      <SectionPageLayout.Title>{title}</SectionPageLayout.Title>
+      <SectionPageLayout.Actions>
+        <a href='#edit'>Edit group</a>
+      </SectionPageLayout.Actions>
+      <SectionPageLayout.Content>Details</SectionPageLayout.Content>
+    </SectionPageLayout>
+  )
+  const heading = screen.getByRole('heading', { name: title })
+  expect(heading).toHaveClass('wrap-anywhere')
+  expect(heading).not.toHaveClass('truncate')
+  expect(screen.getByRole('link', { name: 'Edit group' })).toBeVisible()
+  expect(screen.getByText('Details')).toHaveClass(
+    'overflow-auto',
+    'sm:overflow-hidden'
+  )
+})
+
+test('closing the mobile site menu with Escape restores keyboard focus to the trigger', async () => {
+  const { user } = await openPlatform(ROLE.ADMIN, true)
+  const trigger = await screen.findByRole('button', {
+    name: 'Toggle navigation menu',
+    expanded: false,
+  })
+  trigger.focus()
+  await user.keyboard('{Enter}')
+  const menu = await screen.findByRole('dialog', { name: 'Test site' })
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  expect(within(menu).getByRole('link', { name: 'Home' })).toBeVisible()
+  expect(
+    within(menu).getByRole('navigation', { name: 'Site navigation' })
+  ).toHaveClass('overflow-y-auto')
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(trigger).toHaveFocus())
+  expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  expect(screen.queryByRole('dialog')).toBeNull()
 })

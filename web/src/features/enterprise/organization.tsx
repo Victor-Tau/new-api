@@ -126,14 +126,16 @@ function OrganizationTabs(props: { data: Overview; refresh: () => void }) {
   return (
     <section className='flex min-w-0 flex-col gap-4'>
       <header className='flex flex-wrap items-center gap-3'>
-        <h2 className='min-w-0 truncate text-xl font-semibold'>{data.name}</h2>
+        <h2 className='min-w-0 text-lg leading-snug font-semibold tracking-tight wrap-anywhere sm:text-xl'>
+          {data.name}
+        </h2>
         <StatusBadge
           copyable={false}
           variant={active ? 'success' : 'warning'}
           label={active ? t('Active') : t('Suspended')}
         />
         <Button
-          className='ms-auto'
+          className='ms-auto min-h-11 sm:min-h-9'
           variant='outline'
           size='sm'
           onClick={props.refresh}
@@ -152,27 +154,26 @@ function OrganizationTabs(props: { data: Overview; refresh: () => void }) {
         </Alert>
       )}
       <Tabs defaultValue='overview' className='min-w-0 gap-5'>
-        <div className='overflow-x-auto border-b'>
-          <TabsList variant='line' aria-label={t('Organization console')}>
-            <TabsTrigger value='overview'>{t('Overview')}</TabsTrigger>
-            {canManage && (
-              <TabsTrigger value='members'>{t('Members')}</TabsTrigger>
-            )}
-            {active && (
-              <TabsTrigger value='models'>{t('Model List')}</TabsTrigger>
-            )}
-            {active && (
-              <TabsTrigger value='keys'>{t('My API keys')}</TabsTrigger>
-            )}
-            <TabsTrigger value='usage'>{t('Usage')}</TabsTrigger>
-            <TabsTrigger value='ledger'>{t('Ledger')}</TabsTrigger>
-            {admin && (
-              <TabsTrigger value='reconciliation'>
-                {t('Reconciliation')}
-              </TabsTrigger>
-            )}
-          </TabsList>
-        </div>
+        <TabsList
+          className='w-full max-w-full flex-wrap justify-start gap-1 rounded-xl group-data-horizontal/tabs:h-auto sm:w-fit [&_[role=tab]]:min-h-11 [&_[role=tab]]:px-3 sm:[&_[role=tab]]:min-h-9'
+          aria-label={t('Organization console')}
+        >
+          <TabsTrigger value='overview'>{t('Overview')}</TabsTrigger>
+          {canManage && (
+            <TabsTrigger value='members'>{t('Members')}</TabsTrigger>
+          )}
+          {active && (
+            <TabsTrigger value='models'>{t('Model List')}</TabsTrigger>
+          )}
+          {active && <TabsTrigger value='keys'>{t('My API keys')}</TabsTrigger>}
+          <TabsTrigger value='usage'>{t('Usage')}</TabsTrigger>
+          <TabsTrigger value='ledger'>{t('Ledger')}</TabsTrigger>
+          {admin && (
+            <TabsTrigger value='reconciliation'>
+              {t('Reconciliation')}
+            </TabsTrigger>
+          )}
+        </TabsList>
         <TabsContent value='overview'>
           <Balances data={data} />
         </TabsContent>

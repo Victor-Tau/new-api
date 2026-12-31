@@ -1,6 +1,6 @@
 # 部署指南
 
-1.4.0 使用[四服务 Docker 安装](#四服务-docker-安装)。运行参数见[环境变量](./environment-variables.md)。服务端发布目标为 Linux amd64。
+1.5.0 使用[四服务 Docker 安装](#四服务-docker-安装)。运行参数见[环境变量](./environment-variables.md)。服务端发布目标为 Linux amd64。
 
 ## 四服务 Docker 安装
 
@@ -8,7 +8,7 @@
 
 ### 使用发布包
 
-从[本仓库 Releases](https://github.com/Victor-Tau/new-api/releases)下载同一版本的 `install.sh` 和 `new-api-customer-v1.4.0.tar.gz`，核对资产摘要。仓库中的 [install.sh](../../deploy/install.sh) 是发布模板，正式安装器由工作流写入版本、校验值和初始化脚本。安装器还需要 `curl`、`sha256sum` 和 `base64`。
+从[本仓库 Releases](https://github.com/Victor-Tau/new-api/releases)下载同一版本的 `install.sh` 和 `new-api-customer-v1.5.0.tar.gz`，核对资产摘要。仓库中的 [install.sh](../../deploy/install.sh) 是发布模板，正式安装器由工作流写入版本、校验值和初始化脚本。安装器还需要 `curl`、`sha256sum` 和 `base64`。
 
 ```sh
 sh install.sh /srv/new-api-1 https://admin.example.com https://user.example.com https://biz.example.com
@@ -18,20 +18,20 @@ sh install.sh /srv/new-api-1 https://admin.example.com https://user.example.com 
 
 ### Docker
 
-需要手动预载镜像时，从同一 Release 下载 Docker 镜像包和同名 `.sha256` 文件，在下载目录执行以下命令。再将导入的镜像名 `ghcr.io/victor-tau/new-api:v1.4.0` 作为[仓库脚本](#使用仓库脚本)的镜像参数。数据库镜像也须提前准备。
+需要手动预载镜像时，从同一 Release 下载 Docker 镜像包和同名 `.sha256` 文件，在下载目录执行以下命令。再将导入的镜像名 `ghcr.io/victor-tau/new-api:v1.5.0` 作为[仓库脚本](#使用仓库脚本)的镜像参数。数据库镜像也须提前准备。
 
 ```sh
-tag=v1.4.0
+tag=v1.5.0
 archive="new-api-docker-$tag-linux-amd64.tar.gz"
 sha256sum -c "$archive.sha256" && docker load -i "$archive"
 ```
 
 ### 使用仓库脚本
 
-准备已核实的 1.4.0 镜像，在仓库根目录运行[安装脚本](../../scripts/domain-stack)。下例使用本地镜像名 `new-api:1.4.0`，也可以传入完整镜像摘要。两种安装方式最后三个参数依次为平台、个人、企业的独立 HTTPS 来源，用小写域名，不含路径或尾斜杠。
+准备已核实的 1.5.0 镜像，在仓库根目录运行[安装脚本](../../scripts/domain-stack)。下例使用本地镜像名 `new-api:1.5.0`，也可以传入完整镜像摘要。两种安装方式最后三个参数依次为平台、个人、企业的独立 HTTPS 来源，用小写域名，不含路径或尾斜杠。
 
 ```bash
-scripts/domain-stack init /srv/new-api-1 new-api:1.4.0 \
+scripts/domain-stack init /srv/new-api-1 new-api:1.5.0 \
   https://admin.example.com https://user.example.com https://biz.example.com
 ```
 
@@ -58,8 +58,8 @@ curl -fsS http://127.0.0.1:3001/retail/api/site/bootstrap
 
 客户站由外部前端提供页面，按[代理说明](#反向代理)连接后台。首次开放注册和模型调用前完成[配置发布](./environment-variables.md#本地构建和接入)，检查三个订阅方的回执。
 
-- 每个服务只读取自己的 `private/<服务>.env` 和专属证书目录。站点的 `private/<服务>/settings.json` 用于独立邮件、支付等配置。Compose 默认设置 `TRUSTED_PROXIES=none`。需要传递客户端 IP 时，在对应服务的 Compose `environment` 中指定实际代理地址后重建该服务。
-- 仅在 `private/relay.env` 中为各渠道添加 `RELAY_UPSTREAM_CHANNEL_<编号>`，例如 `RELAY_UPSTREAM_CHANNEL_1='{"base_url":"https://api.openai.com","key":"替换为实际密钥"}'`。保持上游地址和平台渠道配置完全一致。修改后运行 `docker compose up -d --force-recreate relay`，再在平台发布配置，确认三个订阅方均已回执。紧急禁用编号写在 `private/relay/disabled-channels.json` 数组中。
+- 每个服务只读取本域的部署参数、专属证书和状态目录。超级管理员在「系统设置 → 运维 → 系统维护 → [服务配置](./environment-variables.md#后台配置入口)」选择目标服务，保存后重启并核对状态。需要传递客户端 IP 时，按站点修改 `TRUSTED_PROXIES`。标准安装默认不信任代理。
+- 「模型服务 → 渠道配置」保存渠道后，在编辑页[配置并验证上游凭据](../guides/channel-settings.md)。在「模型权限组」关联渠道并发布，确认三个接收方回执。凭据更换、撤销、紧急禁用和恢复即时生效，不必重建容器。
 - 服务证书有效期为 365 天，使用独立 CA、Ed25519、对应服务 DNS 名和 `spiffe://new-api/<服务>` 身份。到期前安排轮换，签发私钥 `private/admin/ca.key` 离线保管。限制整个安装目录、Docker 管理权限和备份的访问，避免输出含凭据的完整 Compose 配置。
 - 常规启动在安装目录执行 `docker compose up -d`。停写后对四个数据库卷做一致备份，同时保存 `compose.yaml`、`.env`、`private/` 和 `state/`。企业两库保持同一恢复点，模型服务的 `state/relay/` 包含未确认回执。恢复前核对配对和资金记录，禁止删除归属标识、复用其他站点的数据或执行 `docker compose down -v`。
 
@@ -156,6 +156,10 @@ curl -fsS http://127.0.0.1:3001/retail/api/site/bootstrap
 
 **授权核对**　首次启动前请备份各站数据库及配置。个人站会保存旧用户的默认组、可用组和自动顺序，升级后 VIP、订阅和邮箱资格的变化不会给现有用户增加模型权限。新建个人用户只继承已启用并发布的默认开放组。进入「模型服务 → 模型权限组」，先核对模型资料中的供应商，再选择渠道，按需设置白名单和黑名单。显式零价可用，缺价时无法调用。发布后等三个订阅方都确认，再为个人用户分配组，为企业配置合同和成员授权。同名新组会阻止沿用旧组授权。将旧用户切换为显式授权时，请为原来跟随账号默认组的 Key 重新选组，并核对单组和 Auto 密钥的模型列表。
 
+**从 v1.4.0 升级**　同步升级四服务和两站客户静态包。原有环境、站点配置和渠道凭据继续生效。首次通过后台修改前请确认四个角色均有独立、持久且可写的工作目录，模型服务使用 `RELAY_STATE_DIR`，标准 Compose 已挂载。完整备份各自的 `state/<角色>/`，包括隐藏的 `.admin-<角色>` 目录。加密密钥和数据须成套保管，恢复旧备份后应重新核对密钥轮换和禁用记录。更换凭据前，核对上游地址和渠道类型。
+
+在平台顶栏选择「用户测试 Demo → C 端（个人）」时，新标签页直接进入个人站，使用该站自己的登录状态。操作会写入实际个人账号，测试前请确认账号和余额。请确保浏览器可访问个人站配置的 HTTPS 地址且该地址已部署客户静态包。B 端仍在平台内测试。
+
 **从 v1.3.0 升级**　保留原有授权、渠道关联、定价组、分配和折扣。已有权限组的「默认对 C 端用户开放」初始关闭。只在「模型权限组」里选择或移除渠道，保存后先看权限矩阵，再到发布预览核对受影响人数与模型。个人站应用配置后，开启会让新老账号继承，关闭只收回继承权限。访客展示和企业合同单独配置。
 
 在「C 端管理 → 用户管理」核对旧空授权。无法判断过去是否明确撤权的账号保持关闭，管理员可逐组恢复继承或允许账号接受默认组。明确清空会停止继承。批量修改一次只更改所选项目，最多选择 100 个账号。检查 Key 时还要核对它选中的组和模型限制。
@@ -163,6 +167,8 @@ curl -fsS http://127.0.0.1:3001/retail/api/site/bootstrap
 首次应用新权限配置时，企业站将原先继承的非单位组倍率移到合同组。核对锁价、浮动价和单模型例外。个人设置中的 `record_ip_log` 和 `accept_unset_model_ratio_model` 将被清理。旧版客户端提交这两项不再生效。
 
 **个人站价格核对**　首次启动会按每个旧账号默认线路的有效倍率建立零售定价，保留原配置和历史订单。所有密钥共用同一价格，原先单独指定线路的密钥不再享有独立倍率。恢复流量前，从「C 端管理 → 零售价目组」核对 default 和迁入的 legacy- 组。旧倍率已含组合组的优惠，新增动态优惠前先核对基价。
+
+「用户管理」分列显示权限组、定价组和折扣组。打开「授权与定价」或选中多个用户批量更换定价组、增减手动折扣。个人顺序在单用户详情调整，VIP 与大学生资格随账号条件生效。组内编辑仅调整规则。展开「零售价目组」或「消费折扣」卡片后，可切换组继续编辑，折叠不改变顺序。保存时若有其他人改过分配或规则，先记下本次输入，再重新读取最新版本并核对。
 
 每个账号使用一个定价组，未分配的用户使用 default。组内优先采用对外模型的覆盖值，其次是供应商和全局倍率。恢复继承会删除当前层覆盖，填零则按零价计费。横向比较以一千输入 token 或一次调用为例，未计折扣。在用户详情中填写输入量、输出量和服务等级，按渠道核对文本请求的折扣和实扣预览。实际请求使用缓存、工具或多模态能力时另计。
 

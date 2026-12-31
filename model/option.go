@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/serviceconfig"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -249,6 +250,17 @@ func SyncOptions(frequency int) {
 	}
 }
 
+// ValidateSiteOverride performs validation without mutating live options.
+func ValidateSiteOverride(key, value string) error {
+	common.OptionMapRWMutex.RLock()
+	_, exists := common.OptionMap[key]
+	common.OptionMapRWMutex.RUnlock()
+	if !exists {
+		return ErrOrganizationInput
+	}
+	return validateOptionValue(key, value)
+}
+
 func validateOptionValue(key string, value string) error {
 	if slices.Contains(retiredOptions, key) {
 		return ErrOrganizationInput
@@ -347,6 +359,9 @@ func validateOptionValue(key string, value string) error {
 }
 
 func UpdateOption(key string, value string) error {
+	if serviceconfig.OwnsSiteOption(key) {
+		return common.NewMessage("Reset the service override and restart before editing this setting")
+	}
 	if key == TopUpDiscountOption {
 		return saveTopUpDiscounts(value)
 	}
@@ -393,6 +408,11 @@ func UpdateOption(key string, value string) error {
 // is touched — safe for callers that must commit a set of related options
 // atomically (e.g. payment gateway binding).
 func UpdateOptionsBulk(values map[string]string) error {
+	for key := range values {
+		if serviceconfig.OwnsSiteOption(key) {
+			return common.NewMessage("Reset the service override and restart before editing this setting")
+		}
+	}
 	if len(values) == 0 {
 		return nil
 	}

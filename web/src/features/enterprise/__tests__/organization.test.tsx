@@ -414,3 +414,24 @@ it('binds a self-registration change to its organization and the confirmed setti
     )
   )
 })
+
+it('keeps organization sections visible on small screens and supports keyboard selection', async () => {
+  const user = showConsole(true)
+  const tabs = await screen.findByRole('tablist', {
+    name: 'Organization console',
+  })
+  expect(tabs).toHaveClass('flex-wrap', 'group-data-horizontal/tabs:h-auto')
+  expect(screen.getByRole('heading', { name: 'Example Inc.' })).toHaveClass(
+    'wrap-anywhere'
+  )
+  const first = within(tabs).getByRole('tab', {
+    name: 'Overview',
+    selected: true,
+  })
+  first.focus()
+  await user.keyboard('{ArrowRight}{Enter}')
+  expect(
+    within(tabs).getByRole('tab', { name: 'Members', selected: true })
+  ).toHaveFocus()
+  expect(await screen.findByRole('row', { name: /Owner/ })).toBeVisible()
+})

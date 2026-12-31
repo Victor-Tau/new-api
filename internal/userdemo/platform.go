@@ -40,19 +40,44 @@ type response struct {
 
 func Register(api *gin.RouterGroup) {
 	p := &platform{}
-	for owner, permission := range map[string]authz.Permission{domain.Enterprise: authz.OrganizationRead, domain.Retail: authz.RetailRead} {
-		group := api.Group("/demo/"+owner, middleware.DisableCache(), middleware.AdminAuth(), middleware.RequirePermission(permission))
-		group.GET("", func(c *gin.Context) {
-			if _, ok := browser(c); ok {
-				common.ApiSuccess(c, nil)
-			}
-		})
-		group.POST("", middleware.SessionCookieOriginGuard(), func(c *gin.Context) {
-			if id, ok := browser(c); ok {
-				p.serve(c, slot{id.SessionID, owner})
-			}
-		})
+	demo := api.Group("/demo", middleware.DisableCache(), middleware.AdminAuth())
+	demo.GET("/retail", middleware.RequirePermission(authz.RetailRead), personalSite)
+	group := demo.Group("/enterprise", middleware.RequirePermission(authz.OrganizationRead))
+	group.GET("", func(c *gin.Context) {
+		if _, ok := browser(c); ok {
+			common.ApiSuccess(c, nil)
+		}
+	})
+	group.POST("", middleware.SessionCookieOriginGuard(), func(c *gin.Context) {
+		if id, ok := browser(c); ok {
+			p.serve(c, slot{id.SessionID, domain.Enterprise})
+		}
+	})
+}
+
+func personalSite(c *gin.Context) {
+	if _, ok := browser(c); !ok {
+		return
 	}
+	if c.Request.URL.RawQuery != "" || c.Request.ContentLength != 0 {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+	defer cancel()
+	res, err := mesh.Do(ctx, domain.Retail, Path, []byte(`{"action":"retail_entry"}`))
+	if err != nil {
+		c.AbortWithStatus(http.StatusBadGateway)
+		return
+	}
+	defer res.Body.Close()
+	var entry retailEntry
+	if res.StatusCode != http.StatusOK || common.DecodeStrictJSON(http.MaxBytesReader(c.Writer, res.Body, 4096), &entry) != nil ||
+		!entry.valid() || len(common.SessionCookieTrustedURLs) != 1 || common.SessionCookieTrustedURLs[0] == entry.Origin {
+		c.AbortWithStatus(http.StatusBadGateway)
+		return
+	}
+	common.ApiSuccess(c, gin.H{"url": entry.Origin + common.SitePath(entry.Site)})
 }
 
 func browser(c *gin.Context) (service.AuthIdentity, bool) {
@@ -95,9 +120,6 @@ func (p *platform) serve(c *gin.Context, k slot) {
 		if s != nil {
 			c.AbortWithStatus(http.StatusConflict)
 			return
-		}
-		if k.owner == domain.Retail {
-			in.Site = common.RetailSiteKey()
 		}
 	} else {
 		if s == nil || (in.Action != "session" && (in.Handle != s.handle || in.Site != s.site)) {

@@ -1082,13 +1082,13 @@ func TestOwnedManagement(t *testing.T) {
 	require.NoError(t, db.First(&saved, "key=?", "MinTopUp").Error)
 	assert.Equal(t, "64", saved.Value)
 	require.NoError(t, model.InitializeRetailPricing())
-	priceInput, err := common.Marshal(gin.H{"key": model.RetailPricingOption, "value": `{"version":0,"prices":[{"name":"default","global":1},{"name":"sale","global":0.1}],"discounts":[],"customers":{"8":{"price":"sale"}}}`})
+	priceInput, err := common.Marshal(gin.H{"key": model.RetailPricingOption, "value": `{"version":0,"prices":[{"name":"default","global":1},{"name":"sale","global":0.1}]}`})
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusForbidden, call("SetOption", authz.RetailAccounts, 0, "no-sale", admin, gin.H{"Input": priceInput}).Code)
 	require.Contains(t, call("SetOption", authz.RetailAccounts, 0, "retail-sale", root, gin.H{"Input": priceInput}).Body.String(), `"success":true`)
 	quoted, err := model.RetailQuoteForUser(account.Id, "opus")
 	require.NoError(t, err)
-	assert.Equal(t, .1, quoted.Ratio)
+	assert.Equal(t, 1., quoted.Ratio)
 	require.Contains(t, call("SetOption", authz.RetailAccounts, 0, "retail-sale-stale", root, gin.H{"Input": priceInput}).Body.String(), `"success":false`)
 	batch := model.RetailChange{IDs: []int{account.Id, customer.Id}, Action: "price", Values: []string{"sale"}, Version: 1}
 	raw, err := common.Marshal(batch)
@@ -1113,6 +1113,60 @@ func TestOwnedManagement(t *testing.T) {
 	require.Len(t, matches, 2)
 	require.NoError(t, model.FilterRetailPrice(db, model.CurrentRetailPricing(), "default").Find(&matches).Error)
 	assert.Empty(t, matches)
+	// A stale rule editor and a legacy full-policy request must never replace
+	// a verified assignment, including order entries that are not currently active.
+	setRules := func(value string) string {
+		t.Helper()
+		input, err := common.Marshal(gin.H{"key": model.RetailPricingOption, "value": value})
+		require.NoError(t, err)
+		return call("SetOption", authz.RetailAccounts, 0, common.NewRequestId(), root, gin.H{"Input": input}).Body.String()
+	}
+	require.Contains(t, setRules(`{"version":2,"discounts":[{"name":"partner","global":0.8},{"name":"bonus","global":0.5},{"name":"VIP2","global":0.9}]}`), `"success":true`)
+	changeDiscount := func(ids []int, action string, values ...string) string {
+		t.Helper()
+		change := model.RetailChange{IDs: ids, Action: action, Values: values, Version: model.CurrentRetailPricing().Version}
+		raw, err := common.Marshal(change)
+		require.NoError(t, err)
+		return call("ChangePricing", authz.RetailBillingWrite, ids[0], common.NewRequestId(), admin, gin.H{"Input": raw, "Verification": service.VerificationMethodTwoFA}).Body.String()
+	}
+	require.Contains(t, changeDiscount(batch.IDs, "discount_add", "partner"), `"success":true`)
+	require.Contains(t, changeDiscount(batch.IDs, "discount_remove", "partner"), `"success":true`)
+	require.Contains(t, changeDiscount([]int{8}, "discount_add", "partner", "bonus"), `"success":true`)
+	require.Contains(t, changeDiscount([]int{8}, "order", "bonus", "VIP2", "partner"), `"success":true`)
+	assert.Contains(t, changeDiscount([]int{8}, "discount_add", "VIP2"), `"success":false`)
+	assert.False(t, (model.RetailChange{IDs: batch.IDs, Action: "order", Values: []string{"bonus"}}).Valid())
+	for _, invalid := range []string{
+		`{"version":3,"discounts":[]}`,
+		`{"version":7,"prices":[{"name":"default","global":1}],"discounts":[],"customers":{}}`,
+		`{"version":7,"prices":[{"name":"default","global":1}]}`,
+		`{"version":7,"discounts":[{"name":"partner","global":1},{"name":"bonus","global":1}]}`,
+	} {
+		assert.Contains(t, setRules(invalid), `"success":false`, invalid)
+	}
+	require.Contains(t, setRules(`{"version":7,"prices":[{"name":"default","global":1},{"name":"sale","global":0.2}]}`), `"success":true`)
+	require.Contains(t, setRules(`{"version":8,"discounts":[{"name":"partner","global":0.7},{"name":"bonus","global":0.5},{"name":"VIP2","global":0.9}]}`), `"success":true`)
+	require.NoError(t, model.LoadOptionsFromDatabase())
+	options := call("ReadOptions", authz.RetailAccounts, 0, "rule-options", root, gin.H{})
+	assert.NotContains(t, options.Body.String(), `\"customers\"`)
+	assert.Contains(t, options.Body.String(), `\"used_prices\":[\"sale\"]`)
+	assert.Contains(t, options.Body.String(), `\"used_discounts\":[\"partner\",\"bonus\",\"VIP2\"]`)
+	detail := call("AccessDetail", authz.RetailRead, 8, "discount-detail", admin, gin.H{"Params": gin.Params{{Key: "id", Value: "8"}}})
+	assert.Contains(t, detail.Body.String(), `"active_discounts":["bonus","partner"]`)
+	assert.Contains(t, detail.Body.String(), `"bonus":"manual"`)
+	assert.Contains(t, detail.Body.String(), `"order":["bonus","VIP2","partner"]`)
+	quote, err = model.RetailQuoteForUser(8, "opus")
+	require.NoError(t, err)
+	require.Len(t, quote.Steps, 3)
+	assert.Equal(t, "sale", quote.Steps[0].Name)
+	assert.Equal(t, "bonus", quote.Steps[1].Name)
+	assert.Equal(t, "partner", quote.Steps[2].Name)
+	assert.Equal(t, .07, quote.Ratio)
+	otherQuote, err := model.RetailQuoteForUser(customer.Id, "opus")
+	require.NoError(t, err)
+	require.Len(t, otherQuote.Steps, 1)
+	assert.Equal(t, .2, otherQuote.Ratio)
+	require.NoError(t, db.First(&customer, customer.Id).Error)
+	assert.True(t, customer.GetSetting().PermissionPreferences.Closed)
 	require.NoError(t, db.AutoMigrate(&model.Token{}))
 	keyRow := model.Token{UserId: 8, Name: "example-key", Key: "test-key-never-shown", UnlimitedQuota: true}
 	require.NoError(t, db.Create(&keyRow).Error)

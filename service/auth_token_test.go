@@ -252,6 +252,35 @@ func TestOrganizationProofBindsSiteActionTargetAndBody(t *testing.T) {
 	require.NoError(t, err)
 	_, err = ConsumeOperationProof(proof.ProofToken, identity, memberAction)
 	assert.ErrorIs(t, err, ErrVerificationForbidden)
+
+	const replacement = `{"action":"replace","service":"relay","channel_id":9,"credential":{"keys":["relay-fixture-key"]}}`
+	config := operation(site.ID, 0, 9, "service_config", replacement)
+	assert.NotContains(t, string(config.Context), "relay-fixture-key")
+	binding, err = BindVerificationOperation(config)
+	require.NoError(t, err)
+	proof, err = CompleteSecurityVerification(identity, binding, VerificationMethodTwoFA)
+	require.NoError(t, err)
+	_, err = ConsumeOperationProof(proof.ProofToken, identity, config)
+	assert.ErrorIs(t, err, ErrVerificationForbidden)
+	require.NoError(t, model.DB.Model(user).Update("role", common.RoleRootUser).Error)
+	proof, err = CompleteSecurityVerification(identity, binding, VerificationMethodTwoFA)
+	require.NoError(t, err)
+	for _, altered := range []VerificationOperation{
+		operation(site.ID, 0, 10, "service_config", replacement),
+		operation(site.ID, 0, 9, "service_config", replacement+" "),
+	} {
+		_, err = ConsumeOperationProof(proof.ProofToken, identity, altered)
+		assert.ErrorIs(t, err, ErrProofContext)
+	}
+	_, err = ConsumeOperationProof(proof.ProofToken, identity, config)
+	require.NoError(t, err)
+	_, err = ConsumeOperationProof(proof.ProofToken, identity, config)
+	assert.ErrorIs(t, err, ErrProofConsumed)
+	proof, err = CompleteSecurityVerification(identity, binding, VerificationMethodTwoFA)
+	require.NoError(t, err)
+	require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("purpose = ?", model.AuthFlowPurposeSecurityProof).Update("expires_at", time.Now().Add(-time.Minute)).Error)
+	_, err = ConsumeOperationProof(proof.ProofToken, identity, config)
+	assert.ErrorIs(t, err, ErrAuthTokenExpired)
 }
 
 func TestOrganizationProofRejectsInvalidContext(t *testing.T) {

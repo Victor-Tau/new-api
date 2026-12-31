@@ -242,6 +242,12 @@ func installVersion(target string, e envelope, restore bool) (Receipt, error) {
 	var options []model.Option
 	if target == domain.Relay {
 		for _, c := range s.Channels {
+			// A live revocation or replacement may outlast an older policy.
+			// Restore its routing metadata so operators can still repair the slot.
+			// Every execution resolves the key and exact destination afresh.
+			if restore && ManagedChannel(c.ID) {
+				continue
+			}
 			if ValidateRoute == nil || ValidateRoute(c) != nil {
 				return Receipt{}, errInvalid
 			}

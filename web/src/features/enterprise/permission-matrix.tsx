@@ -42,8 +42,10 @@ export function PermissionMatrix(props: {
   }
   const cell = (row: MatrixRow, g: ModelGroup) => {
     if (g.vendor_id !== row.vendor_id) return '—'
-    const allowed = g.models.includes(row.model)
-    const routes = g.channel_ids.filter((id) => row.channels?.includes(id))
+    const allowed = g.models?.includes(row.model)
+    const routes = (g.channel_ids ?? []).filter((id) =>
+      row.channels?.includes(id)
+    )
     let rule = t('Vendor inheritance')
     if (g.whitelist?.length) {
       rule = g.whitelist.includes(row.model)
@@ -68,7 +70,7 @@ export function PermissionMatrix(props: {
     return (
       <Button
         variant='ghost'
-        className='h-auto justify-start py-2'
+        className='h-auto justify-start py-2 whitespace-normal'
         aria-label={`${g.name} · ${row.model} · ${state}`}
         onClick={() => props.edit?.(g)}
       >
@@ -86,6 +88,8 @@ export function PermissionMatrix(props: {
         onChange={(e) => setSearch(e.target.value)}
       />
       <StaticDataTable
+        className='min-w-0 rounded-xl'
+        tableProps={{ 'aria-label': t('Permission matrix') }}
         data={matrix.data.filter((r) =>
           `${r.vendor} ${r.model}`.toLowerCase().includes(q)
         )}
@@ -95,6 +99,9 @@ export function PermissionMatrix(props: {
           {
             id: 'model',
             header: t('Model'),
+            className: 'bg-card sticky left-0 z-10 w-32 min-w-28',
+            cellClassName:
+              'bg-card sticky left-0 z-10 w-32 min-w-28 max-w-40 whitespace-normal wrap-anywhere',
             cell: (r) => (
               <div className='grid gap-1'>
                 <span className='text-muted-foreground text-xs'>
@@ -107,6 +114,7 @@ export function PermissionMatrix(props: {
           ...props.groups.map((group) => ({
             id: `group-${group.id}`,
             header: group.name,
+            className: 'min-w-36 max-w-48 whitespace-normal wrap-anywhere',
             cell: (row: MatrixRow) => cell(row, group),
           })),
         ]}

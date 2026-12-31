@@ -161,4 +161,52 @@ func TestSharedChannelOperations(t *testing.T) {
 			}
 		})
 	}
+
+	RegisterServiceConfiguration(mux)
+	change := func(from, action, revision string, input *publication.CredentialInput, status int) publication.CredentialState {
+		t.Helper()
+		raw, err := common.Marshal(configMessage{Command: configCommand{Service: domain.Relay, ChannelID: 3, Action: action, Revision: revision, Credential: input}, Draft: &route})
+		require.NoError(t, err)
+		res := meshtest.Call(t, mux, from, domain.Relay, configurationPath, raw)
+		require.Equal(t, status, res.Code)
+		require.NotContains(t, res.Body.String(), key)
+		var state publication.CredentialState
+		if status == 200 {
+			require.NoError(t, common.DecodeStrictJSON(res.Body, &state))
+		}
+		return state
+	}
+	state := change(domain.Platform, "inspect", "", nil, 200)
+	require.Equal(t, "environment", state.Source)
+	require.True(t, state.Published)
+	input := &publication.CredentialInput{Keys: []string{key}}
+	change(domain.Retail, "replace", state.Revision, input, 403)
+	change(domain.Enterprise, "replace", state.Revision, input, 403)
+	change(domain.Platform, "replace", state.Revision, input, 409)
+	input.AllowHTTP = true
+	before := state
+	state = change(domain.Platform, "replace", state.Revision, input, 200)
+	require.Equal(t, "managed", state.Source)
+	require.Equal(t, 1, state.Count)
+	change(domain.Platform, "revoke", before.Revision, nil, 409)
+	change(domain.Platform, "probe", state.Revision, nil, 200)
+	state = change(domain.Platform, "disable", state.Revision, nil, 200)
+	require.False(t, sharedrelay.ChannelAllowed(3))
+	change(domain.Platform, "probe", state.Revision, nil, 409)
+	state = change(domain.Platform, "resume", state.Revision, nil, 200)
+	require.True(t, sharedrelay.ChannelAllowed(3))
+	input.Keys = []string{"replacement"}
+	state = change(domain.Platform, "replace", state.Revision, input, 200)
+	row, err := publication.ResolveChannel(route)
+	require.NoError(t, err)
+	require.Equal(t, "replacement", row.Key)
+	changed := route
+	changed.BaseURL = "https://other.example"
+	_, err = publication.ResolveChannel(changed)
+	require.Error(t, err)
+	state = change(domain.Platform, "revoke", state.Revision, nil, 200)
+	require.Equal(t, "revoked", state.Source)
+	_, err = publication.ResolveChannel(route)
+	require.Error(t, err)
+	require.False(t, sharedrelay.ChannelAllowed(3))
 }

@@ -170,7 +170,7 @@ function isOptionalStatusCodeMapping(value: string | undefined): boolean {
   }
 }
 
-function isCodexCredential(value: string | undefined): boolean {
+export function isCodexCredential(value: string | undefined): boolean {
   try {
     const parsed = parseOptionalJson(value)
     if (parsed === undefined) return true

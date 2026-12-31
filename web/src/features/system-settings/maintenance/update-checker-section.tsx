@@ -25,6 +25,7 @@ import { siteKind } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { SettingsSection } from '../components/settings-section'
+import { ServiceConfiguration } from './service-configuration'
 
 type UpdateCheckerSectionProps = {
   startTime?: number | null
@@ -63,6 +64,7 @@ export function UpdateCheckerSection(props: UpdateCheckerSectionProps) {
             <div className='text-lg font-semibold'>{uptime}</div>
           </div>
         </div>
+        {siteKind === 'platform' && isRoot && <ServiceConfiguration />}
       </div>
     </SettingsSection>
   )

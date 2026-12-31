@@ -103,7 +103,7 @@ func (ctx OrganizationVerificationContext) valid() bool {
 		return ctx.OrganizationID == 0 && ctx.TargetID > 0
 	case "invite_operator", "publish_policy":
 		return ctx.OrganizationID == 0 && ctx.TargetID == 0
-	case "model_group":
+	case "model_group", "service_config":
 		return ctx.OrganizationID == 0
 	case "create":
 		return ctx.OrganizationID == 0 && ctx.TargetID == 0
@@ -624,6 +624,13 @@ func requireOrganizationAdmin(db *gorm.DB, identity AuthIdentity, ctx *Organizat
 	case model.SitePlatform:
 		if ctx != nil {
 			switch ctx.Action {
+			case "service_config":
+				if err := db.Model(&model.User{}).Where("id = ? AND account_type = ? AND role = ?", identity.UserID, model.AccountPersonal, common.RoleRootUser).Count(&count).Error; err != nil {
+					return err
+				}
+				if count != 1 {
+					return ErrVerificationForbidden
+				}
 			case "create", "replace_admin", "admin_grants", "suspend", "resume", "credit", "reverse", "refund", "publish_contract", "model_group", "publish_policy", "update_operator", "invite_operator":
 			default:
 				return ErrVerificationForbidden

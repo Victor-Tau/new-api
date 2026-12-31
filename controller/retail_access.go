@@ -117,7 +117,13 @@ func RetailAccessDetail(c *gin.Context) {
 			return
 		}
 	}
-	common.ApiSuccess(c, gin.H{"price_group": p.Customer(id).Price, "active_discounts": p.ActiveDiscounts(*user), "order": p.Customer(id).Order, "grants": settings.PermissionGroups, "preferences": prefs, "review": review, "effective_groups": access.Groups, "preview": preview})
+	discounts, sources := p.ActiveDiscounts(*user)
+	common.ApiSuccess(c, gin.H{
+		"version": p.Version, "price_group": p.Customer(id).Price, "order": p.Customer(id).Order,
+		"active_discounts": discounts, "discount_sources": sources,
+		"grants": settings.PermissionGroups, "preferences": prefs, "review": review,
+		"effective_groups": access.Groups, "preview": preview,
+	})
 }
 
 func RetailKeys(c *gin.Context) {

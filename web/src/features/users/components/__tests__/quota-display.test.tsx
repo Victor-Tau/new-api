@@ -270,6 +270,7 @@ async function renderUsersList(emptyInvitation = false) {
             group: 'default',
             price_group: 'sale',
             active_discounts: ['VIP1'],
+            discount_sources: { VIP1: 'VIP' },
             aff_count: emptyInvitation ? 0 : 2,
             aff_history_quota: emptyInvitation ? 0 : 500000,
             inviter_id: emptyInvitation ? 0 : 42,
@@ -345,6 +346,9 @@ it('shows balance above usage on mobile cards in Chinese', async () => {
   try {
     await renderUsersList()
     expect(screen.getByText('可用余额 ($)')).toBeInTheDocument()
+    expect(screen.getByText('折扣组')).toBeVisible()
+    expect(screen.getByText('VIP1')).toBeVisible()
+    expect(screen.getByText('VIP 自动')).toBeVisible()
     expect(screen.getByText('已用')).toBeInTheDocument()
     expect(screen.getByText('0.0038')).toBeInTheDocument()
     expect(screen.getByText('0.0022')).toBeInTheDocument()

@@ -160,8 +160,12 @@ func (r RetailRate) step(name string, vendor int) types.RetailStep {
 	return types.RetailStep{Name: r.Name, Source: "global", Ratio: r.Global}
 }
 
-// Order only reorders eligible discounts. It must never grant membership.
 func (p *RetailPricing) rates(user User) []RetailRate {
+	return p.ratesWithRules(user, emailGroupSettings.Load())
+}
+
+// Order only reorders eligible discounts. It must never grant membership.
+func (p *RetailPricing) ratesWithRules(user User, emailRules *EmailGroupSettings) []RetailRate {
 	customer := p.Customer(user.Id)
 	rates := make([]RetailRate, 0, 1+len(p.Discounts))
 	for _, r := range p.Prices {
@@ -178,7 +182,6 @@ func (p *RetailPricing) rates(user User) []RetailRate {
 		tier = common.ComposeUserGroup(*user.VIPLevel, "")
 	}
 	student := ""
-	emailRules := emailGroupSettings.Load()
 	setting := user.GetSetting()
 	if emailRules.Enabled {
 		domain := emailDomain(user.Email)
@@ -345,14 +348,55 @@ func InitializeRetailPricing() error {
 	return UpdateOptionsBulk(map[string]string{RetailPricingOption: string(raw)})
 }
 
+// RulesJSON gives the settings pages enough information to protect referenced
+// groups without sending account IDs, individual assignments or custom orders.
+func (p *RetailPricing) RulesJSON() ([]byte, error) {
+	prices, discounts := map[string]bool{}, map[string]bool{}
+	for _, c := range p.Customers {
+		prices[c.Price] = true
+		for _, name := range c.Discounts {
+			discounts[name] = true
+		}
+		for _, name := range c.Order {
+			discounts[name] = true
+		}
+	}
+	references := func(rates []RetailRate, used map[string]bool) []string {
+		names := []string{}
+		for _, rate := range rates {
+			if used[rate.Name] {
+				names = append(names, rate.Name)
+			}
+		}
+		return names
+	}
+	return common.Marshal(map[string]any{
+		"version": p.Version, "prices": p.Prices, "discounts": p.Discounts,
+		"used_prices": references(p.Prices, prices), "used_discounts": references(p.Discounts, discounts),
+	})
+}
+
+// Only the verified user command can change Customers. The two rule editors
+// submit a single list and cannot clear each other or carry stale assignments.
 func saveRetailPricing(raw string) error {
-	p, err := parseRetailPricing(raw)
-	if err != nil {
-		return err
+	var edit struct {
+		Version   *int64       `json:"version"`
+		Prices    []RetailRate `json:"prices"`
+		Discounts []RetailRate `json:"discounts"`
+	}
+	if common.DecodeStrictJSON(strings.NewReader(raw), &edit) != nil || edit.Version == nil || (edit.Prices == nil) == (edit.Discounts == nil) {
+		return common.NewMessage("Invalid parameters")
 	}
 	requestPolicyOptionMutex.Lock()
 	defer requestPolicyOptionMutex.Unlock()
-	return saveRetailPricingLocked(p)
+	p := *retailPricing.Load()
+	p.Version = *edit.Version
+	if edit.Prices != nil {
+		p.Prices = edit.Prices
+	} else {
+		p.Discounts = edit.Discounts
+	}
+	return saveRetailPricingLocked(&p)
 }
 
 func saveRetailPricingLocked(p *RetailPricing) error {

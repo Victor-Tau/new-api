@@ -2,6 +2,7 @@ package siteapp_test
 
 import (
 	"bytes"
+	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
@@ -22,10 +23,35 @@ import (
 	"gorm.io/gorm"
 )
 
-// Only the platform is reachable through this test origin. No separate customer
-// web directory or mock API is served. The browser supplies both customer logins.
-func demoBrowser(t *testing.T, p *process, db *gorm.DB, stores map[string]string) func(string) {
+// Match the customer reverse proxy. A separate hostname exercises browser cookie
+// isolation and the genuine customer bundle bootstraps against the retail service.
+func demoCustomer(t *testing.T, p *process) string {
 	t.Helper()
+	dist, err := filepath.Abs("../../web/customer-dist")
+	require.NoError(t, err)
+	require.FileExists(t, filepath.Join(dist, "index.html"))
+	upstream, err := url.Parse("http://" + p.public)
+	require.NoError(t, err)
+	mux := http.NewServeMux()
+	mux.Handle("/retail/api/", httputil.NewSingleHostReverseProxy(upstream))
+	mux.HandleFunc("/retail/", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFile(w, r, filepath.Join(dist, "index.html"))
+	})
+	mux.Handle("/", http.FileServer(http.Dir(dist)))
+	entry := httptest.NewTLSServer(mux)
+	t.Cleanup(entry.Close)
+	origin := strings.Replace(entry.URL, "127.0.0.1", "localhost", 1)
+	for i, value := range p.env {
+		if strings.HasPrefix(value, "SESSION_COOKIE_TRUSTED_URL=") {
+			p.env[i] = "SESSION_COOKIE_TRUSTED_URL=" + origin
+		}
+	}
+	return origin
+}
+
+func demoBrowser(t *testing.T, p, customer *process, db *gorm.DB, stores map[string]string) func(string) {
+	t.Helper()
+	personal := demoCustomer(t, customer)
 	upstream, err := url.Parse("http://" + p.public)
 	require.NoError(t, err)
 	entry := httptest.NewTLSServer(httputil.NewSingleHostReverseProxy(upstream))
@@ -80,7 +106,7 @@ func demoBrowser(t *testing.T, p *process, db *gorm.DB, stores map[string]string
 		require.NoError(t, enterprise.Create(&model.OrganizationMemberGroup{OrganizationID: member.OrganizationID, MemberID: member.ID, ModelGroupID: group.ID}).Error)
 		script, err := filepath.Abs("../../scripts/demo-browser.mjs")
 		require.NoError(t, err)
-		input, err := common.Marshal(map[string]string{"origin": entry.URL, "refresh": session.RefreshToken, "retail": password, "initial": initial, "enterprise": "Bb2" + uuid.NewString()})
+		input, err := common.Marshal(map[string]string{"origin": entry.URL, "personal": personal, "refresh": session.RefreshToken, "retail": password, "initial": initial, "enterprise": "Bb2" + uuid.NewString()})
 		require.NoError(t, err)
 		cmd := exec.CommandContext(t.Context(), "node", script)
 		cmd.Stdin = bytes.NewReader(input)

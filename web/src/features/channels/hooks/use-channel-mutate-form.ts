@@ -42,7 +42,7 @@ type UseChannelMutateFormParams = {
   currentRow?: Channel | null
   isEditing: boolean
   isMultiKeyChannel: boolean
-  onSuccess: () => void
+  onSuccess: (createdId?: number) => void | Promise<void>
 }
 
 const SENSITIVE_UPDATE_FIELDS = [
@@ -118,7 +118,7 @@ export function useChannelMutateForm(props: UseChannelMutateFormParams) {
     },
     onSuccess: (result) => {
       toast.success(t(result.messageKey))
-      props.onSuccess()
+      return props.onSuccess(result.channelId)
     },
     onError: (error: unknown) => {
       handleServerError(error, t(ERROR_MESSAGES.CREATE_FAILED))

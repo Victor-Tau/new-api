@@ -56,7 +56,7 @@
 
 ## 其他工具
 
-- [demo-browser.mjs](./demo-browser.mjs) 由 [TestDemoBrowser](../internal/siteapp/process_test.go) 启动，通过标准输入接收临时测试账号，验证内嵌平台与两个客户站的真实接口。命令见[企业站验证](../docs/deployment/local-development.md#企业站验证)。
+- [demo-browser.mjs](./demo-browser.mjs) 由 [TestDemoBrowser](../internal/siteapp/process_test.go) 启动，通过标准输入接收临时测试账号，验证内嵌企业 Demo、独立标签页中的完整个人站及会话隔离。命令见[企业站验证](../docs/deployment/local-development.md#企业站验证)。
 
 - [`electron/build.sh`](../electron/build.sh) 可在本地 `electron/` 目录执行。[现有 Windows 工作流](../.github/workflows/electron-build.yml)直接运行 `npm run build:win` 打包。
 - [`web/scripts/`](../web/scripts/) 提供前端翻译同步、版权头和格式化工具，由 `web/package.json` 的脚本调用。

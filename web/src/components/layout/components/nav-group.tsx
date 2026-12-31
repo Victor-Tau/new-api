@@ -46,7 +46,6 @@ import {
   SidebarMenuSubItem,
   useSidebar,
 } from '@/components/ui/sidebar'
-import { siteKind } from '@/lib/site'
 
 import { checkIsActive } from '../lib/url-utils'
 import type {
@@ -67,7 +66,7 @@ export function NavGroup({ title, items }: NavGroupProps) {
 
   return (
     <SidebarGroup className='px-2 py-1'>
-      <SidebarGroupLabel className='text-muted-foreground/70 px-2 text-[11px] font-medium tracking-wider uppercase'>
+      <SidebarGroupLabel className='text-muted-foreground h-auto min-h-8 px-3 py-1 text-xs font-semibold wrap-anywhere group-data-[collapsible=icon]:h-8 group-data-[collapsible=icon]:overflow-hidden'>
         {title}
       </SidebarGroupLabel>
       <SidebarMenu>
@@ -128,11 +127,7 @@ function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
     <SidebarMenuItem>
       <SidebarMenuButton
         isActive={active}
-        className={
-          siteKind === 'platform'
-            ? 'h-11 gap-3 rounded-lg px-3 data-active:font-semibold md:h-9 [&_svg]:size-[1.125rem] group-data-[collapsible=icon]:[&_svg]:size-4'
-            : undefined
-        }
+        className='h-auto min-h-11 gap-3 rounded-lg px-3 py-2 group-data-[collapsible=icon]:min-h-8 data-active:font-semibold md:min-h-9 [&_svg]:size-[1.125rem] group-data-[collapsible=icon]:[&_svg]:size-4'
         tooltip={item.title}
         render={
           <Link
@@ -144,7 +139,9 @@ function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
         }
       >
         {item.icon && <item.icon className='shrink-0' />}
-        <span className='min-w-0 flex-1 truncate'>{item.title}</span>
+        <span className='min-w-0 flex-1 wrap-anywhere whitespace-normal! group-data-[collapsible=icon]:sr-only'>
+          {item.title}
+        </span>
         {item.badge && <NavBadge>{item.badge}</NavBadge>}
       </SidebarMenuButton>
     </SidebarMenuItem>
@@ -184,10 +181,17 @@ function SidebarMenuCollapsible({
     >
       <CollapsibleTrigger
         className='group/collapsible-trigger'
-        render={<SidebarMenuButton tooltip={item.title} />}
+        render={
+          <SidebarMenuButton
+            className='h-auto min-h-11 gap-3 px-3 md:min-h-9'
+            tooltip={item.title}
+          />
+        }
       >
         {item.icon && <item.icon className='shrink-0' />}
-        <span className='min-w-0 flex-1 truncate'>{item.title}</span>
+        <span className='min-w-0 flex-1 wrap-anywhere whitespace-normal! group-data-[collapsible=icon]:sr-only'>
+          {item.title}
+        </span>
         {item.badge && <NavBadge>{item.badge}</NavBadge>}
         <ChevronRight className='ms-auto size-4 shrink-0 transition-transform duration-200 group-data-[panel-open]/collapsible-trigger:rotate-90' />
       </CollapsibleTrigger>
@@ -196,17 +200,23 @@ function SidebarMenuCollapsible({
           {item.items.map((subItem) => (
             <SidebarMenuSubItem key={subItem.title}>
               <SidebarMenuSubButton
+                className='h-auto min-h-11 py-2 data-active:font-semibold md:min-h-9'
                 isActive={checkIsActive(href, subItem)}
                 render={
                   <Link
                     to={subItem.url}
+                    aria-current={
+                      checkIsActive(href, subItem) ? 'page' : undefined
+                    }
                     preload={isMobile ? false : undefined}
                     onClick={() => setOpenMobile(false)}
                   />
                 }
               >
                 {subItem.icon && <subItem.icon className='shrink-0' />}
-                <span className='min-w-0 flex-1 truncate'>{subItem.title}</span>
+                <span className='min-w-0 flex-1 wrap-anywhere whitespace-normal!'>
+                  {subItem.title}
+                </span>
                 {subItem.badge && <NavBadge>{subItem.badge}</NavBadge>}
               </SidebarMenuSubButton>
             </SidebarMenuSubItem>
@@ -240,7 +250,9 @@ function SidebarMenuCollapsedDropdown({
           }
         >
           {item.icon && <item.icon className='shrink-0' />}
-          <span className='min-w-0 flex-1 truncate'>{item.title}</span>
+          <span className='min-w-0 flex-1 wrap-anywhere whitespace-normal! group-data-[collapsible=icon]:sr-only'>
+            {item.title}
+          </span>
           {item.badge && <NavBadge>{item.badge}</NavBadge>}
           <ChevronRight className='ms-auto size-4 shrink-0 transition-transform duration-200 group-data-[popup-open]/dropdown-trigger:rotate-90' />
         </DropdownMenuTrigger>
@@ -256,6 +268,7 @@ function SidebarMenuCollapsedDropdown({
                 render={
                   <Link
                     to={sub.url}
+                    aria-current={checkIsActive(href, sub) ? 'page' : undefined}
                     className={`${checkIsActive(href, sub) ? 'bg-secondary' : ''}`}
                   />
                 }

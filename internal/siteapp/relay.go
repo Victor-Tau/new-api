@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/internal/mesh"
 	"github.com/QuantumNous/new-api/internal/publication"
+	"github.com/QuantumNous/new-api/internal/serviceconfig"
 	"github.com/QuantumNous/new-api/internal/sharedrelay"
 	"github.com/QuantumNous/new-api/internal/update"
 	"github.com/QuantumNous/new-api/logger"
@@ -23,8 +24,11 @@ import (
 )
 
 func RunRelay() error {
+	return serviceconfig.Launch(domain.Relay, runRelay)
+}
+
+func runRelay() error {
 	common.InitEnv()
-	domain.Set(domain.Relay)
 	common.RedisEnabled, common.MemoryCacheEnabled = false, false
 	for _, key := range []string{"SQL_DSN", "ORG_SQL_DSN", "LOG_SQL_DSN", "REDIS_CONN_STRING",
 		"PLATFORM_SQL_DSN", "RETAIL_SQL_DSN", "ENTERPRISE_SQL_DSN"} {
@@ -47,6 +51,7 @@ func RunRelay() error {
 	publication.ValidateRoute = sharedrelay.ValidateRoute
 	mux := http.NewServeMux()
 	controller.RegisterChannelOperations(mux)
+	controller.RegisterServiceConfiguration(mux)
 	if err := publication.Register(mux); err != nil {
 		return err
 	}
@@ -59,6 +64,9 @@ func RunRelay() error {
 	}
 	defer listener.Close()
 	if err := update.WaitForStack(ctx, domain.Relay); err != nil {
+		return err
+	}
+	if err := serviceconfig.Ready(); err != nil {
 		return err
 	}
 	go service.RunRelayCodexRefresh(ctx, sharedrelay.ChannelAllowed)

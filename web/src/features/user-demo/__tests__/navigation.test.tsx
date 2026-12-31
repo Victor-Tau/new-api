@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createMemoryHistory,
   createRootRoute,
@@ -24,7 +25,7 @@ import {
   Outlet,
   RouterProvider,
 } from '@tanstack/react-router'
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, afterAll, it, expect, vi } from 'vitest'
 
@@ -89,7 +90,11 @@ async function open(path: string, role: number) {
     routeTree: root.addChildren([dashboard, forbidden, demo]),
     history: createMemoryHistory({ initialEntries: [path] }),
   })
-  render(<RouterProvider router={router} />)
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  )
 }
 
 it('hides both demo choices and blocks direct access for customers', async () => {
@@ -130,3 +135,65 @@ it('rejects a direct personal demo visit by enterprise-only operators before rea
   expect(await screen.findByText('Forbidden')).toBeVisible()
   expect(get).not.toHaveBeenCalled()
 })
+
+it('opens the approved personal site in an isolated tab without leaving the dashboard', async () => {
+  const url = 'https://customer.example.org/retail/'
+  const get = vi
+    .spyOn(api, 'get')
+    .mockResolvedValue({ data: { success: true, data: { url } } })
+  const user = userEvent.setup()
+  await open('/?url=https://other.example.org', ROLE.SUPER_ADMIN)
+  await user.click(
+    await screen.findByRole('button', { name: 'User testing demo' })
+  )
+  await waitFor(() =>
+    expect(
+      screen.getByRole('menuitem', { name: 'C · Personal' })
+    ).toHaveAttribute('href', url)
+  )
+  const item = screen.getByRole('menuitem', { name: 'C · Personal' })
+  expect(item).toHaveAttribute('target', '_blank')
+  expect(item).toHaveAttribute('rel', 'noopener noreferrer')
+  expect(get).toHaveBeenCalledWith('/api/demo/retail', {
+    disableDuplicate: true,
+  })
+  expect(screen.getByText('Dashboard')).toBeVisible()
+})
+
+it.each([
+  'http://customer.example.org/retail/',
+  'https://customer.example.org/platform/',
+  'https://user@customer.example.org/retail/',
+  'https://customer.example.org/retail/?next=other',
+  'https://customer.example.org/retail/#other',
+  'not a URL',
+])(
+  'keeps %s out of the menu and allows retry without blocking enterprise',
+  async (url) => {
+    const get = vi
+      .spyOn(api, 'get')
+      .mockResolvedValueOnce({ data: { success: true, data: { url } } })
+    const user = userEvent.setup()
+    await open('/', ROLE.SUPER_ADMIN)
+    await user.click(
+      await screen.findByRole('button', { name: 'User testing demo' })
+    )
+    const retry = await screen.findByRole('menuitem', {
+      name: /Personal.*Retry/,
+    })
+    expect(retry).not.toHaveAttribute('href')
+    expect(
+      screen.getByRole('menuitem', { name: 'B · Enterprise' })
+    ).toBeVisible()
+    const approved = 'https://customer.example.org/retail/'
+    get.mockResolvedValueOnce({
+      data: { success: true, data: { url: approved } },
+    })
+    await user.click(retry)
+    await waitFor(() =>
+      expect(
+        screen.getByRole('menuitem', { name: 'C · Personal' })
+      ).toHaveAttribute('href', approved)
+    )
+  }
+)

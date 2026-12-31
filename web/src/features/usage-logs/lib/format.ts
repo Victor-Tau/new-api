@@ -644,6 +644,7 @@ const AUDIT_TEMPLATES: Record<string, string> = {
   'performance.gc': 'Triggered garbage collection',
   'performance.clear_logs': 'Cleared log files',
   // Channel
+  'service.configure': 'Service {{service}} · {{operation}} · channel {{id}}',
   'channel.create': 'Created channel {{name}} (type {{type}}, count {{count}})',
   'channel.update': 'Updated channel {{name}} (ID: {{id}})',
   'channel.status_update': 'Updated channel status (ID: {{id}})',

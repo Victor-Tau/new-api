@@ -16,8 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { Building2, FlaskConical, UserRound } from 'lucide-react'
+import { Building2, ExternalLink, FlaskConical, UserRound } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -29,7 +30,46 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { allowed, sides } from './api'
+import { allowed, personalSite, sides } from './api'
+
+// Mount inside the popup so each opening checks the active browser session
+// before exposing a normal, keyboard-accessible link.
+function PersonalEntry() {
+  const { t } = useTranslation()
+  const sid = useAuthStore((s) => s.auth.session?.sid)
+  const entry = useQuery({
+    queryKey: ['personal-site', sid],
+    queryFn: personalSite,
+    retry: false,
+    gcTime: 0,
+    meta: { errorToast: false },
+  })
+  if (entry.isError) {
+    return (
+      <DropdownMenuItem
+        closeOnClick={false}
+        onClick={() => void entry.refetch()}
+      >
+        <UserRound aria-hidden='true' />
+        {t('C · Personal')} · {t('Retry')}
+      </DropdownMenuItem>
+    )
+  }
+  return (
+    <DropdownMenuItem
+      disabled={!entry.data || entry.isFetching}
+      render={
+        entry.data && !entry.isFetching ? (
+          <a href={entry.data} target='_blank' rel='noopener noreferrer' />
+        ) : undefined
+      }
+    >
+      <UserRound aria-hidden='true' />
+      {t('C · Personal')}
+      <ExternalLink aria-hidden='true' className='ms-auto' />
+    </DropdownMenuItem>
+  )
+}
 
 export function DemoMenu() {
   const user = useAuthStore((s) => s.auth.user)
@@ -55,7 +95,7 @@ export function DemoMenu() {
       </DropdownMenuTrigger>
       <DropdownMenuContent className='w-48'>
         {options.map((side) => {
-          const Icon = side === 'enterprise' ? Building2 : UserRound
+          if (side === 'retail') return <PersonalEntry key={side} />
           return (
             <DropdownMenuItem
               key={side}
@@ -63,8 +103,8 @@ export function DemoMenu() {
                 void navigate({ to: '/demo/$side', params: { side } })
               }
             >
-              <Icon aria-hidden='true' />
-              {side === 'enterprise' ? t('B · Enterprise') : t('C · Personal')}
+              <Building2 aria-hidden='true' />
+              {t('B · Enterprise')}
             </DropdownMenuItem>
           )
         })}

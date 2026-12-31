@@ -50,7 +50,11 @@ const target: User = {
   group: 'default',
 }
 
-function mockVerification(scope: string, proofToken: string) {
+function mockVerification(
+  scope: string,
+  proofToken: string,
+  version = () => 3
+) {
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/user/access/options') {
       return {
@@ -60,7 +64,33 @@ function mockVerification(scope: string, proofToken: string) {
             version: 3,
             groups: [],
             prices: ['default', 'sale'],
-            discounts: [],
+            discounts: [
+              { name: 'VIP1', source: 'VIP' },
+              { name: 'campus', source: 'student' },
+              { name: 'partner', source: 'manual' },
+              { name: 'bonus', source: 'manual' },
+            ],
+          },
+        },
+      }
+    }
+    if (url === '/api/user/2/access?') {
+      return {
+        data: {
+          success: true,
+          data: {
+            version: version(),
+            preferences: {},
+            grants: [],
+            effective_groups: {},
+            price_group: 'default',
+            active_discounts: ['campus', 'VIP1', 'partner'],
+            discount_sources: {
+              campus: 'student',
+              VIP1: 'VIP',
+              partner: 'manual',
+            },
+            order: ['campus'],
           },
         },
       }
@@ -415,6 +445,9 @@ it('binds a batch price replacement to the selected accounts and submits just th
     await screen.findByLabelText('Change one setting'),
     'price'
   )
+  expect(
+    screen.queryByRole('option', { name: 'Discount order' })
+  ).not.toBeInTheDocument()
   await userEvent.selectOptions(screen.getByLabelText('Price group'), 'sale')
   fireEvent.click(resize)
   await userEvent.click(
@@ -438,4 +471,92 @@ it('binds a batch price replacement to the selected accounts and submits just th
     expect.objectContaining({ scope: 'admin.user.access', context: change }),
     expect.anything()
   )
+})
+
+it('changes the personal order of eligible discounts only after verification', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'owner', role: 100 })
+  const proof = mockVerification('admin.user.access', 'discount-proof')
+  vi.spyOn(api, 'post').mockResolvedValue(proof)
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  renderInProvider(<UserAccess users={[target]} />)
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Access and pricing' })
+  )
+  expect(await screen.findByText('Automatic student discount')).toBeVisible()
+  await userEvent.selectOptions(
+    await screen.findByLabelText('Change one setting'),
+    'order'
+  )
+  expect(screen.queryByText('bonus')).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Move campus up' })).toBeDisabled()
+  await userEvent.click(screen.getByRole('button', { name: 'Move VIP1 up' }))
+  expect(screen.getByRole('button', { name: 'Move VIP1 up' })).toBeDisabled()
+  await userEvent.click(screen.getByRole('button', { name: 'Discount order' }))
+  expect(put).not.toHaveBeenCalled()
+  await completeTwoFactorVerification()
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/user/access/pricing',
+      {
+        ids: [2],
+        action: 'order',
+        values: ['VIP1', 'campus', 'partner'],
+        version: 3,
+      },
+      expect.objectContaining({
+        headers: { 'X-Security-Proof': 'discount-proof' },
+      })
+    )
+  )
+})
+
+it.each([
+  ['discount_add', 'bonus', 'partner'],
+  ['discount_remove', 'partner', 'bonus'],
+])(
+  'offers only applicable manual groups for %s',
+  async (action, available, excluded) => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'owner', role: 100 })
+    mockVerification('admin.user.access', 'discount-proof')
+    renderInProvider(<UserAccess users={[target]} />)
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Access and pricing' })
+    )
+    await screen.findByText('Automatic student discount')
+    await userEvent.selectOptions(
+      await screen.findByLabelText('Change one setting'),
+      action
+    )
+    await userEvent.click(
+      screen.getByRole('combobox', { name: 'Discount groups' })
+    )
+    expect(await screen.findByRole('option', { name: available })).toBeVisible()
+    for (const name of [excluded, 'VIP1', 'campus']) {
+      expect(screen.queryByRole('option', { name })).not.toBeInTheDocument()
+    }
+  }
+)
+
+it('blocks conflicting detail and option versions until refreshed', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'owner', role: 100 })
+  let version = 2
+  mockVerification('admin.user.access', 'discount-proof', () => version)
+  renderInProvider(<UserAccess users={[target]} />)
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Access and pricing' })
+  )
+  const refresh = await screen.findByRole('button', { name: 'Refresh' })
+  expect(screen.getByLabelText('Change one setting')).toBeDisabled()
+  version = 3
+  await userEvent.click(refresh)
+  await waitFor(() =>
+    expect(screen.getByLabelText('Change one setting')).toBeEnabled()
+  )
+  expect(
+    screen.queryByRole('button', { name: 'Refresh' })
+  ).not.toBeInTheDocument()
 })

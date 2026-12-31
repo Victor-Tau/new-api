@@ -99,9 +99,13 @@ func StoreCodexCredential(previous *model.Channel, next string) error {
 	if err != nil || row.Key != previous.Key || row.GetBaseURL() != previous.GetBaseURL() || codexAccount(next) != codexAccount(row.Key) {
 		return model.ErrChannelKeyChanged
 	}
-	var secret credential
-	if common.DecodeStrictJSON(strings.NewReader(os.Getenv(fmt.Sprintf("RELAY_UPSTREAM_CHANNEL_%d", row.Id))), &secret) != nil {
+	slot, err := readSlot(row.Id)
+	if err != nil || slot.Blocked {
 		return errInvalid
+	}
+	secret, err := slot.secret(row.Id)
+	if err != nil {
+		return err
 	}
 	if len(secret.Keys) == 1 {
 		secret.Key = secret.Keys[0]

@@ -81,7 +81,7 @@ export function SectionPageLayout(props: SectionPageLayoutProps) {
   return (
     <PageFooterProvider container={footerContainer}>
       <Main>
-        <div className='shrink-0 px-3 pt-3 pb-2.5 sm:px-4 sm:pt-5 sm:pb-3'>
+        <header className='min-w-0 shrink-0 px-3 pt-3 pb-2.5 sm:px-4 sm:pt-5 sm:pb-3'>
           {breadcrumb != null && (
             <div className='mb-2 sm:mb-3'>{breadcrumb}</div>
           )}
@@ -90,26 +90,26 @@ export function SectionPageLayout(props: SectionPageLayoutProps) {
               className={
                 props.stackActionsOnMobile
                   ? 'min-w-0 flex-1 max-sm:basis-full'
-                  : 'min-w-0 flex-1'
+                  : 'min-w-0 grow basis-32'
               }
             >
-              <h2 className='truncate text-base font-bold tracking-tight sm:text-lg'>
+              <h2 className='text-lg leading-snug font-semibold tracking-tight wrap-anywhere sm:text-xl'>
                 {title}
               </h2>
             </div>
             {actions != null && (
-              <div className='flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2 sm:gap-x-4'>
+              <div className='ms-auto flex max-w-full flex-wrap items-center justify-end gap-2 sm:gap-x-3 max-sm:[&_button]:min-h-11'>
                 {actions}
               </div>
             )}
           </div>
-        </div>
+        </header>
 
         <div
           className={
             props.fixedContent
-              ? 'min-h-0 flex-1 overflow-hidden px-3 pt-1 pb-3 sm:px-4 sm:pt-1.5 sm:pb-4'
-              : 'min-h-0 flex-1 overflow-auto px-3 pt-1 pb-3 sm:px-4 sm:pt-1.5 sm:pb-4'
+              ? 'min-h-0 min-w-0 flex-1 overflow-auto px-3 pt-1 pb-3 sm:overflow-hidden sm:px-4 sm:pt-1.5 sm:pb-4'
+              : 'min-h-0 min-w-0 flex-1 overflow-auto px-3 pt-1 pb-3 sm:px-4 sm:pt-1.5 sm:pb-4'
           }
         >
           {content}

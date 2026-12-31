@@ -110,6 +110,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
+import { EnterpriseVerification } from '@/features/enterprise/api'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { useHiddenClickUnlock } from '@/hooks/use-hidden-click-unlock'
 import {
@@ -250,6 +251,7 @@ import {
   ChannelEditorLoadingState,
   ChannelModelsSection,
 } from './sections'
+import { RelayCredentials } from './sections/relay-credentials'
 
 type ChannelMutateDrawerProps = {
   open: boolean
@@ -501,7 +503,7 @@ export function ChannelMutateDrawer({
 }: ChannelMutateDrawerProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
-  const { setOpen } = useChannels()
+  const { setOpen, setCurrentRow } = useChannels()
   const currentUser = useAuthStore((s) => s.auth.user)
   const canEditSensitive = hasPermission(
     currentUser,
@@ -515,6 +517,8 @@ export function ChannelMutateDrawer({
   )
   const canRevealChannelKey =
     !splitPlatform && currentUser?.role === ROLE.SUPER_ADMIN
+  const manageRelay = splitPlatform && currentUser?.role === ROLE.SUPER_ADMIN
+  const [editingCredentials, setEditingCredentials] = useState(false)
   const [isCodexCredentialRefreshing, setIsCodexCredentialRefreshing] =
     useState(false)
   const initialModelsRef = useRef<string[]>([])
@@ -1520,16 +1524,46 @@ export function ChannelMutateDrawer({
   )
 
   // Handle successful submission
-  const handleSuccess = useCallback(() => {
-    queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
-    if (channelId) {
-      queryClient.invalidateQueries({
-        queryKey: channelsQueryKeys.detail(channelId),
-      })
-    }
-    onOpenChange(false)
-    setOpen(null)
-  }, [channelId, queryClient, onOpenChange, setOpen])
+  const handleSuccess = useCallback(
+    async (createdId?: number) => {
+      queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      if (channelId) {
+        queryClient.invalidateQueries({
+          queryKey: channelsQueryKeys.detail(channelId),
+        })
+      }
+      if (manageRelay && createdId) {
+        const openedForm = channelFormRef.current
+        try {
+          const result = await queryClient.fetchQuery({
+            queryKey: channelsQueryKeys.detail(createdId),
+            queryFn: async () =>
+              requireServerSuccess(await getChannel(createdId)),
+            meta: { errorToast: false },
+          })
+          if (!openedForm || openedForm !== channelFormRef.current) return
+          if (result.data?.id === createdId) {
+            setCurrentRow(result.data)
+            setOpen('update-channel')
+            return
+          }
+        } catch (error) {
+          handleServerError(error, t('Failed to load channel details'))
+        }
+      }
+      onOpenChange(false)
+      setOpen(null)
+    },
+    [
+      channelId,
+      manageRelay,
+      queryClient,
+      onOpenChange,
+      setOpen,
+      setCurrentRow,
+      t,
+    ]
+  )
 
   // Show missing models confirmation dialog
   const confirmMissingModelMappings = useCallback(
@@ -3914,7 +3948,7 @@ export function ChannelMutateDrawer({
                     )}
                   />
                 )}
-                {vertexKeyType === 'json' && (
+                {!splitPlatform && vertexKeyType === 'json' && (
                   <FormItem>
                     <FormLabel>{t('Service account JSON file(s)')}</FormLabel>
                     <FormControl>
@@ -4212,7 +4246,36 @@ export function ChannelMutateDrawer({
               />
             )}
 
-            <ChannelAuthSection channelId={channelId}>
+            <ChannelAuthSection>
+              {splitPlatform && !isEditing && (
+                <p className='text-muted-foreground text-sm'>
+                  {t(
+                    'Save this channel first. A platform super administrator can then configure upstream credentials here.'
+                  )}
+                </p>
+              )}
+              {splitPlatform && isEditing && !manageRelay && (
+                <p className='text-muted-foreground text-sm'>
+                  {t(
+                    'Only platform super administrators can manage upstream credentials.'
+                  )}
+                </p>
+              )}
+              {manageRelay && open && channelId && channelData?.data && (
+                <EnterpriseVerification.Provider
+                  value={verification.requestVerification}
+                >
+                  <RelayCredentials
+                    key={channelId}
+                    channelId={channelId}
+                    channelType={channelData.data.type}
+                    fixedMode={isMultiKeyChannel}
+                    dirty={form.formState.isDirty}
+                    onBusyChange={setEditingCredentials}
+                    disabled={isSubmitting || verification.isActive}
+                  />
+                </EnterpriseVerification.Provider>
+              )}
               {!isEditing && (
                 <FormField
                   control={form.control}
@@ -4881,7 +4944,13 @@ export function ChannelMutateDrawer({
             <form
               id='channel-form'
               ref={channelFormRef}
-              onSubmit={form.handleSubmit(onSubmit, onInvalid)}
+              onSubmit={(event) => {
+                if (editingCredentials) {
+                  event.preventDefault()
+                  return
+                }
+                return form.handleSubmit(onSubmit, onInvalid)(event)
+              }}
               className={sideDrawerFormClassName(
                 cn(
                   'gap-5',
@@ -4920,6 +4989,7 @@ export function ChannelMutateDrawer({
                 type='submit'
                 disabled={
                   isSubmitting ||
+                  editingCredentials ||
                   (!isEditing && !canEditSensitive) ||
                   (isEditing && !channelData?.data)
                 }

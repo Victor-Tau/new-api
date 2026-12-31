@@ -55,6 +55,25 @@ func TestCPRPolicyActivationRequiresMatchingNewReceiver(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(dir+"/profiles", data, 0600))
 	t.Setenv("CPR_TRANSFER_PROFILES_FILE", dir+"/profiles")
+	caData, err := os.ReadFile(dir + "/cert")
+	require.NoError(t, err)
+	keyData, err := os.ReadFile(dir + "/key")
+	require.NoError(t, err)
+	inline := managedProfile{config: cfg, CAPEM: string(caData), CertPEM: string(caData), KeyPEM: string(keyData)}
+	encode := func() string {
+		b, e := common.Marshal(managedManifest{Profiles: map[string]managedProfile{"west": inline}})
+		require.NoError(t, e)
+		return string(b)
+	}
+	require.False(t, ValidManifest(encode()))
+	inline.CA, inline.Cert, inline.Key = "", "", ""
+	require.NoError(t, InstallManifest(encode()))
+	t.Cleanup(func() { installed = nil })
+	_, err = Resolve("west", cfg.Origin)
+	require.NoError(t, err)
+	inline.KeyPEM = ""
+	require.False(t, ValidManifest(encode()))
+	installed = nil
 	ctx := t.Context()
 	assert.Equal(t, "unknown_profile", ChannelOptions(ctx, "east", cfg.Origin).Status)
 	assert.Equal(t, "origin_mismatch", ChannelOptions(ctx, "west", "https://wrong.test").Status)

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/internal/domain"
@@ -16,6 +17,42 @@ import (
 )
 
 const Path = "/demo/request"
+
+type retailEntry struct {
+	Origin string `json:"origin"`
+	Site   string `json:"site"`
+}
+
+func (e retailEntry) valid() bool {
+	origin, err := common.NormalizeOrigin(e.Origin)
+	return err == nil && origin == e.Origin && strings.HasPrefix(origin, "https://") &&
+		e.Site != model.SitePlatform && validSite(domain.Retail, e.Site)
+}
+
+// Personal customers sign in on their own origin. The platform may discover
+// that site's public address, but cannot send credentials or select a URL.
+func serveRetailEntry(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Action string `json:"action"`
+	}
+	if common.DecodeStrictJSON(http.MaxBytesReader(w, r.Body, 128), &in) != nil || in.Action != "retail_entry" {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	entry := retailEntry{Origin: common.SessionCookieTrustedURLs[0], Site: common.RetailSiteKey()}
+	site, err := model.SiteByPath(model.DB.WithContext(r.Context()), entry.Site)
+	if err != nil || !entry.valid() || site.Kind != model.SiteRetail || site.Status != "active" || site.OrganizationID != nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	raw, err := common.Marshal(entry)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(raw)
+}
 
 type request struct {
 	Action string            `json:"action"`
@@ -35,6 +72,9 @@ type delivery struct {
 
 // The browser chooses an operation, never a URL, request method or headers.
 func (r request) route(owner string) (method, path string) {
+	if owner != domain.Enterprise {
+		return "", ""
+	}
 	switch r.Action {
 	case "encryption":
 		return http.MethodGet, "api/user/login/encryption-key"
@@ -43,18 +83,13 @@ func (r request) route(owner string) (method, path string) {
 	case "verify":
 		return http.MethodPost, "api/user/login/verify"
 	case "activate":
-		if owner == domain.Enterprise {
-			return http.MethodPost, "api/organization/activate"
-		}
+		return http.MethodPost, "api/organization/activate"
 	case "logout":
 		return http.MethodPost, "api/user/auth/logout"
 	case "session":
 		return http.MethodGet, "api/user/self"
 	case "overview":
-		if owner == domain.Enterprise {
-			return http.MethodGet, "api/organization/overview"
-		}
-		return http.MethodGet, "api/user/self/growth"
+		return http.MethodGet, "api/organization/overview"
 	case "models":
 		return http.MethodGet, "api/user/models"
 	case "keys":
@@ -88,9 +123,16 @@ func validSite(owner, site string) bool {
 
 func Customer(owner string, public http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if mesh.Peer(r.Context()) != domain.Platform || len(common.SessionCookieTrustedURLs) != 1 {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if owner == domain.Retail {
+			serveRetailEntry(w, r)
+			return
+		}
 		var d delivery
-		if mesh.Peer(r.Context()) != domain.Platform || len(common.SessionCookieTrustedURLs) != 1 ||
-			common.DecodeStrictJSON(http.MaxBytesReader(w, r.Body, 128<<10), &d) != nil ||
+		if common.DecodeStrictJSON(http.MaxBytesReader(w, r.Body, 128<<10), &d) != nil ||
 			!validSite(owner, d.Request.Site) || net.ParseIP(d.IP) == nil ||
 			d.Request.anonymous() != (d.Access == "") {
 			w.WriteHeader(http.StatusForbidden)

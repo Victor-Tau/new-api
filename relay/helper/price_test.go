@@ -823,7 +823,7 @@ func TestRetailQuoteReservesAndSettlesOnceAcrossRetry(t *testing.T) {
 	require.NoError(t, logs.AutoMigrate(&model.Log{}))
 	saved := map[string]string{}
 	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error { saved[key] = value; return nil }))
-	const reset = `{"version":1,"prices":[{"name":"default","global":1}],"discounts":[],"customers":{}}`
+	const reset = `{"version":0,"prices":[{"name":"default","global":1}]}`
 	t.Cleanup(func() {
 		require.NoError(t, config.GlobalConfig.LoadFromDB(saved))
 		require.NoError(t, model.UpdateOptionsBulk(map[string]string{model.RetailPricingOption: `{"prices":[{"name":"default","global":1}],"discounts":[],"customers":{}}`}))
@@ -840,7 +840,7 @@ func TestRetailQuoteReservesAndSettlesOnceAcrossRetry(t *testing.T) {
 	channel := model.Channel{Name: "retail", Key: "unused", Status: common.ChannelStatusEnabled}
 	require.NoError(t, db.Create(&channel).Error)
 	policy := fmt.Sprintf(`{"prices":[{"name":"default","global":1,"vendors":{"42":0.1}}],"discounts":[{"name":"VIP1","global":0.95},{"name":"partner","global":0.8}],"customers":{"%d":{"price":"default","discounts":["partner"]}}}`, user.Id)
-	require.NoError(t, model.UpdateOption(model.RetailPricingOption, policy))
+	require.NoError(t, model.UpdateOptionsBulk(map[string]string{model.RetailPricingOption: policy}))
 	quote, err := model.RetailQuoteForUser(user.Id, "opus")
 	require.NoError(t, err)
 	require.Equal(t, .076, quote.Ratio)
@@ -877,5 +877,9 @@ func TestRetailQuoteReservesAndSettlesOnceAcrossRetry(t *testing.T) {
 	require.Len(t, other["retail_steps"], 3)
 	next, err := model.RetailQuoteForUser(user.Id, "opus")
 	require.NoError(t, err)
-	assert.Equal(t, 1., next.Ratio)
+	// The new price list drops the vendor override. The account keeps both discounts.
+	assert.Equal(t, .76, next.Ratio)
+	require.Len(t, next.Steps, 3)
+	assert.Equal(t, "VIP1", next.Steps[1].Name)
+	assert.Equal(t, "partner", next.Steps[2].Name)
 }

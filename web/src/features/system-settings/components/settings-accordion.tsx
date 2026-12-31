@@ -26,6 +26,7 @@ import { cn } from '@/lib/utils'
 type SettingsAccordionProps = {
   value: string
   title: string
+  summary?: React.ReactNode
   children: React.ReactNode
   className?: string
   keepMounted?: boolean
@@ -34,16 +35,18 @@ type SettingsAccordionProps = {
 export function SettingsAccordion({
   value,
   title,
+  summary,
   children,
   className,
   keepMounted,
 }: SettingsAccordionProps) {
   return (
     <AccordionItem value={value} className={cn(className)}>
-      <AccordionTrigger className='hover:no-underline'>
-        <div className='flex flex-col gap-1 text-left'>
-          <div className='text-base font-semibold'>{title}</div>
-        </div>
+      <AccordionTrigger className='min-w-0 items-center gap-2 hover:no-underline'>
+        <span className='flex min-w-0 flex-col gap-1 text-left'>
+          <span className='text-base font-semibold break-all'>{title}</span>
+          {summary}
+        </span>
       </AccordionTrigger>
       <AccordionContent className='pt-4' keepMounted={keepMounted}>
         {children}

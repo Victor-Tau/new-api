@@ -80,9 +80,14 @@ func buildCompletionRatioMetaValue(optionValues map[string]string) string {
 
 func GetOptions(c *gin.Context) {
 	var options []*model.Option
+	var includeRetailPricing bool
 	optionValues := make(map[string]string)
 	common.OptionMapRWMutex.Lock()
 	for k, v := range common.OptionMap {
+		if k == model.RetailPricingOption {
+			includeRetailPricing = true
+			continue
+		}
 		if k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" {
 			continue
 		}
@@ -108,6 +113,14 @@ func GetOptions(c *gin.Context) {
 		Key: "ResendKeyConfigured", Value: strconv.FormatBool(strings.TrimSpace(common.OptionMap["ResendApiKey"]) != ""),
 	})
 	common.OptionMapRWMutex.Unlock()
+	if includeRetailPricing {
+		rules, err := model.CurrentRetailPricing().RulesJSON()
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		options = append(options, &model.Option{Key: model.RetailPricingOption, Value: string(rules)})
+	}
 	// Display the same effective expressions used by pricing and settlement,
 	// including built-in defaults absent from persisted administrator options.
 	for key, values := range map[string]map[string]string{

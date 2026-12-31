@@ -63,7 +63,9 @@ export function useUpdateOption() {
     onSuccess: (data, variables) => {
       if (data.success) {
         // Always refresh system-options
-        queryClient.invalidateQueries({ queryKey: ['system-options'] })
+        const refresh = queryClient.invalidateQueries({
+          queryKey: ['system-options'],
+        })
 
         // If updating frontend-display-related config, also refresh status
         if (STATUS_RELATED_KEYS.has(variables.key)) {
@@ -76,6 +78,12 @@ export function useUpdateOption() {
         }
 
         toast.success(i18next.t('Setting updated successfully'))
+        if (variables.key === 'RetailPricing') {
+          void queryClient.invalidateQueries({ queryKey: ['user-access'] })
+          void queryClient.invalidateQueries({ queryKey: ['users'] })
+          // Retain the draft until the new version is available for the next edit.
+          return refresh
+        }
       } else {
         handleServerError(data, i18next.t('Failed to update setting'))
       }

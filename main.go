@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/internal/cprgateway"
 	"github.com/QuantumNous/new-api/internal/domain"
+	"github.com/QuantumNous/new-api/internal/serviceconfig"
 	"github.com/QuantumNous/new-api/internal/sharedrelay/engine"
 	"github.com/QuantumNous/new-api/internal/siteapp"
 	"github.com/QuantumNous/new-api/internal/update"
@@ -35,6 +36,10 @@ func main() {
 		case "--stack-gateways":
 			if len(os.Args) != 3 || os.Getenv("NEW_API_SERVICE") != domain.Platform {
 				log.Fatal("invalid platform gateway operation")
+			}
+			domain.Set(domain.Platform)
+			if err := serviceconfig.GatewayProfiles(); err != nil {
+				log.Fatal(err)
 			}
 			if err := cprgateway.StackGateways(context.Background(), os.Args[2], os.Stdin, os.Stdout); err != nil {
 				log.Fatal(err)
