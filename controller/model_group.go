@@ -20,7 +20,22 @@ func PlatformModelGroups(c *gin.Context) {
 			organizationFailure(c, err)
 			return
 		}
-		common.ApiSuccess(c, groups)
+		var vendors []model.Vendor
+		if err := model.DB.WithContext(c.Request.Context()).Select("id", "name").Find(&vendors).Error; err != nil {
+			organizationFailure(c, err)
+			return
+		}
+		vendorNames := map[int]string{}
+		for _, vendor := range vendors {
+			vendorNames[vendor.Id] = vendor.Name
+		}
+		result := make([]gin.H, 0, len(groups))
+		for _, g := range groups {
+			row := permissionGroupResponse(g)
+			row["vendor_name"] = vendorNames[g.VendorID]
+			result = append(result, row)
+		}
+		common.ApiSuccess(c, result)
 		return
 	}
 	id, ok := organizationID(c)
@@ -28,20 +43,20 @@ func PlatformModelGroups(c *gin.Context) {
 		return
 	}
 	var input struct {
-		Code       string   `json:"code"`
-		Name       string   `json:"name"`
-		Enabled    *bool    `json:"enabled"`
-		BaseRatio  *float64 `json:"base_ratio"`
-		Models     []string `json:"models"`
-		ChannelIDs []int    `json:"channel_ids"`
-		Version    int64    `json:"version"`
-		Reason     string   `json:"reason"`
+		model.GroupScope
+		Code    string `json:"code"`
+		Name    string `json:"name"`
+		Enabled *bool  `json:"enabled"`
+
+		ChannelIDs []int  `json:"channel_ids"`
+		Version    int64  `json:"version"`
+		Reason     string `json:"reason"`
 	}
 	raw, ok := organizationCommand(c, &input)
 	if !ok {
 		return
 	}
-	if input.Enabled == nil || input.BaseRatio == nil || input.Models == nil || input.ChannelIDs == nil || (id == 0) != (input.Version == 0) {
+	if input.Enabled == nil || input.VendorID <= 0 || input.ChannelIDs == nil || (id == 0) != (input.Version == 0) {
 		c.AbortWithStatus(http.StatusBadRequest)
 		return
 	}
@@ -50,8 +65,8 @@ func PlatformModelGroups(c *gin.Context) {
 		return
 	}
 	group, err := model.SaveModelGroup(actor, model.ModelGroupSpec{
-		ModelGroup: model.ModelGroup{ID: id, Code: input.Code, Name: input.Name, Enabled: *input.Enabled, BaseRatio: *input.BaseRatio, Version: input.Version},
-		Models:     input.Models, ChannelIDs: input.ChannelIDs,
+		ModelGroup: model.ModelGroup{ID: id, Code: input.Code, Name: input.Name, Enabled: *input.Enabled, BaseRatio: 1, Version: input.Version},
+		GroupScope: input.GroupScope, ChannelIDs: input.ChannelIDs,
 	})
 	if errors.Is(err, model.ErrModelGroupConflict) {
 		c.AbortWithStatus(http.StatusConflict)
@@ -61,5 +76,24 @@ func PlatformModelGroups(c *gin.Context) {
 		organizationFailure(c, err)
 		return
 	}
-	common.ApiSuccess(c, group)
+	common.ApiSuccess(c, permissionGroupResponse(*group))
+}
+
+func permissionGroupResponse(g model.ModelGroupSpec) gin.H {
+	return gin.H{"id": g.ID, "name": g.Name, "code": g.Code, "enabled": g.Enabled, "version": g.Version, "channel_ids": g.ChannelIDs, "models": g.Models, "vendor_id": g.VendorID, "whitelist": g.Whitelist, "blacklist": g.Blacklist, "public": g.Public}
+}
+
+func ModelGroupChoices(c *gin.Context) {
+	cat, choices, err := model.PermissionChoices(model.DB.WithContext(c.Request.Context()))
+	if err != nil {
+		organizationFailure(c, err)
+		return
+	}
+	out := []gin.H{}
+	for _, v := range cat.Vendors {
+		if names, ok := choices[v.Id]; ok {
+			out = append(out, gin.H{"id": v.Id, "name": v.Name, "models": names})
+		}
+	}
+	common.ApiSuccess(c, out)
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -22,38 +23,42 @@ func DispatchSite(engine *gin.Engine) http.Handler {
 func dispatchSite(engine *gin.Engine, owner string) http.Handler {
 	engine.RedirectTrailingSlash = false
 	engine.RedirectFixedPath = false
+	rejected, err := middleware.PublicRejections()
+	if err != nil {
+		panic(err)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _, _ := strings.Cut(r.RequestURI, "?")
 		if raw == "/" || raw == "" {
-			w.WriteHeader(http.StatusNotFound)
+			middleware.RejectPublicRequest(rejected, w, r, http.StatusNotFound)
 			return
 		}
 		prefix, inner, ok := splitSitePath(raw)
 		if !ok {
-			w.WriteHeader(http.StatusBadRequest)
+			middleware.RejectPublicRequest(rejected, w, r, http.StatusBadRequest)
 			return
 		}
 		site, err := model.SiteByPath(model.DB.WithContext(r.Context()), prefix)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			w.WriteHeader(http.StatusNotFound)
+			middleware.RejectPublicRequest(rejected, w, r, http.StatusNotFound)
 			return
 		}
 		if err != nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
+			middleware.RejectPublicRequest(rejected, w, r, http.StatusServiceUnavailable)
 			return
 		}
 		if !validSite(site) || !matchesOwner(owner, site.Kind) {
-			w.WriteHeader(http.StatusNotFound)
+			middleware.RejectPublicRequest(rejected, w, r, http.StatusNotFound)
 			return
 		}
 		first, _, _ := strings.Cut(strings.TrimPrefix(inner.Path, "/"), "/")
 		if first == prefix || first == model.SitePlatform || first == model.SiteRetail {
-			w.WriteHeader(http.StatusNotFound)
+			middleware.RejectPublicRequest(rejected, w, r, http.StatusNotFound)
 			return
 		}
 		if inner.Path == "" {
 			if r.Method != http.MethodGet && r.Method != http.MethodHead {
-				w.WriteHeader(http.StatusNotFound)
+				middleware.RejectPublicRequest(rejected, w, r, http.StatusNotFound)
 				return
 			}
 			inner.Path = "/"
@@ -204,7 +209,7 @@ func siteAllows(kind, method, route string) bool {
 	}
 	if platform {
 		return under(route,
-			"/api/admin/administrators", "/api/admin/model-groups", "/api/admin/organizations", "/api/setup", "/api/system-update", "/api/risk-audit", "/api/cpr-gateways",
+			"/api/demo/retail", "/api/demo/enterprise", "/api/admin/administrators", "/api/admin/model-groups", "/api/admin/organizations", "/api/setup", "/api/system-update", "/api/risk-audit", "/api/cpr-gateways",
 			"/api/status/test", "/api/invoice-management", "/api/option", "/api/custom-oauth-provider",
 			"/api/performance", "/api/ratio_sync", "/api/plugin", "/api/task_plugin_options",
 			"/api/request_plugin", "/api/channel", "/api/authz", "/api/redemption",

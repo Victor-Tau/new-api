@@ -352,18 +352,3 @@ func mjCandidate(op service.MJOperation) Candidate {
 	return Candidate{Domain: domain.Retail, SiteID: op.SiteID, AttemptID: op.TaskID, RequestID: op.RequestID, Model: op.Model,
 		ChannelID: op.ChannelID, PolicyVersion: op.Version, Protocol: "mj_proxy", Digest: Digest(data)}
 }
-
-func (s *server) takeMJPlan(candidate Candidate, id string) bool {
-	key := attemptKey{candidate.Domain, candidate.AttemptID}
-	site, all := siteKey{candidate.Domain, candidate.SiteID}, siteKey{candidate.Domain, 0}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	p, ok := s.plans[key]
-	if !ok || p.PlanID != id || p.Candidate != candidate || p.ExpiresAt <= s.now().Unix() || s.running[site] >= 32 || s.running[all] >= 128 {
-		return false
-	}
-	s.dropPlan(key, p)
-	s.running[site]++
-	s.running[all]++
-	return true
-}

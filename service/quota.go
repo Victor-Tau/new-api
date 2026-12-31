@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -44,23 +45,13 @@ func hasCustomModelRatio(modelName string, currentRatio float64) bool {
 	return currentRatio != defaultRatio
 }
 
-func calculateAudioQuota(info QuotaInfo) (int, *common.QuotaClamp) {
+func audioBaseQuota(info QuotaInfo) decimal.Decimal {
 	if info.UsePrice {
-		modelPrice := decimal.NewFromFloat(info.ModelPrice)
-		quotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
-		groupRatio := decimal.NewFromFloat(info.GroupRatio)
-
-		quota := modelPrice.Mul(quotaPerUnit).Mul(groupRatio)
-		return common.QuotaFromDecimalChecked(quota)
+		return decimal.NewFromFloat(info.ModelPrice).Mul(decimal.NewFromFloat(common.QuotaPerUnit))
 	}
-
 	completionRatio := decimal.NewFromFloat(ratio_setting.GetCompletionRatio(info.ModelName))
 	audioRatio := decimal.NewFromFloat(ratio_setting.GetAudioRatio(info.ModelName))
 	audioCompletionRatio := decimal.NewFromFloat(ratio_setting.GetAudioCompletionRatio(info.ModelName))
-
-	groupRatio := decimal.NewFromFloat(info.GroupRatio)
-	modelRatio := decimal.NewFromFloat(info.ModelRatio)
-	ratio := groupRatio.Mul(modelRatio)
 
 	inputTextTokens := decimal.NewFromInt(int64(info.InputDetails.TextTokens))
 	outputTextTokens := decimal.NewFromInt(int64(info.OutputDetails.TextTokens))
@@ -73,10 +64,15 @@ func calculateAudioQuota(info QuotaInfo) (int, *common.QuotaClamp) {
 	quota = quota.Add(inputAudioTokens.Mul(audioRatio))
 	quota = quota.Add(outputAudioTokens.Mul(audioRatio).Mul(audioCompletionRatio))
 
-	quota = quota.Mul(ratio)
+	return quota.Mul(decimal.NewFromFloat(info.ModelRatio))
+}
+
+func calculateAudioQuota(info QuotaInfo) (int, *common.QuotaClamp) {
+	quota := audioBaseQuota(info).Mul(decimal.NewFromFloat(info.GroupRatio))
+	ratio := decimal.NewFromFloat(info.GroupRatio).Mul(decimal.NewFromFloat(info.ModelRatio))
 
 	// If ratio is not zero and quota is less than or equal to zero, set quota to 1
-	if !ratio.IsZero() && quota.LessThanOrEqual(decimal.Zero) {
+	if !info.UsePrice && !ratio.IsZero() && quota.LessThanOrEqual(decimal.Zero) {
 		quota = decimal.NewFromInt(1)
 	}
 
@@ -110,25 +106,21 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 	textOutTokens := usage.OutputTokenDetails.TextTokens
 	audioInputTokens := usage.InputTokenDetails.AudioTokens
 	audioOutTokens := usage.OutputTokenDetails.AudioTokens
-	groupRatio := ratio_setting.GetGroupRatio(relayInfo.UsingGroup)
+	actualGroupRatio := relayInfo.PriceData.GroupRatioInfo.GroupRatio
 	modelRatio := relayInfo.PriceData.ModelRatio
 	if modelRatio == 0 {
 		modelRatio, _, _ = ratio_setting.GetModelRatio(modelName)
 	}
 
-	autoGroup, exists := common.GetContextKey(ctx, constant.ContextKeyAutoGroup)
-	if exists {
-		groupRatio = ratio_setting.GetGroupRatio(autoGroup.(string))
-		logger.LogDebug(ctx, "final group ratio: %f", groupRatio)
-		relayInfo.UsingGroup = autoGroup.(string)
+	if relayInfo.PriceData.GroupRatioInfo.Retail == nil {
+		if autoGroup, exists := common.GetContextKey(ctx, constant.ContextKeyAutoGroup); exists {
+			relayInfo.UsingGroup = autoGroup.(string)
+		}
+		actualGroupRatio = ratio_setting.GetGroupRatio(relayInfo.UsingGroup)
+		if special, ok := ratio_setting.GetGroupGroupRatio(relayInfo.UserGroup, relayInfo.UsingGroup); ok {
+			actualGroupRatio = special
+		}
 	}
-
-	actualGroupRatio := groupRatio
-	userGroupRatio, ok := ratio_setting.GetGroupGroupRatio(relayInfo.UserGroup, relayInfo.UsingGroup)
-	if ok {
-		actualGroupRatio = userGroupRatio
-	}
-
 	quotaInfo := QuotaInfo{
 		InputDetails: TokenDetails{
 			TextTokens:  textInputTokens,
@@ -266,6 +258,16 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		completionRatio.InexactFloat64(), audioRatio.InexactFloat64(), audioCompletionRatio.InexactFloat64(), modelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	if tieredResult != nil {
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
+	}
+	if quote := relayInfo.PriceData.GroupRatioInfo.Retail; quote != nil {
+		base := audioBaseQuota(quotaInfo)
+		if tieredResult != nil && !math.IsInf(tieredResult.ActualQuotaBeforeGroup, 0) && !math.IsNaN(tieredResult.ActualQuotaBeforeGroup) {
+			base = decimal.NewFromFloat(tieredResult.ActualQuotaBeforeGroup)
+		}
+		if totalTokens == 0 && quota == 0 {
+			base = decimal.Zero
+		}
+		other.RecordRetailAmounts(quote, base, quota)
 	}
 	other.MergeAdmin(settlementAdmin)
 	attachQuotaSaturation(ctx, relayInfo, other)
@@ -414,6 +416,16 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		completionRatio.InexactFloat64(), audioRatio.InexactFloat64(), audioCompletionRatio.InexactFloat64(), modelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	if tieredResult != nil {
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
+	}
+	if quote := relayInfo.PriceData.GroupRatioInfo.Retail; quote != nil {
+		base := audioBaseQuota(quotaInfo)
+		if tieredResult != nil && !math.IsInf(tieredResult.ActualQuotaBeforeGroup, 0) && !math.IsNaN(tieredResult.ActualQuotaBeforeGroup) {
+			base = decimal.NewFromFloat(tieredResult.ActualQuotaBeforeGroup)
+		}
+		if totalTokens == 0 && quota == 0 {
+			base = decimal.Zero
+		}
+		other.RecordRetailAmounts(quote, base, quota)
 	}
 	other.MergeAdmin(settlementAdmin)
 	attachQuotaSaturation(ctx, relayInfo, other)

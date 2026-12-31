@@ -23,6 +23,8 @@ import (
 // This is the complete set of usage fields allowed into the primary ledger.
 // Never persist the incoming body, provider response, headers or WS event ID.
 type organizationUsage struct {
+	ClientIP          string                   `json:"client_ip,omitempty"`
+	BaseQuota         float64                  `json:"base_quota"`
 	IsStream          bool                     `json:"is_stream,omitempty"`
 	TaskFacts         []any                    `json:"task_facts,omitempty"`
 	PromptTokens      int                      `json:"prompt_tokens"`
@@ -53,6 +55,9 @@ type organizationToolUsage struct {
 
 func (usage organizationUsage) encode(ctx *gin.Context, info *relaycommon.RelayInfo) (string, error) {
 	usage.IsStream = info.IsStream
+	if ctx != nil && ctx.Request != nil {
+		usage.ClientIP = ctx.ClientIP()
+	}
 	if clamp := info.QuotaClamp; clamp != nil {
 		other := model.NewLogOther()
 		attachQuotaSaturation(ctx, info, other)
@@ -235,6 +240,7 @@ func priceOrganizationUsage(ctx *gin.Context, info *relaycommon.RelayInfo, u *dt
 		return meter, 0, model.ErrContractPrice
 	}
 	noteQuotaClamp(info, result.Clamp)
+	meter.BaseQuota = result.ActualQuotaBeforeGroup
 	meter.BillingUnit, meter.ImageCount = result.BillingUnit, result.ImageCount
 	if tokens := result.BillingTokens; tokens != nil {
 		meter.ImageCacheTokens = &tokens.ImgCR
@@ -297,6 +303,7 @@ func (sum *organizationUsage) addEvent(event organizationUsage) error {
 		}
 		*pair.total += pair.amount
 	}
+	sum.BaseQuota += event.BaseQuota
 	sum.BillingUnit = billingexpr.BillingUnitToken
 	return nil
 }

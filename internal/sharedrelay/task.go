@@ -13,6 +13,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/internal/publication"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
@@ -38,7 +39,7 @@ type taskBinding struct {
 // customer key or provider response is written to the receipt journal.
 type preparedTask struct {
 	plan    driver.TaskPlan
-	policy  int64
+	permit  Plan
 	c       *gin.Context
 	writer  *responseWriter
 	a       *driver.TaskAdaptor
@@ -46,6 +47,8 @@ type preparedTask struct {
 	binding taskBinding
 	size    int
 }
+
+const taskDuration = 10 * time.Minute
 
 type TaskMediaHandler func(*gin.Context, *model.Task, *model.Channel, *channel.TaskContentRequest)
 
@@ -56,8 +59,8 @@ func (s *server) registerTasks(mux *http.ServeMux) {
 	mux.HandleFunc("POST /relay/task/receipt", serve(s.taskReceipt))
 	mux.Handle("POST /relay/task/plan", publication.Hold(serve(s.planTask)))
 	mux.Handle("POST /relay/task/execute", publication.Hold(serve(s.executeTask)))
-	mux.Handle("POST /relay/task/poll", publication.Hold(serve(s.pollTask)))
-	mux.Handle("POST /relay/task/content", publication.Hold(serve(s.taskContent)))
+	mux.Handle("POST /relay/task/poll", s.taskRead(s.pollTask))
+	mux.Handle("POST /relay/task/content", s.taskRead(s.taskContent))
 }
 
 func (s *server) takeTask(key attemptKey, id string) *preparedTask {
@@ -160,24 +163,63 @@ func (s *server) planTask(w http.ResponseWriter, r *http.Request, peer string, i
 	}
 	plan.ExpiresAt = min(s.now().Add(planLifetime).Unix(), snap.ExpiresAt)
 	binding := taskBinding{SiteID: input.SiteID, ChannelID: input.ChannelID, TaskID: input.TaskID, Model: input.Model, Plugin: input.Plugin, Action: info.Action, UpstreamModel: info.UpstreamModelName, KeyDigest: taskAccount(info.ApiKey), BaseDigest: Digest([]byte(info.ChannelBaseUrl)), Index: info.ChannelMultiKeyIndex}
-	t := &preparedTask{plan: plan, policy: input.Policy, c: c, writer: writer, info: info, binding: binding, a: adaptor, size: len(input.Files) + len(input.Body)}
+	permit := Plan{PlanID: plan.PlanID, ExpiresAt: plan.ExpiresAt, Candidate: Candidate{
+		Domain: peer, SiteID: input.SiteID, ChannelID: input.ChannelID, RequestID: input.RequestID,
+		AttemptID: input.AttemptID, Model: input.Model, Protocol: "relay_task", PolicyVersion: input.Policy,
+		Digest: Digest([]byte(input.TaskID), []byte{0}, input.Body, []byte{0}, input.Files),
+	}}
+	t := &preparedTask{plan: plan, permit: permit, c: c, writer: writer, info: info, binding: binding, a: adaptor, size: len(input.Files) + len(input.Body)}
 	key := attemptKey{peer, input.AttemptID}
+	if status := s.reserveTask(key, t); status != 200 {
+		w.WriteHeader(status)
+		return
+	}
+	keep = true
+	_ = sendJSON(w, plan)
+}
+
+// Only adapter objects live in the host cache. The same engine owns the
+// single-use permit and outstanding plan limits for all execution modes.
+func (s *server) reserveTask(key attemptKey, t *preparedTask) int {
+	defer s.lockAttempt(key)()
+	if previous, err := s.journal.load(key.peer, key.id); err != nil || previous != nil {
+		return 409
+	}
+	if _, code := s.admission.apply("task_plan", t.permit, s.now().Unix(), 0); code != 200 {
+		return code
+	}
 	s.mu.Lock()
 	if len(s.tasks) >= 256 || s.taskBytes+t.size > 256<<20 || s.tasks[key] != nil {
 		s.mu.Unlock()
-		w.WriteHeader(429)
-		return
+		s.admission.apply("expire", t.permit, 0, 0)
+		return 429
 	}
 	s.tasks[key] = t
 	s.taskBytes += t.size
 	s.mu.Unlock()
-	keep = true
+	id := t.plan.PlanID
 	time.AfterFunc(planLifetime, func() {
-		if expired := s.takeTask(key, plan.PlanID); expired != nil {
+		if expired := s.takeTask(key, id); expired != nil {
+			s.admission.apply("expire", expired.permit, 0, 0)
 			common.CleanupBodyStorage(expired.c)
 		}
 	})
-	_ = sendJSON(w, plan)
+	return 200
+}
+
+func (s *server) beginTask(t *preparedTask, ref Reference, version int64) (*entry, bool, error) {
+	defer s.lockAttempt(attemptKey{ref.Domain, ref.AttemptID})()
+	claim := t.permit
+	claim.PolicyVersion = version
+	record := &entry{Fingerprint: claim.Digest, Deadline: s.now().Add(taskDuration).Unix(), Task: &t.binding,
+		Result: Receipt{Reference: ref, EventID: uuid.NewString(), Status: Declined}}
+	_, e, run, err := s.begin(claim, record)
+	if err == nil && !run && e.Result.EventID != record.Result.EventID {
+		// The origin can recover the receipt but a previous response may
+		// contain an artifact that cannot be replayed from the journal.
+		return nil, false, errInvalid
+	}
+	return e, run, err
 }
 
 func (s *server) executeTask(w http.ResponseWriter, r *http.Request, peer string, commit driver.TaskCommit) {
@@ -192,32 +234,51 @@ func (s *server) executeTask(w http.ResponseWriter, r *http.Request, peer string
 		return
 	}
 	defer common.CleanupBodyStorage(t.c)
+	defer s.admission.apply("expire", t.permit, 0, 0)
 	if t.plan.SiteID != commit.SiteID || t.plan.TaskID != commit.TaskID || t.plan.RequestID != commit.RequestID {
 		w.WriteHeader(403)
 		return
 	}
 	snap, err := s.current()
-	if err != nil || snap == nil || snap.Version != t.policy || s.now().Unix() >= t.plan.ExpiresAt || !ChannelAllowed(t.binding.ChannelID) {
+	if err != nil || snap == nil || snap.Target != domain.Relay || snap.ExpiresAt <= s.now().Unix() || !ChannelAllowed(t.binding.ChannelID) {
 		_ = sendJSON(w, driver.TaskReply{Status: 409})
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Minute)
+	e, run, err := s.beginTask(t, ref, snap.Version)
+	if err != nil {
+		if err == errInvalid && snap.Version != t.permit.PolicyVersion {
+			_ = sendJSON(w, driver.TaskReply{Status: 409})
+		} else {
+			w.WriteHeader(409)
+		}
+		return
+	}
+	if !run {
+		_ = sendJSON(w, driver.TaskReply{Status: 429})
+		return
+	}
+	defer s.release(peer, commit.SiteID)
+	ctx, cancel := context.WithDeadline(context.WithoutCancel(r.Context()), time.Unix(e.Deadline, 0))
 	defer cancel()
+	finish := func(reply driver.TaskReply) {
+		e.Result.HTTPStatus = reply.Status
+		e.Pending = false
+		if s.finish(e) == nil {
+			_ = sendJSON(w, reply)
+		}
+	}
 	c := t.c
 	c.Request = c.Request.WithContext(ctx)
 	body, err := t.a.BuildRequestBody(c, t.info)
 	if err != nil {
-		_ = sendJSON(w, driver.TaskReply{Status: 400})
+		e.Result.Status = Declined
+		finish(driver.TaskReply{Status: 400})
 		return
 	}
 	body, problem := requestplugin.TaskEgress(c, t.info, body)
 	if problem != nil {
-		_ = sendJSON(w, driver.TaskReply{Status: 403, Audit: t.info.AttemptPluginAudit()})
-		return
-	}
-	e := &entry{Pending: true, Result: Receipt{Reference: ref, EventID: uuid.NewString(), Status: Unknown}, Deadline: s.now().Add(10 * time.Minute).Unix(), Task: &t.binding}
-	if s.journal.save(e, true) != nil {
-		w.WriteHeader(409)
+		e.Result.Status = Declined
+		finish(driver.TaskReply{Status: 403, Audit: t.info.AttemptPluginAudit()})
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
@@ -231,7 +292,7 @@ func (s *server) executeTask(w http.ResponseWriter, r *http.Request, peer string
 		if err == nil && resp.StatusCode/100 == 2 {
 			result, problem := t.a.ParseResponse(c, resp, t.info)
 			if problem == nil && result != nil && result.UpstreamTaskID != "" {
-				t.binding.UpstreamTaskID = result.UpstreamTaskID
+				e.Task.UpstreamTaskID = result.UpstreamTaskID
 				reply.Result = result
 				reply.KeyRef = fmt.Sprintf("%d/%d", commit.SiteID, t.binding.Index)
 				reply.Status = 200
@@ -247,18 +308,35 @@ func (s *server) executeTask(w http.ResponseWriter, r *http.Request, peer string
 			e.Result.Status = Declined
 		}
 	}
-	e.Result.HTTPStatus = reply.Status
-	e.Pending = false
-	if s.journal.save(e, false) == nil {
-		_ = sendJSON(w, reply)
-	}
+	finish(reply)
 }
 
-func (s *server) readTasks(peer string, read driver.TaskRead) (*model.Channel, *driver.TaskAdaptor, []*model.Task, error) {
-	snap, err := s.current()
-	if err != nil || snap == nil || snap.ExpiresAt <= s.now().Unix() || len(read.Tasks) == 0 || len(read.Tasks) > 1024 || !read.Batch && len(read.Tasks) != 1 {
-		return nil, nil, nil, errInvalid
-	}
+type taskReadHandler func(http.ResponseWriter, *http.Request, driver.TaskRead, *model.Channel, *driver.TaskAdaptor, []*model.Task)
+
+func (s *server) taskRead(next taskReadHandler) http.Handler {
+	return publication.Hold(serve(func(w http.ResponseWriter, r *http.Request, peer string, read driver.TaskRead) {
+		snap, err := s.current()
+		if err != nil || snap == nil || snap.Target != domain.Relay || len(read.Tasks) == 0 || len(read.Tasks) > 1024 || !read.Batch && len(read.Tasks) != 1 {
+			w.WriteHeader(403)
+			return
+		}
+		first := read.Tasks[0]
+		p := Plan{Candidate: Candidate{Domain: peer, SiteID: first.SiteID, ChannelID: first.ChannelID, PolicyVersion: snap.Version}, ExpiresAt: snap.ExpiresAt}
+		if _, status := s.admission.apply("task_read", p, s.now().Unix(), snap.Version); status != 200 {
+			w.WriteHeader(status)
+			return
+		}
+		defer s.release(peer, first.SiteID)
+		ch, a, tasks, err := s.readTasks(snap, peer, read)
+		if err != nil {
+			w.WriteHeader(403)
+			return
+		}
+		next(w, r, read, ch, a, tasks)
+	}))
+}
+
+func (s *server) readTasks(snap *publication.Snapshot, peer string, read driver.TaskRead) (*model.Channel, *driver.TaskAdaptor, []*model.Task, error) {
 	var ch *model.Channel
 	var a *driver.TaskAdaptor
 	var pinned string
@@ -310,12 +388,8 @@ func (s *server) readTasks(peer string, read driver.TaskRead) (*model.Channel, *
 	return ch, a, tasks, nil
 }
 
-func (s *server) pollTask(w http.ResponseWriter, _ *http.Request, peer string, read driver.TaskRead) {
-	ch, a, tasks, err := s.readTasks(peer, read)
-	if err != nil {
-		w.WriteHeader(403)
-		return
-	}
+func (s *server) pollTask(w http.ResponseWriter, _ *http.Request, read driver.TaskRead, ch *model.Channel, a *driver.TaskAdaptor, tasks []*model.Task) {
+	var err error
 	var resp *http.Response
 	if read.Batch {
 		resp, err = a.FetchBatchTasks(ch.GetBaseURL(), ch.Key, tasks, ch.GetSetting().Proxy)
@@ -359,9 +433,8 @@ func (s *server) pollTask(w http.ResponseWriter, _ *http.Request, peer string, r
 	_ = sendJSON(w, out)
 }
 
-func (s *server) taskContent(w http.ResponseWriter, r *http.Request, peer string, read driver.TaskRead) {
-	ch, a, tasks, err := s.readTasks(peer, read)
-	if err != nil || read.Batch || ServeTaskMedia == nil || read.Client.Method != "GET" && read.Client.Method != "HEAD" {
+func (s *server) taskContent(w http.ResponseWriter, r *http.Request, read driver.TaskRead, ch *model.Channel, a *driver.TaskAdaptor, tasks []*model.Task) {
+	if read.Batch || ServeTaskMedia == nil || read.Client.Method != "GET" && read.Client.Method != "HEAD" {
 		w.WriteHeader(403)
 		return
 	}

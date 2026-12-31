@@ -1,5 +1,7 @@
 # One server block per customer frontend. Replace the name, TLS files, root
 # and upstream. Use the enterprise API address for the enterprise frontend.
+# Include this format once in the http context. Omit URLs, cookies and queries.
+log_format new_api_access '$time_iso8601 $request_id $remote_addr $request_method $status $body_bytes_sent';
 map $http_upgrade $new_api_connection {
     default upgrade;
     '' close;
@@ -7,6 +9,8 @@ map $http_upgrade $new_api_connection {
 
 server {
     listen 443 ssl;
+    access_log /var/log/nginx/new-api-access.log new_api_access;
+    add_header X-Entry-Request-Id $request_id always;
     server_name user.example.com;
     ssl_certificate /etc/new-api/tls/site.pem;
     ssl_certificate_key /etc/new-api/tls/site.key;

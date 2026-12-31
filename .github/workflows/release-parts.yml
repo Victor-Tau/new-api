@@ -11,12 +11,14 @@ on:
     branches: [main]
     paths:
       - .github/workflows/release-parts.yml
+      - .github/actions/release-go/action.yml
       - makefile
       - '**/*.go'
       - '!**/*_test.go'
       - '**/go.mod'
       - '**/go.sum'
       - cpr-transfer/Cargo.*
+      - internal/sharedrelay/engine/Cargo.*
 permissions:
   contents: read
 defaults:
@@ -67,50 +69,101 @@ jobs:
           if-no-files-found: error
           overwrite: true
   customer: *frontend
+  go-packages:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !inputs.tag
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout
+      - uses: ./.github/actions/release-go
+        with:
+          prime: 'true'
   gateway:
     runs-on: ubuntu-latest
     steps:
       - *checkout
       - id: toolchain
-        run: echo "id=$(rustc -Vv | sha256sum | cut -c1-16)-$ImageOS-$(cc -dumpfullversion)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        run: |
+          echo "id=$(rustc -Vv | sha256sum | cut -c1-16)-$ImageOS-$(cc -dumpfullversion)" >> "$GITHUB_OUTPUT"
+          recipe=$(grep -A1 '^build-cpr-gateway:$' makefile | sha256sum | cut -c1-16)
+          echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
+      - id: dependencies
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: |
+          path: &gateway-cache |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             cpr-transfer/target
-          key: cpr-static-${{ steps.toolchain.outputs.id }}-${{ hashFiles('cpr-transfer/Cargo.*', 'makefile') }}
+          key: cpr-static-${{ steps.toolchain.outputs.id }}-${{ steps.toolchain.outputs.recipe }}-${{ hashFiles('cpr-transfer/Cargo.*') }}
+          restore-keys: cpr-static-${{ steps.toolchain.outputs.id }}-
       - name: Build static gateway from this checkout
+        if: env.WARM_ONLY != 'true' || steps.dependencies.outputs.cache-hit != 'true'
         run: |
           # Keep third-party crates only. Cargo normally tracks local changes by mtime.
           if [[ -d cpr-transfer/target ]]; then
             (cd cpr-transfer && cargo clean --locked --release --target x86_64-unknown-linux-gnu -p cpr-transfer)
           fi
           make build-cpr-gateway
-          tar -cf gateway.tar internal/cprgateway/dist/cpr-transfer
+          if [[ $WARM_ONLY == true ]]; then
+            (cd cpr-transfer && cargo clean --locked --release --target x86_64-unknown-linux-gnu -p cpr-transfer)
+          else
+            tar -cf gateway.tar internal/cprgateway/dist/cpr-transfer
+          fi
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: env.WARM_ONLY == 'true' && steps.dependencies.outputs.cache-hit != 'true' && steps.dependencies.outputs.cache-primary-key != ''
+        with:
+          path: *gateway-cache
+          key: ${{ steps.dependencies.outputs.cache-primary-key }}
+      - *upload
+  relay:
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout
+      - id: toolchain
+        run: |
+          echo "id=$(rustc -Vv | sha256sum | cut -c1-16)-$ImageOS-$(cc -dumpfullversion)" >> "$GITHUB_OUTPUT"
+          recipe=$(grep -A1 '^build-shared-relay:$' makefile | sha256sum | cut -c1-16)
+          echo "recipe=$recipe" >> "$GITHUB_OUTPUT"
+      - id: dependencies
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: &relay-cache |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            internal/sharedrelay/engine/target
+          key: shared-relay-${{ steps.toolchain.outputs.id }}-${{ steps.toolchain.outputs.recipe }}-${{ hashFiles('internal/sharedrelay/engine/Cargo.*') }}
+          restore-keys: shared-relay-${{ steps.toolchain.outputs.id }}-
+      - name: Compile the shared relay with jemalloc from this checkout
+        if: env.WARM_ONLY != 'true' || steps.dependencies.outputs.cache-hit != 'true'
+        run: |
+          if [[ -d internal/sharedrelay/engine/target ]]; then
+            (cd internal/sharedrelay/engine && cargo clean --locked --release -p shared-relay)
+          fi
+          make build-shared-relay
+          if [[ $WARM_ONLY == true ]]; then
+            (cd internal/sharedrelay/engine && cargo clean --locked --release -p shared-relay)
+            rm -f internal/sharedrelay/engine/target/release/{librelay_host.a,relay.o}
+          else
+            tar -cf relay.tar internal/sharedrelay/engine/target/release/librelay_host.a
+          fi
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: env.WARM_ONLY == 'true' && steps.dependencies.outputs.cache-hit != 'true' && steps.dependencies.outputs.cache-primary-key != ''
+        with:
+          path: *relay-cache
+          key: ${{ steps.dependencies.outputs.cache-primary-key }}
       - *upload
   tokenkit:
+    if: github.event_name != 'push' || github.ref != 'refs/heads/main' || inputs.tag != ''
     runs-on: ubuntu-latest
     steps:
       - *checkout
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
-        id: go
         # TokenKit's Rust build uses Go to generate tokenizer data.
         with:
           go-version-file: go.mod
-          cache: ${{ env.WARM_ONLY == 'true' }}
-          cache-dependency-path: |
-            **/go.sum
-            **/go.mod
-            makefile
-            **/*.go
-            !**/*_test.go
+          cache: false
       - name: Build static TokenKit from this checkout
         run: |
           make build-tokenkit-rust
           test -s tokenkit/rust/target/release/libtokenkit.a
           tar -cf tokenkit.tar tokenkit/rust/target/release/libtokenkit.a
-      - name: Prime Go dependencies with the release profile
-        if: env.WARM_ONLY == 'true' && steps.go.outputs.cache-hit != 'true'
-        run: make warm-linux-amd64
       - *upload

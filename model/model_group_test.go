@@ -264,3 +264,80 @@ func TestContractExpressionAndLegacySnapshots(t *testing.T) {
 		assert.Empty(t, rows)
 	}
 }
+
+func TestPermissionGroupsResolveBeforeUnionAndPreserveLegacyPricing(t *testing.T) {
+	db, actor := setupOrganizationProvisioning(t)
+	require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}, &Model{}, &Vendor{}))
+	require.NoError(t, db.Create(&[]Vendor{{Id: 1, Name: "Claude"}, {Id: 2, Name: "Other"}}).Error)
+	require.NoError(t, db.Create(&[]Model{{ModelName: "opus", VendorID: 1}, {ModelName: "fable", VendorID: 1}, {ModelName: "claude-guess", VendorID: 2}}).Error)
+	channels := []Channel{{Id: 1, Type: 1, Models: "opus,fable,claude-guess", Group: "old", Status: common.ChannelStatusEnabled}, {Id: 2, Type: 1, Models: "opus,fable", Group: "old", Status: common.ChannelStatusEnabled}}
+	require.NoError(t, db.Create(&channels).Error)
+	first, err := SaveModelGroup(actor, ModelGroupSpec{ModelGroup: ModelGroup{Code: "A", Name: "A", BaseRatio: 0.75, Enabled: true}, Models: []string{"opus"}, ChannelIDs: []int{1}})
+	require.NoError(t, err)
+	first.GroupScope = GroupScope{VendorID: 1, Blacklist: []string{"fable"}}
+	first.BaseRatio = 1
+	_, err = SaveModelGroup(actor, *first)
+	require.ErrorIs(t, err, ErrOrganizationInput)
+	first.Whitelist = []string{"opus", "fable"}
+	first, err = SaveModelGroup(actor, *first)
+	require.NoError(t, err)
+	assert.Equal(t, 0.75, first.BaseRatio)
+	assert.Equal(t, []string{"opus"}, first.Models)
+	b := ModelGroupSpec{ModelGroup: ModelGroup{Code: "B", Name: "B", Enabled: true, BaseRatio: 1}, GroupScope: GroupScope{VendorID: 1, Whitelist: []string{"claude-guess"}}, ChannelIDs: []int{2}}
+	_, err = SaveModelGroup(actor, b)
+	require.ErrorIs(t, err, ErrOrganizationInput)
+	b.Whitelist = []string{"fable"}
+	_, err = SaveModelGroup(actor, b)
+	require.NoError(t, err)
+	groups, err := ListModelGroups(db)
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&Option{Key: "ModelPrice", Value: `{"opus":0,"fable":1}`}).Error)
+	cat, err := ReadPermissionCatalog(db)
+	require.NoError(t, err)
+	legacy := []Ability{{Group: "old", Model: "opus", ChannelId: 1, Enabled: true}}
+	require.NoError(t, InstallRetailAbilities(db, channels, groups, legacy, cat, nil))
+	assert.False(t, isChannelEnabledForGroupModelDB("A", "fable", 1))
+	assert.True(t, isChannelEnabledForGroupModelDB("B", "fable", 2))
+	assert.True(t, isChannelEnabledForGroupModelDB("old", "opus", 1))
+	assert.False(t, isChannelEnabledForGroupModelDB("old", "fable", 1))
+	require.NoError(t, db.Model(&Model{}).Where("model_name=?", "fable").Update("vendor_id", 2).Error)
+	groups, err = ListModelGroups(db)
+	require.NoError(t, err)
+	require.Len(t, groups, 2)
+	assert.Empty(t, groups[1].Models)
+	require.NoError(t, InstallRetailAbilities(db, channels, groups, nil, cat, nil))
+	assert.False(t, isChannelEnabledForGroupModelDB("B", "fable", 2))
+}
+
+func TestRetiredSettingsCleanupPreservesExtensionsAndExplicitRevocation(t *testing.T) {
+	db := useModelDatabase(t, &User{})
+	u := User{Username: "legacy", Setting: `{"record_ip_log":false,"accept_unset_model_ratio_model":true,"permission_groups":[],"external":{"id":9007199254740993}}`}
+	require.NoError(t, db.Create(&u).Error)
+	for range 2 {
+		require.NoError(t, cleanRetiredSettings(db, &User{}))
+	}
+	require.NoError(t, db.First(&u, u.Id).Error)
+	assert.Contains(t, u.Setting, "9007199254740993")
+	assert.NotContains(t, u.Setting, "record_ip_log")
+	assert.NotContains(t, u.Setting, "accept_unset_model_ratio_model")
+	require.NotNil(t, u.GetSetting().PermissionGroups)
+	assert.Empty(t, *u.GetSetting().PermissionGroups)
+}
+
+func TestFreezeInheritedGroupPriceOnce(t *testing.T) {
+	db := useModelDatabase(t, &ModelGroup{}, &ContractGroup{})
+	group := ModelGroup{Code: "old", Name: "old", BaseRatio: 0.75, Enabled: true}
+	require.NoError(t, db.Create(&group).Error)
+	override := 0.25
+	terms := []ContractGroup{{ContractID: 1, ModelGroupID: group.ID, Enabled: true}, {ContractID: 2, ModelGroupID: group.ID, Enabled: true, Ratio: &override}}
+	require.NoError(t, db.Create(&terms).Error)
+	require.NoError(t, persistInheritedContractRatios(db))
+	require.NoError(t, db.Model(&group).Update("base_ratio", 1).Error)
+	require.NoError(t, persistInheritedContractRatios(db))
+	require.NoError(t, db.Order("contract_id").Find(&terms).Error)
+	require.Len(t, terms, 2)
+	require.NotNil(t, terms[0].Ratio)
+	assert.Equal(t, 0.75, *terms[0].Ratio)
+	require.NotNil(t, terms[1].Ratio)
+	assert.Equal(t, override, *terms[1].Ratio)
+}

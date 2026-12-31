@@ -26,18 +26,35 @@ func emailDiscountGroup(group string) string {
 	return group
 }
 
+func (settings *EmailGroupSettings) automaticDiscount(name string) bool {
+	for _, rule := range settings.Rules {
+		if emailDiscountGroup(rule.Group) == name {
+			return true
+		}
+	}
+	return false
+}
+
 func groupForDomain(settings *EmailGroupSettings, domain string) string {
+	return groupForDomainWithPrices(settings, domain, retailPricing.Load())
+}
+
+func groupForDomainWithPrices(settings *EmailGroupSettings, domain string, policy *RetailPricing) string {
 	group := ""
 	length := 0
 	for _, rule := range settings.Rules {
 		if len(rule.Suffix) > length &&
 			(domain == rule.Suffix || strings.HasSuffix(domain, "."+rule.Suffix)) &&
-			ratio_setting.ContainsGroupRatio(rule.Group) {
+			(policy.hasDiscount(emailDiscountGroup(rule.Group)) || ratio_setting.ContainsGroupRatio(rule.Group)) {
 			group = emailDiscountGroup(rule.Group)
 			length = len(rule.Suffix)
 		}
 	}
 	return group
+}
+
+func VerifiedEmailDiscount(email string) (domain, group string) {
+	return emailDomain(email), GroupForEmail(email)
 }
 
 func GroupForEmail(email string) string {
@@ -57,37 +74,24 @@ func changeEmailGroup(tx *gorm.DB, userId int, email string, allowApply bool) (e
 	if err := lockForUpdate(tx).Select("id", "group", "vip_level", "setting").First(&user, userId).Error; err != nil {
 		return emailGroupChange{}, err
 	}
-	level, special, managed := common.SplitUserGroup(user.Group)
 	settings := emailGroupSettings.Load()
 	change := emailGroupChange{domain: emailDomain(email)}
-	matched := groupForDomain(settings, change.domain)
 	setting := user.GetSetting()
 	marker := setting.EmailGroup
-	if marker != "" && (!managed || marker != special) {
-		// A later manual move superseded the email-granted group.
-		marker = ""
+	setting.EmailGroup = ""
+	setting.VerifiedDiscountDomain = ""
+	if allowApply && settings.ApplyOnBind {
+		setting.VerifiedDiscountDomain = change.domain
+		setting.EmailGroup = GroupForEmail(email)
 	}
-	if marker != "" && matched != marker {
-		change.from = marker
-		special, marker = "", ""
+	if marker != setting.EmailGroup {
+		change.from, change.to = marker, setting.EmailGroup
 	}
-	if managed && special == "" && matched != "" && settings.Enabled && settings.ApplyOnBind && allowApply {
-		change.to = matched
-		special, marker = matched, matched
-	}
-	if change.from == "" && change.to == "" && marker == setting.EmailGroup {
-		return change, nil
-	}
-	setting.EmailGroup = marker
 	settingJSON, err := mergeUserSetting(user.Setting, setting, user.GetSetting())
 	if err != nil {
 		return emailGroupChange{}, err
 	}
 	updates := map[string]any{"setting": settingJSON}
-	if change.from != "" || change.to != "" {
-		updates = userGroupColumns(common.ComposeUserGroup(level, special))
-		updates["setting"] = settingJSON
-	}
 	result := tx.Model(&User{}).Where("id = ? AND "+commonGroupCol+" = ?", userId, user.Group).Updates(updates)
 	if result.Error != nil {
 		return emailGroupChange{}, result.Error
@@ -117,20 +121,7 @@ func publishEmailGroupChange(userId int, change emailGroupChange) {
 	recordEmailGroupChange(userId, change)
 }
 
-// A manual move to a different discount ends the previous email grant.
-func manualUserGroupColumns(user User, group string) (map[string]any, error) {
-	updates := userGroupColumns(group)
-	before := user.GetSetting()
-	_, special, managed := common.SplitUserGroup(group)
-	if before.EmailGroup == "" || (managed && before.EmailGroup == special) {
-		return updates, nil
-	}
-	after := before
-	after.EmailGroup = ""
-	setting, err := mergeUserSetting(user.Setting, after, before)
-	if err != nil {
-		return nil, err
-	}
-	updates["setting"] = setting
-	return updates, nil
+// Changing a routing group must preserve independently verified discounts.
+func manualUserGroupColumns(_ User, group string) (map[string]any, error) {
+	return map[string]any{"group": group}, nil
 }

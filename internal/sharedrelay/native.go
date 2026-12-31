@@ -32,7 +32,6 @@ type Request struct {
 	Header       http.Header `json:"header"`
 	Query        url.Values  `json:"query,omitempty"`
 	Group        string      `json:"group,omitempty"`
-	Data         []byte      `json:"data"`
 }
 
 func protocolHeaders(header http.Header) http.Header {
@@ -68,25 +67,25 @@ func protocolQuery(values url.Values) url.Values {
 	return query
 }
 
-func EncodeRequest(c *gin.Context, info *relaycommon.RelayInfo) ([]byte, error) {
+func EncodeRequest(c *gin.Context, info *relaycommon.RelayInfo) ([]byte, []byte, error) {
 	storage, err := common.GetBodyStorage(c)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	data, err := storage.Bytes()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ingressGroup, group := requestplugin.AttemptGroups(c, info.UsingGroup)
-	req := Request{IngressGroup: ingressGroup, Path: common.NormalizeRelayPath(c.Request.URL.Path), Header: protocolHeaders(c.Request.Header), Query: protocolQuery(c.Request.URL.Query()), Group: group, Data: data}
+	req := Request{IngressGroup: ingressGroup, Path: common.NormalizeRelayPath(c.Request.URL.Path), Header: protocolHeaders(c.Request.Header), Query: protocolQuery(c.Request.URL.Query()), Group: group}
 	if !protocolPath(req.Path, info.RelayFormat) {
-		return nil, errInvalid
+		return nil, nil, errInvalid
 	}
-	b, err := common.Marshal(req)
-	if err != nil || int64(len(b)) > mesh.BodyLimit(executePath) {
-		return nil, errInvalid
+	b, err := encodeHeader(req)
+	if err != nil || int64(len(data)) > mesh.RelayPayloadLimit() {
+		return nil, nil, errInvalid
 	}
-	return b, nil
+	return b, data, nil
 }
 
 var geminiPath = regexp.MustCompile(`^/v1(beta)?/models/[^/?#:\\]+:(generateContent|streamGenerateContent|embedContent|batchEmbedContents|predictLongRunning|predict)$`)
@@ -188,10 +187,14 @@ func runNative(ctx context.Context, plan Plan, e Execution, channel *model.Chann
 	}()
 	format := types.RelayFormat(plan.Protocol)
 	var req Request
-	if common.DecodeStrictJSON(bytes.NewReader(e.Body), &req) != nil || !protocolPath(req.Path, format) || e.Estimate < 0 || e.Estimate > common.MaxQuota || e.Images < 0 || e.Images > dto.MaxImageN {
+	data, err := dispatchRequest(plan.Protocol, e.Body, &req)
+	if err != nil || e.Estimate < 0 || e.Estimate > common.MaxQuota || e.Images < 0 || e.Images > dto.MaxImageN {
 		return Declined, nil, http.StatusBadRequest
 	}
-	r, err := http.NewRequestWithContext(ctx, http.MethodPost, req.Path, bytes.NewReader(req.Data))
+	// Provider transports may still own a replay cursor after cancellation.
+	// Give the adapter a single exact-size Go copy and share it between readers.
+	data = bytes.Clone(data)
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, req.Path, bytes.NewReader(data))
 	if err != nil {
 		return Declined, nil, http.StatusBadRequest
 	}
@@ -201,6 +204,7 @@ func runNative(ctx context.Context, plan Plan, e Execution, channel *model.Chann
 	writer := &responseWriter{header: make(http.Header), send: send}
 	c := gin.CreateTestContextOnly(writer, gin.New())
 	c.Request = r
+	c.Set(common.KeyRequestBody, data)
 	defer common.CleanupBodyStorage(c)
 	if matches := enginePath.FindStringSubmatch(req.Path); len(matches) == 2 {
 		c.AddParam("model", matches[1])

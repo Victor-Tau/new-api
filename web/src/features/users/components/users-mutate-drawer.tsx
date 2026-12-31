@@ -31,10 +31,10 @@ import {
   sideDrawerFormClassName,
   sideDrawerHeaderClassName,
 } from '@/components/drawer-layout'
+import { MultiSelect } from '@/components/multi-select'
 import { PasswordInput } from '@/components/password-input'
 import { PasswordStrength } from '@/components/password-strength'
 import { Button } from '@/components/ui/button'
-import { Combobox } from '@/components/ui/combobox'
 import {
   Form,
   FormControl,
@@ -105,9 +105,11 @@ export function UsersMutateDrawer({
   const [loadedUserId, setLoadedUserId] = useState<number>()
   // Fetch groups
   const { data: groupsData } = useQuery({
-    queryKey: ['groups'],
-    queryFn: async () => requireServerSuccess(await getGroups()),
-    staleTime: 5 * 60 * 1000,
+    queryKey: ['groups', 'permissions'],
+    queryFn: async () => requireServerSuccess(await getGroups('permissions')),
+    enabled: open && isUpdate,
+    staleTime: 0,
+    gcTime: 0,
   })
 
   const groups = groupsData?.data || []
@@ -169,7 +171,10 @@ export function UsersMutateDrawer({
     try {
       const payload = transformFormDataToPayload(data, currentRow?.id)
       let proofToken: string | undefined
-      if (currentRow && payload.password) {
+      if (!form.getFieldState('permission_groups').isDirty) {
+        delete payload.permission_groups
+      }
+      if (currentRow && (payload.password || payload.permission_groups)) {
         const proof = await requestVerification({
           scope: 'admin.user.update',
           context: { user_id: currentRow.id },
@@ -341,22 +346,31 @@ export function UsersMutateDrawer({
 
                   <FormField
                     control={form.control}
-                    name='group'
+                    name='permission_groups'
                     render={({ field }) => (
                       <FormItem>
-                        <FormLabel>{t('Group')}</FormLabel>
+                        <FormLabel>{t('Model permission groups')}</FormLabel>
                         <FormControl>
-                          <Combobox
+                          <MultiSelect
                             options={groups.map((group) => ({
                               value: group,
                               label: group,
                             }))}
-                            onValueChange={field.onChange}
-                            value={field.value}
+                            onChange={field.onChange}
+                            selected={field.value ?? []}
+                            allowCreate={false}
+                            disabled={!growthLoaded || !groupsData}
                             className='w-full'
-                            placeholder={t('Select a group')}
+                            placeholder={t('Select model permission groups')}
                           />
                         </FormControl>
+                        {field.value === undefined && (
+                          <FormDescription>
+                            {t(
+                              'Legacy access remains until you assign groups.'
+                            )}
+                          </FormDescription>
+                        )}
                         <FormMessage />
                       </FormItem>
                     )}

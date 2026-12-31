@@ -56,6 +56,10 @@ export type BillingPluginVariant = {
 }
 
 export type PricingModel = {
+  retail_quote?: {
+    ratio: number
+    steps: Array<{ name: string; ratio: number }>
+  }
   billing_plugin_variants?: BillingPluginVariant[]
   // Requests outside the plugin variants still pay the model-level price.
   ordinary_pricing?: boolean

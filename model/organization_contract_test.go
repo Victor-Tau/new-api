@@ -13,6 +13,11 @@ import (
 
 func TestContractFloatingAndLocked(t *testing.T) {
 	db, actor := setupOrganizationProvisioning(t)
+	// A local personal policy, even with the same model and numeric IDs,
+	// cannot participate in contract estimates or settlements.
+	previousRetail := retailPricing.Load()
+	t.Cleanup(func() { retailPricing.Store(previousRetail) })
+	retailPricing.Store(&RetailPricing{Prices: []RetailRate{{Name: "default", Global: 0.1}}, Discounts: []RetailRate{{Name: "VIP1", Global: 0.95}}})
 	require.NoError(t, db.AutoMigrate(&Channel{}, &Option{}))
 	ch := Channel{Models: "X,Y", Type: 1, Key: "never-snapshot-this", Status: common.ChannelStatusEnabled}
 	require.NoError(t, db.Create(&ch).Error)
@@ -73,9 +78,11 @@ func TestContractFloatingAndLocked(t *testing.T) {
 		estimate, _, err := p.Estimate(30, billingexpr.RequestInput{})
 		require.NoError(t, err)
 		assert.Equal(t, cents, estimate.QuotaToPreConsume)
+		assert.Nil(t, estimate.GroupRatioInfo.Retail)
 		result, err := p.Settle(billingexpr.TokenParams{}, billingexpr.RequestInput{})
 		require.NoError(t, err)
 		assert.Equal(t, cents, result.ActualQuotaAfterGroup)
+		assert.Equal(t, p.ModelPrice*p.QuotaPerUnit, result.ActualQuotaBeforeGroup)
 	}
 	quote := func(o *ProvisionResult) ContractPrice {
 		t.Helper()

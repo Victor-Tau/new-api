@@ -153,7 +153,7 @@ func AdjustUserGrowth(userID, operatorRole int, amount decimal.Decimal) (UserGro
 		return adjustment, ErrInvalidGrowthAmount
 	}
 
-	var originalGroup string
+	var originalGroup, nextTier string
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		user, err := lockUserForGrowth(personalUsers(tx), userID)
 		if err != nil {
@@ -162,7 +162,7 @@ func AdjustUserGrowth(userID, operatorRole int, amount decimal.Decimal) (UserGro
 		if operatorRole < common.RoleAdminUser || (operatorRole != common.RoleRootUser && operatorRole <= user.Role) {
 			return ErrUserGrowthPermission
 		}
-		originalGroup = user.Group
+		originalGroup = userTierName(user)
 		settings := CurrentVIPSettings()
 		now := common.GetTimestamp()
 		growth, err := calculateUserGrowth(tx, userID, settings, now)
@@ -193,6 +193,7 @@ func AdjustUserGrowth(userID, operatorRole int, amount decimal.Decimal) (UserGro
 				return err
 			}
 		}
+		nextTier = userTierName(user)
 		adjustment = UserGrowthAdjustment{
 			Username: user.Username,
 			Before:   GrowthAmount(beforeQuota).InexactFloat64(),
@@ -202,7 +203,7 @@ func AdjustUserGrowth(userID, operatorRole int, amount decimal.Decimal) (UserGro
 		return nil
 	})
 	if err == nil {
-		publishUserGrowthGroupChange(userID, originalGroup, adjustment.Group)
+		publishUserGrowthGroupChange(userID, originalGroup, nextTier)
 	}
 	return adjustment, err
 }
@@ -270,11 +271,11 @@ func reevaluateUserTier(userId int, maintenance bool) error {
 				return err
 			}
 		}
-		from = user.Group
+		from = userTierName(user)
 		if err := applyUserGrowthTier(tx, &user, growth, settings, maintenance); err != nil {
 			return err
 		}
-		to = user.Group
+		to = userTierName(user)
 		return nil
 	})
 	if err != nil {
@@ -299,20 +300,19 @@ func applyUserGrowthTier(tx *gorm.DB, user *User, growth UserGrowth, settings VI
 		if !allowDowngrade && eligible < *user.VIPLevel {
 			return nil
 		}
-		_, special, ok := common.SplitUserGroup(user.Group)
-		if !ok {
-			return nil
+		if err := tx.Model(&User{}).Where("id = ?", user.Id).Update("vip_level", eligible).Error; err != nil {
+			return err
 		}
-		target := common.ComposeUserGroup(eligible, special)
-		result := tx.Model(&User{}).Where("id = ?", user.Id).
-			Where(clause.Eq{Column: clause.Column{Name: "group"}, Value: user.Group}).
-			Updates(userGroupColumns(target))
-		if result.Error != nil || result.RowsAffected == 0 {
-			return result.Error
-		}
-		user.Group = target
+		user.VIPLevel = &eligible
 	}
 	return tx.Model(&UserGrowth{}).Where("user_id = ?", user.Id).Update("tier_pending", false).Error
+}
+
+func userTierName(user User) string {
+	if user.VIPLevel != nil {
+		return common.ComposeUserGroup(*user.VIPLevel, "")
+	}
+	return user.Group
 }
 
 func publishUserGrowthGroupChange(userID int, from, to string) {

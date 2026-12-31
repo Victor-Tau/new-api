@@ -11,6 +11,7 @@ import (
 func registerOrganizationRoutes(api *gin.RouterGroup) {
 	groups := api.Group("/admin/model-groups", middleware.DisableCache(), middleware.AdminAuth())
 	groups.GET("", middleware.RequirePermission(authz.ChannelRead), controller.PlatformModelGroups)
+	groups.GET("/choices", middleware.RequirePermission(authz.ChannelRead), controller.ModelGroupChoices)
 	groups.POST("", middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimit(), middleware.RequirePermission(authz.ChannelSensitiveWrite), controller.PlatformModelGroups)
 	groups.PUT("/:id", middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimit(), middleware.RequirePermission(authz.ChannelSensitiveWrite), controller.PlatformModelGroups)
 	platform := api.Group("/admin/organizations", middleware.DisableCache(), middleware.AdminAuth())

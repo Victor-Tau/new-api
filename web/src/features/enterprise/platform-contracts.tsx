@@ -181,11 +181,7 @@ function Terms(props: { group: ModelGroup; index: number }) {
   }
   return (
     <>
-      <PricingField
-        name={t('Group access')}
-        path={path}
-        hint={`${t('Base ratio')} · ${props.group.base_ratio}×`}
-      />
+      <PricingField name={t('Group access')} path={path} />
       {mode !== 'disabled' && (
         <>
           <PlatformField

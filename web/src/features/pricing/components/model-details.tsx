@@ -653,7 +653,9 @@ function PriceSection(props: {
   const isTokenBased = isTokenBasedModel(props.model)
   const tokenUnitLabel = props.tokenUnit === 'K' ? '1K' : '1M'
   const baseGroupKey = '_base'
-  const baseGroupRatioMap = { [baseGroupKey]: 1 }
+  const baseGroupRatioMap = {
+    [baseGroupKey]: props.model.retail_quote?.ratio ?? 1,
+  }
   const currency = useSystemConfigStore((state) => state.config.currency)
   const billingTime = useBillingTime(props.model.billing_expr)
   const dynamicSummary = useMemo(
@@ -664,7 +666,7 @@ function PriceSection(props: {
         showRechargePrice: props.showRechargePrice,
         priceRate: props.priceRate,
         usdExchangeRate: props.usdExchangeRate,
-        groupRatioMultiplier: 1,
+        groupRatioMultiplier: props.model.retail_quote?.ratio ?? 1,
       }),
     // Currency is read indirectly by the price formatter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1198,12 +1200,13 @@ function ProviderGroupPricingSection(
       showRechargePrice,
       priceRate: props.priceRate,
       usdExchangeRate: props.usdExchangeRate,
-      groupRatioMultiplier: 1,
+      groupRatioMultiplier: props.model.retail_quote?.ratio ?? 1,
       usageSchema: props.model.billing_usage_schema,
     })
     const formattedPricesByGroup = new Map(
       availableGroups.map((group) => {
-        const ratio = props.groupRatio[group] || 1
+        const ratio =
+          props.model.retail_quote?.ratio ?? props.groupRatio[group] ?? 1
         return [
           group,
           getDynamicFormattedPricesByTier(dynamicTiers, {
@@ -1227,7 +1230,8 @@ function ProviderGroupPricingSection(
         <AutoGroupChain model={props.model} autoGroups={props.autoGroups} />
         <div className='space-y-3'>
           {availableGroups.map((group) => {
-            const ratio = props.groupRatio[group] || 1
+            const ratio =
+              props.model.retail_quote?.ratio ?? props.groupRatio[group] ?? 1
             const formattedPricesByTier =
               formattedPricesByGroup.get(group) ??
               new Map<DynamicPricingTier, Map<string, string>>()
@@ -1433,7 +1437,8 @@ function ProviderGroupPricingSection(
             header: t('Ratio'),
             className: thClass,
             cellClassName: 'text-muted-foreground py-2.5 font-mono',
-            cell: (group) => `${props.groupRatio[group] || 1}x`,
+            cell: (group) =>
+              `${props.model.retail_quote?.ratio ?? props.groupRatio[group] ?? 1}x`,
           },
           ...(isTokenBased
             ? [
@@ -1551,6 +1556,19 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
 
           <section className='bg-card/60 space-y-5 rounded-xl border p-4 shadow-sm'>
             <SectionTitle>{t('Pricing')}</SectionTitle>
+            {props.model.retail_quote && (
+              <div className='flex flex-wrap items-center gap-2 text-sm'>
+                <span>{t('Retail pricing')}</span>
+                {props.model.retail_quote.steps.map((step, i) => (
+                  <span
+                    key={`${i === 0 ? 'price' : 'discount'}-${step.name}`}
+                    className='bg-muted rounded-md px-2 py-1 break-all'
+                  >
+                    {step.name} × {step.ratio}
+                  </span>
+                ))}
+              </div>
+            )}
             {showBasePrices && (
               <PriceSection
                 model={baseModel}
@@ -1574,7 +1592,16 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
             )}
             <GroupPricingSection
               model={props.model}
-              groupRatio={props.groupRatio}
+              groupRatio={
+                props.model.retail_quote
+                  ? Object.fromEntries(
+                      props.model.enable_groups.map((group) => [
+                        group,
+                        props.model.retail_quote?.ratio ?? 1,
+                      ])
+                    )
+                  : props.groupRatio
+              }
               usableGroup={props.usableGroup}
               autoGroups={props.autoGroups}
               priceRate={props.priceRate}

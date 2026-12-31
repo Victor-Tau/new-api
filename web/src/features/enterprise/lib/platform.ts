@@ -43,7 +43,11 @@ export type ModelGroup = {
   code: string
   name: string
   enabled: boolean
-  base_ratio: number
+  vendor_id: number
+  vendor_name?: string
+  whitelist?: string[] | null
+  blacklist?: string[] | null
+  public?: boolean
   version: number
   models: string[]
   channel_ids: number[]
@@ -177,16 +181,10 @@ export const groupSchema = z.object({
     'Use up to 64 characters without whitespace, commas or asterisks. Auto is reserved.'
   ),
   enabled: z.boolean(),
-  base_ratio: z.string().refine(validRatio, 'Enter a non-negative ratio.'),
-  models: z
-    .string()
-    .refine(
-      (v) =>
-        splitList(v).every(
-          (model) => [...model].length <= 255 && !model.includes('*')
-        ),
-      'Use exact model names without wildcards.'
-    ),
+  vendor_id: z.string().regex(/^[1-9]\d*$/, 'Select a vendor'),
+  whitelist: z.array(z.string()),
+  blacklist: z.array(z.string()),
+  public: z.boolean(),
   channel_ids: z
     .string()
     .refine(

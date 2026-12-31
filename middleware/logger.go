@@ -1,8 +1,12 @@
 package middleware
 
 import (
+	"context"
 	"fmt"
+	"net/http"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -18,6 +22,19 @@ func RouteTag(tag string) gin.HandlerFunc {
 		c.Set(RouteTagKey, tag)
 		c.Next()
 	}
+}
+
+// SetUpPublicLogger records the route template only. Query parameters,
+// raw path segments, cookies and request bodies may contain credentials.
+func SetUpPublicLogger(server *gin.Engine) {
+	server.Use(func(c *gin.Context) {
+		route := c.FullPath()
+		if route == "" {
+			route = "-"
+		}
+		c.Set("public_route_template", route)
+	})
+	SetUpLogger(server)
 }
 
 func SetUpLogger(server *gin.Engine) {
@@ -36,7 +53,9 @@ func SetUpLogger(server *gin.Engine) {
 			path := param.Path
 			// OAuth callbacks carry one-time codes and state in the query string.
 			// Redact the log value only; the handler still needs the original query.
-			if strings.HasPrefix(path, "/api/oauth/") || strings.HasPrefix(path, "/oauth/") {
+			if route, public := param.Keys["public_route_template"].(string); public {
+				path = route
+			} else if strings.HasPrefix(path, "/api/oauth/") || strings.HasPrefix(path, "/oauth/") {
 				path, _, _ = strings.Cut(path, "?")
 			} else if param.Request.URL.RawQuery != "" {
 				query := param.Request.URL.Query().Encode()
@@ -93,4 +112,35 @@ func SetUpLogger(server *gin.Engine) {
 			return line
 		},
 	}))
+}
+
+// PublicRejections records paths rejected before site dispatch (including
+// shutdown). A dedicated handler only handles these responses, so streaming
+// and upgraded connections keep the original ResponseWriter.
+func PublicRejections() (*gin.Engine, error) {
+	engine := gin.New()
+	proxies, _, err := common.ResolveTrustedProxies(os.Getenv("TRUSTED_PROXIES"))
+	if err != nil {
+		return nil, err
+	}
+	if err = common.ConfigureTrustedProxies(engine, proxies); err != nil {
+		return nil, err
+	}
+	engine.NoRoute(RequestId(), func(c *gin.Context) {
+		status, _ := c.Request.Context().Value(rejectedStatus{}).(int)
+		fmt.Fprintf(common.LogWriter, "[GIN] %s | entry | %s | %3d | - | %15s | %7s -\n",
+			time.Now().Format("2006/01/02 - 15:04:05"), c.GetString(common.RequestIdKey), status, c.ClientIP(), c.Request.Method)
+		c.AbortWithStatus(status)
+	})
+	return engine, nil
+}
+
+type rejectedStatus struct{}
+
+func RejectPublicRequest(engine *gin.Engine, w http.ResponseWriter, r *http.Request, status int) {
+	if engine == nil {
+		w.WriteHeader(status)
+		return
+	}
+	engine.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), rejectedStatus{}, status)))
 }

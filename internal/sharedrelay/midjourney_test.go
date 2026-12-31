@@ -49,7 +49,7 @@ func TestMidjourneyRelayReceiptAndOwnership(t *testing.T) {
 	start := func() *fixture {
 		j, err := openJournal(dir)
 		require.NoError(t, err)
-		f := &fixture{t: t, peer: domain.Retail, mux: http.NewServeMux(), s: &server{current: func() (*publication.Snapshot, error) { return snapshot, nil }, journal: j, now: time.Now, client: provider.Client(), plans: map[attemptKey]Plan{}, planned: map[siteKey]int{}, running: map[siteKey]int{}}}
+		f := &fixture{t: t, peer: domain.Retail, mux: http.NewServeMux(), s: &server{current: func() (*publication.Snapshot, error) { return snapshot, nil }, journal: j, now: time.Now, client: provider.Client()}}
 		f.s.register(f.mux)
 		return f
 	}

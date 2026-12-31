@@ -18,13 +18,31 @@ func TestVersionedProjectionAndRollback(t *testing.T) {
 		domain.Set(domain.Platform)
 	}
 	db := testdb.Open(t)
-	require.NoError(t, db.AutoMigrate(&PolicyRelease{}, &PolicyDelivery{}, &model.TaskPlugin{}, &model.Channel{}, &model.Ability{}, &model.Option{}, &model.ModelGroup{}, &model.ModelGroupChannel{}, &model.ModelGroupModel{}))
+	require.NoError(t, db.AutoMigrate(&PolicyRelease{}, &PolicyDelivery{}, &model.TaskPlugin{}, &model.Channel{}, &model.Ability{}, &model.Option{}, &model.Model{}, &model.Vendor{}, &model.ModelGroup{}, &model.ModelGroupChannel{}, &model.ModelGroupModel{}))
 	c := model.Channel{Id: 1, Name: "example", Key: "upstream-secret", Type: constant.ChannelTypeOpenAI, Models: "chat", Group: "VIP0", Status: common.ChannelStatusEnabled}
 	require.NoError(t, db.Create(&c).Error)
+	group := model.ModelGroup{Code: "legacy", Name: "Legacy", Enabled: true, BaseRatio: 1}
+	require.NoError(t, db.Create(&group).Error)
+	require.NoError(t, db.Create(&model.ModelGroupChannel{ModelGroupID: group.ID, ChannelID: c.Id}).Error)
+	require.NoError(t, db.Create(&model.ModelGroupModel{ModelGroupID: group.ID, Model: "chat"}).Error)
+	meta := model.Model{ModelName: "chat", Status: 1}
+	require.NoError(t, db.Create(&meta).Error)
+	require.NoError(t, db.Model(&meta).UpdateColumn("status", 0).Error)
+	draft, err := Inspect(db, 0)
+	require.NoError(t, err)
+	for _, site := range draft.Draft[1:] {
+		require.Len(t, site.Groups, 1)
+		assert.Empty(t, site.Groups[0].Models)
+	}
+	require.NoError(t, db.Model(&meta).UpdateColumn("status", 1).Error)
 	require.NoError(t, db.Create(&[]model.Option{{Key: "RegisterEnabled", Value: "true"}, {Key: "SMTPToken", Value: "mail-secret"}}).Error)
 	p, err := Inspect(db, 0)
 	require.NoError(t, err)
 	require.Len(t, p.Draft, 3)
+	for _, site := range p.Draft[1:] {
+		require.Len(t, site.Groups, 1)
+		assert.Equal(t, []string{"chat"}, site.Groups[0].Models)
+	}
 	assert.Empty(t, p.Draft[0].Options)
 	assert.Equal(t, "CHANNEL_1", p.Draft[0].Channels[0].CredentialRef)
 	assert.Empty(t, p.Draft[1].Channels[0].BaseURL)

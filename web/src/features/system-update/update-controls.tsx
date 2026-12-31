@@ -115,7 +115,8 @@ export function UpdateControls(props: {
   }, [expected, info?.version, state?.id, phase])
   const disabled =
     props.working || submit.isPending || props.statusError || !update.online
-  const canInstall = info?.enabled && isRoot
+  const canInstall =
+    info?.managed && info.enabled && isRoot && !props.statusError
   const canIgnore =
     !props.working &&
     !pending &&
@@ -159,10 +160,10 @@ export function UpdateControls(props: {
           </span>
         </Button>
       )}
-      {isRoot && (
+      {canInstall && (
         <Button
           variant={pending ? 'default' : 'outline'}
-          disabled={disabled || !canInstall || !pending}
+          disabled={disabled || !pending}
           onClick={() =>
             pending && setConfirmation({ action: 'restart', target: pending })
           }
@@ -221,7 +222,7 @@ export function UpdateControls(props: {
         ))}
       <ConfirmDialog
         open={!!confirmation}
-        disabled={disabled || rollbackUnavailable}
+        disabled={!canInstall || disabled || rollbackUnavailable}
         onOpenChange={(open) => {
           if (!open) setConfirmation(undefined)
         }}
@@ -239,7 +240,9 @@ export function UpdateControls(props: {
         }
         confirmText={t('Restart service')}
         handleConfirm={() => {
-          if (confirmation && !rollbackUnavailable) submit.mutate(confirmation)
+          if (canInstall && confirmation && !rollbackUnavailable) {
+            submit.mutate(confirmation)
+          }
           setConfirmation(undefined)
         }}
       />

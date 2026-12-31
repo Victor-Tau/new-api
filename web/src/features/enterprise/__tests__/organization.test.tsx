@@ -131,6 +131,8 @@ function showConsole(admin = false, status = 'active') {
         return [
           {
             model_name: 'A',
+            vendor_id: 7,
+            vendor_name: 'Anthropic',
             prices: [
               {
                 group: 'standard',
@@ -148,7 +150,36 @@ function showConsole(admin = false, status = 'active') {
                 billing_mode: 'per_call',
                 model_price: 5,
               },
+              {
+                group: 'fast',
+                mode: 'floating',
+                version: 2,
+                ratio: 0.9,
+                billing_mode: 'per_call',
+                model_price: 6,
+              },
             ],
+          },
+          {
+            model_name: 'B',
+            vendor_id: 8,
+            vendor_name: 'OpenAI',
+            prices: [
+              {
+                group: 'other',
+                mode: 'locked',
+                version: 1,
+                ratio: 1,
+                billing_mode: 'per_call',
+                model_price: 2,
+              },
+            ],
+          },
+          {
+            model_name: 'Unavailable',
+            vendor_id: 9,
+            vendor_name: 'Empty vendor',
+            prices: [],
           },
         ]
       default:
@@ -269,15 +300,41 @@ it('requires an explicit group and sends an absolute limit without echoing balan
   expect(body).not.toHaveProperty('remain_quota')
 })
 
-it('shows every eligible price for the same model including an explicit zero multiplier', async () => {
+it('shows each model once and lets members inspect every price, including zero and same-group alternatives', async () => {
   const user = showConsole()
-  await user.click(
-    await screen.findByRole('tab', { name: 'Model marketplace' })
-  )
-  expect(await screen.findByText('standard')).toBeInTheDocument()
-  expect(screen.getByText('fast')).toBeInTheDocument()
+  await user.click(await screen.findByRole('tab', { name: 'Model List' }))
+  const select = await screen.findByRole('combobox', { name: 'Quote for A' })
+  expect(screen.getAllByText('A')).toHaveLength(1)
   expect(screen.getByText('0×')).toBeInTheDocument()
-  expect(screen.getByText('0.8×')).toBeInTheDocument()
+  expect(screen.getByText('Free')).toBeVisible()
+  expect(within(select).getAllByRole('option')).toHaveLength(3)
+  await user.selectOptions(select, '1')
+  expect(screen.getByText('0.8×')).toBeVisible()
+  await user.selectOptions(select, '2')
+  expect(screen.getByText('0.9×')).toBeVisible()
+  const row = screen.getByRole('row', { name: /A .*Anthropic/ })
+  await user.click(within(row).getByRole('button', { name: 'Price details' }))
+  expect(await screen.findByRole('dialog')).toHaveTextContent('0.9×')
+})
+
+it('filters the authorized catalog by vendor, model and group without listing unpriced vendors', async () => {
+  const user = showConsole()
+  await user.click(await screen.findByRole('tab', { name: 'Model List' }))
+  const vendor = await screen.findByRole('combobox', { name: 'Vendor' })
+  expect(
+    within(vendor).queryByRole('option', { name: 'Empty vendor' })
+  ).toBeNull()
+  await user.selectOptions(vendor, '7')
+  expect(screen.queryByText('B')).toBeNull()
+  const search = screen.getByRole('searchbox')
+  await user.type(search, 'fast')
+  expect(screen.getByText('A')).toBeVisible()
+  expect(screen.getByText('0.8×')).toBeVisible()
+  await user.selectOptions(vendor, '8')
+  expect(screen.getByText('No matching models')).toBeVisible()
+  await user.clear(search)
+  expect(screen.getByText('B')).toBeVisible()
+  expect(screen.queryByText('A')).toBeNull()
 })
 
 it('saves a fixed-group key without submitting its secret, remaining balance or an empty Auto list', async () => {

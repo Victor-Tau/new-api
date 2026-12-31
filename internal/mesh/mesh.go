@@ -24,18 +24,17 @@ import (
 
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/internal/domain"
+	"github.com/QuantumNous/new-api/internal/sharedrelay/engine"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
 
-// BodyLimit accounts for two JSON []byte fields around a raw user body.
-// The outer envelope also contains routing and protocol metadata. Keep
-// management, publication and receipt endpoints independently bounded.
-func BodyLimit(path string) int64 {
-	if path != "/relay/execute" && path != "/relay/task/plan" {
-		return 32 << 20
-	}
+// Only the two small, length-prefixed headers count against the execution
+// envelope allowance. The task planning protocol has its own JSON limit.
+const RelayHeaderLimit = 1 << 20
+
+func RelayPayloadLimit() int64 {
 	mb := int64(constant.MaxRequestBodyMB)
 	if mb <= 0 {
 		mb = 128
@@ -43,8 +42,22 @@ func BodyLimit(path string) int64 {
 	if mb > 1<<40 {
 		return 0
 	}
+	return mb << 20
+}
+
+func BodyLimit(path string) int64 {
+	if path != "/relay/execute" && path != "/relay/task/plan" {
+		return 32 << 20
+	}
+	raw := RelayPayloadLimit()
+	if raw == 0 {
+		return 0
+	}
+	if path == "/relay/execute" {
+		return raw + 2*RelayHeaderLimit
+	}
 	b64 := func(n int64) int64 { return (n + 2) / 3 * 4 }
-	return b64(b64(mb<<20)+(1<<20)) + (1 << 20)
+	return b64(b64(raw)+(1<<20)) + (1 << 20)
 }
 
 const lifetime = 30 * time.Second
@@ -60,7 +73,7 @@ func allowed(from, to, path string) bool {
 	site := to == domain.Retail || to == domain.Enterprise
 	switch from {
 	case domain.Platform:
-		return site && strings.HasPrefix(path, "/management/") ||
+		return site && (strings.HasPrefix(path, "/management/") || path == "/demo/request") ||
 			(site || to == domain.Relay) && path == "/configuration/apply" ||
 			to == domain.Relay && (path == "/configuration/channel" || path == "/configuration/plugin-login")
 	case domain.Retail, domain.Enterprise:
@@ -114,17 +127,20 @@ type grant struct {
 	Digest string `json:"sha256"`
 }
 
-func digest(body []byte) string {
-	sum := sha256.Sum256(body)
-	return hex.EncodeToString(sum[:])
+func digest(parts ...[]byte) string {
+	sum := sha256.New()
+	for _, b := range parts {
+		_, _ = sum.Write(b)
+	}
+	return hex.EncodeToString(sum.Sum(nil))
 }
 
-func (e *endpoint) issue(target, path string, body []byte) (string, error) {
+func (e *endpoint) issue(target, path string, parts ...[]byte) (string, error) {
 	now := time.Now()
 	claims := grant{RegisteredClaims: jwt.RegisteredClaims{
 		Issuer: e.name, Subject: path, Audience: jwt.ClaimStrings{target}, ID: uuid.NewString(),
 		IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(lifetime)),
-	}, Digest: digest(body)}
+	}, Digest: digest(parts...)}
 	return jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims).SignedString(e.key)
 }
 
@@ -156,11 +172,30 @@ func (e *endpoint) client(target string) *http.Client {
 // Do creates a fresh operation grant for each delivery. An application-level
 // retry must reuse its original operation ID, never the bearer or user headers.
 func Do(ctx context.Context, target, path string, body []byte) (*http.Response, error) {
+	return do(ctx, target, path, "application/json", body)
+}
+
+// ExecuteRelay signs and sends the exact same sequence without building
+// a second copy. Callers keep all three slices immutable until completion.
+func ExecuteRelay(ctx context.Context, header, metadata, payload []byte) (*http.Response, error) {
+	return do(ctx, domain.Relay, "/relay/execute", "application/octet-stream", header, metadata, payload)
+}
+
+func do(ctx context.Context, target, path, contentType string, parts ...[]byte) (*http.Response, error) {
 	e, err := local()
 	if err != nil {
 		return nil, err
 	}
-	if !allowed(e.name, target, path) || int64(len(body)) > BodyLimit(path) {
+	var size int64
+	readers := make([]io.Reader, 0, len(parts))
+	for _, part := range parts {
+		if int64(len(part)) > BodyLimit(path)-size {
+			return nil, errors.New("internal body too large")
+		}
+		size += int64(len(part))
+		readers = append(readers, bytes.NewReader(part))
+	}
+	if !allowed(e.name, target, path) {
 		return nil, errors.New("invalid internal operation")
 	}
 	root, err := url.Parse(os.Getenv("INTERNAL_" + strings.ToUpper(target) + "_URL"))
@@ -168,16 +203,21 @@ func Do(ctx context.Context, target, path string, body []byte) (*http.Response, 
 		return nil, errors.New("invalid internal HTTPS origin")
 	}
 	root.Path = path
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, root.String(), bytes.NewReader(body))
+	reader := io.MultiReader(readers...)
+	if len(readers) == 1 {
+		reader = readers[0]
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, root.String(), reader)
 	if err != nil {
 		return nil, err
 	}
-	token, err := e.issue(target, path, body)
+	req.ContentLength = size
+	token, err := e.issue(target, path, parts...)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", contentType)
 	outgoing.record(target, path)
 	return e.client(target).Do(req)
 }
@@ -241,6 +281,15 @@ func DialRelaySocket(ctx context.Context, body []byte) (*websocket.Conn, error) 
 	return ws, err
 }
 
+type relayBytesKey struct{}
+
+// RelayBytes borrows a verified execute body only until ServeHTTP returns.
+// Other operations retain the normal Reader API.
+func RelayBytes(ctx context.Context) []byte {
+	b, _ := ctx.Value(relayBytesKey{}).([]byte)
+	return b
+}
+
 func (e *endpoint) protect(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		socket := r.URL.Path == RelaySocketPath
@@ -265,6 +314,29 @@ func (e *endpoint) protect(next http.Handler) http.Handler {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
+		} else if r.URL.Path == "/relay/execute" {
+			// Refuse chunked and oversized bodies before allocating. The two
+			// authenticated site clients always set an exact length.
+			n := r.ContentLength
+			if n <= 0 || n > BodyLimit(r.URL.Path) || int64(int(n)) != n {
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				return
+			}
+			var release func()
+			body, release = engine.Buffer(int(n))
+			if body == nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			defer release()
+			_, err = io.ReadFull(r.Body, body)
+			if err == nil {
+				var b [1]byte
+				if n, readErr := r.Body.Read(b[:]); n != 0 || readErr != io.EOF {
+					err = errors.New("invalid relay content length")
+				}
+			}
+			r = r.WithContext(context.WithValue(r.Context(), relayBytesKey{}, body))
 		} else {
 			body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, BodyLimit(r.URL.Path)))
 		}
@@ -282,6 +354,9 @@ func (e *endpoint) protect(next http.Handler) http.Handler {
 				"Sec-Websocket-Version": {r.Header.Get("Sec-WebSocket-Version")}}
 		} else {
 			r.Header = http.Header{"Content-Type": {"application/json"}}
+			if r.URL.Path == "/relay/execute" {
+				r.Header.Set("Content-Type", "application/octet-stream")
+			}
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), peerKey{}, peer)))

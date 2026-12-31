@@ -109,7 +109,7 @@ func parseEmailGroupSettings(raw string, requireGroups bool) (EmailGroupSettings
 		if suffix == "" || strings.HasPrefix(suffix, ".") || strings.ContainsAny(suffix, "@ /\\\t\r\n") ||
 			seen[suffix] || group == "" || group == "default" || group == "vip" || group == "svip" ||
 			len([]rune(group)) > 64 || len([]rune(common.ComposeUserGroup(0, emailDiscountGroup(group)))) > 64 ||
-			(requireGroups && !ratio_setting.ContainsGroupRatio(group)) {
+			(requireGroups && !retailPricing.Load().hasDiscount(group) && !ratio_setting.ContainsGroupRatio(group)) {
 			return settings, common.NewMessage("Invalid email domain or discount group")
 		}
 		seen[suffix] = true
@@ -146,7 +146,7 @@ func SaveVIPOptions(request VIPOptionUpdate) error {
 			return common.NewMessage("Invalid VIP top-up ratio")
 		}
 	}
-	if len(request.TierRatios) != common.MaxVIPLevel+1 {
+	if request.TierRatios != nil && len(request.TierRatios) != common.MaxVIPLevel+1 {
 		return common.NewMessage("A top-up ratio is required for each VIP tier")
 	}
 
@@ -155,6 +155,11 @@ func SaveVIPOptions(request VIPOptionUpdate) error {
 	requestPolicyOptionMutex.Lock()
 	defer requestPolicyOptionMutex.Unlock()
 	values := map[string]string{vipTierOption: string(tierJSON), emailGroupOption: string(emailJSON)}
+	// New clients manage top-up discounts separately. A stale tier form
+	// must never write back a previous checkout policy.
+	if request.TierRatios == nil {
+		return UpdateOptionsBulk(values)
+	}
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		var option Option
 		err := lockForUpdate(tx).Where(commonKeyCol+" = ?", topupRatioOption).Take(&option).Error
@@ -191,4 +196,52 @@ func SaveVIPOptions(request VIPOptionUpdate) error {
 		}
 	}
 	return nil
+}
+
+// TopUpDiscountOption writes existing payment keys as one transaction. It is
+// a command, not an additional source of prices for existing checkout orders.
+const TopUpDiscountOption = "TopUpDiscounts"
+
+func saveTopUpDiscounts(raw string) error {
+	var request struct {
+		Stack     *bool              `json:"stack"`
+		Ratios    map[string]float64 `json:"ratios"`
+		Options   []int              `json:"options"`
+		Discounts map[int]float64    `json:"discounts"`
+	}
+	invalid := common.NewMessage("Invalid parameters")
+	if common.DecodeStrictJSON(strings.NewReader(raw), &request) != nil || request.Stack == nil || request.Ratios == nil || request.Options == nil || request.Discounts == nil {
+		return invalid
+	}
+	for key, rate := range request.Ratios {
+		if strings.TrimSpace(key) == "" || rate < 0 || math.IsInf(rate, 0) {
+			return invalid
+		}
+	}
+	for _, amount := range request.Options {
+		if amount <= 0 {
+			return invalid
+		}
+	}
+	for amount, discount := range request.Discounts {
+		if amount <= 0 || !(discount > 0 && discount <= 1) {
+			return invalid
+		}
+	}
+	values := map[string]string{}
+	for key, value := range map[string]any{
+		topupRatioOption:                  request.Ratios,
+		"payment_setting.amount_options":  request.Options,
+		"payment_setting.amount_discount": request.Discounts,
+		"payment_setting.stack_discounts": *request.Stack,
+	} {
+		data, err := common.Marshal(value)
+		if err != nil {
+			return err
+		}
+		values[key] = string(data)
+	}
+	requestPolicyOptionMutex.Lock()
+	defer requestPolicyOptionMutex.Unlock()
+	return UpdateOptionsBulk(values)
 }

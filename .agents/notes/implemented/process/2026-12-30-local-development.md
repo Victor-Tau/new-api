@@ -24,7 +24,9 @@ Status: implemented
 
 常规构建中，[邮件插图](../../../../web/email_assets.go)和[平台控制台](../../../../web/console.go)属于同一个 Go 包。仅测试后端时也要有 `web/dist/index.html` 占位。正式发布用相同的构建标签、PGO 配置和架构预热 `./internal/siteapp`。启用 `release_bundle` 后，[独立资源包](../../../../internal/releasebundle/assets.go)集中嵌入前端和网关，两个原有包只引用其中的数据。替换资源时不再触发服务和控制器的重编译。预热和组装使用相同的 Go 缓存键，排除不参与正式编译的 `*_test.go`。预热只生成包缓存，[最终组装](../../../../makefile)检查真实入口和可执行文件后替换占位，再用同一套参数完成一次静态链接。
 
-[组件工作流](../../../../.github/workflows/release-parts.yml)按目标分开构建两套前端，使用独立检出避免并发改写路由文件。标签构建和无标签演练都让[组装任务](../../../../.github/actions/assemble-linux/action.yml)同时启动，等待本次运行、相同提交的三个链接输入并检查下载摘要。客户站由外部托管，发布任务单独取其静态包。更新策略、TokenKit 对照和数据库矩阵属于测试阶段。选择本机时，显式设置 `TEST_LOCAL_MATRIX=1` 启用[企业三库测试](../../../../model/organization_user_test.go)，保留回环地址与专用数据库校验。签名发布依赖所有组件和组装成功，重新校验下载的程序。空标签的演练没有签名和发布步骤。
+[Go 缓存](../../../../.github/actions/release-go/action.yml)在 main 上单独预热，不等待 TokenKit。编译器、运行器镜像和发布构建参数限定缓存范围。优先查找相同的模块与源文件，未命中时依次放宽源码和模块条件。Go 按当前输入重编过期包。每个 Rust 组件按编译器、构建命令和 Cargo 文件查找依赖缓存，同一工具链可回退到旧缓存。保存缓存前清理本仓库的 crate 和二次加工的静态库。标签和演练只读缓存，恢复后再次清理本地 crate，再按当前提交编译。这样主分支尚未预热完成时，标签任务仍能利用此前构建的兼容依赖。
+
+[组件工作流](../../../../.github/workflows/release-parts.yml)按目标分开构建两套前端，使用独立检出避免并发改写路由文件。标签构建和无标签演练都让[组装任务](../../../../.github/actions/assemble-linux/action.yml)同时启动，等待本次运行、相同提交的四个链接输入并检查下载摘要。静态链接后还要用 `--relay-engine` 读取[共享执行引擎](../architecture/2026-12-30-shared-relay.md)的 jemalloc 版本。客户站由外部托管，发布任务单独取其静态包。更新策略、TokenKit 对照和数据库矩阵属于测试阶段。选择本机时，显式设置 `TEST_LOCAL_MATRIX=1` 启用[企业三库测试](../../../../model/organization_user_test.go)，保留回环地址与专用数据库校验。签名发布依赖所有组件和组装成功，重新校验下载的程序。空标签的演练没有签名和发布步骤。
 
 选择远程测试时，在获授权的分支上按提交 SHA 核对 [CI](../../../../.github/workflows/ci.yml) 的多库结果。[发布工作流](../../../../.github/workflows/release.yml) 在同一次运行中构建、签名和发布正式版。开发机无需持有发布密钥。
 
@@ -64,3 +66,5 @@ Status: implemented
 运行 `python3 scripts/test_verify_issues.py`，在临时仓库验证先登记后实施可通过，漏写编号、引用不存在的编号、同次补登记、跨文件重号、归档未完成事项和删除旧条目均失败。用 `make verify-issues ISSUE_BASE=origin/main ISSUE_HEAD=HEAD` 复核本地提交区间。发版时按编号比对验证结果和版本说明。
 
 在未设置 `GITHUB_ACTIONS` 的环境中，执行 `make build-all-web`，核对两个目录的 `index.html` 均非空。仅验证后端时可使用嵌入占位页，不能据此判断实际页面可用。用隔离的 PostgreSQL 运行 `make test`，确认四个 Go 模块都执行测试。用 `make build-tokenkit-rust` 和 Go 对照测试核对原生库。执行 `make assemble-linux-amd64` 应在组装前被拒绝。
+
+修改发布缓存时，用 `actionlint` 检查发布、组件和 CPR 工作流，核对 main 预热和标签构建使用相同缓存路径。用同一源码和工具链运行 `make build-cpr-gateway`，再在网关目录执行 `cargo clean --locked --release --target x86_64-unknown-linux-gnu -p cpr-transfer` 后重编，核对静态链接和网关摘要。下载筛选只允许本次提交的平台前端、网关、TokenKit 和共享 Relay。按[维护者发布流程](../../../../docs/deployment/deployment.md#维护者发布)记录真实标签触发至程序校验和完整发布的时长。

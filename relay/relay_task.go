@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -88,14 +89,14 @@ func structuredTaskUpstreamError(resp *http.Response) *dto.TaskUpstreamError {
 }
 
 type TaskSubmitResult struct {
-	UpstreamTaskID string
-	TaskData       []byte
-	ClientResponse any
-	Platform       constant.TaskPlatform
-	Quota          int
-	Immediate      *relaycommon.TaskInfo
-	PluginState    []byte
-	//PerCallPrice   types.PriceData
+	UpstreamTaskID  string
+	TaskData        []byte
+	ClientResponse  any
+	Platform        constant.TaskPlatform
+	Quota           int
+	Immediate       *relaycommon.TaskInfo
+	PluginState     []byte
+	RetailBaseQuota *float64
 }
 
 // ResolveOriginTask 处理基于已有任务的提交（remix / continuation）：
@@ -408,23 +409,32 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 
 	// 11. 提交后计费调整：让适配器根据上游实际返回调整 OtherRatios
 	finalQuota := info.PriceData.Quota
+	var retailBaseQuota *float64
 	if enterprise {
 		// The durable task CAS, including immediate results, owns settlement.
 		// Never overwrite the snapshot's original facts with measured usage.
 		finalQuota = info.PriceData.QuotaToPreConsume
 	} else if parsed.Immediate != nil && parsed.Immediate.Status == model.TaskStatusFailure {
 		finalQuota = 0
+		if info.PriceData.GroupRatioInfo.Retail != nil {
+			retailBaseQuota = new(0.)
+		}
 	} else if snap := info.TieredBillingSnapshot; snap != nil {
+		baseQuota := snap.EstimatedQuotaBeforeGroup
 		if parsed.Immediate != nil && parsed.Immediate.Status == model.TaskStatusSuccess && len(parsed.Immediate.UsageFacts) > 0 {
 			settlement, facts, err := service.EvaluateTaskCompletionUsage(snap, parsed.Immediate.UsageFacts)
 			if err != nil {
 				logger.LogWarn(c, common.LogText("task immediate usage settlement failed; retaining reserved quota: %v", err))
 			} else {
 				finalQuota = settlement.ActualQuotaAfterGroup
+				baseQuota = settlement.ActualQuotaBeforeGroup
 				snap.UsageFacts = facts
 				snap.EstimatedTier = settlement.MatchedTier
 				noteTaskQuotaClamp(info, settlement.Clamp)
 			}
+		}
+		if info.PriceData.GroupRatioInfo.Retail != nil && baseQuota >= 0 && !math.IsInf(baseQuota, 0) {
+			retailBaseQuota = &baseQuota
 		}
 	} else {
 		if adjustedRatios := adaptor.AdjustBillingOnSubmit(info, parsed.TaskData); len(adjustedRatios) > 0 {
@@ -435,22 +445,40 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 				info.PriceData.Quota = finalQuota
 			}
 		}
+		if quote := info.PriceData.GroupRatioInfo.Retail; quote != nil {
+			base := info.PriceData.ModelPrice
+			if !info.PriceData.UsePrice {
+				base = info.PriceData.ModelRatio / 2
+			}
+			baseQuota := base * quote.QuotaPerUnit
+			if !common.StringsContains(constant.TaskPricePatches, modelName) {
+				baseQuota = info.PriceData.ApplyOtherRatiosToFloat(baseQuota)
+			}
+			if baseQuota >= 0 && !math.IsInf(baseQuota, 0) {
+				retailBaseQuota = &baseQuota
+			}
+		}
 	}
 
 	info.PriceData.Quota = finalQuota
 
 	return &TaskSubmitResult{
-		UpstreamTaskID: parsed.UpstreamTaskID,
-		TaskData:       parsed.TaskData,
-		ClientResponse: parsed.ClientResponse,
-		Platform:       platform,
-		Quota:          finalQuota,
-		Immediate:      parsed.Immediate,
-		PluginState:    parsed.PluginState,
+		UpstreamTaskID:  parsed.UpstreamTaskID,
+		TaskData:        parsed.TaskData,
+		ClientResponse:  parsed.ClientResponse,
+		Platform:        platform,
+		Quota:           finalQuota,
+		RetailBaseQuota: retailBaseQuota,
+		Immediate:       parsed.Immediate,
+		PluginState:     parsed.PluginState,
 	}, nil
 }
 
 func prepareRetailTaskBilling(c *gin.Context, info *relaycommon.RelayInfo, adaptor channel.TaskAdaptor, modelName string) *dto.TaskError {
+	// Legacy action-based routes resolve the public model only after validation.
+	if err := helper.PrepareRetailQuote(c, info); err != nil {
+		return service.TaskErrorWrapperLocal(err, "model_price_error", http.StatusServiceUnavailable)
+	}
 	var priceData types.PriceData
 	var err error
 	pluginKey := c.GetString("task_plugin_key")

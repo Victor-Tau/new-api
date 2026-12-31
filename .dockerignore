@@ -10,6 +10,7 @@ docs
 /web/node_modules
 /web/dist
 /tokenkit/rust/target
+/internal/sharedrelay/engine/target
 /codex-proxy-rs
 /build
 /data

@@ -69,6 +69,17 @@ func (p *process) status(path string) int {
 // Use real command entry points, separate environments and isolated stores.
 // No application database credentials or previous service state are inherited.
 func TestDomainProcesses(t *testing.T) {
+	testDomainProcesses(t, false)
+}
+
+func TestDemoBrowser(t *testing.T) {
+	if os.Getenv("TEST_DEMO_BROWSER") != "1" {
+		t.Skip("requires an embedded platform build and local Playwright")
+	}
+	testDomainProcesses(t, true)
+}
+
+func testDomainProcesses(t *testing.T, browser bool) {
 	bin := os.Getenv("TEST_DOMAIN_BIN_DIR")
 	if bin == "" {
 		t.Skip("requires the five built domain commands")
@@ -154,6 +165,10 @@ func TestDomainProcesses(t *testing.T) {
 	ready := func(p *process, path string, code int) {
 		require.Eventually(t, func() bool { return p.status(path) == code }, 30*time.Second, 100*time.Millisecond, path)
 	}
+	var runBrowser func(string)
+	if browser {
+		runBrowser = demoBrowser(t, platform, platformDB, stores)
+	}
 	verifyMJ := midjourneyFixture(t, platformDB, relay, retail, stores[domain.Retail])
 	start(domain.Platform)
 	start(domain.Enterprise)
@@ -217,6 +232,10 @@ func TestDomainProcesses(t *testing.T) {
 	publish()
 	waitFor(1, 2)
 	verifySites()
+	if browser {
+		runBrowser(op.InitialPassword)
+		return
+	}
 	start(domain.Relay)
 	waitFor(1, 3)
 	require.FileExists(t, filepath.Join(relay.dir, "policy.json"))
@@ -404,6 +423,10 @@ func midjourneyFixture(t *testing.T, platform *gorm.DB, relay, retail *process, 
 	t.Cleanup(upstream.Close)
 	relay.env = append(relay.env, `RELAY_UPSTREAM_CHANNEL_77={"type":2,"allow_http":true,"base_url":"`+upstream.URL+`","key":"mj-upstream-test"}`)
 	require.NoError(t, platform.Create(&model.Channel{Id: 77, Type: constant.ChannelTypeMidjourney, Status: common.ChannelStatusEnabled, Name: "mj", BaseURL: &upstream.URL, Group: "VIP0", Models: "mj_imagine"}).Error)
+	group := model.ModelGroup{Code: "VIP0", Name: "Midjourney", Enabled: true, BaseRatio: 1}
+	require.NoError(t, platform.Create(&group).Error)
+	require.NoError(t, platform.Create(&model.ModelGroupModel{ModelGroupID: group.ID, Model: "mj_imagine"}).Error)
+	require.NoError(t, platform.Create(&model.ModelGroupChannel{ModelGroupID: group.ID, ChannelID: 77}).Error)
 	return func() {
 		db, err := gorm.Open(postgres.Open(dsn))
 		require.NoError(t, err)
@@ -413,11 +436,11 @@ func midjourneyFixture(t *testing.T, platform *gorm.DB, relay, retail *process, 
 		site, err := model.SiteByPath(db, "retail")
 		require.NoError(t, err)
 		const funds = 5000000
-		user := model.User{Username: "mj-customer", Role: common.RoleCommonUser, Quota: funds, Group: "VIP0"}
+		user := model.User{Username: "mj-customer", Setting: `{"permission_groups":["VIP0"]}`, Role: common.RoleCommonUser, Quota: funds, Group: "VIP0"}
 		require.NoError(t, db.Omit("AffCode", "Role").Create(&user).Error)
-		token := model.Token{UserId: user.Id, SiteID: site.ID, Key: "mjretailfixture", RemainQuota: funds, ModelLimitsEnabled: true, ModelLimits: "mj_imagine"}
+		token := model.Token{UserId: user.Id, SiteID: site.ID, Group: "VIP0", Key: "mjretailfixture", RemainQuota: funds, ModelLimitsEnabled: true, ModelLimits: "mj_imagine"}
 		require.NoError(t, db.Create(&token).Error)
-		other := model.Token{UserId: user.Id, SiteID: site.ID, Key: "mjsecondfixture", RemainQuota: funds}
+		other := model.Token{UserId: user.Id, SiteID: site.ID, Group: "VIP0", Key: "mjsecondfixture", RemainQuota: funds}
 		require.NoError(t, db.Create(&other).Error)
 		call := func(method, path, body, key string) (int, string) {
 			req, err := http.NewRequestWithContext(t.Context(), method, "http://"+retail.public+"/retail/mj/"+path, strings.NewReader(body))

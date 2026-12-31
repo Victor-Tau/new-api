@@ -48,7 +48,6 @@ func RunRelay() error {
 	publication.ValidateRoute = sharedrelay.ValidateRoute
 	mux := http.NewServeMux()
 	controller.RegisterChannelOperations(mux)
-	sharedrelay.RegisterWebSockets(ctx, mux, publication.Current)
 	if err := publication.Register(mux); err != nil {
 		return err
 	}

@@ -158,7 +158,7 @@ func codexModelCatalogChannels(c *gin.Context, groups []string) ([]*model.Channe
 		return nil, nil, nil
 	}
 	pin, pinned, _ := service.GetChannelConstraints(c).ResolvedPin()
-	acceptUnsetRatio := modelListAcceptsUnsetRatio(c)
+
 	abilities, err := model.GetAllEnableAbilityWithChannels()
 	if err != nil {
 		return nil, nil, err
@@ -174,7 +174,7 @@ func codexModelCatalogChannels(c *gin.Context, groups []string) ([]*model.Channe
 		if limitEnabled && !middleware.TokenModelLimitAllows(tokenModelLimit, ability.Model) {
 			continue
 		}
-		if !acceptUnsetRatio && !helper.HasModelBillingConfig(ability.Model) {
+		if !helper.HasModelBillingConfig(ability.Model) {
 			continue
 		}
 		if channelModels[ability.ChannelId] == nil {

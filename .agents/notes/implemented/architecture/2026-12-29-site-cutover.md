@@ -14,9 +14,11 @@ Status: implemented
 
 [平台根导航](../../../../web/src/hooks/use-sidebar-data.ts)依次展示数据日志、B端管理、C端管理、模型服务、平台管理和系统设置，隐藏没有获授权入口的栏目。请求日志任一来源的查看权限可打开系统架构。个人站的日志权限另控制分析看板和任务日志。平台的[头像菜单](../../../../web/src/components/profile-dropdown.tsx)保留安全与访问，避免菜单配置隐藏管理员绑定验证方式的入口。
 
-[平台管理员目录](../../../../web/src/features/users/components/administrators.tsx)独立于个人用户列表。超级管理员按用户名和状态分页检索平台账号，授权与启停沿用一次性验证。账号恢复继续使用平台登录页的邮箱验证流程。[业务页](../../../../web/src/features/system-settings/billing/business-sections.tsx)按业务归属展示会员管理和两种定价。旧书签重定向到新路由，仍要求超级管理员。业务页与系统设置共用配置读取、校验和保存逻辑，发布流程见[管理命令](./2026-12-30-management-commands.md)。
+[平台管理员目录](../../../../web/src/features/users/components/administrators.tsx)独立于个人用户列表。超级管理员按用户名和状态分页检索平台账号，授权与启停沿用一次性验证。账号恢复继续使用平台登录页的邮箱验证流程。[业务页](../../../../web/src/features/system-settings/billing/business-sections.tsx)按业务归属展示会员管理和两种定价。旧书签重定向到新路由，仍要求超级管理员。邀请返利管理沿用超级管理员权限、原配置和支付合规校验，入口归个人用户管理。业务页与系统设置共用配置读取、校验和保存逻辑，发布流程见[管理命令](./2026-12-30-management-commands.md)。
 
-平台的公开站点配置没有运行版本，健康探针只返回服务状态。[在线更新](../../../../web/src/features/system-update/use-system-update.ts)和弹窗共用[管理员更新状态](../../../../controller/system_update.go)的 `version`。顶栏提醒、维护页、最低版本判断和下载操作随同一份状态刷新。检查发布列表时同步刷新运行版本，只有打开弹窗才轮询进度。
+平台顶栏的[用户测试 Demo](./2026-12-31-user-demo.md)沿用管理员页面守卫。客户站登录只影响当前测试端。
+
+平台的公开站点配置没有运行版本，健康探针只返回服务状态。[在线更新](../../../../web/src/features/system-update/use-system-update.ts)和弹窗共用[管理员更新状态](../../../../controller/system_update.go)的 `version`。顶栏提醒、维护页、最低版本判断和下载操作随同一份状态刷新。检查发布列表时同步刷新运行版本，只有打开弹窗才轮询进度。未托管时展示四服务手动升级说明。已托管但不可用时说明签名要求。读取失败时隐藏安装操作。
 
 1.0.0 的[数据库矩阵](../../../../.github/workflows/ci.yml)验证[空库初始化](./2026-12-30-domain-migration.md)、错库拒绝与四进程隔离。以下升级验证只适用于 0.x 单网关。旧版发布程序只支持 PostgreSQL，因此另用 v0.5.5、v0.6.1 和 v0.7.1 的真实源码分别初始化 PostgreSQL。每个版本依次验证建库、升级、恢复旧程序和再次升级，每阶段连续启动两次。恢复时写入个人账号、Key 和任务，v0.6.1 还写入待激活员工，再次升级时核对归属。v0.7.1 另用独立日志库和企业用户库，拒绝就绪后由该版修改企业管理员密码并新增员工，核对再次升级后的有效资料。候选程序此时尚未接收请求，适用[就绪前恢复规则](./2026-12-28-update-rollback-policy.md)。
 
@@ -30,13 +32,15 @@ Status: implemented
 
 ## Consequences
 
-企业管理页可以直接收藏，新增页面时须同时更新服务端页面清单和[宿主保留路径](../../../../pkg/jsplugin/host.go)。独立的管理员与定价页面使用 `/administrators` 和 `/billing`，防止与插件路由重叠。平台没有个人日志切换入口，个人记录仍在个人站查看。
+企业管理页可以直接收藏，新增页面时须同时更新服务端页面清单、[宿主保留路径](../../../../pkg/jsplugin/host.go)和 [PluginKit 提供的保留首段](../../../../pluginkit/host.go)。独立的管理员、业务和测试页面使用 `/administrators`、`/billing` 和 `/demo`，防止与插件路由重叠。平台没有个人日志切换入口，个人记录仍在个人站查看。
 
 管理员首次打开平台时会多读一次更新状态。状态不可用时不能据公开配置或发布列表推断运行版本，下载操作须等状态恢复。
 
 旧地址和已失效的会话需要切换。就绪后写入的企业记录超出旧版识别范围，保持禁止手动回退。测试和线上连接均只接受 PostgreSQL。
 
 ## Verification
+
+[插件路由测试](../../../../router/plugin_router_test.go)的 TestNewAPIReservedKeysMatchHostRoutes 比对宿主与 PluginKit 的保留首段。TestPluginReadDeployments 验证自用模式下的模型发现，显式零价可见，缺少定价或令牌授权时不可见。
 
 [平台更新测试](../../../../web/src/features/system-update/__tests__/platform-version.test.tsx)覆盖缺少版本的公开配置、过期配置、管理员状态读取失败和重试后的下载判断。
 

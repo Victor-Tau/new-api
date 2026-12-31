@@ -21,8 +21,8 @@ import {
   Box,
   ClipboardList,
   Crown,
+  Gift,
   Coins,
-  Tags,
   UserCog,
   Waypoints,
   CreditCard,
@@ -177,12 +177,6 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
   }
   const pricing = [
     {
-      title: t('Group Pricing'),
-      url: '/billing/group-pricing',
-      icon: Tags,
-      requiredRole: ROLE.SUPER_ADMIN,
-    },
-    {
       title: t('Model Pricing'),
       url: '/billing/model-pricing',
       icon: Coins,
@@ -271,7 +265,9 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
   const enterprise: NavGroup = {
     id: 'enterprise',
     title: t('Organization management'),
-    items: getPlatformSections(t, user),
+    items: getPlatformSections(t, user).filter(
+      (item) => item.id !== 'model-groups'
+    ),
   }
   const retail: NavGroup = {
     id: 'retail',
@@ -281,7 +277,35 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
   if (!splitPlatform || hasPermission(user, 'retail', 'read')) {
     retail.items.push(users)
   }
-  if (root) retail.items.push(vip)
+  if (root) {
+    retail.items.push(
+      {
+        title: t('Retail pricing'),
+        url: '/billing/retail-pricing',
+        icon: Wallet,
+        requiredRole: ROLE.SUPER_ADMIN,
+      },
+      {
+        title: t('Discount groups'),
+        url: '/billing/discounts',
+        icon: Ticket,
+        requiredRole: ROLE.SUPER_ADMIN,
+      },
+      vip,
+      {
+        title: t('Top-up discounts'),
+        url: '/billing/topup-discounts',
+        icon: CreditCard,
+        requiredRole: ROLE.SUPER_ADMIN,
+      }
+    )
+    retail.items.push({
+      title: t('Invitation and rebate management'),
+      url: '/billing/referral',
+      icon: Gift,
+      requiredRole: ROLE.SUPER_ADMIN,
+    })
+  }
   if (!splitPlatform || hasPermission(user, 'retail', 'billing_read')) {
     retail.items.push(...commerce)
   }
@@ -294,6 +318,10 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
     modelServices.items.push(channels)
   }
   modelServices.items.push(models)
+  const permissionGroups = getPlatformSections(t, user).find(
+    (item) => item.id === 'model-groups'
+  )
+  if (permissionGroups) modelServices.items.push(permissionGroups)
   if (root) modelServices.items.push(...pricing, ...services, risk)
   const navGroups = [logs, enterprise, retail, modelServices]
   if (root && splitPlatform) {

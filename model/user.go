@@ -78,6 +78,7 @@ func resolveUserSortOptions(sortOptions []UserSortOptions) UserSortOptions {
 // User if you add sensitive fields, don't forget to clean them in setupLogin function.
 // Otherwise, the sensitive information will be saved on local storage in plain text!
 type User struct {
+	PermissionGroups      *[]string                  `json:"permission_groups,omitempty" gorm:"-"`
 	AccountType           string                     `json:"-" gorm:"size:24;not null;default:personal;<-:create"`
 	OrganizationID        int                        `json:"-" gorm:"not null;default:0;<-:create;uniqueIndex:idx_users_org_username,priority:1"`
 	Id                    int                        `json:"id"`
@@ -800,7 +801,12 @@ func (user *User) InsertWithTx(tx *gorm.DB, inviterId int) error {
 		user.Quota = common.QuotaForNewUser
 		user.AffCode = common.GetRandomString(4)
 
-		if user.Setting == "" {
+		if domain.Current() == domain.Retail {
+			settings := user.GetSetting()
+			settings.PermissionGroups = &[]string{}
+			settings.LegacyPermissions = nil
+			user.SetSetting(settings)
+		} else if user.Setting == "" {
 			user.SetSetting(dto.UserSetting{})
 		}
 		if err := tx.Create(user).Error; err != nil {
@@ -959,6 +965,17 @@ func (user *User) EditWithTx(tx *gorm.DB, updatePassword bool) error {
 	updates, err := manualUserGroupColumns(current, newUser.Group)
 	if err != nil {
 		return err
+	}
+	if newUser.PermissionGroups != nil {
+		before := current.GetSetting()
+		after := before
+		after.PermissionGroups = newUser.PermissionGroups
+		after.LegacyPermissions = nil
+		changed, err := mergeUserSetting(current.Setting, after, before)
+		if err != nil {
+			return err
+		}
+		updates["setting"] = changed
 	}
 	updates["username"] = newUser.Username
 	updates["display_name"] = newUser.DisplayName

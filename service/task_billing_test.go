@@ -684,6 +684,12 @@ func TestSettleMidjourneyTaskBillingRequiresPersistedTask(t *testing.T) {
 		},
 	}
 	task := &model.Midjourney{UserId: userID, ChannelId: channelID}
+	price := types.PriceData{ModelPrice: 30, UsePrice: true, Quota: chargedQuota, GroupRatioInfo: types.GroupRatioInfo{
+		GroupRatio: .1, Retail: &types.RetailQuote{QuotaPerUnit: 1000, Ratio: .1, Steps: []types.RetailStep{{Name: "sale", Ratio: .1, Source: "model"}}},
+	}}
+	details := GenerateMjOtherInfo(relayInfo, price).Snapshot()
+	assert.Equal(t, "30", details["base_usd"])
+	assert.Equal(t, "3", details["charged_usd"])
 	prepared, err := PrepareMidjourneyTaskBilling(relayInfo, task, chargedQuota, true)
 	require.NoError(t, err)
 	require.True(t, prepared)
@@ -936,10 +942,13 @@ func TestRefundTaskQuota_Wallet(t *testing.T) {
 	seedToken(t, tokenID, userID, "sk-test-key", tokenRemain)
 	seedChannel(t, channelID)
 	seedChargedAccounting(t, userID, channelID, tokenID, preConsumed, 1)
-
 	task := makeTask(userID, channelID, preConsumed, tokenID, BillingSourceWallet, 0)
+	task.PrivateData.BillingContext.Retail = &types.RetailQuote{Ratio: .1, QuotaPerUnit: 1000, Steps: []types.RetailStep{{Name: "sale", Source: "model", Ratio: .1}}}
+	task.PrivateData.BillingContext.RetailBaseQuota = new(30000.)
 	require.NoError(t, model.DB.Create(task).Error)
-
+	var stored model.Task
+	require.NoError(t, model.DB.First(&stored, task.ID).Error)
+	task = &stored
 	assert.True(t, RefundTaskQuota(ctx, task, "task failed: upstream error"))
 
 	// User quota should increase by preConsumed
@@ -959,6 +968,11 @@ func TestRefundTaskQuota_Wallet(t *testing.T) {
 	assert.Equal(t, model.LogTypeRefund, log.Type)
 	assert.Equal(t, preConsumed, log.Quota)
 	assert.Equal(t, "test-model", log.ModelName)
+	var amounts map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(log.Other, &amounts))
+	assert.Equal(t, "30", amounts["base_usd"])
+	assert.Equal(t, "3", amounts["charged_usd"])
+	assert.Equal(t, "task failed: upstream error", amounts["reason"])
 	assert.Zero(t, task.Quota)
 	assert.Zero(t, getTaskQuota(t, task.ID))
 }
@@ -1664,6 +1678,29 @@ func TestSettle_TieredSuccessStillRecomputes(t *testing.T) {
 	facts, ok := other["usage_facts"].(map[string]any)
 	require.True(t, ok)
 	assert.Equal(t, map[string]any{"seconds": float64(8), "clips": float64(2)}, facts)
+}
+
+func TestRetailTaskSettlesFrozenDiscountAndMeasuredUsage(t *testing.T) {
+	truncate(t)
+	const userID = 41
+	seedUser(t, userID, 10000)
+	expr := `tier("job",u("seconds") * 10)`
+	task := makeTask(userID, 0, 7600, 0, BillingSourceWallet, 0)
+	bc := task.PrivateData.BillingContext
+	bc.Retail = &types.RetailQuote{Ratio: .076, QuotaPerUnit: 1000, Steps: []types.RetailStep{{Name: "sale", Ratio: .1}, {Name: "VIP1", Ratio: .95}, {Name: "student", Ratio: .8}}}
+	bc.RetailBaseQuota = new(100000.)
+	bc.TieredSnapshot = &billingexpr.BillingSnapshot{ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), GroupRatio: .076, QuotaPerUnit: 1000, ExprVersion: 1, TaskUsageBilling: true, UsageFacts: map[string]any{"seconds": 10.}}
+	require.NoError(t, model.DB.Create(task).Error)
+	require.True(t, settleTaskBillingOnComplete(context.Background(), &mockAdaptor{}, task, &relaycommon.TaskInfo{Status: model.TaskStatusSuccess, UsageFacts: map[string]any{"seconds": 5.}}))
+	assert.Equal(t, 3800, task.Quota)
+	assert.Equal(t, 13800, getUserQuota(t, userID))
+	log := getLastLog(t)
+	require.NotNil(t, log)
+	assert.Equal(t, model.LogTypeRefund, log.Type)
+	var amounts map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(log.Other, &amounts))
+	assert.Equal(t, "50", amounts["base_usd"])
+	assert.Equal(t, "3.8", amounts["charged_usd"])
 }
 
 func TestSettle_TieredUsageFactsMergeCompletionOverSubmission(t *testing.T) {

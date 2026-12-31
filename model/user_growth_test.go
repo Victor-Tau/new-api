@@ -73,7 +73,7 @@ func TestVIPDatabaseLifecycle(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, current.VIPLevel)
 		assert.Equal(t, 1, *current.VIPLevel)
-		assert.Equal(t, "VIP1-大学生优惠", current.Group)
+		assert.Equal(t, "vip0-大学生优惠", current.Group)
 		level, err := GetUserVIPLevel(custom.Id)
 		require.NoError(t, err)
 		assert.Nil(t, level)
@@ -114,7 +114,7 @@ func TestVIPDatabaseLifecycle(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, current.VIPLevel)
 		assert.Equal(t, 1, *current.VIPLevel)
-		assert.Equal(t, "VIP1-大学生优惠", current.Group)
+		assert.Equal(t, "vip0-大学生优惠", current.Group)
 		var logs int64
 		require.NoError(t, LOG_DB.Model(&Log{}).Where("user_id = ? AND type = ?", user.Id, LogTypeSystem).Count(&logs).Error)
 		assert.EqualValues(t, 3, logs)
@@ -128,7 +128,10 @@ func TestVIPDatabaseLifecycle(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, 0.0, adjustment.Before)
 			assert.Equal(t, 600.25, adjustment.Amount)
-			assert.Equal(t, "VIP1-大学生优惠", adjustment.Group)
+			assert.Equal(t, "VIP0-大学生优惠", adjustment.Group)
+			require.NoError(t, DB.First(&managed, managed.Id).Error)
+			require.NotNil(t, managed.VIPLevel)
+			assert.Equal(t, 1, *managed.VIPLevel)
 
 			// Applying the same value twice leaves the ledger unchanged.
 			_, err = AdjustUserGrowth(managed.Id, common.RoleAdminUser, decimal.RequireFromString("600.25"))
@@ -162,7 +165,10 @@ func TestVIPDatabaseLifecycle(t *testing.T) {
 			require.NoError(t, err)
 			assert.Zero(t, adjustment.Before)
 			assert.Equal(t, 500.0, adjustment.Amount)
-			assert.Equal(t, "VIP1-大学生优惠", adjustment.Group)
+			assert.Equal(t, "VIP0-大学生优惠", adjustment.Group)
+			require.NoError(t, DB.First(&managed, managed.Id).Error)
+			require.NotNil(t, managed.VIPLevel)
+			assert.Equal(t, 1, *managed.VIPLevel)
 
 			require.NoError(t, DB.Model(&GrowthEvent{}).Where("user_id = ?", managed.Id).Update("created_at", expired).Error)
 			require.NoError(t, DB.Model(&UserGrowth{}).Where("user_id = ?", managed.Id).Update("next_expiry", now).Error)
@@ -183,7 +189,10 @@ func TestVIPDatabaseLifecycle(t *testing.T) {
 			adjustment, err = AdjustUserGrowth(managed.Id, common.RoleAdminUser, decimal.NewFromInt(500))
 			require.NoError(t, err)
 			assert.Equal(t, 500.0, adjustment.Before)
-			assert.Equal(t, "VIP1-大学生优惠", adjustment.Group)
+			assert.Equal(t, "VIP0-大学生优惠", adjustment.Group)
+			require.NoError(t, DB.First(&managed, managed.Id).Error)
+			require.NotNil(t, managed.VIPLevel)
+			assert.Equal(t, 1, *managed.VIPLevel)
 		})
 
 		t.Run("settings_and_email", func(t *testing.T) {
@@ -213,7 +222,7 @@ func TestVIPDatabaseLifecycle(t *testing.T) {
 				return err
 			}))
 			require.NoError(t, DB.First(&user, user.Id).Error)
-			assert.Equal(t, "VIP1-大学生优惠", user.Group)
+			assert.Equal(t, "VIP1", user.Group)
 			assert.Equal(t, "大学生优惠", user.GetSetting().EmailGroup)
 
 			next := TopUp{UserId: user.Id, TradeNo: "student-upgrade", Amount: 1500, Status: common.TopUpStatusPending, PaymentProvider: PaymentProviderEpay}
@@ -223,10 +232,10 @@ func TestVIPDatabaseLifecycle(t *testing.T) {
 			require.NoError(t, DB.First(&user, user.Id).Error)
 			require.NotNil(t, user.VIPLevel)
 			assert.Equal(t, 2, *user.VIPLevel)
-			assert.Equal(t, "VIP2-大学生优惠", user.Group)
+			assert.Equal(t, "VIP1", user.Group)
 			assert.Equal(t, "大学生优惠", user.GetSetting().EmailGroup)
 			require.NoError(t, user.ClearBinding("email"))
-			assert.Equal(t, "VIP2", user.Group)
+			assert.Equal(t, "VIP1", user.Group)
 			assert.Empty(t, user.GetSetting().EmailGroup)
 			assert.Equal(t, "zh", user.GetSetting().Language)
 			require.NotNil(t, user.GetSetting().Pebble)
@@ -253,4 +262,141 @@ func TestVIPDatabaseLifecycle(t *testing.T) {
 		require.NoError(t, DB.Model(&GrowthEvent{}).Where("ref_id = ?", order.TradeNo).Count(&total).Error)
 		assert.Zero(t, total)
 	})
+}
+
+func TestRetailPricingAndDiscountOrder(t *testing.T) {
+	db := useModelDatabase(t, &User{}, &Option{}, &Model{})
+	oldPolicy, oldEmail, oldUnit := retailPricing.Load(), emailGroupSettings.Load(), common.QuotaPerUnit
+	common.OptionMapRWMutex.Lock()
+	oldOptions := common.OptionMap
+	common.OptionMap = make(map[string]string)
+	common.OptionMapRWMutex.Unlock()
+	common.QuotaPerUnit = 500000
+	t.Cleanup(func() {
+		retailPricing.Store(oldPolicy)
+		emailGroupSettings.Store(oldEmail)
+		common.QuotaPerUnit = oldUnit
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = oldOptions
+		common.OptionMapRWMutex.Unlock()
+	})
+	require.NoError(t, db.Create(&Model{ModelName: "opus", VendorID: 77, Status: 1}).Error)
+	require.NoError(t, db.Create(&Model{ModelName: "fable", VendorID: 77, Status: 1}).Error)
+	user := User{Username: "retail-buyer", Group: "VIP1", Email: "me@univ.edu"}
+	user.SetSetting(dto.UserSetting{VerifiedDiscountDomain: "univ.edu"})
+	require.NoError(t, db.Create(&user).Error)
+	emailGroupSettings.Store(&EmailGroupSettings{Enabled: true, Rules: []EmailGroupRule{{Suffix: "edu", Group: "student"}}})
+	p := RetailPricing{
+		Prices:    []RetailRate{{Name: "default", Global: 1}, {Name: "sale", Global: .3, Vendors: map[int]float64{77: .2}, Models: map[string]float64{"opus": .1}}},
+		Discounts: []RetailRate{{Name: "VIP1", Global: .95}, {Name: "VIP2", Global: .6}, {Name: "student", Global: .9, Vendors: map[int]float64{77: .8}}, {Name: "extra", Global: .7}},
+		Customers: map[int]RetailCustomer{user.Id: {Price: "sale"}},
+	}
+	save := func() {
+		p.Version = retailPricing.Load().Version
+		raw, err := common.Marshal(p)
+		require.NoError(t, err)
+		require.NoError(t, UpdateOption(RetailPricingOption, string(raw)))
+	}
+	save()
+	price, err := RetailQuoteForUser(user.Id, "opus")
+	require.NoError(t, err)
+	require.Len(t, price.Steps, 3)
+	assert.Equal(t, .076, price.Ratio)
+	assert.Equal(t, "model", price.Steps[0].Source)
+	assert.Equal(t, "vendor", price.Steps[2].Source)
+	prices := []Pricing{{ModelName: "opus"}, {ModelName: "fable"}, {ModelName: "unlisted"}}
+	require.NoError(t, ApplyRetailPricing(user.Id, prices))
+	assert.Equal(t, price, prices[0].RetailQuote)
+	assert.Equal(t, .2, prices[1].RetailQuote.Steps[0].Ratio)
+	assert.Equal(t, .3, prices[2].RetailQuote.Steps[0].Ratio)
+	other := NewLogOther()
+	other.RecordRetailAmounts(price, decimal.NewFromInt(50000000), 3800000)
+	fields := other.Snapshot()
+	assert.Equal(t, "100", fields["base_usd"])
+	assert.Equal(t, "7.6", fields["charged_usd"])
+	steps := fields["retail_steps"].([]map[string]any)
+	assert.Equal(t, "10", steps[0]["amount_usd"])
+	assert.Equal(t, "9.5", steps[1]["amount_usd"])
+	assert.Equal(t, "7.6", steps[2]["amount_usd"])
+	p.Customers[user.Id] = RetailCustomer{Price: "sale", Order: []string{"student", "VIP2", "VIP1", "extra"}}
+	save()
+	reversed, err := RetailQuoteForUser(user.Id, "opus")
+	require.NoError(t, err)
+	require.Len(t, reversed.Steps, 3)
+	assert.Equal(t, price.Ratio, reversed.Ratio)
+	assert.Equal(t, "student", reversed.Steps[1].Name)
+	other.RecordRetailAmounts(reversed, decimal.NewFromInt(50000000), 3800000)
+	steps = other.Snapshot()["retail_steps"].([]map[string]any)
+	assert.Equal(t, "8", steps[1]["amount_usd"])
+	assert.Equal(t, "7.6", steps[2]["amount_usd"])
+	assert.Equal(t, "VIP1", price.Steps[1].Name)
+	require.NoError(t, db.Model(&user).Updates(map[string]any{"vip_level": 2, "email": "me@other.edu"}).Error)
+	next, err := RetailQuoteForUser(user.Id, "opus")
+	require.NoError(t, err)
+	require.Len(t, next.Steps, 2)
+	assert.Equal(t, "VIP2", next.Steps[1].Name)
+	assert.Equal(t, .06, next.Ratio)
+	require.NoError(t, db.First(&user).Error)
+	assert.Equal(t, "VIP1", user.Group)
+	p.Customers[user.Id] = RetailCustomer{Price: "default", Discounts: []string{"extra"}}
+	save()
+	next, err = RetailQuoteForUser(user.Id, "opus")
+	require.NoError(t, err)
+	assert.Equal(t, .42, next.Ratio)
+	guest, err := RetailQuoteForUser(0, "opus")
+	require.NoError(t, err)
+	assert.Equal(t, 1., guest.Ratio)
+	p.Version = retailPricing.Load().Version
+	p.Customers[user.Id] = RetailCustomer{Price: "sale", Discounts: []string{"VIP1"}}
+	raw, err := common.Marshal(p)
+	require.NoError(t, err)
+	require.Error(t, UpdateOption(RetailPricingOption, string(raw)))
+	for _, bad := range []string{
+		`{"prices":[{"name":"default","global":1}],"discounts":[{"name":"bad","global":1.1}],"customers":{}}`,
+		`{"prices":[{"name":"default","global":-1}],"discounts":[],"customers":{}}`,
+		`{"prices":[{"name":"default","global":1}],"discounts":[],"customers":{"2":{"price":"unknown"}}}`,
+	} {
+		require.Error(t, UpdateOption(RetailPricingOption, bad))
+	}
+}
+
+func TestRetailMigrationFreezesLegacyDefaultRoute(t *testing.T) {
+	db := useModelDatabase(t, &User{}, &Option{})
+	oldPolicy, oldMap := retailPricing.Load(), common.OptionMap
+	oldGroup, oldSpecial := ratio_setting.GroupRatio2JSONString(), ratio_setting.GroupGroupRatio2JSONString()
+	common.OptionMap = map[string]string{}
+	t.Cleanup(func() {
+		common.OptionMap = oldMap
+		retailPricing.Store(oldPolicy)
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(oldGroup))
+		require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(oldSpecial))
+	})
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"VIP0":1,"student":0.8,"free":0}`))
+	require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(`{"VIP1-student":{"student":0.65}}`))
+	user := User{Username: "current", Group: "VIP1-student"}
+	user.SetSetting(dto.UserSetting{PermissionGroups: new([]string{"opus"})})
+	free := User{Username: "free", Group: "free", AffCode: "free"}
+	require.NoError(t, db.Create(&user).Error)
+	require.NoError(t, db.Create(&free).Error)
+	require.NoError(t, InitializeRetailPricing())
+	quote, err := RetailQuoteForUser(user.Id, "opus")
+	require.NoError(t, err)
+	assert.Equal(t, .65, quote.Ratio)
+	zero, err := RetailQuoteForUser(free.Id, "opus")
+	require.NoError(t, err)
+	assert.Zero(t, zero.Ratio)
+	old := common.OptionMap[RetailPricingOption]
+	require.NoError(t, db.Model(&user).Update("group", "VIP0").Error)
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"VIP0":1,"student":0.5}`))
+	require.NoError(t, InitializeRetailPricing())
+	assert.Equal(t, old, common.OptionMap[RetailPricingOption])
+	again, err := RetailQuoteForUser(user.Id, "opus")
+	require.NoError(t, err)
+	assert.Equal(t, quote, again)
+	require.NoError(t, db.First(&user).Error)
+	require.NotNil(t, user.GetSetting().PermissionGroups)
+	assert.Equal(t, []string{"opus"}, *user.GetSetting().PermissionGroups)
+	require.NoError(t, UpdateOption(RetailPricingOption, old))
+	require.Error(t, UpdateOption(RetailPricingOption, old))
+	assert.Error(t, UpdateOption(RetailPricingOption, `{"version":1,"prices":[{"name":"default"}],"discounts":[],"customers":{}}`))
 }

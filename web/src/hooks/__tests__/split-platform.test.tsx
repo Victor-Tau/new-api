@@ -57,6 +57,7 @@ it('shows the personal directory only with its own read grant and hides customer
   expect(links.map((item) => item.url)).not.toContain('/security')
   expect(links.map((item) => item.url)).not.toContain('/administrators')
   expect(links.map((item) => item.url)).not.toContain('/billing/vip')
+  expect(links.map((item) => item.url)).not.toContain('/billing/referral')
   expect(links.map((item) => item.url)).not.toContain('/billing/group-pricing')
   expect(links.map((item) => item.url)).not.toContain('/billing/model-pricing')
 })
@@ -147,11 +148,14 @@ it('groups all six super administrator sections in order with direct links to pr
     ])
   )
   expect(links[2]).toEqual(expect.arrayContaining(['/users', '/billing/vip']))
+  expect(links[2]).toContain('/billing/referral')
+  expect(links[1]).not.toContain('/dashboard/model-groups')
+  expect(links.flat()).not.toContain('/billing/group-pricing')
   expect(links[3]).toEqual(
     expect.arrayContaining([
       '/channels',
       '/models/metadata',
-      '/billing/group-pricing',
+      '/dashboard/model-groups',
       '/billing/model-pricing',
       '/request-processing',
     ])

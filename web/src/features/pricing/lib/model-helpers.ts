@@ -61,6 +61,7 @@ export function getDisplayGroupRatio(
   model: PricingModel,
   selectedGroup?: string
 ): number {
+  if (model.retail_quote) return model.retail_quote.ratio
   const modelEnableGroups = Array.isArray(model.enable_groups)
     ? model.enable_groups
     : []

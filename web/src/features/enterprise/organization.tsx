@@ -88,7 +88,7 @@ function Balances(props: { data: Overview }) {
         >
           {periods[overview.limit_type]}
           {overview.limit_type !== 'unlimited' &&
-            ' · ' + quota(overview.limit_quota)}
+            ` · ${quota(overview.limit_quota)}`}
         </OrganizationMetric>
         <OrganizationMetric
           label={t('My net usage')}
@@ -159,7 +159,7 @@ function OrganizationTabs(props: { data: Overview; refresh: () => void }) {
               <TabsTrigger value='members'>{t('Members')}</TabsTrigger>
             )}
             {active && (
-              <TabsTrigger value='models'>{t('Model marketplace')}</TabsTrigger>
+              <TabsTrigger value='models'>{t('Model List')}</TabsTrigger>
             )}
             {active && (
               <TabsTrigger value='keys'>{t('My API keys')}</TabsTrigger>
@@ -218,12 +218,12 @@ function OrganizationTabs(props: { data: Overview; refresh: () => void }) {
 export function OrganizationConsole() {
   const client = useQueryClient()
   const scope = useOrganizationScope()
-  const overview = useOrganizationData<Overview>(organizationBase + '/overview')
+  const overview = useOrganizationData<Overview>(`${organizationBase}/overview`)
   return (
     <OrganizationData query={overview}>
       {(data) => (
         <OrganizationTabs
-          key={data.member_id + '/' + data.status + '/' + data.admin}
+          key={`${data.member_id}/${data.status}/${data.admin}`}
           data={data}
           refresh={() => void client.invalidateQueries({ queryKey: scope })}
         />

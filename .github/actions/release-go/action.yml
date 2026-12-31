@@ -1,0 +1,46 @@
+name: Prepare Linux release packages
+description: Share the release compiler cache across source revisions, without caching the executable.
+inputs:
+  prime:
+    description: Save the refreshed package cache on a main push
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+      with:
+        go-version-file: go.mod
+        cache: false
+    - id: go
+      shell: bash
+      run: |
+        echo "modules=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+        echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+        # Restrict fallback to the same compiler and release profile. Changes
+        # to local dev targets, the console or tests do not affect this key.
+        profile=$(grep -E '^release-(go|tags|profile) =' makefile | sha256sum | cut -c1-16)
+        echo "prefix=release-go-$ImageOS-$(go env GOVERSION)-$(cc -dumpfullversion)-$profile" >> "$GITHUB_OUTPUT"
+    - id: packages
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: |
+          ${{ steps.go.outputs.modules }}
+          ${{ steps.go.outputs.build }}
+        key: ${{ steps.go.outputs.prefix }}-${{ hashFiles('**/go.mod', '**/go.sum') }}-${{ hashFiles('**/*.go', '!**/*_test.go') }}
+        restore-keys: |
+          ${{ steps.go.outputs.prefix }}-${{ hashFiles('**/go.mod', '**/go.sum') }}-
+          ${{ steps.go.outputs.prefix }}-
+    - name: Compile missing Go packages from this checkout
+      if: steps.packages.outputs.cache-hit != 'true'
+      shell: bash
+      run: make warm-linux-amd64
+    - name: Save the main branch cache for subsequent tags
+      if: >-
+        inputs.prime == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        && steps.packages.outputs.cache-hit != 'true' && steps.packages.outputs.cache-primary-key != ''
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: |
+          ${{ steps.go.outputs.modules }}
+          ${{ steps.go.outputs.build }}
+        key: ${{ steps.packages.outputs.cache-primary-key }}

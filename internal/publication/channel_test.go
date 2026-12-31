@@ -88,7 +88,7 @@ func TestRouteExecutionAndCredentials(t *testing.T) {
 
 func TestAllChannelDraftProjection(t *testing.T) {
 	db := testdb.Open(t)
-	require.NoError(t, db.AutoMigrate(&PolicyRelease{}, &PolicyDelivery{}, &model.TaskPlugin{}, &model.Channel{}, &model.Ability{}, &model.Option{}, &model.ModelGroup{}, &model.ModelGroupChannel{}, &model.ModelGroupModel{}))
+	require.NoError(t, db.AutoMigrate(&PolicyRelease{}, &PolicyDelivery{}, &model.TaskPlugin{}, &model.Channel{}, &model.Ability{}, &model.Option{}, &model.Model{}, &model.Vendor{}, &model.ModelGroup{}, &model.ModelGroupChannel{}, &model.ModelGroupModel{}))
 	var rows []model.Channel
 	for kind := range constant.ChannelTypeNames {
 		if kind == constant.ChannelTypeUnknown || kind == constant.ChannelTypeCPR {

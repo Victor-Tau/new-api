@@ -32,7 +32,10 @@ const sections = {
     title: (t: TFunction) => t('Organization members'),
     icon: Users,
   },
-  'model-groups': { title: (t: TFunction) => t('Model groups'), icon: Layers },
+  'model-groups': {
+    title: (t: TFunction) => t('Model permission groups'),
+    icon: Layers,
+  },
   pricing: {
     title: (t: TFunction) => t('Pricing matrix'),
     icon: TableProperties,

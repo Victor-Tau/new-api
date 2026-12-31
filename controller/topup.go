@@ -106,10 +106,17 @@ func GetTopUpInfo(c *gin.Context) {
 		}
 	}
 
+	enableCreem := isCreemTopUpEnabled()
+	products, err := quotedCreemProducts(c.GetInt("id"))
+	if err != nil {
+		// An invalid product or missing customer must not change the other gateways.
+		enableCreem = false
+		products = "[]"
+	}
 	data := gin.H{
 		"enable_online_topup":              isEpayTopUpEnabled(),
 		"enable_stripe_topup":              isStripeTopUpEnabled(),
-		"enable_creem_topup":               isCreemTopUpEnabled(),
+		"enable_creem_topup":               enableCreem,
 		"enable_waffo_topup":               enableWaffo,
 		"enable_waffo_pancake_topup":       enableWaffoPancake,
 		"enable_redemption":                complianceConfirmed,
@@ -121,7 +128,7 @@ func GetTopUpInfo(c *gin.Context) {
 			}
 			return nil
 		}(),
-		"creem_products":          setting.CreemProducts,
+		"creem_products":          products,
 		"pay_methods":             payMethods,
 		"min_topup":               minimumTopUp(operation_setting.MinTopUp),
 		"stripe_min_topup":        stripeMin,
@@ -252,21 +259,33 @@ func (q topUpQuantity) pendingOrder(userID int, tradeNo, provider, method string
 	return order
 }
 
-func (q topUpQuantity) payMoney(unitPrice, ratio float64) float64 {
+// A missing discount cannot cancel the other discount. Keep currency
+// rounding at each payment provider's existing checkout boundary.
+func topUpDiscount(amount int64, ratio float64) decimal.Decimal {
+	common.OptionMapRWMutex.RLock()
+	settings := operation_setting.GetPaymentSetting()
+	discount, stack := settings.AmountDiscount[int(amount)], settings.StackDiscounts
+	common.OptionMapRWMutex.RUnlock()
 	if ratio == 0 {
 		ratio = 1
 	}
-	discount := operation_setting.GetPaymentSetting().AmountDiscount[int(q.requested)]
 	if discount <= 0 {
 		discount = 1
 	}
-	for _, value := range []float64{unitPrice, ratio, discount} {
-		if !(value > 0) || math.IsInf(value, 0) {
-			return 0
-		}
+	if !(ratio > 0) || math.IsInf(ratio, 0) || math.IsNaN(discount) || math.IsInf(discount, 0) {
+		return decimal.Zero
 	}
-	groupRatio := decimal.NewFromFloat(ratio)
-	total := q.units.Mul(decimal.NewFromFloat(unitPrice)).Mul(groupRatio).Mul(decimal.NewFromFloat(discount))
+	if !stack && ratio != 1 && discount != 1 {
+		return decimal.NewFromFloat(min(ratio, discount))
+	}
+	return decimal.NewFromFloat(ratio).Mul(decimal.NewFromFloat(discount))
+}
+
+func (q topUpQuantity) payMoney(unitPrice, ratio float64) float64 {
+	if !(unitPrice > 0) || math.IsInf(unitPrice, 0) {
+		return 0
+	}
+	total := q.units.Mul(decimal.NewFromFloat(unitPrice)).Mul(topUpDiscount(q.requested, ratio))
 	money := total.InexactFloat64()
 	if math.IsInf(money, 0) {
 		return 0

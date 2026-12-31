@@ -36,7 +36,9 @@ import (
 // used as a general-purpose dialer or to forward client authentication.
 type socketSession struct {
 	grant      relaychannel.SocketGrant
-	current    func() (*publication.Snapshot, error)
+	server     *server
+	peer       string
+	running    bool
 	row        *model.Channel
 	upstream   *websocket.Conn
 	client     *websocket.Conn
@@ -50,7 +52,7 @@ type socketSession struct {
 	headers    map[string]any
 }
 
-func RegisterWebSockets(ctx context.Context, mux *http.ServeMux, current func() (*publication.Snapshot, error)) {
+func (host *server) registerWebSockets(ctx context.Context, mux *http.ServeMux) {
 	mux.HandleFunc("GET "+mesh.RelaySocketPath, func(w http.ResponseWriter, r *http.Request) {
 		peer := mesh.Peer(r.Context())
 		var grant relaychannel.SocketGrant
@@ -58,7 +60,7 @@ func RegisterWebSockets(ctx context.Context, mux *http.ServeMux, current func() 
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		s := &socketSession{grant: grant, current: current}
+		s := &socketSession{grant: grant, server: host, peer: peer}
 		row, err := s.authorize(grant.Model)
 		if err != nil {
 			w.WriteHeader(http.StatusForbidden)
@@ -91,11 +93,18 @@ func validSocketGrant(g relaychannel.SocketGrant) bool {
 }
 
 func (s *socketSession) authorize(name string) (*model.Channel, error) {
-	snapshot, err := s.current()
+	return s.check(name, false)
+}
+
+// Admission is per dial or active turn. The caller must finish every
+// admitted turn, including conversion errors and abrupt disconnects.
+func (s *socketSession) check(name string, start bool) (*model.Channel, error) {
+	snapshot, err := s.server.current()
 	if err != nil || snapshot == nil || snapshot.Target != domain.Relay {
 		return nil, errInvalid
 	}
-	row, err := executionChannel(snapshot, Candidate{ChannelID: s.grant.ChannelID, Model: name, PolicyVersion: s.grant.Version})
+	candidate := Candidate{Domain: s.peer, SiteID: s.grant.SiteID, ChannelID: s.grant.ChannelID, Model: name, PolicyVersion: s.grant.Version}
+	row, err := executionChannel(snapshot, candidate)
 	if err != nil || !row.AllowsRequest(dto.RequestTypeWebSocket, s.grant.Header.Get("User-Agent")) {
 		return nil, errInvalid
 	}
@@ -122,6 +131,20 @@ func (s *socketSession) authorize(name string) (*model.Channel, error) {
 		if err != nil || p.Generation != s.generation {
 			return nil, errInvalid
 		}
+	}
+	op := "recheck"
+	if start {
+		if s.running {
+			return nil, errInvalid
+		}
+		op = "socket"
+	}
+	permit := Plan{Candidate: candidate, ExpiresAt: snapshot.ExpiresAt}
+	if _, code := s.server.admission.apply(op, permit, s.server.now().Unix(), snapshot.Version); code != 200 {
+		return nil, errInvalid
+	}
+	if start {
+		s.running = true
 	}
 	return row, nil
 }
@@ -206,6 +229,10 @@ func (s *socketSession) serve(ctx context.Context) {
 		}
 		initial = data
 	}
+	if _, err := s.check(s.grant.Model, true); err != nil {
+		return
+	}
+	defer s.finish(false)
 	c, adaptor, info, opening, err := s.prepare(ctx, s.grant.Model, initial)
 	if err != nil {
 		return
@@ -249,6 +276,7 @@ func (s *socketSession) serve(ctx context.Context) {
 			return
 		}
 	}
+	s.finish(false) // The site may wait before committing, or remain idle.
 	if sendSocketReady(ws, relaychannel.SocketReady{Ready: true}) != nil {
 		return
 	}
@@ -257,7 +285,7 @@ func (s *socketSession) serve(ctx context.Context) {
 		if err != nil || kind != websocket.BinaryMessage || !bytes.Equal(msg, []byte("commit")) {
 			return
 		}
-		if _, err := s.authorize(s.grant.Model); err != nil {
+		if _, err := s.check(s.grant.Model, true); err != nil {
 			return
 		}
 		if err := s.sendCreate(ctx, s.opening); err != nil {
@@ -267,7 +295,6 @@ func (s *socketSession) serve(ctx context.Context) {
 	}
 	_ = ws.SetReadDeadline(time.Time{})
 	target.SetReadLimit(128 << 20)
-	defer s.finish(false)
 	s.forward(ctx)
 }
 
@@ -290,6 +317,10 @@ func (s *socketSession) finish(ok bool) {
 	if s.create != nil {
 		s.create.Finish(ok, 0)
 		s.create = nil
+	}
+	if s.running {
+		s.server.release(s.peer, s.grant.SiteID)
+		s.running = false
 	}
 }
 
@@ -377,8 +408,15 @@ func (s *socketSession) forward(parent context.Context) {
 
 func (s *socketSession) fromSite(ctx context.Context, msg socketFrame) error {
 	if s.grant.Realtime {
-		if _, err := s.authorize(s.grant.Model); err != nil {
+		// Audio and control messages can arrive throughout a turn.
+		// A standalone frame holds capacity only for its own write.
+		start := !s.running
+		if _, err := s.check(s.grant.Model, start); err != nil {
 			return errInvalid
+		}
+		var event struct{ Type string }
+		if start && (msg.kind != websocket.TextMessage || common.Unmarshal(msg.data, &event) != nil || event.Type != "response.create") {
+			defer s.finish(false)
 		}
 		return writeSocket(s.upstream, msg.kind, msg.data)
 	}
@@ -391,8 +429,14 @@ func (s *socketSession) fromSite(ctx context.Context, msg socketFrame) error {
 	}
 	switch ev.Type {
 	case "response.cancel", "response.interrupt":
+		if _, err := s.authorize(s.grant.Model); err != nil {
+			return errInvalid
+		}
 		return writeSocket(s.upstream, msg.kind, msg.data)
 	case "response.create":
+		if _, err := s.check(ev.Model, true); err != nil {
+			return errInvalid
+		}
 		_, a, info, body, err := s.prepare(ctx, ev.Model, msg.data)
 		if err != nil {
 			return errInvalid
@@ -417,12 +461,15 @@ func (s *socketSession) fromUpstream(ctx context.Context, msg socketFrame) error
 		}
 		return writeSocket(s.upstream, websocket.BinaryMessage, frame)
 	}
-	if s.create != nil {
+	if s.running {
 		var ev struct {
 			Type string `json:"type"`
 		}
 		if err := common.Unmarshal(msg.data, &ev); err != nil {
-			return errors.New("invalid CPR socket event")
+			if s.create != nil {
+				return errors.New("invalid CPR socket event")
+			}
+			return writeSocket(s.client, msg.kind, msg.data)
 		}
 		switch ev.Type {
 		case "response.completed", "response.done":

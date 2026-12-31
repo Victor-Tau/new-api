@@ -31,7 +31,6 @@ import { expect, it, vi } from 'vitest'
 import { api } from '@/lib/api'
 
 import { SettingsPageProvider } from '../../components/settings-page-context'
-import type { BillingSettings } from '../../types'
 import { getBillingSectionNavItems } from '../section-registry'
 import { VipManagementSection } from '../vip-management-section'
 
@@ -49,8 +48,9 @@ function Fixture() {
     VipTierSetting: JSON.stringify({ enabled: true, window_days: 365, tiers }),
     EmailGroupRules: '{"enabled":true,"apply_on_bind":true,"rules":[]}',
     TopupGroupRatio: '{"VIP1":0.99,"学生":0.8}',
+    RetailPricing: '{"discounts":[{"name":"education"}]}',
     GroupRatio: '{"VIP0":1,"VIP1-大学生优惠":0.8,"学生":0.8}',
-  } as BillingSettings
+  }
 
   return (
     <QueryClientProvider client={queryClient}>
@@ -73,23 +73,18 @@ it('keeps VIP out of system settings and saves tier and email rule changes toget
     .mockResolvedValue({ data: { success: true } })
   try {
     render(<Fixture />)
-    const vip1 = screen.getByRole('group', { name: 'VIP1' })
-    fireEvent.change(within(vip1).getByLabelText('Top-up Ratio'), {
-      target: { value: '0.96' },
-    })
+    expect(screen.queryByLabelText('Top-up Ratio')).not.toBeInTheDocument()
+    expect(screen.getByText('Student discounts')).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: 'Add Rule' }))
     fireEvent.change(screen.getByLabelText('Domain suffix'), {
       target: { value: 'edu.cn' },
     })
     const discountGroup = screen.getByLabelText('Discount group')
     expect(
-      within(discountGroup).getByRole('option', { name: 'VIP0' })
-    ).toBeVisible()
-    expect(
-      within(discountGroup).getByRole('option', { name: '学生' })
+      within(discountGroup).getByRole('option', { name: 'education' })
     ).toBeVisible()
     fireEvent.change(discountGroup, {
-      target: { value: 'VIP1-大学生优惠' },
+      target: { value: 'education' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
 
@@ -99,9 +94,8 @@ it('keeps VIP out of system settings and saves tier and email rule changes toget
       email_group_rules: {
         enabled: true,
         apply_on_bind: true,
-        rules: [{ suffix: 'edu.cn', group: 'VIP1-大学生优惠' }],
+        rules: [{ suffix: 'edu.cn', group: 'education' }],
       },
-      topup_ratios: { VIP0: 1, VIP1: 0.96, VIP2: 1, VIP3: 1, VIP4: 1, VIP5: 1 },
     })
   } finally {
     patch.mockRestore()

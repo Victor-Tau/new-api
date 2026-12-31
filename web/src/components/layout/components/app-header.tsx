@@ -22,6 +22,7 @@ import { NotificationPopover } from '@/components/notification-popover'
 import { ProfileDropdown } from '@/components/profile-dropdown'
 import { Search } from '@/components/search'
 import { SystemUpdateAction } from '@/features/system-update/system-update-action'
+import { DemoMenu } from '@/features/user-demo/menu'
 import { useNotifications } from '@/hooks/use-notifications'
 import { useTopNavLinks } from '@/hooks/use-top-nav-links'
 import { siteKind } from '@/lib/site'
@@ -115,6 +116,7 @@ export function AppHeader({
   return (
     <Header>
       <div className='@container/system-brand flex min-w-0 flex-1 items-center gap-1'>
+        <DemoMenu />
         <SystemBrand variant='inline' />
         <SystemUpdateAction
           presentation={siteKind === 'platform' ? 'action' : 'version'}

@@ -2,9 +2,12 @@ package helper
 
 import (
 	"fmt"
+	"github.com/QuantumNous/new-api/internal/testdb"
+	"github.com/QuantumNous/new-api/model"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -802,3 +805,77 @@ func (s *priceTestReservation) GetPreConsumedQuota() int { return s.held }
 func (s *priceTestReservation) Reserve(quota int) error  { s.held = max(s.held, quota); return nil }
 
 func (s *priceTestReservation) ReserveBeforeSubmit(quota int) error { return s.Reserve(quota) }
+
+func TestRetailQuoteReservesAndSettlesOnceAcrossRetry(t *testing.T) {
+	db, logs := testdb.Open(t), testdb.Open(t)
+	oldDB, oldLogs, oldOptions := model.DB, model.LOG_DB, common.OptionMap
+	oldRedis := common.RedisEnabled
+	common.RedisEnabled = false
+	t.Cleanup(func() { common.RedisEnabled = oldRedis })
+	oldUnit, oldBatch, oldLog := common.QuotaPerUnit, common.BatchUpdateEnabled, common.LogConsumeEnabled
+	common.QuotaPerUnit, common.BatchUpdateEnabled, common.LogConsumeEnabled = 500000, false, true
+	model.DB, model.LOG_DB, common.OptionMap = db, logs, map[string]string{}
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB, common.OptionMap = oldDB, oldLogs, oldOptions
+		common.QuotaPerUnit, common.BatchUpdateEnabled, common.LogConsumeEnabled = oldUnit, oldBatch, oldLog
+	})
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Option{}, &model.Token{}, &model.Channel{}, &model.Model{}))
+	require.NoError(t, logs.AutoMigrate(&model.Log{}))
+	saved := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error { saved[key] = value; return nil }))
+	const reset = `{"version":1,"prices":[{"name":"default","global":1}],"discounts":[],"customers":{}}`
+	t.Cleanup(func() {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(saved))
+		require.NoError(t, model.UpdateOptionsBulk(map[string]string{model.RetailPricingOption: `{"prices":[{"name":"default","global":1}],"discounts":[],"customers":{}}`}))
+	})
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode": `{"opus":"tiered_expr"}`,
+		"billing_setting.billing_expr": `{"opus":"tier(\"request\", fixed(100))"}`,
+	}))
+	user := model.User{Username: "retail", Group: "VIP1", Quota: 10_000_000, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&user).Error)
+	require.NoError(t, db.Create(&model.Model{ModelName: "opus", VendorID: 42, Status: 1}).Error)
+	token := model.Token{UserId: user.Id, Key: "retail-test", Name: "retail", RemainQuota: user.Quota, Status: common.TokenStatusEnabled}
+	require.NoError(t, db.Create(&token).Error)
+	channel := model.Channel{Name: "retail", Key: "unused", Status: common.ChannelStatusEnabled}
+	require.NoError(t, db.Create(&channel).Error)
+	policy := fmt.Sprintf(`{"prices":[{"name":"default","global":1,"vendors":{"42":0.1}}],"discounts":[{"name":"VIP1","global":0.95},{"name":"partner","global":0.8}],"customers":{"%d":{"price":"default","discounts":["partner"]}}}`, user.Id)
+	require.NoError(t, model.UpdateOption(model.RetailPricingOption, policy))
+	quote, err := model.RetailQuoteForUser(user.Id, "opus")
+	require.NoError(t, err)
+	require.Equal(t, .076, quote.Ratio)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	ctx.Request = req.WithContext(model.WithSite(req.Context(), &model.Site{ID: 1, Kind: model.SiteRetail}))
+	info := &relaycommon.RelayInfo{UserId: user.Id, TokenId: token.Id, TokenKey: token.Key, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channel.Id}, OriginModelName: "opus", UsingGroup: "one", UserGroup: user.Group, UserSetting: dto.UserSetting{BillingPreference: "wallet_only"}, ForcePreConsume: true, StartTime: time.Now(), RelayFormat: types.RelayFormatOpenAI, BillingRequestInput: &billingexpr.RequestInput{}}
+	price, err := ModelPriceHelper(ctx, info, 100, &types.TokenCountMeta{})
+	require.NoError(t, err)
+	assert.Equal(t, quote, price.GroupRatioInfo.Retail)
+	require.Equal(t, 3_800_000, price.QuotaToPreConsume)
+	require.Nil(t, service.PreConsumeBilling(ctx, price.QuotaToPreConsume, info))
+	require.NoError(t, db.First(&user).Error)
+	assert.Equal(t, 6_200_000, user.Quota)
+	require.NoError(t, model.UpdateOption(model.RetailPricingOption, reset))
+	ctx.Set("auto_group", "two")
+	info.PriceData.GroupRatioInfo = HandleGroupRatio(ctx, info)
+	require.Nil(t, service.PrepareTieredBillingForSelectedGroup(ctx, info))
+	assert.Equal(t, "two", info.UsingGroup)
+	assert.Equal(t, .076, info.PriceData.GroupRatioInfo.GroupRatio)
+	service.PostTextConsumeQuota(ctx, info, &dto.Usage{PromptTokens: 10, TotalTokens: 10}, nil)
+	require.NoError(t, db.First(&user).Error)
+	assert.Equal(t, 6_200_000, user.Quota)
+	assert.Equal(t, "VIP1", user.Group)
+	require.NoError(t, db.First(&token).Error)
+	assert.Equal(t, 6_200_000, token.RemainQuota)
+	var row model.Log
+	require.NoError(t, logs.Where("user_id = ?", user.Id).First(&row).Error)
+	assert.Equal(t, 3_800_000, row.Quota)
+	var other map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(row.Other, &other))
+	assert.Equal(t, "100", other["base_usd"])
+	assert.Equal(t, "7.6", other["charged_usd"])
+	require.Len(t, other["retail_steps"], 3)
+	next, err := model.RetailQuoteForUser(user.Id, "opus")
+	require.NoError(t, err)
+	assert.Equal(t, 1., next.Ratio)
+}

@@ -88,6 +88,39 @@ afterEach(() => {
 })
 
 describe('model cards', () => {
+  it('keeps the quoted retail discount when the selected permission group changes', () => {
+    const model = pricingModel({
+      billing_mode: 'tiered_expr',
+      billing_expr: 'tier("request", fixed(100))',
+      retail_quote: {
+        ratio: 0.076,
+        steps: [
+          { name: 'sale', ratio: 0.1 },
+          { name: 'VIP1', ratio: 0.95 },
+          { name: 'student', ratio: 0.8 },
+        ],
+      },
+    })
+    const { rerender } = render(
+      <ModelCard
+        model={model}
+        onClick={vi.fn()}
+        tokenUnit='M'
+        selectedGroup='premium'
+      />
+    )
+    expect(screen.getByText('$7.6')).toBeVisible()
+    rerender(
+      <ModelCard
+        model={model}
+        onClick={vi.fn()}
+        tokenUnit='M'
+        selectedGroup='default'
+      />
+    )
+    expect(screen.getByText('$7.6')).toBeVisible()
+  })
+
   it('shows separate generic and image cache prices including a free image cache', () => {
     render(
       <CachedPriceCell

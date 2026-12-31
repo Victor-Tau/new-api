@@ -479,6 +479,7 @@ func TestStripeSmallTopUpFeePreviewAndCheckout(t *testing.T) {
 		total    string
 		wallet   float64
 		tokens   bool
+		stack    *bool
 	}{
 		{name: "existing installation does not charge a fee", user: vip, quantity: 10, subtotal: "11.45", fee: "0.00", total: "11.45", wallet: 10},
 		{name: "below the default threshold is charged", user: vip, quantity: 9, settings: `{"amount":2.35,"waiver_cny":50}`, subtotal: "10.30", fee: "2.35", total: "12.65", wallet: 9},
@@ -487,9 +488,18 @@ func TestStripeSmallTopUpFeePreviewAndCheckout(t *testing.T) {
 		{name: "custom group below the threshold is charged", user: partner, quantity: 3, subtotal: "3.54", fee: "2.35", total: "5.89", wallet: 4.5},
 		{name: "custom threshold charges below the line", user: vip, quantity: 12, settings: `{"amount":2.35,"waiver_cny":60.50}`, subtotal: "13.74", fee: "2.35", total: "16.09", wallet: 12},
 		{name: "custom threshold rounds up to a whole quantity", user: vip, quantity: 13, subtotal: "14.88", fee: "0.00", total: "14.88", wallet: 13},
+		{name: "VIP and preset stack equally at quote and checkout", user: vip, quantity: 100, subtotal: "103.01", fee: "0.00", total: "103.01", wallet: 100, stack: new(true)},
+		{name: "VIP and preset choose the cheaper checkout", user: vip, quantity: 100, subtotal: "106.20", fee: "0.00", total: "106.20", wallet: 100, stack: new(false)},
 		{name: "fractional units with preset and custom wallet multiplier", user: partner, quantity: 750000, settings: `{"amount":0,"waiver_cny":50}`, subtotal: "1.59", fee: "0.00", total: "1.59", wallet: 2.25, tokens: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.stack != nil {
+				payment := operation_setting.GetPaymentSetting()
+				stack := payment.StackDiscounts
+				payment.StackDiscounts = *tc.stack
+				payment.AmountDiscount[100] = 0.9
+				t.Cleanup(func() { delete(payment.AmountDiscount, 100); payment.StackDiscounts = stack })
+			}
 			if tc.tokens {
 				operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeTokens
 				t.Cleanup(func() { operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeCNY })
@@ -845,4 +855,135 @@ func TestInvoiceStripePresentmentRequiresPaidLiveCheckout(t *testing.T) {
 	for _, ineligible := range []string{strings.Replace(checkout, "true", "false", 1), strings.Replace(checkout, "paid", "unpaid", 1)} {
 		assert.Empty(t, stripeWalletPayment([]byte(ineligible)).StripePaymentIntent)
 	}
+}
+
+func TestTopUpDiscountStacking(t *testing.T) {
+	waffo, pancake := setting.WaffoUnitPrice, setting.WaffoPancakeUnitPrice
+	setting.WaffoUnitPrice, setting.WaffoPancakeUnitPrice = 1, 1
+	t.Cleanup(func() { setting.WaffoUnitPrice, setting.WaffoPancakeUnitPrice = waffo, pancake })
+	payment := operation_setting.GetPaymentSetting()
+	original := *payment
+	t.Cleanup(func() { *payment = original })
+	for _, tc := range []struct {
+		name                string
+		group, preset, want float64
+		stack               bool
+	}{
+		{"stack", .99, .9, 89.10, true},
+		{"best preset", .99, .9, 90, false},
+		{"best group", .85, .9, 85, false},
+		{"group only", .99, 0, 99, false},
+		{"preset only", 1, .9, 90, false},
+		{"none", 1, 0, 100, false},
+		{"stack group only", .99, 0, 99, true},
+		{"stack preset only", 1, .9, 90, true},
+		{"stack none", 1, 0, 100, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payment.AmountDiscount = map[int]float64{100: tc.preset}
+			payment.StackDiscounts = tc.stack
+			q := topUpQuantity{requested: 100, units: decimal.NewFromInt(100), quota: 50000000}
+			amount, checkout := q.gatewayAmount(1, tc.group, 2)
+			assert.Equal(t, tc.want, checkout)
+			assert.Equal(t, fmt.Sprintf("%.2f", tc.want), amount)
+			assert.Equal(t, tc.want, q.payMoney(1, tc.group))
+			waffoPrice, waffoMoney := q.waffoAmount(tc.group, "USD")
+			assert.Equal(t, amount, waffoPrice)
+			assert.Equal(t, tc.want, waffoMoney)
+			assert.Equal(t, tc.want, q.payMoney(setting.WaffoPancakeUnitPrice, tc.group))
+			order := q.pendingOrder(1, "discount", "provider", "gateway", checkout)
+			payment.StackDiscounts = !tc.stack
+			assert.Equal(t, tc.want, order.Money)
+			require.NotNil(t, order.CreditQuota)
+			assert.Equal(t, q.quota, *order.CreditQuota)
+		})
+	}
+}
+
+func TestCreemDiscountQuoteAndCheckout(t *testing.T) {
+	confirmPaymentComplianceForTest(t)
+	db := setupManageUserTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.TopUp{}, &model.Option{}))
+	user := model.User{Username: "creem-buyer", Group: "VIP1"}
+	require.NoError(t, db.Create(&user).Error)
+	oldPrice, oldProducts, oldKey := common.QuotaPerUnit, setting.CreemProducts, setting.CreemApiKey
+	oldDisplay, oldClient, oldSetting := operation_setting.GetQuotaDisplayType(), creemHTTPClient, *operation_setting.GetPaymentSetting()
+	oldOptions, oldRatios := common.OptionMap, common.TopupGroupRatio2JSONString()
+	t.Cleanup(func() {
+		common.QuotaPerUnit, setting.CreemProducts, setting.CreemApiKey = oldPrice, oldProducts, oldKey
+		operation_setting.GetGeneralSetting().QuotaDisplayType, creemHTTPClient, *operation_setting.GetPaymentSetting() = oldDisplay, oldClient, oldSetting
+		common.OptionMap = oldOptions
+		require.NoError(t, common.UpdateTopupGroupRatioByJSONString(oldRatios))
+	})
+	common.OptionMap = map[string]string{}
+	common.QuotaPerUnit = 500000
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeUSD
+	setting.CreemProducts = `[{"productId":"pack","name":"wallet","currency":"USD","price":100,"quota":50000000}]`
+	setting.CreemApiKey = "test-only"
+	attempts := 0
+	discountMinor := int64(0)
+	failDiscount := false
+	creemHTTPClient = &http.Client{Transport: stripeTopUpTestTransport(func(req *http.Request) (*http.Response, error) {
+		attempts++
+		result := `{"code":"single-use"}`
+		code := http.StatusOK
+		switch req.URL.Path {
+		case "/v1/discounts":
+			var body struct {
+				Amount   int64    `json:"amount"`
+				Limit    int      `json:"max_redemptions"`
+				Products []string `json:"applies_to_products"`
+			}
+			require.NoError(t, common.DecodeJson(req.Body, &body))
+			assert.Equal(t, 1, body.Limit)
+			assert.Equal(t, []string{"pack"}, body.Products)
+			discountMinor = body.Amount
+			if failDiscount {
+				code = http.StatusBadRequest
+			}
+		case "/v1/checkouts":
+			var body CreemCheckoutRequest
+			require.NoError(t, common.DecodeJson(req.Body, &body))
+			assert.Equal(t, "single-use", body.DiscountCode)
+			result = `{"checkout_url":"https://example.org/checkout"}`
+		default:
+			t.Fatalf("unexpected Creem endpoint %s", req.URL.Path)
+		}
+		return &http.Response{StatusCode: code, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(result))}, nil
+	})}
+	checkout := func() string {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/user/creem/pay", nil)
+		c.Set("id", user.Id)
+		creemAdaptor.RequestPay(c, &CreemPayRequest{ProductId: "pack", PaymentMethod: model.PaymentMethodCreem})
+		return recorder.Body.String()
+	}
+	for _, tc := range []struct {
+		stack    bool
+		amount   float64
+		discount int64
+	}{{true, 89.1, 1090}, {false, 90, 1000}} {
+		request := fmt.Sprintf(`{"stack":%t,"ratios":{"VIP1":0.99},"discounts":{"100":0.9},"options":[100]}`, tc.stack)
+		require.NoError(t, model.UpdateOption(model.TopUpDiscountOption, request))
+		preview, err := quotedCreemProducts(user.Id)
+		require.NoError(t, err)
+		var items []CreemProduct
+		require.NoError(t, common.UnmarshalJsonStr(preview, &items))
+		require.Len(t, items, 1)
+		assert.Equal(t, tc.amount, items[0].Price)
+		assert.Contains(t, checkout(), "https://example.org/checkout")
+		assert.Equal(t, tc.discount, discountMinor)
+		var order model.TopUp
+		require.NoError(t, db.Last(&order).Error)
+		assert.Equal(t, tc.amount, order.PaymentAmount())
+		require.NotNil(t, order.CreditQuota)
+		assert.Equal(t, 50000000, *order.CreditQuota)
+	}
+	var first model.TopUp
+	require.NoError(t, db.First(&first).Error)
+	assert.Equal(t, 89.1, first.PaymentAmount())
+	failDiscount = true
+	assert.NotContains(t, checkout(), "https://example.org/checkout")
+	assert.Equal(t, 5, attempts)
 }

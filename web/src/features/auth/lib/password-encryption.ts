@@ -41,17 +41,18 @@ export function clearPasswordEncryptionCache(): void {
 }
 
 export async function encryptPassword(
-  password: string
+  password: string,
+  siteKey?: PasswordEncryptionKey
 ): Promise<EncryptedPassword> {
   try {
-    const key = await getPasswordEncryptionKey()
+    const key = siteKey ?? (await getPasswordEncryptionKey())
     const ciphertext = await rsaOaepEncrypt(password, key.public_key, key.kid)
     return {
       password_encrypted: ciphertext,
       encryption_key_id: key.kid,
     }
   } catch (error: unknown) {
-    clearPasswordEncryptionCache()
+    if (!siteKey) clearPasswordEncryptionCache()
     throw new Error(t('Login failed'), { cause: error })
   }
 }

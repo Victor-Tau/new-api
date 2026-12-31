@@ -15,7 +15,20 @@ const (
 	OpenAICacheCreation12hMultiplier = 2
 )
 
+type RetailStep struct {
+	Name   string  `json:"name"`
+	Source string  `json:"source"`
+	Ratio  float64 `json:"ratio"`
+}
+
+type RetailQuote struct {
+	Steps        []RetailStep `json:"steps"`
+	Ratio        float64      `json:"ratio"`
+	QuotaPerUnit float64      `json:"quota_per_unit"`
+}
+
 type GroupRatioInfo struct {
+	Retail            *RetailQuote `json:"retail,omitempty"`
 	GroupRatio        float64
 	GroupSpecialRatio float64
 	HasSpecialRatio   bool

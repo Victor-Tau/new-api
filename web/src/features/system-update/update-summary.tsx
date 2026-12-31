@@ -62,7 +62,7 @@ export function UpdateSummary(props: {
       info.enabled || info.built_at
         ? t('Release build')
         : t('Development build')
-    deployment = info.managed ? 'Docker' : t('Standalone')
+    deployment = info.managed ? 'Docker' : t('Unmanaged')
   }
   const summary = [
     {

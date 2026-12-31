@@ -65,6 +65,8 @@ type textQuotaSummary struct {
 	AudioInputPrice        float64
 	ToolSurchargeItems     []ToolSurchargeItem
 	ToolCallSurchargeQuota decimal.Decimal
+	BaseQuota              decimal.Decimal
+	BaseToolQuota          decimal.Decimal
 	FixedPriceBilling      bool
 }
 
@@ -179,11 +181,11 @@ func calculateTextToolCallSurcharge(ctx *gin.Context, relayInfo *relaycommon.Rel
 		surcharge = surcharge.Add(decimal.NewFromFloat(item.Price).
 			Mul(decimal.NewFromInt(int64(item.Count))).
 			Div(decimal.NewFromInt(1000)).
-			Mul(dGroupRatio).
 			Mul(dQuotaPerUnit))
 	}
 
-	return surcharge
+	summary.BaseToolQuota = surcharge
+	return surcharge.Mul(dGroupRatio)
 }
 
 // noteQuotaClamp records the first quota saturation event onto relayInfo so it
@@ -343,7 +345,7 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 			if summary.AudioInputPrice > 0 {
 				baseTokens = baseTokens.Sub(dAudioTokens)
 				audioInputQuota = decimal.NewFromFloat(summary.AudioInputPrice).
-					Div(decimal.NewFromInt(1000000)).Mul(dAudioTokens).Mul(dGroupRatio).Mul(dQuotaPerUnit)
+					Div(decimal.NewFromInt(1000000)).Mul(dAudioTokens).Mul(dQuotaPerUnit)
 			}
 		}
 
@@ -357,11 +359,8 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 
 		promptQuota := baseTokens.Add(cachedTokensWithRatio).Add(imageTokensWithRatio).Add(cachedCreationTokensWithRatio)
 		completionQuota := dCompletionTokens.Mul(dCompletionRatio)
-		quotaCalculateDecimal := promptQuota.Add(completionQuota).Mul(ratio)
-		quotaCalculateDecimal = quotaCalculateDecimal.Add(audioInputQuota)
-		quotaCalculateDecimal = relayInfo.PriceData.ApplyOtherRatiosToDecimal(quotaCalculateDecimal)
-		quotaCalculateDecimal = quotaCalculateDecimal.Add(summary.ToolCallSurchargeQuota)
-
+		summary.BaseQuota = relayInfo.PriceData.ApplyOtherRatiosToDecimal(promptQuota.Add(completionQuota).Mul(dModelRatio).Add(audioInputQuota)).Add(summary.BaseToolQuota)
+		quotaCalculateDecimal := summary.BaseQuota.Mul(dGroupRatio)
 		if !ratio.IsZero() && quotaCalculateDecimal.LessThanOrEqual(decimal.Zero) {
 			quotaCalculateDecimal = decimal.NewFromInt(1)
 		}
@@ -369,10 +368,8 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		summary.Quota = quota
 		noteQuotaClamp(relayInfo, clamp)
 	} else {
-		quotaCalculateDecimal := dModelPrice.Mul(dQuotaPerUnit).Mul(dGroupRatio)
-		quotaCalculateDecimal = quotaCalculateDecimal.Add(audioInputQuota)
-		quotaCalculateDecimal = relayInfo.PriceData.ApplyOtherRatiosToDecimal(quotaCalculateDecimal)
-		quotaCalculateDecimal = quotaCalculateDecimal.Add(summary.ToolCallSurchargeQuota)
+		summary.BaseQuota = relayInfo.PriceData.ApplyOtherRatiosToDecimal(dModelPrice.Mul(dQuotaPerUnit)).Add(summary.BaseToolQuota)
+		quotaCalculateDecimal := summary.BaseQuota.Mul(dGroupRatio)
 		quota, clamp := common.QuotaFromDecimalChecked(quotaCalculateDecimal)
 		summary.Quota = quota
 		noteQuotaClamp(relayInfo, clamp)
@@ -439,6 +436,11 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 			tieredBillingApplied = true
 			tieredResult = tieredRes
 			summary.Quota = composeTieredTextQuota(relayInfo, summary, tieredQuota, tieredRes)
+			if tieredRes != nil && !math.IsInf(tieredRes.ActualQuotaBeforeGroup, 0) && !math.IsNaN(tieredRes.ActualQuotaBeforeGroup) {
+				summary.BaseQuota = decimal.NewFromFloat(tieredRes.ActualQuotaBeforeGroup).Add(summary.BaseToolQuota)
+			} else if snap != nil {
+				summary.BaseQuota = decimal.NewFromFloat(snap.EstimatedQuotaBeforeGroup).Add(summary.BaseToolQuota)
+			}
 			summary.FixedPriceBilling = isFixedPriceSettlement(relayInfo, tieredRes)
 			if summary.FixedPriceBilling {
 				summary.AudioInputPrice = 0
@@ -543,6 +545,10 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 
 	}
 
+	if !billable {
+		summary.BaseQuota = decimal.Zero
+	}
+	other.RecordRetailAmounts(relayInfo.PriceData.GroupRatioInfo.Retail, summary.BaseQuota, charged)
 	other.MergeAdmin(settlementAdmin)
 	attachQuotaSaturation(ctx, relayInfo, other)
 

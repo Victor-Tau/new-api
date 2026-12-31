@@ -497,7 +497,7 @@ func downgradeUserGroupForSubscriptionTx(tx *gorm.DB, sub *UserSubscription, now
 		return "", nil
 	}
 	if err := tx.Model(&User{}).Where("id = ?", sub.UserId).
-		Updates(userGroupColumns(target)).Error; err != nil {
+		Update("group", target).Error; err != nil {
 		return "", err
 	}
 	return target, nil
@@ -546,7 +546,7 @@ func CreateUserSubscriptionFromPlanTx(tx *gorm.DB, userId int, plan *Subscriptio
 		if currentGroup != upgradeGroup {
 			prevGroup = currentGroup
 			if err := tx.Model(&User{}).Where("id = ?", userId).
-				Updates(userGroupColumns(upgradeGroup)).Error; err != nil {
+				Update("group", upgradeGroup).Error; err != nil {
 				return nil, err
 			}
 		}
@@ -1239,7 +1239,7 @@ func ExpireDueSubscriptions(limit int) (int, error) {
 				return nil
 			}
 			if err := tx.Model(&User{}).Where("id = ?", userId).
-				Updates(userGroupColumns(target)).Error; err != nil {
+				Update("group", target).Error; err != nil {
 				return err
 			}
 			cacheGroup = target

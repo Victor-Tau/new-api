@@ -1,0 +1,21 @@
+[package]
+name = "shared-relay"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[features]
+default = ["jemalloc"]
+jemalloc = ["dep:tikv-jemallocator", "dep:tikv-jemalloc-sys"]
+
+[dependencies]
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+tikv-jemallocator = { version = "0.8", optional = true }
+tikv-jemalloc-sys = { version = "0.8", optional = true }
+
+[profile.release]
+panic = "abort"

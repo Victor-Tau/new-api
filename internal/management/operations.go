@@ -92,6 +92,7 @@ func execute(ctx context.Context, tx *gorm.DB, actor model.Actor, action string,
 			return nil, err
 		}
 		detail := customer(user)
+		detail["permission_groups"] = user.GetSetting().PermissionGroups
 		growth, err := model.GetUserGrowthAmountsWithDB(tx, []int{id})
 		if err != nil {
 			return nil, err

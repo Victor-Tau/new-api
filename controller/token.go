@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -151,7 +152,7 @@ func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) boo
 			return false
 		}
 		seen[group] = struct{}{}
-		if !organization && !service.IsUserSelectableGroup(userGroup, group) {
+		if !organization && len(service.RequestRetailAccess(c, userGroup).Select([]string{group})) != 1 {
 			common.ApiErrorT(c, "Auto group {{group}} is unavailable or unauthorized", map[string]any{"group": group})
 			return false
 		}
@@ -241,7 +242,7 @@ func GetTokenAutoGroups(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, gin.H{
-		"groups":    service.GetUserAutoGroup(userGroup),
+		"groups":    service.RequestRetailAccess(c, userGroup).Order,
 		"max_count": setting.GetMaxTokenAutoGroups(),
 	})
 }
@@ -380,6 +381,22 @@ func saveSiteKey(c *gin.Context, token *model.Token, request *tokenRequest, stat
 		_ = token.SetAutoGroups(nil)
 	}
 	if token.OrganizationID == 0 {
+		if domain.Current() == domain.Retail && !statusOnly {
+			group, err := getTokenRequestUserGroup(c)
+			if err != nil {
+				common.ApiError(c, err)
+				return false
+			}
+			access := service.RequestRetailAccess(c, group)
+			code := token.Group
+			if code == "" {
+				code = access.Default
+			}
+			if !access.Allows(code) || code != "auto" && request.AutoGroups.Set && len(request.AutoGroups.Groups) > 0 {
+				c.AbortWithStatus(http.StatusForbidden)
+				return false
+			}
+		}
 		var err error
 		if token.Id == 0 {
 			err = token.Insert()

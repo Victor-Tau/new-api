@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/internal/testdb"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -217,8 +218,10 @@ func checkRetailMJ(t *testing.T, boot int) {
 		require.NoError(t, DB.Create(&key).Error)
 		channel := Channel{Name: "mj", Type: 2, Models: "mj_imagine", PublishedVariant: "variant"}
 		require.NoError(t, DB.Create(&channel).Error)
+		price, err := common.Marshal(types.PriceData{ModelPrice: 5, UsePrice: true, Quota: 50, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: .1, Retail: &types.RetailQuote{QuotaPerUnit: 100, Ratio: .1, Steps: []types.RetailStep{{Name: "sale", Ratio: .1, Source: "global"}}}}})
+		require.NoError(t, err)
 		task := Midjourney{SiteID: site.ID, UserId: user.Id, TokenId: key.Id, ChannelId: channel.Id,
-			MjId: "public", PlanID: "test-plan", ModelName: "mj_imagine", Quota: 50, RequestID: "request", PolicyVersion: 1, ChannelVariant: "variant", PriceSnapshot: "fixed"}
+			MjId: "public", PlanID: "test-plan", ModelName: "mj_imagine", Quota: 50, RequestID: "request", PolicyVersion: 1, ChannelVariant: "variant", PriceSnapshot: string(price)}
 		invalid := task
 		invalid.Quota = 51
 		require.Error(t, ReserveMidjourney(site, &invalid))
@@ -253,6 +256,9 @@ func checkRetailMJ(t *testing.T, boot int) {
 	require.NoError(t, err)
 	require.True(t, won)
 	check(25, 0, 50)
+	for range 2 {
+		require.NoError(t, WriteMJLog(&task, LogTypeConsume))
+	}
 	won, err = PostMidjourney(&late, MJReserved, false)
 	require.NoError(t, err)
 	require.False(t, won)
@@ -273,4 +279,15 @@ func checkRetailMJ(t *testing.T, boot int) {
 	var count int64
 	require.NoError(t, LOG_DB.Model(&Log{}).Where("site_id=? AND type=? AND quota=?", site.ID, LogTypeRefund, 50).Count(&count).Error)
 	require.EqualValues(t, 1, count)
+	var logs []Log
+	require.NoError(t, LOG_DB.Where("site_id=? AND request_id=?", site.ID, task.RequestID).Order("id").Find(&logs).Error)
+	require.Len(t, logs, 2)
+	assert.Equal(t, LogTypeConsume, logs[0].Type)
+	assert.Equal(t, LogTypeRefund, logs[1].Type)
+	for _, log := range logs {
+		var amounts map[string]any
+		require.NoError(t, common.UnmarshalJsonStr(log.Other, &amounts))
+		assert.Equal(t, "5", amounts["base_usd"])
+		assert.Equal(t, "0.5", amounts["charged_usd"])
+	}
 }

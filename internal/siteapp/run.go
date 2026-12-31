@@ -22,6 +22,7 @@ import (
 	"github.com/QuantumNous/new-api/internal/mesh"
 	"github.com/QuantumNous/new-api/internal/publication"
 	"github.com/QuantumNous/new-api/internal/update"
+	"github.com/QuantumNous/new-api/internal/userdemo"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
@@ -103,6 +104,12 @@ func load(owner string) error {
 		if err := oauth.LoadCustomProviders(); err != nil {
 			return err
 		}
+		if err := service.FreezeLegacyPermissions(model.DB); err != nil {
+			return err
+		}
+		if err := model.InitializeRetailPricing(); err != nil {
+			return err
+		}
 		if err := model.MigratePendingInvitationRewards(); err != nil {
 			return err
 		}
@@ -126,8 +133,12 @@ func Run(owner string, assets router.WebAssets) error {
 	if err := middleware.ConfigureTrustedProxies(engine); err != nil {
 		return err
 	}
+	middleware.SetUpPublicLogger(engine)
 	engine.Use(middleware.PanicRecover(), middleware.RequestId(), middleware.Version(), middleware.I18n())
-	middleware.SetUpLogger(engine)
+	rejected, err := middleware.PublicRejections()
+	if err != nil {
+		return err
+	}
 	if owner == domain.Platform {
 		assets.IndexPage = analytics(assets.IndexPage)
 	}
@@ -135,6 +146,7 @@ func Run(owner string, assets router.WebAssets) error {
 	mux := http.NewServeMux()
 	if owner != domain.Platform {
 		public = publication.Hold(public)
+		mux.Handle(userdemo.Path, userdemo.Customer(owner, public))
 		sub := http.NewServeMux()
 		management.Register(sub)
 		mux.Handle("/management/", publication.Hold(sub))
@@ -151,7 +163,7 @@ func Run(owner string, assets router.WebAssets) error {
 		return err
 	}
 	defer listener.Close()
-	handlers := &httpAccountingDrain{handler: public}
+	handlers := &httpAccountingDrain{handler: public, rejected: rejected}
 	srv := &http.Server{Handler: handlers, ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
 		return context.WithValue(ctx, httpConnectionContextKey{}, conn)
 	}, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute}

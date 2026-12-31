@@ -32,6 +32,13 @@ export const Route = createFileRoute('/_authenticated/billing/$section')({
     ) {
       throw redirect({ to: '/403' })
     }
+    if (params.section === 'group-pricing') {
+      throw redirect({
+        to: '/dashboard/$section',
+        params: { section: 'model-groups' },
+        replace: true,
+      })
+    }
     if (
       !businessRegistry.sectionIds.some((section) => section === params.section)
     ) {

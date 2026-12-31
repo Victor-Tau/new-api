@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"github.com/QuantumNous/new-api/internal/domain"
 	"net/http"
 
 	"github.com/QuantumNous/new-api/service"
@@ -8,7 +9,15 @@ import (
 )
 
 func GetRankings(c *gin.Context) {
-	result, err := service.GetRankingsSnapshot(c.DefaultQuery("period", "week"))
+	period := c.DefaultQuery("period", "week")
+	var result *service.RankingsResponse
+	var err error
+	if domain.Current() == domain.Retail {
+		c.Header("Cache-Control", "private, no-store")
+		result, err = service.VisibleRankings(period, visibleModelNames(c, usablePerfMetricGroups(c)))
+	} else {
+		result, err = service.GetRankingsSnapshot(period)
+	}
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success": false,

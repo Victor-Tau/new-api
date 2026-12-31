@@ -44,6 +44,7 @@ type ModelGroupChannel struct {
 }
 
 type ModelGroupSpec struct {
+	GroupScope `gorm:"-"`
 	ModelGroup
 	Models     []string `json:"models" gorm:"-"`
 	ChannelIDs []int    `json:"channel_ids" gorm:"-"`
@@ -107,6 +108,9 @@ func readGroupSpecs(db *gorm.DB, groups []ModelGroup) ([]ModelGroupSpec, error) 
 	}
 	for i := range specs {
 		slices.Sort(specs[i].Models)
+	}
+	if err := loadScopes(db, specs); err != nil {
+		return nil, err
 	}
 	return specs, nil
 }
@@ -207,6 +211,17 @@ func SaveModelGroup(actor Actor, spec ModelGroupSpec) (*ModelGroupSpec, error) {
 			if err != nil {
 				return err
 			}
+			// An inherited vendor list would grant every model on the first
+			// edit of a pre-migration group. Require an explicit initial subset.
+			if previous[0].VendorID == 0 && spec.VendorID > 0 && len(spec.Whitelist) == 0 {
+				return ErrOrganizationInput
+			}
+			if previous[0].VendorID != 0 && spec.VendorID == 0 {
+				return ErrOrganizationInput
+			}
+			if spec.VendorID != 0 {
+				spec.BaseRatio = old.BaseRatio
+			}
 			before, err = common.Marshal(previous[0])
 			if err != nil {
 				return err
@@ -220,6 +235,9 @@ func SaveModelGroup(actor Actor, spec ModelGroupSpec) (*ModelGroupSpec, error) {
 			if result.RowsAffected != 1 {
 				return ErrModelGroupConflict
 			}
+		}
+		if err := saveScope(tx, &spec); err != nil {
+			return err
 		}
 		if err := replaceGroupMembers(tx, &spec); err != nil {
 			return err

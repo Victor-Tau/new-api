@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
@@ -33,6 +34,27 @@ func modelPriceNotConfiguredError(c *gin.Context, modelName string, userId int) 
 	return errors.New(i18n.T(c, key, map[string]any{"Model": modelName}))
 }
 
+// PrepareRetailQuote freezes eligibility at admission. The public model name
+// selects both metadata and price overrides independently of the route.
+func PrepareRetailQuote(c *gin.Context, info *relaycommon.RelayInfo) error {
+	if info.OrganizationPrice != nil || info.PriceData.GroupRatioInfo.Retail != nil {
+		return nil
+	}
+	var site *model.Site
+	if c != nil && c.Request != nil {
+		site = model.RequestSite(c.Request.Context())
+	}
+	if (site == nil && domain.Current() != domain.Retail) || (site != nil && site.Kind != model.SiteRetail) {
+		return nil
+	}
+	quote, err := model.RetailQuoteForUser(info.UserId, info.GetOriginModelName())
+	if err != nil {
+		return err
+	}
+	info.PriceData.GroupRatioInfo = hosttypes.GroupRatioInfo{Retail: quote, GroupRatio: quote.Ratio, GroupSpecialRatio: -1}
+	return nil
+}
+
 // HandleGroupRatio checks for "auto_group" in the context and updates the group ratio and relayInfo.UsingGroup if present
 func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hosttypes.GroupRatioInfo {
 	groupRatioInfo := hosttypes.GroupRatioInfo{
@@ -47,6 +69,10 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 		relayInfo.UsingGroup = autoGroup.(string)
 	}
 
+	if relayInfo.PriceData.GroupRatioInfo.Retail != nil {
+		return relayInfo.PriceData.GroupRatioInfo
+	}
+	// Legacy offline pricing tools do not have a customer site.
 	// check user group special ratio
 	userGroupRatio, ok := ratio_setting.GetGroupGroupRatio(relayInfo.UserGroup, relayInfo.UsingGroup)
 	if ok {
@@ -71,6 +97,9 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 	billingModelName := info.GetBillingModelName()
 	modelPrice, usePrice := ratio_setting.GetModelPrice(billingModelName, false)
 
+	if err := PrepareRetailQuote(c, info); err != nil {
+		return hosttypes.PriceData{}, err
+	}
 	groupRatioInfo := HandleGroupRatio(c, info)
 
 	// Check if this model uses tiered_expr billing
@@ -100,13 +129,7 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 		var matchName string
 		modelRatio, success, matchName = ratio_setting.GetModelRatio(billingModelName)
 		if !success {
-			acceptUnsetRatio := false
-			if info.UserSetting.AcceptUnsetRatioModel {
-				acceptUnsetRatio = true
-			}
-			if !acceptUnsetRatio {
-				return hosttypes.PriceData{}, modelPriceNotConfiguredError(c, matchName, info.UserId)
-			}
+			return hosttypes.PriceData{}, modelPriceNotConfiguredError(c, matchName, info.UserId)
 		}
 		completionRatio = ratio_setting.GetCompletionRatio(billingModelName)
 		cacheRatio, _ = ratio_setting.GetCacheRatio(billingModelName)
@@ -211,6 +234,9 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 
 // ModelPriceHelperPerCall 按次/按量计费的 PriceHelper (MJ、Task)
 func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hosttypes.PriceData, error) {
+	if err := PrepareRetailQuote(c, info); err != nil {
+		return hosttypes.PriceData{}, err
+	}
 	groupRatioInfo := HandleGroupRatio(c, info)
 
 	modelPrice, success := ratio_setting.GetModelPrice(info.OriginModelName, true)
@@ -218,24 +244,12 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 	var modelRatio float64
 
 	if !success {
-		defaultPrice, ok := ratio_setting.GetDefaultModelPriceMap()[info.OriginModelName]
-		if ok {
-			modelPrice = defaultPrice
-			usePrice = true
-		} else {
-			var ratioSuccess bool
-			var matchName string
-			modelRatio, ratioSuccess, matchName = ratio_setting.GetModelRatio(info.OriginModelName)
-			acceptUnsetRatio := false
-			if info.UserSetting.AcceptUnsetRatioModel {
-				acceptUnsetRatio = true
-			}
-			if !ratioSuccess && !acceptUnsetRatio {
-				return hosttypes.PriceData{}, modelPriceNotConfiguredError(c, matchName, info.UserId)
-			}
+		var matchName string
+		modelRatio, success, matchName = ratio_setting.GetModelRatio(info.OriginModelName)
+		if !success {
+			return hosttypes.PriceData{}, modelPriceNotConfiguredError(c, matchName, info.UserId)
 		}
 	}
-
 	var quota int
 	freeModel := false
 
@@ -279,17 +293,20 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 }
 
 func HasModelBillingConfig(modelName string) bool {
-	if _, ok := ratio_setting.GetModelPrice(modelName, false); ok {
-		return true
+	name := resolveBillingModelName(modelName)
+	if billing_setting.GetBillingMode(name) == billing_setting.BillingModeTieredExpr {
+		expr, ok := billing_setting.GetBillingExpr(name)
+		if !ok || strings.TrimSpace(expr) == "" {
+			return false
+		}
+		_, err := billingexpr.CompileFromCache(expr)
+		return err == nil
 	}
-	if _, ok, _ := ratio_setting.GetModelRatio(modelName); ok {
-		return true
+	if price, ok := ratio_setting.GetModelPrice(name, false); ok {
+		return price >= 0
 	}
-	if billing_setting.GetBillingMode(modelName) != billing_setting.BillingModeTieredExpr {
-		return false
-	}
-	expr, ok := billing_setting.GetBillingExpr(modelName)
-	return ok && strings.TrimSpace(expr) != ""
+	ratio, ok, _ := ratio_setting.GetModelRatio(name)
+	return ok && ratio >= 0
 }
 
 // HasPriceOrRatioEntry reports whether name has a configured price, ratio, or

@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -29,13 +30,12 @@ func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string
 		// The pricing cache is shared by all viewers.
 		groups := make([]string, 0, len(item.EnableGroup))
 		for _, group := range item.EnableGroup {
-			if _, ok := usableGroup[group]; ok || group == "all" {
+			if _, ok := usableGroup[group]; ok || group == "all" && domain.Current() != domain.Retail {
 				groups = append(groups, group)
 			}
 		}
 		if len(groups) > 0 {
-			item.EnableGroup = groups
-			filtered = append(filtered, item)
+			filtered = append(filtered, item.WithGroups(groups))
 		}
 	}
 	return filtered
@@ -72,8 +72,23 @@ func organizationPricing(c *gin.Context) {
 		}
 	}
 	items := make([]gin.H, 0, len(models))
-	for _, name := range slices.Sorted(maps.Keys(models)) {
-		items = append(items, gin.H{"model_name": name, "enable_groups": models[name], "prices": prices[name]})
+	names := slices.Sorted(maps.Keys(models))
+	vendors := map[int]string{}
+	vendorIDs := map[string]int{}
+	if domain.Current() == domain.Enterprise {
+		catalog, err := model.ReadPermissionCatalog(model.DB.WithContext(c.Request.Context()))
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		for _, vendor := range catalog.Vendors {
+			vendors[vendor.Id] = vendor.Name
+		}
+		vendorIDs = catalog.VendorIDs(names)
+	}
+	for _, name := range names {
+		id := vendorIDs[name]
+		items = append(items, gin.H{"model_name": name, "enable_groups": models[name], "prices": prices[name], "vendor_id": id, "vendor_name": vendors[id]})
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"success":      true,
@@ -89,29 +104,49 @@ func GetPricing(c *gin.Context) {
 		return
 	}
 	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
-	usableGroup := service.GetUserUsableGroups(userGroup)
+	access := service.RequestRetailAccess(c, userGroup)
+	usableGroup := access.Groups
 	pricing := filterPricingByUsableGroups(model.GetPricing(), usableGroup)
-	groupRatio := ratio_setting.GetGroupRatioCopy()
-	for group := range groupRatio {
-		if _, ok := usableGroup[group]; !ok {
-			delete(groupRatio, group)
-			continue
+	policy := requestModelListPolicy(c)
+	pricing = slices.DeleteFunc(pricing, func(item model.Pricing) bool {
+		return !policy.allows(item.ModelName)
+	})
+	c.Header("Cache-Control", "private, no-store")
+	if err := model.ApplyRetailPricing(c.GetInt("id"), pricing); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	groupRatio := map[string]float64{}
+	for group := range usableGroup {
+		if group != "auto" {
+			groupRatio[group] = 1
 		}
-		if userGroup != "" {
-			if ratio, ok := ratio_setting.GetGroupGroupRatio(userGroup, group); ok {
-				groupRatio[group] = ratio
+	}
+	visible := map[int]bool{}
+	endpoints := map[string]common.EndpointInfo{}
+	allEndpoints := model.GetSupportedEndpointMap()
+	for _, item := range pricing {
+		visible[item.VendorID] = true
+		for _, kind := range item.SupportedEndpointTypes {
+			if e, ok := allEndpoints[string(kind)]; ok {
+				endpoints[string(kind)] = e
 			}
 		}
 	}
-
+	vendors := []model.PricingVendor{}
+	for _, v := range model.GetVendors() {
+		if visible[v.ID] {
+			vendors = append(vendors, v)
+		}
+	}
 	c.JSON(200, gin.H{
 		"success":            true,
 		"data":               pricing,
-		"vendors":            model.GetVendors(),
+		"vendors":            vendors,
 		"group_ratio":        groupRatio,
 		"usable_group":       usableGroup,
-		"supported_endpoint": model.GetSupportedEndpointMap(),
-		"auto_groups":        service.GetUserAutoGroup(userGroup),
+		"supported_endpoint": endpoints,
+		"auto_groups":        access.Order,
 		"model_order":        service.BuildModelSquareOrder(pricing),
 		"pricing_version":    "a42d372ccf0b5dd13ecf71203521f9d2",
 	})

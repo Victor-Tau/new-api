@@ -33,6 +33,7 @@ import (
 	"github.com/QuantumNous/new-api/pluginkit"
 	"github.com/QuantumNous/new-api/plugins"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-contrib/gzip"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -937,6 +938,22 @@ export const native = {
 	require.NoError(t, model.DB.Create(&channel).Error)
 	require.NoError(t, channel.AddAbilities(model.DB))
 	const path = "/api/projects/demo/deployments?api-version=v1"
+	// Self-use cannot expose a missing price. Explicit zero, however, is
+	// a valid price and does not weaken the token's model restrictions.
+	previousPrices, previousRatios := ratio_setting.ModelPrice2JSONString(), ratio_setting.ModelRatio2JSONString()
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(previousPrices))
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(previousRatios))
+	})
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"private":1}`))
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{}`))
+	unpriced := httptest.NewRequest(http.MethodGet, path, nil)
+	unpriced.Header.Set("Api-Key", "listing")
+	denied := httptest.NewRecorder()
+	outer.ServeHTTP(denied, unpriced)
+	require.Equal(t, http.StatusOK, denied.Code)
+	assert.JSONEq(t, `{"project":"demo","api":"v1","value":[]}`, denied.Body.String())
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"private":1,"public":0}`))
 	for _, tc := range []struct {
 		path, auth, key, body string
 		status                int

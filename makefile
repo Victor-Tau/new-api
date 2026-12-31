@@ -11,7 +11,7 @@ RELEASE_COMMIT ?= $(shell git rev-parse HEAD)
 RELEASE_TIME ?= $(shell date -u +%FT%TZ)
 export RELEASE_VERSION RELEASE_COMMIT RELEASE_TIME
 
-.PHONY: all build-tokenkit-rust build-cpr-gateway build-linux-amd64 build-web build-all-web start-api dev dev-api dev-api-rebuild dev-web reset-setup test
+.PHONY: all build-shared-relay build-tokenkit-rust build-cpr-gateway build-linux-amd64 build-web build-all-web start-api dev dev-api dev-api-rebuild dev-web reset-setup test
 
 all: build-all-web start-api
 
@@ -29,6 +29,16 @@ build-web:
 build-all-web: build-web
 	@cd $(WEB_DIR) && VITE_REACT_APP_VERSION="$$RELEASE_VERSION" bun run build:customer
 
+# Keep the two Rust runtimes private to their archives. TokenKit preserves
+# unwinding and the system allocator, Relay has a dedicated jemalloc heap.
+relay-exports = relay_execution relay_prefix relay_dispatch relay_open relay_close relay_wait relay_apply relay_persist relay_allocator relay_buffer relay_free
+build-shared-relay:
+	@cd internal/sharedrelay/engine && cargo build --release --locked --target-dir target $(RELAY_CARGO_FLAGS)
+	@cd internal/sharedrelay/engine/target/release && \
+		ld -r $(addprefix -u ,$(relay-exports)) libshared_relay.a -o relay.o && \
+		objcopy --wildcard --keep-global-symbol='relay_*' --strip-debug relay.o && \
+		ar rcs librelay_host.a relay.o
+
 build-tokenkit-rust:
 	@cd tokenkit/rust && cargo build --release --locked --target-dir target
 
@@ -38,13 +48,13 @@ build-cpr-gateway:
 	@cp cpr-transfer/target/x86_64-unknown-linux-gnu/release/cpr-transfer internal/cprgateway/dist/cpr-transfer
 	@readelf -l internal/cprgateway/dist/cpr-transfer | awk '/INTERP/ {exit 1} /Program Headers/ {found=1} END {if (!found) exit 1}'
 
-build-linux-amd64: build-tokenkit-rust build-cpr-gateway
+build-linux-amd64: build-shared-relay build-tokenkit-rust build-cpr-gateway
 	@$(MAKE) assemble-linux-amd64
 
 # Use the same target, profile and compiler flags for cached dependencies.
 # The cache holds Go packages only. Both payloads are replaced before linking.
 release-go = GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=1 GOWORK=off go build -trimpath -pgo="$$profile"
-release-tags = tokenkit_rust,netgo,osusergo,cpr_gateway,release_bundle
+release-tags = relay_rust,tokenkit_rust,netgo,osusergo,cpr_gateway,release_bundle
 release-profile = GOWORK=off go mod download github.com/MoeForge/moejs && profile=$$(GOWORK=off go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo
 
 warm-linux-amd64:
@@ -55,7 +65,7 @@ warm-linux-amd64:
 assemble-linux-amd64:
 	@git check-ref-format "refs/tags/$$RELEASE_VERSION" || { echo "Set RELEASE_VERSION to a valid release tag"; exit 1; }
 	@test -s web/dist/index.html && test -s tokenkit/rust/target/release/libtokenkit.a && test -x internal/cprgateway/dist/cpr-transfer
-	@test -s internal/cprgateway/dist/cpr-transfer
+	@test -s internal/cprgateway/dist/cpr-transfer && test -s internal/sharedrelay/engine/target/release/librelay_host.a
 	@mkdir -p build
 	@rm -rf internal/releasebundle/dist
 	@cp -R web/dist internal/releasebundle/dist

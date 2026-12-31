@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useFieldArray, useForm } from 'react-hook-form'
+import { useFieldArray, useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -58,14 +58,14 @@ const emailGroupSchema = z.object({
     .array(z.object({ suffix: z.string(), group: z.string() }))
     .nullable(),
 })
-const ratiosSchema = z.record(z.string(), z.number())
+const discountSchema = z.object({
+  discounts: z.array(z.object({ name: z.string() })),
+})
 
 type VIPForm = {
   enabled: boolean
   windowDays: number
-  tiers: Array<
-    z.infer<typeof tierSettingsSchema>['tiers'][number] & { ratio: number }
-  >
+  tiers: z.infer<typeof tierSettingsSchema>['tiers']
   emailEnabled: boolean
   applyOnBind: boolean
   rules: Array<{ suffix: string; group: string }>
@@ -82,29 +82,30 @@ function parseOption<T>(raw: string, schema: z.ZodType<T>): T | undefined {
 export function VipManagementSection({
   settings,
 }: {
-  settings: BillingSettings
+  settings: Pick<
+    BillingSettings,
+    'VipTierSetting' | 'EmailGroupRules' | 'RetailPricing'
+  >
 }) {
   const { t } = useTranslation()
   const vip = parseOption(settings.VipTierSetting, tierSettingsSchema)
   const email = parseOption(settings.EmailGroupRules, emailGroupSchema)
-  const ratios = parseOption(settings.TopupGroupRatio, ratiosSchema)
-  const groups = parseOption(settings.GroupRatio, ratiosSchema)
-
-  if (!vip || !email || !ratios) {
+  const groups = parseOption(settings.RetailPricing, discountSchema)
+  if (!vip || !email || !groups) {
     return <p role='alert'>{t('VIP settings could not be loaded')}</p>
   }
 
   const values: VIPForm = {
     enabled: vip.enabled,
     windowDays: vip.window_days,
-    tiers: vip.tiers.map((tier) => ({ ...tier, ratio: ratios[tier.key] ?? 1 })),
+    tiers: vip.tiers,
     emailEnabled: email.enabled,
     applyOnBind: email.apply_on_bind,
     rules: email.rules ?? [],
   }
-  const discountGroups = Object.keys(groups ?? {}).filter(
-    (group) => !['default', 'vip', 'svip'].includes(group)
-  )
+  const discountGroups = groups.discounts
+    .map((group) => group.name)
+    .filter((name) => !/^VIP[0-5]$/.test(name))
   return (
     <VipManagementForm defaultValues={values} discountGroups={discountGroups} />
   )
@@ -120,6 +121,10 @@ function VipManagementForm({
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const form = useForm({ defaultValues })
+  const [enabled, emailEnabled, applyOnBind] = useWatch({
+    control: form.control,
+    name: ['enabled', 'emailEnabled', 'applyOnBind'],
+  })
   const rules = useFieldArray({ control: form.control, name: 'rules' })
 
   const save = useMutation({
@@ -142,9 +147,6 @@ function VipManagementForm({
             apply_on_bind: values.applyOnBind,
             rules: values.rules,
           },
-          topup_ratios: Object.fromEntries(
-            values.tiers.map(({ key, ratio }) => [key, ratio])
-          ),
         }
       )
       return requireServerSuccess(response.data)
@@ -180,7 +182,7 @@ function VipManagementForm({
             <div className='flex items-center gap-3'>
               <Switch
                 id='vip-enabled'
-                checked={form.watch('enabled')}
+                checked={enabled}
                 onCheckedChange={(checked) =>
                   form.setValue('enabled', checked, { shouldDirty: true })
                 }
@@ -207,13 +209,13 @@ function VipManagementForm({
               {defaultValues.tiers.map(({ key, level }, index) => (
                 <fieldset
                   key={key}
-                  className='grid gap-3 rounded-md border p-3 sm:grid-cols-3'
+                  className='grid gap-3 rounded-md border p-3 sm:grid-cols-2'
                 >
                   <legend className='px-1 text-sm font-medium'>{key}</legend>
                   <div className='grid gap-2'>
-                    <Label htmlFor={key + '-name'}>{t('Tier name')}</Label>
+                    <Label htmlFor={`${key}-name`}>{t('Tier name')}</Label>
                     <Input
-                      id={key + '-name'}
+                      id={`${key}-name`}
                       required
                       {...form.register(`tiers.${index}.name`, {
                         required: true,
@@ -221,11 +223,11 @@ function VipManagementForm({
                     />
                   </div>
                   <div className='grid gap-2'>
-                    <Label htmlFor={key + '-threshold'}>
+                    <Label htmlFor={`${key}-threshold`}>
                       {t('Growth threshold')}
                     </Label>
                     <Input
-                      id={key + '-threshold'}
+                      id={`${key}-threshold`}
                       type='number'
                       min={0}
                       step='any'
@@ -238,44 +240,29 @@ function VipManagementForm({
                       })}
                     />
                   </div>
-                  <div className='grid gap-2'>
-                    <Label htmlFor={key + '-ratio'}>{t('Top-up Ratio')}</Label>
-                    <Input
-                      id={key + '-ratio'}
-                      type='number'
-                      min={0}
-                      step='any'
-                      required
-                      {...form.register(`tiers.${index}.ratio`, {
-                        valueAsNumber: true,
-                        required: true,
-                        min: 0,
-                      })}
-                    />
-                  </div>
                 </fieldset>
               ))}
             </div>
           </div>
         </SettingsCard>
-        <SettingsCard title={t('Email Domain Discounts')}>
+        <SettingsCard title={t('Student discounts')}>
           <div className='grid gap-4'>
             <div className='flex items-center gap-3'>
               <Switch
                 id='vip-email-enabled'
-                checked={form.watch('emailEnabled')}
+                checked={emailEnabled}
                 onCheckedChange={(checked) =>
                   form.setValue('emailEnabled', checked, { shouldDirty: true })
                 }
               />
               <Label htmlFor='vip-email-enabled'>
-                {t('Enable email domain discounts')}
+                {t('Enable student discounts')}
               </Label>
             </div>
             <div className='flex items-center gap-3'>
               <Switch
                 id='vip-email-bind'
-                checked={form.watch('applyOnBind')}
+                checked={applyOnBind}
                 onCheckedChange={(checked) =>
                   form.setValue('applyOnBind', checked, { shouldDirty: true })
                 }
@@ -293,11 +280,11 @@ function VipManagementForm({
                 className='grid items-end gap-3 sm:grid-cols-[1fr_1fr_auto]'
               >
                 <div className='grid gap-2'>
-                  <Label htmlFor={rule.id + '-suffix'}>
+                  <Label htmlFor={`${rule.id}-suffix`}>
                     {t('Domain suffix')}
                   </Label>
                   <Input
-                    id={rule.id + '-suffix'}
+                    id={`${rule.id}-suffix`}
                     placeholder='edu.cn'
                     required
                     {...form.register(`rules.${index}.suffix`, {
@@ -306,11 +293,11 @@ function VipManagementForm({
                   />
                 </div>
                 <div className='grid gap-2'>
-                  <Label htmlFor={rule.id + '-group'}>
+                  <Label htmlFor={`${rule.id}-group`}>
                     {t('Discount group')}
                   </Label>
                   <NativeSelect
-                    id={rule.id + '-group'}
+                    id={`${rule.id}-group`}
                     className='w-full'
                     required
                     {...form.register(`rules.${index}.group`, {

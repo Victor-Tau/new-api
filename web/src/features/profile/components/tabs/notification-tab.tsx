@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Bell, Loader2, Mail, Server, Webhook } from 'lucide-react'
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -25,7 +25,6 @@ import { PasswordInput } from '@/components/password-input'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Switch } from '@/components/ui/switch'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
   SettingsControlChildren,
@@ -76,8 +75,13 @@ export function NotificationTab({
   const role = profile?.role ?? 0
   const isAdmin = role >= ROLE.ADMIN
   const [loading, setLoading] = useState(false)
-  const [settings, setSettings] = useState(() => normalizeUserSettings())
-  const [thresholdInput, setThresholdInput] = useState('')
+  const [source, setSource] = useState(profile?.setting)
+  const [settings, setSettings] = useState(() => normalizeUserSettings(source))
+  const [thresholdInput, setThresholdInput] = useState(() =>
+    settings.quota_warning_threshold
+      ? String(quotaUnitsToDollars(settings.quota_warning_threshold))
+      : ''
+  )
 
   // Update form field helper
   const updateField = useCallback(
@@ -90,24 +94,21 @@ export function NotificationTab({
     []
   )
 
-  useEffect(() => {
-    if (profile?.setting) {
-      const next = normalizeUserSettings(profile.setting)
-      setSettings(next)
-      // 0 means the site default and shows as an empty input.
-      setThresholdInput(
-        next.quota_warning_threshold
-          ? String(quotaUnitsToDollars(next.quota_warning_threshold))
-          : ''
-      )
-    }
-  }, [profile])
+  if (source !== profile?.setting) {
+    setSource(profile?.setting)
+    const next = normalizeUserSettings(profile?.setting)
+    setSettings(next)
+    setThresholdInput(
+      next.quota_warning_threshold
+        ? String(quotaUnitsToDollars(next.quota_warning_threshold))
+        : ''
+    )
+  }
 
   const handleSave = async () => {
     try {
       setLoading(true)
-      const { record_ip_log: _recordIpLog, ...notificationSettings } = settings
-      const response = await updateUserSettings(notificationSettings)
+      const response = await updateUserSettings(settings)
 
       if (response.success) {
         toast.success(t('Settings updated successfully'))
@@ -404,39 +405,6 @@ export function NotificationTab({
           </div>
         </>
       )}
-
-      {/* Divider */}
-      <div className='border-t' />
-
-      {/* Preferences Section */}
-      <div className='space-y-3'>
-        <div>
-          <h4 className='text-sm font-medium'>{t('Preferences')}</h4>
-          <p className='text-muted-foreground mt-1 text-xs'>
-            {t('Configure your account behavior preferences')}
-          </p>
-        </div>
-
-        {/* Accept Unset Model Price */}
-        <div className='flex items-start justify-between gap-3 rounded-lg border p-3 sm:items-center sm:p-4'>
-          <div className='space-y-0.5'>
-            <Label htmlFor='acceptUnsetPrice'>
-              {t('Accept Unpriced Models')}
-            </Label>
-            <p className='text-muted-foreground text-xs sm:text-sm'>
-              {t('Allow using models without price configuration')}
-            </p>
-          </div>
-          <Switch
-            id='acceptUnsetPrice'
-            className='shrink-0'
-            checked={settings.accept_unset_model_ratio_model}
-            onCheckedChange={(checked) =>
-              updateField('accept_unset_model_ratio_model', checked)
-            }
-          />
-        </div>
-      </div>
 
       {/* Save Button */}
       <div className='flex justify-end'>

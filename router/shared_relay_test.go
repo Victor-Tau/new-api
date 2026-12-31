@@ -95,8 +95,10 @@ func TestSharedRelaySiteCutover(t *testing.T) {
 	engine := gin.New()
 	engine.Use(middleware.RequestId(), middleware.I18n())
 	site := publication.Hold(DomainRouter(engine, owner, WebAssets{}))
+	const clientIP = "192.0.2.75"
 	call := func(root, body string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodPost, "/"+root+"/v1/chat/completions", strings.NewReader(body))
+		request.RemoteAddr = clientIP + ":17220"
 		request.Header.Set("Authorization", "Bearer sk-"+key.Key)
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("Cookie", "site-secret")
@@ -162,6 +164,9 @@ func TestSharedRelaySiteCutover(t *testing.T) {
 		} else {
 			assert.Equal(t, model.RelaySettled, a.State)
 			assert.Equal(t, 100, a.ActualQuota)
+			if owner == domain.Enterprise {
+				assert.Contains(t, a.Meter, `"client_ip":"`+clientIP+`"`)
+			}
 			assert.Contains(t, a.Receipt, `"total_tokens":3000`)
 		}
 	}
@@ -184,8 +189,33 @@ func TestSharedRelaySiteCutover(t *testing.T) {
 		require.Len(t, logs, 4)
 		for _, row := range logs {
 			assert.Equal(t, 100, row.Quota)
+			assert.Equal(t, clientIP, row.Ip)
+			var amounts map[string]any
+			require.NoError(t, common.UnmarshalJsonStr(row.Other, &amounts))
+			assert.Equal(t, "1", amounts["base_usd"])
+			assert.Equal(t, "1", amounts["charged_usd"])
+			require.Len(t, amounts["retail_steps"], 1)
 		}
+		catalog := func(path string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodGet, "/"+prefix+"/v1/models"+path, nil)
+			req.Header.Set("Authorization", "Bearer sk-"+key.Key)
+			rec := httptest.NewRecorder()
+			site.ServeHTTP(rec, req)
+			return rec
+		}
+		before := catalog("")
+		require.Equal(t, 200, before.Code, "%s", before.Body)
+		require.Equal(t, 1, strings.Count(before.Body.String(), `"id":"X"`))
+		require.Equal(t, 200, catalog("/X").Code)
+		require.NoError(t, model.DB.Model(&user).UpdateColumn("setting", `{"permission_groups":["A"]}`).Error)
+		assert.NotContains(t, catalog("").Body.String(), `"id":"X"`)
+		assert.Equal(t, 404, catalog("/X").Code)
+		assert.GreaterOrEqual(t, call(prefix, organizationChat).Code, 400)
+		assert.EqualValues(t, 5, calls.Load())
+		require.NoError(t, model.DB.First(&user, key.UserId).Error)
+		assert.EqualValues(t, 200, user.Quota)
 		checkSubscriptionReplay(t, key)
+		checkPermissionCatalog(t, key, catalog)
 	}
 }
 
@@ -229,6 +259,13 @@ func installChatPolicy(t *testing.T, owner string) {
 	s := publication.Snapshot{Target: owner, Version: 3, ExpiresAt: time.Now().Add(time.Hour).Unix(),
 		Channels: []publication.Channel{{ID: 8, Type: constant.ChannelTypeOpenAI, Models: "X", Group: "VIP0"}},
 		Options:  []model.Option{{Key: "ModelPrice", Value: `{"X":1}`}}}
+	if owner == domain.Retail && os.Getenv("TEST_CHAT_OWNER") != "" {
+		s.Catalog = &model.PermissionCatalog{Vendors: []model.Vendor{{Id: 1, Name: "Claude", Status: 1}}, Models: []model.Model{{Id: 1, VendorID: 1, ModelName: "X", Status: 1}}}
+		s.Groups = []model.ModelGroupSpec{
+			{ModelGroup: model.ModelGroup{ID: 9, Code: "A", Name: "A", Enabled: true, BaseRatio: 1, Version: 1}, GroupScope: model.GroupScope{VendorID: 1, Blacklist: []string{"X"}}, ChannelIDs: []int{8}},
+			{ModelGroup: model.ModelGroup{ID: 10, Code: "B", Name: "B", Enabled: true, BaseRatio: 1, Version: 1}, GroupScope: model.GroupScope{VendorID: 1}, Models: []string{"X"}, ChannelIDs: []int{8}},
+		}
+	}
 	if owner == domain.Enterprise {
 		s.Channels[0].Variant = model.ChannelVariantDigest(model.Channel{Id: 8, Type: constant.ChannelTypeOpenAI, Models: "X"})
 		s.Groups = []model.ModelGroupSpec{{ModelGroup: model.ModelGroup{ID: 9, Code: "standard", Name: "Standard", Enabled: true, BaseRatio: 1, Version: 1}, Models: []string{"X"}, ChannelIDs: []int{8}}}
@@ -261,6 +298,11 @@ func installChatPayer(t *testing.T, owner string) (string, model.Token) {
 		site, err := model.SiteByPath(db, "retail")
 		require.NoError(t, err)
 		user := model.User{Username: "customer", Status: common.UserStatusEnabled, Role: common.RoleCommonUser, Group: "VIP0", Quota: 700}
+		if os.Getenv("TEST_CHAT_OWNER") != "" {
+			user.Setting = `{"permission_groups":["A","B"]}`
+			key.Group = "auto"
+			require.NoError(t, key.SetAutoGroups([]string{"A", "B"}))
+		}
 		require.NoError(t, db.Omit("AffCode").Create(&user).Error)
 		key.UserId = user.Id
 		key.SiteID = site.ID
@@ -377,7 +419,6 @@ func TestPrivateExecutor(t *testing.T) {
 		routes.Channels = append(routes.Channels, publication.Channel{ID: 11, Type: constant.ChannelTypeCPR, Models: "X-cpr", BaseURL: os.Getenv("TEST_BASE_URL"), CredentialRef: "CHANNEL_11",
 			Execution: &publication.Execution{Setting: new(`{"responses_websocket_enabled":true}`), Settings: `{"cpr":{"profile":"test","mode":"private","private_ws":true,"sample_permyriad":10000}}`}})
 	}
-	sharedrelay.RegisterWebSockets(t.Context(), mux, func() (*publication.Snapshot, error) { return &routes, nil })
 	require.NoError(t, sharedrelay.Register(t.Context(), mux, dir, func() (*publication.Snapshot, error) { return &routes, nil }))
 	certs := x509.NewCertPool()
 	roots, err := os.ReadFile(filepath.Join(dir, "root.crt"))
@@ -432,4 +473,92 @@ func checkSubscriptionReplay(t *testing.T, owner model.Token) {
 			assert.Equal(t, 700, key.RemainQuota)
 		}
 	}
+}
+
+// Check the public, account and narrower key views of one published catalog.
+// Only the exact public name may grant a price or an exception.
+func checkPermissionCatalog(t *testing.T, key model.Token, catalog func(string) *httptest.ResponseRecorder) {
+	t.Helper()
+	mux := http.NewServeMux()
+	require.NoError(t, publication.Register(mux))
+	s := publication.Snapshot{Version: 4, Target: domain.Retail, ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		Catalog: &model.PermissionCatalog{Vendors: []model.Vendor{{Id: 1, Name: "Claude", Status: 1}, {Id: 2, Name: "Other", Status: 1}},
+			Models: []model.Model{{Id: 1, ModelName: "Opus", VendorID: 1, Status: 1}, {Id: 2, ModelName: "Fable", VendorID: 1, Status: 1}, {Id: 3, ModelName: "Alias", VendorID: 1, Status: 1}, {Id: 4, ModelName: "Other", VendorID: 2, Status: 1}}},
+		Groups: []model.ModelGroupSpec{
+			{ModelGroup: model.ModelGroup{ID: 11, Code: "claude_opus", Name: "Opus", Enabled: true, Version: 1, BaseRatio: 1}, GroupScope: model.GroupScope{VendorID: 1, Whitelist: []string{"Opus", "Alias"}, Public: true}, Models: []string{"Opus", "Alias"}, ChannelIDs: []int{8}},
+			{ModelGroup: model.ModelGroup{ID: 12, Code: "claude_fable", Name: "Fable", Enabled: true, Version: 1, BaseRatio: 1}, GroupScope: model.GroupScope{VendorID: 1, Whitelist: []string{"Fable"}}, Models: []string{"Fable"}, ChannelIDs: []int{8}},
+		},
+		Options:  []model.Option{{Key: "ModelPrice", Value: `{"Opus":0,"Fable":1,"Other":1}`}},
+		Channels: []publication.Channel{{ID: 8, Type: constant.ChannelTypeOpenAI, Models: "Opus,Fable,Alias,Other", Group: "VIP0", ModelMapping: `{"Alias":"Opus"}`}},
+	}
+	apply := func() {
+		data, err := common.Marshal(s)
+		require.NoError(t, err)
+		payload, err := common.Marshal(gin.H{"checksum": sharedrelay.Digest(data), "payload": common.RawMessage(data)})
+		require.NoError(t, err)
+		resp := meshtest.Call(t, mux, domain.Platform, domain.Retail, "/configuration/apply", payload)
+		require.Equal(t, 200, resp.Code, "%s", resp.Body)
+	}
+	apply()
+	db := model.DB
+	grant := func(raw string) {
+		require.NoError(t, db.Model(&model.User{}).Where("id=?", key.UserId).UpdateColumn("setting", raw).Error)
+	}
+	require.NoError(t, db.Model(&key).Updates(map[string]any{"group": "claude_opus", "auto_groups": ""}).Error)
+	check := func(id int, expected ...string) {
+		t.Helper()
+		run := func(handler gin.HandlerFunc) []byte {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+			c.Set("id", id)
+			handler(c)
+			require.Equal(t, 200, rec.Code, "%s", rec.Body)
+			return rec.Body.Bytes()
+		}
+		var pricing struct {
+			Data    []model.Pricing
+			Vendors []model.PricingVendor
+		}
+		require.NoError(t, common.Unmarshal(run(controller.GetPricing), &pricing))
+		var names []string
+		for _, row := range pricing.Data {
+			names = append(names, row.ModelName)
+		}
+		require.ElementsMatch(t, expected, names)
+		if len(expected) > 0 {
+			require.Len(t, pricing.Vendors, 1)
+			assert.Equal(t, "Claude", pricing.Vendors[0].Name)
+		} else {
+			assert.Empty(t, pricing.Vendors)
+		}
+		if id != 0 {
+			var playground struct{ Data []string }
+			require.NoError(t, common.Unmarshal(run(controller.GetUserModels), &playground))
+			assert.ElementsMatch(t, expected, playground.Data)
+			var dashboard struct{ Data map[int][]string }
+			require.NoError(t, common.Unmarshal(run(controller.DashboardListModels), &dashboard))
+			assert.ElementsMatch(t, expected, dashboard.Data[constant.ChannelTypeOpenAI])
+		}
+	}
+	check(0, "Opus")
+	grant(`{"permission_groups":["claude_opus"]}`)
+	check(key.UserId, "Opus")
+	grant(`{"permission_groups":["claude_opus","claude_fable"]}`)
+	check(key.UserId, "Opus", "Fable")
+	rec := catalog("")
+	require.Equal(t, 200, rec.Code, "%s", rec.Body)
+	assert.Contains(t, rec.Body.String(), `"id":"Opus"`)
+	assert.NotContains(t, rec.Body.String(), "Fable")
+	assert.Equal(t, 404, catalog("/Fable").Code)
+	assert.Equal(t, 404, catalog("/Alias").Code)
+	s.Version++
+	s.Options[0].Value = `{"Fable":1}`
+	apply()
+	check(0)
+	check(key.UserId, "Fable")
+	assert.Equal(t, 404, catalog("/Opus").Code)
+	grant(`{"permission_groups":[]}`)
+	check(key.UserId)
+	assert.Equal(t, 403, catalog("").Code)
 }

@@ -676,12 +676,21 @@ func TokenAuth() func(c *gin.Context) {
 		}
 
 		userCache.WriteContext(c)
-
+		c.Set("id", token.UserId)
 		userGroup := userCache.Group
 		tokenGroup := token.Group
 		if token.OrganizationID != 0 {
 			if tokenGroup == "" || token.MemberID <= 0 || len(parts) != 1 {
 				abortTokenAuthMessage(c, http.StatusForbidden, common.TranslateMessage(c, i18n.MsgTokenInvalid))
+				return
+			}
+			userGroup = tokenGroup
+		} else if access := service.RequestRetailAccess(c, userGroup); domain.Current() == domain.Retail {
+			if tokenGroup == "" {
+				tokenGroup = access.Default
+			}
+			if !access.Allows(tokenGroup) {
+				abortTokenAuthMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgAuthTokenGroupForbidden, map[string]any{"Group": tokenGroup}))
 				return
 			}
 			userGroup = tokenGroup
@@ -765,7 +774,7 @@ func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) e
 			common.SysError(common.LogText("failed to parse auto groups for token %d: %v", token.Id, err))
 			autoGroups = []string{}
 			common.SetContextKey(c, constant.ContextKeyTokenAutoGroups, autoGroups)
-		} else if len(autoGroups) > 0 {
+		} else if len(autoGroups) > 0 || domain.Current() == domain.Retail {
 			common.SetContextKey(c, constant.ContextKeyTokenAutoGroups, autoGroups)
 		}
 	}

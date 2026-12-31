@@ -203,8 +203,12 @@ export async function resetUserTwoFA(
 /**
  * Get all available groups
  */
-export async function getGroups(): Promise<ApiResponse<string[]>> {
-  const res = await api.get('/api/group/')
+export async function getGroups(
+  scope?: 'permissions'
+): Promise<ApiResponse<string[]>> {
+  const res = scope
+    ? await api.get('/api/group/', { params: { scope } })
+    : await api.get('/api/group/')
   return res.data
 }
 

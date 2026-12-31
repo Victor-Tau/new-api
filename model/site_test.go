@@ -172,7 +172,7 @@ func TestOrganizationUsernameIndexMigration(t *testing.T) {
 
 func setupOrganizationProvisioning(t *testing.T) (*gorm.DB, Actor) {
 	t.Helper()
-	db := useModelDatabase(t, &User{}, &AuthFlow{}, &UserSession{}, &Token{}, &OrganizationWallet{})
+	db := useModelDatabase(t, &User{}, &AuthFlow{}, &UserSession{}, &Token{}, &OrganizationWallet{}, &Option{})
 	require.NoError(t, migrateSites(db, ""))
 	platform, err := SiteByPath(db, SitePlatform)
 	require.NoError(t, err)
@@ -418,7 +418,7 @@ func TestRetailEmailDiscountRetainsVIPLevel(t *testing.T) {
 		return err
 	}))
 	require.NoError(t, db.First(&user).Error)
-	assert.Equal(t, "VIP1-edu", user.Group)
+	assert.Equal(t, "VIP1", user.Group)
 	assert.Equal(t, "edu", user.GetSetting().EmailGroup)
 	assert.Equal(t, 120, user.Quota)
 }

@@ -1,7 +1,6 @@
 package sharedrelay
 
 import (
-	"bufio"
 	"net/http"
 	"os"
 	"testing"
@@ -30,27 +29,26 @@ export function egress() { return {action: "reject", code: "local.stop", message
 	request_plugin_setting.ApplyPublishedInstances(request_plugin_setting.Instances{{ID: "guard", Name: "Guard", Plugin: "local-egress", Enabled: true, Config: common.RawMessage("{}")}})
 	f.snapshot.Channels[0].Execution = &publication.Execution{Setting: new(`{"request_plugins":["guard"]}`)}
 	f.candidate.Protocol = string(types.RelayFormatOpenAI)
-	f.body, err = common.Marshal(Request{
+	meta, err := encodeHeader(Request{
 		Path:   "/v1/chat/completions",
 		Header: http.Header{"Content-Type": []string{"application/json"}},
-		Group:  "vip", IngressGroup: "vip", Data: f.body,
+		Group:  "vip", IngressGroup: "vip",
 	})
 	require.NoError(t, err)
+	f.body = append(meta, f.body...)
 	f.candidate.Digest = Digest(f.body)
 	exec := f.authorize(t)
 	w := f.invoke(executePath, exec)
 	require.Zero(t, f.calls.Load())
 	require.Equal(t, http.StatusOK, w.Code)
-	scanner := bufio.NewScanner(w.Body)
 	var got frame
-	require.True(t, scanner.Scan())
-	require.NoError(t, common.Unmarshal(scanner.Bytes(), &got))
-	require.NotNil(t, got.Audit, string(scanner.Bytes()))
+	got.Receipt, err = readFrames(w.Body, exec.Reference, nil, func(a *PluginAudit) { got.Audit = a })
+	require.NoError(t, err)
+	require.NotNil(t, got.Audit)
 	require.Len(t, got.Audit.Steps, 1)
 	require.Equal(t, "guard", got.Audit.Steps[0].Instance)
 	require.Equal(t, "egress", got.Audit.Steps[0].Stage)
-	require.True(t, scanner.Scan())
-	require.NoError(t, common.Unmarshal(scanner.Bytes(), &got))
+
 	require.NotNil(t, got.Receipt)
 	require.Equal(t, Declined, got.Receipt.Status)
 	journal, err := os.ReadFile(f.s.journal.path(f.peer, exec.AttemptID))

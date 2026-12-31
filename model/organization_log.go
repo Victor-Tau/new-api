@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -71,17 +72,21 @@ func (r organizationLogSource) project() (Log, error) {
 	other := NewLogOther()
 	other.MergePublic(map[string]any{"billing_source": "organization", "billing_mode": price.BillingMode, "billing_period": r.Period,
 		"group_ratio": price.Ratio, "ratio_source": price.RatioSource, "price_revision": price.Revision})
+	unit := decimal.NewFromFloat(price.QuotaPerUnit)
+	other.SetPublic("charged_usd", decimal.NewFromInt(r.Amount).Div(unit).String())
 	if r.Kind == OrgRefund {
 		row.Type = LogTypeRefund
 	} else if r.Usage != "" {
 		var usage struct {
-			Prompt     int  `json:"prompt_tokens"`
-			Completion int  `json:"completion_tokens"`
-			Cache      int  `json:"cache_tokens"`
-			Writes     int  `json:"cache_creation_tokens"`
-			Images     int  `json:"image_count"`
-			Segments   int  `json:"segments"`
-			IsStream   bool `json:"is_stream"`
+			ClientIP   string   `json:"client_ip"`
+			BaseQuota  *float64 `json:"base_quota"`
+			Prompt     int      `json:"prompt_tokens"`
+			Completion int      `json:"completion_tokens"`
+			Cache      int      `json:"cache_tokens"`
+			Writes     int      `json:"cache_creation_tokens"`
+			Images     int      `json:"image_count"`
+			Segments   int      `json:"segments"`
+			IsStream   bool     `json:"is_stream"`
 			Admin      struct {
 				Saturation *struct {
 					Op       string                `json:"op"`
@@ -94,6 +99,10 @@ func (r organizationLogSource) project() (Log, error) {
 		if common.UnmarshalJsonStr(r.Usage, &usage) != nil || usage.Prompt < 0 || usage.Completion < 0 || usage.Cache < 0 || usage.Writes < 0 {
 			return Log{}, ErrOrganizationOperation
 		}
+		if usage.BaseQuota != nil && *usage.BaseQuota >= 0 {
+			other.SetPublic("base_usd", decimal.NewFromFloat(*usage.BaseQuota).Div(unit).String())
+		}
+		row.Ip = usage.ClientIP
 		row.PromptTokens, row.CompletionTokens = usage.Prompt, usage.Completion
 		row.IsStream = usage.IsStream || usage.Segments > 0
 		other.SetPublic("cache_tokens", usage.Cache)

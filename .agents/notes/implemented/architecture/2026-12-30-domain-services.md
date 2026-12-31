@@ -10,7 +10,7 @@ Status: implemented
 
 [启动入口](../../../../internal/siteapp/run.go)在读取数据库之前确定唯一业务域。[迁移程序](./2026-12-30-domain-migration.md)设置数据库归属。存量模型使用进程内唯一的 DB 与 LOG_DB，运行服务不读取迁移连接。个人站负责成长、订阅、支付，企业站负责资料引用和账务日志补投。各自管理会话和用量回执。单一写入者通过 PostgreSQL 会话锁互斥。无关域不启动这些写入任务。
 
-[路由](../../../../router/domain.go)在现有站点访问规则之前核对所属服务、方法、模板。内置页面只挂在平台。客户页面从[本站接口](../../../../web/src/lib/customer-site.ts)取得登记结果，确认路径后加载应用。[管理命令](./2026-12-30-management-commands.md)经[操作清单](../../../../internal/management/management.go)授权后在原站执行。高风险命令先验证一次性操作凭据，原站按操作号和请求内容去重。平台保留操作审计，不缓存客户列表。旧管理员客户凭据不进入新平台。
+[路由](../../../../router/domain.go)在现有站点访问规则之前核对所属服务、方法、模板。内置页面只挂在平台。客户页面从[本站接口](../../../../web/src/lib/customer-site.ts)取得登记结果，确认路径后加载应用。[管理命令](./2026-12-30-management-commands.md)经[操作清单](../../../../internal/management/management.go)授权后在原站执行。高风险命令先验证一次性操作凭据，原站按操作号和请求内容去重。平台保留操作审计，不缓存客户列表。旧管理员客户凭据不进入新平台。[用户测试 Demo](./2026-12-31-user-demo.md)单独验证客户账号，使用客户权限访问原站。
 
 [服务间调用](../../../../internal/mesh/mesh.go)使用独立 CA、双向 TLS 和证书中的服务 URI。短时授权绑定调用方、目标、操作路径和请求摘要，在一次进程生命周期内拒绝重复使用。业务幂等依赖持久回执，网络重送时重新签发授权。平台[系统架构图](../feature/2026-12-30-service-map.md)统计各进程发出的内部调用。微服务认证依据为 [ASVS 5.0.0](https://asvs.owasp.org/) 和 [OWASP 微服务指南](https://cheatsheetseries.owasp.org/cheatsheets/Microservices_Security_Cheat_Sheet.html)。浏览器仍遵循[登录挑战事务](./2026-09-06-login-challenge-transaction.md)，每个进程只接受一个显式 HTTPS 来源。
 

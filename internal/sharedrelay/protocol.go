@@ -62,7 +62,8 @@ type Reference struct {
 type Execution struct {
 	Reference
 	Deadline int64  `json:"deadline"`
-	Body     []byte `json:"body"`
+	Metadata []byte `json:"-"`
+	Body     []byte `json:"-"`
 	Estimate int    `json:"estimate,omitempty"`
 	Images   int    `json:"images,omitempty"`
 }
@@ -80,15 +81,18 @@ type PluginAudit = relaycommon.RequestPluginAudit
 // Data frames are transient. A replay returns only the terminal receipt.
 type frame struct {
 	Audit       *PluginAudit `json:"plugin_audit,omitempty"`
-	Data        []byte       `json:"data,omitempty"`
+	Data        []byte       `json:"-"`
 	ContentType string       `json:"content_type,omitempty"`
 	Status      int          `json:"status,omitempty"`
 	Receipt     *Receipt     `json:"receipt,omitempty"`
 }
 
-func Digest(b []byte) string {
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
+func Digest(parts ...[]byte) string {
+	sum := sha256.New()
+	for _, b := range parts {
+		_, _ = sum.Write(b)
+	}
+	return hex.EncodeToString(sum.Sum(nil))
 }
 
 func (r Reference) valid(peer string) bool {

@@ -544,6 +544,18 @@ func setupTaskBillingDatabase(t *testing.T) *gorm.DB {
 
 func TestImmediateTaskSettlementDatabase(t *testing.T) {
 	db := setupTaskBillingDatabase(t)
+	require.NoError(t, db.AutoMigrate(&model.Option{}))
+	oldMap := common.OptionMap
+	common.OptionMap = map[string]string{}
+	old := oldMap[model.RetailPricingOption]
+	if old == "" {
+		old = `{"prices":[{"name":"default","global":1}],"discounts":[],"customers":{}}`
+	}
+	t.Cleanup(func() {
+		require.NoError(t, model.UpdateOptionsBulk(map[string]string{model.RetailPricingOption: old}))
+		common.OptionMap = oldMap
+	})
+	require.NoError(t, model.UpdateOptionsBulk(map[string]string{model.RetailPricingOption: `{"prices":[{"name":"default","global":1,"models":{"document-model":0.1}}],"discounts":[],"customers":{}}`}))
 	const expression = `u("units") == 7 ? tier("missing", u("missing") * 1.0) : u("units") == 8 ? tier("invalid", -1.0) : u("units") > 3 ? tier("bulk", u("units") * 0.01) : tier("small", u("units") * 0.01)`
 	withTieredBillingConfig(t, map[string]string{"document-model": "tiered_expr"}, map[string]string{"document-model": expression})
 	const source = `
@@ -562,7 +574,7 @@ export function buildQueryRequest(){throw new Error("completed submissions must 
 		actual       any
 		count        float64
 	}{
-		{"partial", "SUCCESS", 2, 2}, {"zero", "SUCCESS", 0, 0}, {"larger", "SUCCESS", 6, 6},
+		{"retail", "SUCCESS", 2, 2}, {"retail failure", "FAILURE", 9, 0}, {"partial", "SUCCESS", 2, 2}, {"zero", "SUCCESS", 0, 0}, {"larger", "SUCCESS", 6, 6},
 		{"invalid usage", "SUCCESS", -1, 4}, {"expression failure", "SUCCESS", 7, 4}, {"negative result", "SUCCESS", 8, 4}, {"missing usage", "SUCCESS", nil, 4}, {"failed", "FAILURE", 9, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -588,6 +600,10 @@ export function buildQueryRequest(){throw new Error("completed submissions must 
 			c.Set("group", "default")
 			c.Set("username", user.Username)
 			c.Set("task_request", map[string]any{"model": "document-model"})
+			retail := strings.HasPrefix(tc.name, "retail")
+			if retail {
+				c.Request = c.Request.WithContext(model.WithSite(c.Request.Context(), &model.Site{ID: 2, Kind: model.SiteRetail}))
+			}
 			c.Set(pluginruntime.ContextKeyPinnedPlugin, pluginruntime.PinnedPlugin{Plugin: plugin})
 			common.SetContextKey(c, constant.ContextKeyOriginalModel, "document-model")
 			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, server.URL)
@@ -605,7 +621,11 @@ export function buildQueryRequest(){throw new Error("completed submissions must 
 			outcome, taskErr := executeTaskSubmission(c, info)
 			require.Nil(t, taskErr)
 			require.NotNil(t, outcome)
-			want := common.QuotaRound(tc.count * 0.01 * common.QuotaPerUnit)
+			ratio := 1.
+			if retail {
+				ratio = .1
+			}
+			want := common.QuotaRound(tc.count * 0.01 * common.QuotaPerUnit * ratio)
 			assert.Equal(t, want, outcome.Result.Quota)
 			assert.Equal(t, want, info.PriceData.Quota)
 			var stored model.Task
@@ -627,6 +647,17 @@ export function buildQueryRequest(){throw new Error("completed submissions must 
 			assert.Equal(t, want, logs[0].Quota)
 			var other map[string]any
 			require.NoError(t, common.UnmarshalJsonStr(logs[0].Other, &other))
+			if retail {
+				require.NotNil(t, stored.PrivateData.BillingContext.Retail)
+				assert.Equal(t, .1, stored.PrivateData.BillingContext.Retail.Ratio)
+				if tc.status == "SUCCESS" {
+					assert.Equal(t, "0.02", other["base_usd"])
+					assert.Equal(t, "0.002", other["charged_usd"])
+				} else {
+					assert.Equal(t, "0", other["base_usd"])
+					assert.Equal(t, "0", other["charged_usd"])
+				}
+			}
 			if tc.status == "SUCCESS" {
 				assert.Equal(t, tc.count, other["usage_facts"].(map[string]any)["units"])
 			}

@@ -61,6 +61,10 @@ func draft(tx *gorm.DB) ([]Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
+	catalog, err := model.ReadPermissionCatalog(tx)
+	if err != nil {
+		return nil, err
+	}
 	supported := map[int]bool{}
 	for _, row := range rows {
 		if err := PrepareChannel(&row); err != nil {
@@ -71,7 +75,9 @@ func draft(tx *gorm.DB) ([]Snapshot, error) {
 		}
 		supported[row.Id] = true
 	}
+	enabledModels := catalog.EnabledChannelModels(rows)
 	for i := range groups {
+		groups[i].Models = slices.DeleteFunc(groups[i].Models, func(name string) bool { return !enabledModels[name] })
 		groups[i].ChannelIDs = slices.DeleteFunc(groups[i].ChannelIDs, func(id int) bool { return !supported[id] })
 	}
 	plugins, err := readPlugins(tx)
@@ -85,10 +91,9 @@ func draft(tx *gorm.DB) ([]Snapshot, error) {
 	var result []Snapshot
 	for _, target := range subscribers {
 		s := Snapshot{Target: target, Plugins: plugins.project(target, policy)}
-		if target == domain.Enterprise {
-			s.Groups = groups
-		}
 		if target != domain.Relay {
+			s.Catalog = catalog
+			s.Groups = groups
 			s.Options, err = model.PublishedOptions(tx, target == domain.Retail)
 			if err != nil {
 				return nil, err

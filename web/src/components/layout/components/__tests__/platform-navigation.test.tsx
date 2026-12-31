@@ -128,7 +128,7 @@ test('platform admins can open request logs and permitted organizations from the
   expect(screen.queryByRole('link', { name: 'Security & Access' })).toBeNull()
   expect(
     screen.queryByRole('link', {
-      name: /Wallet|Playground|API Keys|Invoices|Profile|Audit Logs|Model groups|Pricing matrix|Organization billing|System Settings/,
+      name: /Wallet|Playground|API Keys|Invoices|Profile|Audit Logs|Model permission groups|Pricing matrix|Organization billing|System Settings/,
     })
   ).toBeNull()
   expect(get.mock.calls.map(([url]) => url)).not.toContain('/api/notice')
@@ -181,10 +181,9 @@ test('on a narrow screen the sidebar opens on demand and closes after choosing a
   expect(toggle).toHaveAttribute('aria-expanded', 'true')
   expect(pricing).toHaveClass('h-11')
   expect(pricing).toHaveAttribute('href', '/platform/dashboard/pricing')
-  expect(screen.getByRole('link', { name: 'Model groups' })).toHaveAttribute(
-    'href',
-    '/platform/dashboard/model-groups'
-  )
+  expect(
+    screen.getByRole('link', { name: 'Model permission groups' })
+  ).toHaveAttribute('href', '/platform/dashboard/model-groups')
   expect(
     screen.getByRole('link', { name: 'Organization billing' })
   ).toHaveAttribute('href', '/platform/dashboard/billing')

@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/internal/domain"
+	"github.com/QuantumNous/new-api/internal/sharedrelay/engine"
 	"github.com/QuantumNous/new-api/internal/siteapp"
 	"github.com/QuantumNous/new-api/internal/update"
 	"github.com/QuantumNous/new-api/model"
@@ -30,6 +31,9 @@ func main() {
 			os.Args = append(os.Args[:1], os.Args[2:]...)
 		case "plugin":
 			os.Exit(jsplugin.RunCLI(os.Args[2:], os.Stdout, os.Stderr))
+		case "--relay-engine":
+			fmt.Println(engine.Version())
+			return
 		case "--version", "-version":
 			fmt.Println(common.Version)
 			return

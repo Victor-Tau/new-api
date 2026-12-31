@@ -41,6 +41,7 @@ var reservedRouteNamespaces = []string{
 	"/system-settings",
 	"/administrators",
 	"/billing",
+	"/demo",
 	"/channels",
 	"/chat",
 	"/cpr-gateways",

@@ -57,7 +57,8 @@ const group = {
   name: 'Chat',
   enabled: true,
   models: ['chat-mini'],
-  base_ratio: 1,
+  vendor_id: 8,
+  whitelist: ['chat-mini'],
   channel_ids: [6],
   version: 2,
 }
@@ -90,6 +91,7 @@ function page(
     section?: PlatformSection
     organizationRead?: boolean
     firstContract?: boolean
+    legacyModels?: string[]
     members?: (path: string, page: number) => unknown
   } = {}
 ) {
@@ -128,7 +130,24 @@ function page(
           draft: [{ target: 'relay', channels: [{ id: 6 }] }],
         }
       }
-      if (url === '/api/admin/model-groups') return [group]
+      if (url === '/api/admin/model-groups/choices') {
+        return [
+          { id: 8, name: 'Vendor A', models: ['chat-mini', 'chat-large'] },
+          { id: 9, name: 'Vendor B', models: ['other'] },
+        ]
+      }
+      if (url === '/api/admin/model-groups') {
+        return options.legacyModels
+          ? [
+              {
+                ...group,
+                vendor_id: 0,
+                models: options.legacyModels,
+                whitelist: null,
+              },
+            ]
+          : [group]
+      }
       if (url.endsWith('/reconciliation')) {
         return {
           balanced: url.endsWith('/8/reconciliation'),
@@ -703,14 +722,15 @@ test('a reversal requires an original credit and a separate business reference',
   )
 })
 
-test('saving a zero-priced model group preserves its version and sends an empty channel allowlist explicitly', async () => {
+test('saving a permission group preserves its vendor and removes all channels without setting a price', async () => {
   const { user, write } = page({ section: 'model-groups' })
   await user.click(await screen.findByRole('button', { name: 'Edit' }))
   const dialog = within(await screen.findByRole('dialog'))
   expect(dialog.getByLabelText('Group code')).toHaveAttribute('readonly')
-  fireEvent.change(dialog.getByLabelText('Base ratio'), {
-    target: { value: '0' },
-  })
+  expect(dialog.queryByLabelText('Base ratio')).toBeNull()
+  expect(
+    await dialog.findByRole('option', { name: 'Vendor A' })
+  ).toBeInTheDocument()
   await user.clear(dialog.getByLabelText('Channel IDs'))
   await user.type(dialog.getByLabelText('Reason'), 'Route retired')
   await user.click(dialog.getByRole('button', { name: 'Save' }))
@@ -720,11 +740,70 @@ test('saving a zero-priced model group preserves its version and sends an empty 
       '/api/admin/model-groups/4',
       expect.objectContaining({
         version: 2,
-        base_ratio: 0,
+        vendor_id: 8,
         channel_ids: [],
-        models: ['chat-mini'],
+        whitelist: ['chat-mini'],
+        blacklist: [],
       }),
       { action: 'model_group', organizationID: 0, targetID: 4 }
+    )
+  )
+})
+
+test('the first vendor assignment keeps just the old models from that vendor', async () => {
+  const { user, write } = page({
+    section: 'model-groups',
+    legacyModels: ['chat-mini', 'other'],
+  })
+  await user.click(await screen.findByRole('button', { name: 'Edit' }))
+  const dialog = within(await screen.findByRole('dialog'))
+  await dialog.findByRole('option', { name: 'Vendor A' })
+  await user.selectOptions(dialog.getByLabelText('Vendor'), '8')
+  await user.type(dialog.getByLabelText('Reason'), 'Migrate')
+  await user.click(dialog.getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(write).toHaveBeenCalledWith(
+      'put',
+      '/api/admin/model-groups/4',
+      expect.objectContaining({ vendor_id: 8, whitelist: ['chat-mini'] }),
+      expect.anything()
+    )
+  )
+})
+
+test('a legacy group with no matching model needs an explicit selection before saving', async () => {
+  const { user, write } = page({
+    section: 'model-groups',
+    legacyModels: ['chat-mini'],
+  })
+  await user.click(await screen.findByRole('button', { name: 'Edit' }))
+  const dialog = within(await screen.findByRole('dialog'))
+  await dialog.findByRole('option', { name: 'Vendor B' })
+  const vendor = dialog.getByLabelText('Vendor')
+  await user.selectOptions(vendor, '8')
+  await user.selectOptions(vendor, '9')
+  await user.type(dialog.getByLabelText('Reason'), 'Migrate')
+  const save = dialog.getByRole('button', { name: 'Save' })
+  await user.click(save)
+  expect(
+    await dialog.findByText('Select at least one target model')
+  ).toBeVisible()
+  expect(dialog.queryByText('chat-mini')).toBeNull()
+  expect(write).not.toHaveBeenCalled()
+  const input = dialog
+    .getAllByRole('combobox')
+    .find((item) => item.tagName === 'INPUT')
+  if (!input) throw new Error('Missing allowlist selector')
+  await user.click(input)
+  await user.click(await screen.findByRole('option', { name: 'other' }))
+  await user.keyboard('{Escape}')
+  await user.click(save)
+  await waitFor(() =>
+    expect(write).toHaveBeenCalledWith(
+      'put',
+      '/api/admin/model-groups/4',
+      expect.objectContaining({ vendor_id: 9, whitelist: ['other'] }),
+      expect.anything()
     )
   )
 })

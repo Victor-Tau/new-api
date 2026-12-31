@@ -149,7 +149,7 @@ func GetRankingsSnapshot(period string) (*RankingsResponse, error) {
 	}
 	rankingCacheMu.Unlock()
 
-	data, err := buildRankingsSnapshot(config, now)
+	data, err := buildRankingsSnapshot(config, now, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +179,21 @@ func rankingConfig(period string) (rankingPeriodConfig, error) {
 	}
 }
 
-func buildRankingsSnapshot(config rankingPeriodConfig, now time.Time) (*RankingsResponse, error) {
+// A shared response contains model names, vendor history and movement
+// computed across the whole catalog. Filter the inputs before aggregation.
+func VisibleRankings(period string, models []string) (*RankingsResponse, error) {
+	config, err := rankingConfig(period)
+	if err != nil {
+		return nil, err
+	}
+	visible := make(map[string]bool, len(models))
+	for _, name := range models {
+		visible[name] = true
+	}
+	return buildRankingsSnapshot(config, time.Now(), visible)
+}
+
+func buildRankingsSnapshot(config rankingPeriodConfig, now time.Time, visible map[string]bool) (*RankingsResponse, error) {
 	startTime, endTime := rankingTimeRange(config, now)
 	currentTotals, err := model.GetRankingQuotaTotals(startTime, endTime)
 	if err != nil {
@@ -199,6 +213,12 @@ func buildRankingsSnapshot(config rankingPeriodConfig, now time.Time) (*Rankings
 		}
 	}
 
+	if visible != nil {
+		denied := func(row model.RankingQuotaTotal) bool { return !visible[row.ModelName] }
+		currentTotals = slices.DeleteFunc(currentTotals, denied)
+		previousTotals = slices.DeleteFunc(previousTotals, denied)
+		currentBuckets = slices.DeleteFunc(currentBuckets, func(row model.RankingQuotaBucket) bool { return !visible[row.ModelName] })
+	}
 	meta := buildRankingModelMeta()
 	totalTokens := sumRankingTokens(currentTotals)
 	previousRankByModel := rankingRankMap(previousTotals)

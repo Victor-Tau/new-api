@@ -545,3 +545,23 @@ func parseModelSyncFilter(syncOfficial string) (value int, ok bool) {
 		return n, true
 	}
 }
+
+// ModelVendorIDs resolves only operator-maintained metadata. Display guesses,
+// channel types and upstream mappings must not affect pricing or authorization.
+func ModelVendorIDs(db *gorm.DB, names []string) (map[string]int, error) {
+	var rows []Model
+	if err := db.Select("id", "model_name", "vendor_id", "name_rule", "status").Order("id").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return (&PermissionCatalog{Models: rows}).VendorIDs(names), nil
+}
+
+func (cat *PermissionCatalog) VendorIDs(names []string) map[string]int {
+	ids := make(map[string]int, len(names))
+	for name, row := range resolveModelMetadata(cat.Models, names) {
+		if row.Status == 1 && row.VendorID > 0 {
+			ids[name] = row.VendorID
+		}
+	}
+	return ids
+}

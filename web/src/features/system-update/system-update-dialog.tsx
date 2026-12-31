@@ -73,7 +73,7 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
     },
     staleTime: 0,
   })
-  const info = status.data
+  const info = status.isError ? undefined : status.data
   const state = info?.state
   const noticeId = useId()
   const rollbackNoticeId =
@@ -84,7 +84,10 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
   const error = update.snapshot?.error
   const releaseUrl = release ? getSystemReleaseUrl(release) : undefined
   const showReleaseNotice =
-    update.hasUpdate && (!state?.pending || state.pending === release?.tag_name)
+    info?.managed &&
+    info.enabled &&
+    update.hasUpdate &&
+    (!state?.pending || state.pending === release?.tag_name)
   return (
     <Dialog
       open={props.open}
@@ -131,12 +134,28 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
           statusError={status.isError}
           releaseUrl={releaseUrl}
         />
-        {info && !info.enabled && (
+        {info?.managed === false && (
+          <Alert>
+            <AlertDescription>
+              {t(
+                'This deployment has no update manager. Manually upgrade all four services and the customer web apps together.'
+              )}{' '}
+              <a
+                href='https://github.com/Victor-Tau/new-api/blob/main/docs/deployment/deployment.md#在线升级'
+                target='_blank'
+                rel='noopener noreferrer'
+              >
+                {t('Four-service upgrade guide')}
+              </a>
+            </AlertDescription>
+          </Alert>
+        )}
+        {info?.managed && !info.enabled && (
           <p className='text-muted-foreground'>
             {t('Online updates require a signed Docker release.')}
           </p>
         )}
-        {info?.enabled && !isRoot && (
+        {info?.managed && info.enabled && !isRoot && (
           <p className='text-muted-foreground'>
             {t('Only the root administrator can install updates.')}
           </p>

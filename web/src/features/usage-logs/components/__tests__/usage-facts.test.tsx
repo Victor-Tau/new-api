@@ -68,7 +68,8 @@ function makeLog(other: LogOtherData): UsageLog {
 function renderDetails(
   other: LogOtherData,
   promptTokens = 0,
-  isAdmin = false
+  isAdmin = false,
+  type = 2
 ): QueryClient {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -76,7 +77,7 @@ function renderDetails(
   const freshAt = Date.now() + 60_000
   queryClient.setQueryData(['status'], {}, { updatedAt: freshAt })
   queryClient.setQueryData(
-    ['pricing'],
+    ['pricing', 0],
     { data: [], vendors: [] },
     { updatedAt: freshAt }
   )
@@ -85,7 +86,7 @@ function renderDetails(
     <QueryClientProvider client={queryClient}>
       <UsageLogsProvider>
         <DetailsDialog
-          log={{ ...makeLog(other), prompt_tokens: promptTokens }}
+          log={{ ...makeLog(other), prompt_tokens: promptTokens, type }}
           isAdmin={isAdmin}
           isRoot={false}
           open
@@ -100,6 +101,49 @@ function renderDetails(
 function rowValue(label: string): string | null {
   return screen.getByText(label).nextElementSibling?.textContent ?? null
 }
+
+test('shows the base, ordered discounts and actual retail debit separately', () => {
+  const client = renderDetails(
+    {
+      model_ratio: 1,
+      group_ratio: 0.076,
+      base_usd: '100',
+      charged_usd: '7.6',
+      retail_steps: [
+        { name: 'sale', ratio: 0.1, amount_usd: '10' },
+        { name: 'VIP1', ratio: 0.95, amount_usd: '9.5' },
+        { name: 'student', ratio: 0.8, amount_usd: '7.6' },
+      ],
+    },
+    1000,
+    true
+  )
+  expect(rowValue('Model base amount')).toBe('$100')
+  expect(rowValue('sale × 0.1')).toBe('$10')
+  expect(rowValue('VIP1 × 0.95')).toBe('$9.5')
+  expect(rowValue('student × 0.8')).toBe('$7.6')
+  expect(rowValue('Actual charge')).toBe('$7.6')
+  client.clear()
+})
+
+test('shows a recovered personal task refund at its original price', () => {
+  const client = renderDetails(
+    {
+      task_id: 'public',
+      base_usd: '5',
+      charged_usd: '0.5',
+      retail_steps: [{ name: 'sale', ratio: 0.1, amount_usd: '0.5' }],
+    },
+    0,
+    true,
+    6
+  )
+  expect(rowValue('Model base amount')).toBe('$5')
+  expect(rowValue('sale × 0.1')).toBe('$0.5')
+  expect(screen.queryByText('Actual charge')).not.toBeInTheDocument()
+  expect(screen.getAllByText('Refund').length).toBeGreaterThan(0)
+  client.clear()
+})
 
 test.each([true, false])(
   'log details exclude transfer rows and restrict attempt IDs when admin is %s',

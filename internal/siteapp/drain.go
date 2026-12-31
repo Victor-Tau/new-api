@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/gin-gonic/gin"
 	"net"
 	"net/http"
 	"sync"
@@ -16,6 +18,7 @@ type httpConnectionContextKey struct{}
 // Shutdown does not wait for hijacked connections. Track handlers until their
 // deferred settlements finish, passing the original ResponseWriter through.
 type httpAccountingDrain struct {
+	rejected    *gin.Engine
 	handler     http.Handler
 	mu          sync.Mutex
 	connections map[net.Conn]int
@@ -27,7 +30,7 @@ func (d *httpAccountingDrain) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	d.mu.Lock()
 	if d.done != nil {
 		d.mu.Unlock()
-		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+		middleware.RejectPublicRequest(d.rejected, w, r, http.StatusServiceUnavailable)
 		return
 	}
 	if d.connections == nil {

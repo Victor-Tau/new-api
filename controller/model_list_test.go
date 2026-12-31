@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
@@ -158,6 +161,7 @@ func TestModelSquareGroupVisibility(t *testing.T) {
 
 	t.Run("postgres", func(t *testing.T) {
 		db := modelManagementDB(t)
+		withCatalogPrices(t, "shared", "private-only", "wildcard")
 		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Public"}`))
 		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"internal":2}`))
 		require.NoError(t, db.Create(&[]model.Ability{
@@ -224,6 +228,7 @@ func TestModelSquareOrderFollowsSavedSetting(t *testing.T) {
 
 	t.Run("postgres", func(t *testing.T) {
 		db := modelManagementDB(t)
+		withCatalogPrices(t, "alpha", "gamma", "vip-only")
 		// The service caches usage across databases, so usage ordering is
 		// covered in the service tests and the query is checked directly below.
 		common.DataExportEnabled = false
@@ -309,6 +314,7 @@ func decodeUserModelsResponse(t *testing.T, recorder *httptest.ResponseRecorder)
 }
 
 func TestGetUserModelsFiltersByRequestedGroup(t *testing.T) {
+	withCatalogPrices(t, "zz-default-only-model", "zz-disabled-model")
 	db := setupModelListControllerTestDB(t)
 	require.NoError(t, db.Create(&model.User{
 		Id:       1002,
@@ -343,6 +349,7 @@ func TestGetUserModelsFiltersByRequestedGroup(t *testing.T) {
 }
 
 func TestGetUserModelsExpandsAutoGroupsInConfiguredOrder(t *testing.T) {
+	withCatalogPrices(t, "zz-vip-model", "zz-shared-model", "zz-default-model", "zz-unavailable-model")
 	originalRatios := ratio_setting.GroupRatio2JSONString()
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1,"unavailable":1}`))
 	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(originalRatios)) })
@@ -452,6 +459,7 @@ func TestListModelsIncludesTieredBillingModel(t *testing.T) {
 }
 
 func TestListModelsUsesAdvancedCustomEndpointTypesFromPricingCache(t *testing.T) {
+	withCatalogPrices(t, "gemini-3.5-flash")
 	withSelfUseModeEnabled(t)
 	db := setupModelListControllerTestDB(t)
 
@@ -562,6 +570,7 @@ func TestListModelsTokenLimitIncludesTieredBillingModel(t *testing.T) {
 }
 
 func TestListModelsTokenLimitUsesResolvedCustomAutoGroups(t *testing.T) {
+	withCatalogPrices(t, "zz-vip-allowed", "zz-vip-denied", "zz-default-outside-snapshot")
 	withSelfUseModeEnabled(t)
 	originalMax := setting.GetMaxTokenAutoGroups()
 	originalUsableGroups := setting.UserUsableGroups2JSONString()
@@ -627,6 +636,7 @@ func TestListCodexModelsReturnsOnlyAuthorizedChannelModels(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	t.Run("postgres", func(t *testing.T) {
 		db := modelManagementDB(t)
+		withCatalogPrices(t, "gpt-5.6-sol", "gpt-6.2-sol", "internal-model", "unlisted-model", "disabled-model", "chat-only-model")
 		withSelfUseModeEnabled(t)
 		require.NoError(t, db.AutoMigrate(&model.Token{}))
 
@@ -825,4 +835,108 @@ func TestSetupLoginDoesNotTouchPasswordWhenPasswordFieldOmitted(t *testing.T) {
 	var stored model.User
 	require.NoError(t, db.First(&stored, user.Id).Error)
 	assert.Equal(t, hashedPassword, stored.Password)
+}
+
+func withCatalogPrices(t *testing.T, names ...string) {
+	t.Helper()
+	old := ratio_setting.ModelPrice2JSONString()
+	prices := ratio_setting.GetModelPriceCopy()
+	for _, name := range names {
+		prices[name] = 0
+	}
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(common.GetJsonString(prices)))
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(old))
+		model.InvalidatePricingCache()
+	})
+}
+
+func TestCatalogAndDetailRequirePriceAndKeyScope(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	withSelfUseModeEnabled(t)
+	withCatalogPrices(t, "opus", "fable")
+	require.NoError(t, db.Create(&[]model.Ability{
+		{Group: "claude_opus", Model: "opus", ChannelId: 1, Enabled: true},
+		{Group: "claude_opus", Model: "unpriced", ChannelId: 1, Enabled: true},
+		{Group: "claude_fable", Model: "fable", ChannelId: 2, Enabled: true},
+	}).Error)
+	for _, name := range []string{"opus", "fable", "unpriced", "gpt-4"} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest("GET", "/v1/models/"+name, nil)
+		c.Params = gin.Params{{Key: "model", Value: name}}
+		common.SetContextKey(c, constant.ContextKeyTokenGroup, "claude_opus")
+		RetrieveModel(c, constant.ChannelTypeOpenAI)
+		if name == "opus" {
+			require.Equal(t, 200, w.Code)
+			assert.Contains(t, w.Body.String(), `"id":"opus"`)
+		} else {
+			assert.Equal(t, 404, w.Code, name)
+		}
+	}
+}
+
+func TestRetailCatalogEndpointsFollowSelectedGroups(t *testing.T) {
+	// A test process may select only one domain.
+	if os.Getenv("TEST_RETAIL_ENDPOINTS") != "1" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRetailCatalogEndpointsFollowSelectedGroups$")
+		cmd.Env = append(os.Environ(), "TEST_RETAIL_ENDPOINTS=1")
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", output)
+		return
+	}
+	domain.Set(domain.Retail)
+	db := setupModelListControllerTestDB(t)
+	const name = "shared-model"
+	withCatalogPrices(t, name)
+	common.MemoryCacheEnabled = false
+	require.NoError(t, db.Create(&model.Model{ModelName: name, Status: 1, Endpoints: `{"custom":"/unauthorized"}`}).Error)
+	for _, route := range []struct{ group, path string }{{"A", "/v1/chat/completions"}, {"B", "/v1/responses"}, {"C", "/v1/chat/completions"}} {
+		channel := model.Channel{Group: route.group, Models: name, Type: constant.ChannelTypeAdvancedCustom, Status: common.ChannelStatusEnabled, Name: route.group}
+		channel.SetOtherSettings(dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{IncomingPath: route.path, UpstreamPath: route.path}}}})
+		require.NoError(t, db.Create(&channel).Error)
+		require.NoError(t, db.Create(&model.Ability{Group: route.group, Model: name, ChannelId: channel.Id, Enabled: true}).Error)
+	}
+	model.InvalidatePricingCache()
+	// Start with the API before anyone opens the UI. Repeated switches must not
+	// splice a shared slice or carry over another reader's endpoints.
+	for _, tc := range []struct {
+		code string
+		want constant.EndpointType
+	}{{"A", constant.EndpointTypeOpenAI}, {"B", constant.EndpointTypeOpenAIResponse}, {"A", constant.EndpointTypeOpenAI}} {
+		for _, detail := range []bool{false, true} {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+			common.SetContextKey(c, constant.ContextKeyTokenGroup, tc.code)
+			var response dto.OpenAIModels
+			if detail {
+				c.Params = gin.Params{{Key: "model", Value: name}}
+				RetrieveModel(c, constant.ChannelTypeOpenAI)
+				require.Equal(t, http.StatusOK, w.Code)
+				require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
+			} else {
+				ListModels(c, constant.ChannelTypeOpenAI)
+				list := decodeListModelsPayload(t, w)
+				require.Len(t, list.Data, 1)
+				response = list.Data[0]
+			}
+			assert.Equal(t, name, response.Id)
+			assert.Equal(t, []constant.EndpointType{tc.want}, response.SupportedEndpointTypes)
+		}
+		view := filterPricingByUsableGroups(model.GetPricing(), map[string]string{tc.code: tc.code})
+		require.Len(t, view, 1)
+		assert.Equal(t, []constant.EndpointType{tc.want}, view[0].SupportedEndpointTypes)
+	}
+	all := filterPricingByUsableGroups(model.GetPricing(), map[string]string{"A": "A", "B": "B", "C": "C"})
+	require.Len(t, all, 1)
+	assert.ElementsMatch(t, []constant.EndpointType{constant.EndpointTypeOpenAI, constant.EndpointTypeOpenAIResponse}, all[0].SupportedEndpointTypes)
+	assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAIResponse, constant.EndpointTypeOpenAI}, model.GetModelSupportEndpointTypes(name, "B", "C", "A"))
+	assert.Empty(t, model.GetModelSupportEndpointTypes(name))
+	assert.Empty(t, model.GetModelSupportEndpointTypes(name, "revoked"))
+	require.NoError(t, db.Model(&model.Channel{}).Where("name = ?", "B").Update("status", common.ChannelStatusManuallyDisabled).Error)
+	model.InvalidatePricingCache()
+	assert.Empty(t, model.GetModelSupportEndpointTypes(name, "B"))
+	assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAI}, model.GetModelSupportEndpointTypes(name, "A", "B"))
+
 }

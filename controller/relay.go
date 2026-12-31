@@ -897,6 +897,8 @@ func executeTaskSubmissionWith(
 	task.PrivateData.BillingContext = &model.TaskBillingContext{
 		ModelPrice:      relayInfo.PriceData.ModelPrice,
 		GroupRatio:      relayInfo.PriceData.GroupRatioInfo.GroupRatio,
+		Retail:          relayInfo.PriceData.GroupRatioInfo.Retail,
+		RetailBaseQuota: result.RetailBaseQuota,
 		ModelRatio:      relayInfo.PriceData.ModelRatio,
 		OtherRatios:     relayInfo.PriceData.OtherRatios(),
 		OriginModelName: relayInfo.OriginModelName,

@@ -43,13 +43,14 @@ type Channel struct {
 	Weight        uint       `json:"weight,omitempty"`
 }
 type Snapshot struct {
-	Plugins   PluginPolicy           `json:"plugins"`
-	Target    string                 `json:"target"`
-	Version   int64                  `json:"version"`
-	ExpiresAt int64                  `json:"expires_at"`
-	Channels  []Channel              `json:"channels"`
-	Groups    []model.ModelGroupSpec `json:"groups,omitempty"`
-	Options   []model.Option         `json:"options,omitempty"`
+	Plugins   PluginPolicy             `json:"plugins"`
+	Target    string                   `json:"target"`
+	Version   int64                    `json:"version"`
+	ExpiresAt int64                    `json:"expires_at"`
+	Channels  []Channel                `json:"channels"`
+	Catalog   *model.PermissionCatalog `json:"catalog,omitempty"`
+	Groups    []model.ModelGroupSpec   `json:"groups,omitempty"`
+	Options   []model.Option           `json:"options,omitempty"`
 }
 
 type envelope struct {
@@ -169,7 +170,7 @@ func (s *Snapshot) validatePolicy(target string, policy *jsplugin.PreparedPolicy
 			return errInvalid
 		}
 	}
-	if target != domain.Enterprise && len(s.Groups) != 0 {
+	if target == domain.Relay && (len(s.Groups) != 0 || s.Catalog != nil) || target == domain.Retail && len(s.Groups) > 0 && s.Catalog == nil {
 		return errInvalid
 	}
 	for _, g := range s.Groups {
@@ -280,7 +281,7 @@ func installVersion(target string, e envelope, restore bool) (Receipt, error) {
 			return persistFile(body)
 		}
 		return model.DB.Transaction(func(tx *gorm.DB) error {
-			if err := model.InstallPublishedPolicy(tx, s.routes(), s.Groups, options, s.Target == domain.Retail, policy.Generation()); err != nil {
+			if err := model.InstallPublishedPolicy(tx, s.routes(), s.Groups, options, s.Target == domain.Retail, policy.Generation(), s.Catalog); err != nil {
 				return err
 			}
 			return tx.Save(&InstalledPolicy{ID: 1, Body: body}).Error

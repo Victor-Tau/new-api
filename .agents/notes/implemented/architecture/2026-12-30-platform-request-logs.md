@@ -16,6 +16,8 @@ Status: implemented
 
 导出每站每批最多 100 条，以时间和站内编号续读，逐批复核权限。流式 NDJSON 以带有记录数的成功尾行标记完成。中途失败或断流时[客户端](../../../../web/src/features/usage-logs/api.ts)不得把已收到的行当作完整导出。
 
+[对外入口](../../../../middleware/logger.go)单独记录每次请求的来源 IP、请求编号、方法、路由模板和响应状态。进入站点路由前被拒绝的请求也按相同的可信代理规则解析来源。[客户代理](../../../../deploy/customer-site.conf.example)自行记录首页、静态文件和未命中请求，响应头 `X-Entry-Request-Id` 用于核对。匿名请求和静态资源不会产生用户账单。消费日志开关不控制入口记录。参考 [OWASP 日志指南](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html)，访问记录省略正文、原始路径、查询串、令牌和 Cookie。
+
 ## Alternatives considered
 
 - 平台数据库建立统一明细表可直接排序分页，但会复制客户数据，还要同步删除、脱敏和权限变更。
@@ -25,6 +27,10 @@ Status: implemented
 
 平台只保存访问审计。日志查询依赖原站可用性和本地索引。最大编号只限制本次查询中新插入的记录，无法冻结跨页请求之间的新增和清理。日志可能延迟补投，资金核对应以账本为准。
 
+站点在独占写锁下清理用户设置里的两个废弃开关，保留通知、授权和扩展字段。反向代理必须只信任实际的上一级代理，且覆盖来自公网的转发头。IP 属于敏感访问记录，限制运维日志的读取范围和保留时间。企业站通过内部用量记录和原站待结算记录保留入口解析的 IP。日志补投写入原有 IP 列，账单用量导出和公共价格明细不包含该字段。没有原始来源的旧记录保持为空。
+
 ## Verification
 
 [分页、导出和未计费测试](../../../../controller/log_export_test.go)核对排序、游标、筛选和脱敏。[四进程测试](../../../../internal/siteapp/process_test.go)的 `checkFederatedLogs` 覆盖两库同名同号、企业过滤、消费合计、单站离线与不完整导出。
+
+本机 `TestPublicAccessLogsCoverDispatchAndEarlyRejection` 核对直连、可信代理、提前拒绝和脱敏，`TestUnmeteredRequestLogging` 核对未计费记录。用 nginx 1.24.0 和临时 TLS 访问个人站首页、企业站首页、存在和不存在的静态文件、根路径。五个响应的入口编号均能匹配到日志和来源 IP。未在生产代理链上复测。

@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useEffect, useMemo } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import * as z from 'zod'
 
@@ -110,6 +110,7 @@ export function HeaderNavigationSection({
     defaultValues: formDefaults,
   })
 
+  const watched = useWatch({ control: form.control })
   useEffect(() => {
     form.reset(formDefaults)
   }, [formDefaults, form])
@@ -188,7 +189,7 @@ export function HeaderNavigationSection({
       enabledKey: 'pricingEnabled',
       requireAuthKey: 'pricingRequireAuth',
       requireAuthDependsOn: 'pricingEnabled',
-      title: t('Model Square'),
+      title: t('Model List'),
       description: t('Public model catalog and pricing page.'),
       requireAuthTitle: t('Require login to view models'),
       requireAuthDescription: t(
@@ -283,7 +284,7 @@ export function HeaderNavigationSection({
                           <Switch
                             checked={field.value}
                             onCheckedChange={field.onChange}
-                            disabled={!form.watch(module.requireAuthDependsOn)}
+                            disabled={!watched[module.requireAuthDependsOn]}
                           />
                         </FormControl>
                         <FormMessage />

@@ -19,6 +19,9 @@ For commercial licensing, please contact support@quantumnous.com
 import { RatioSettingsCard } from '../models/ratio-settings-card'
 import type { BillingSettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
+import { ReferralSettingsSection } from './referral-settings-section'
+import { RetailPricingSection } from './retail-pricing-section'
+import { TopUpDiscountSection } from './topup-discount-section'
 import { VipManagementSection } from './vip-management-section'
 
 const getModelDefaults = (settings: BillingSettings) => ({
@@ -63,16 +66,50 @@ const BUSINESS_SECTIONS = [
     ),
   },
   {
-    id: 'group-pricing',
-    titleKey: 'Group Pricing',
+    id: 'referral',
+    titleKey: 'Invitation and rebate management',
     build: (settings: BillingSettings) => (
-      <RatioSettingsCard
-        titleKey='Group Pricing'
-        modelDefaults={getModelDefaults(settings)}
-        groupDefaults={getGroupDefaults(settings)}
-        toolPricesDefault={settings['tool_price_setting.prices']}
-        visibleTabs={['groups']}
+      <ReferralSettingsSection
+        defaultRateBps={settings.ReferralDefaultRebateRate}
+        exchangeRates={settings.ReferralRebateExchangeRates}
+        inviterQuota={settings.QuotaForInviter}
+        inviteeQuota={settings.QuotaForInvitee}
+        invitationDelayHours={settings.InvitationRewardDelayHours}
+        rebateDelayHours={settings.ReferralRebateDelayHours}
+        complianceConfirmed={
+          (settings['payment_setting.compliance_confirmed'] ?? false) &&
+          settings['payment_setting.compliance_terms_version'] === 'v1'
+        }
       />
+    ),
+  },
+  {
+    id: 'retail-pricing',
+    titleKey: 'Retail pricing',
+    build: (settings: BillingSettings) => (
+      <RetailPricingSection
+        key={settings.RetailPricing}
+        raw={settings.RetailPricing}
+      />
+    ),
+  },
+  {
+    id: 'discounts',
+    titleKey: 'Discount groups',
+    build: (settings: BillingSettings) => (
+      <RetailPricingSection
+        key={settings.RetailPricing}
+        raw={settings.RetailPricing}
+        emailRules={settings.EmailGroupRules}
+        discounts
+      />
+    ),
+  },
+  {
+    id: 'topup-discounts',
+    titleKey: 'Top-up discounts',
+    build: (settings: BillingSettings) => (
+      <TopUpDiscountSection settings={settings} />
     ),
   },
   {

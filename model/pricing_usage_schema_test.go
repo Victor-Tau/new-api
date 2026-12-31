@@ -284,6 +284,37 @@ func TestPricingSharedPluginVariantsUseEachSchemaAndExpression(t *testing.T) {
 	priced := pricingByModel(GetPricing())["pricing-usage-model"].BillingPluginVariants
 	require.Len(t, priced, 2)
 	assert.Equal(t, `tier("beta", u("credits") * 2)`, priced[1].BillingExpr)
+	// The global catalog has two providers for one public name. Channel
+	// bindings narrow both the visible schema and the displayed price.
+	require.NoError(t, DB.Model(&Channel{}).Where("id = ?", 930).Update("setting", `{"task_plugin_key":"pricing-alpha"}`).Error)
+	ch := Channel{Id: 931, Type: constant.ChannelTypeTaskPlugin, Key: "k", Status: common.ChannelStatusEnabled, Name: "other", Models: "pricing-usage-model,alias-model", ModelMapping: new(`{"alias-model":"pricing-usage-model"}`)}
+	ch.SetSetting(dto.ChannelSettings{TaskPluginKey: "pricing-beta"})
+	require.NoError(t, DB.Create(&ch).Error)
+	for _, name := range []string{"pricing-usage-model", "alias-model"} {
+		require.NoError(t, DB.Create(&Ability{ChannelId: 931, Group: "special", Model: name, Enabled: true}).Error)
+	}
+	abilities, err := GetAllEnableAbilityWithChannels()
+	require.NoError(t, err)
+	offers, err := retailProviderOffers(abilities, jsplugin.DefaultRegistry.Generation(), nil)
+	require.NoError(t, err)
+	cached := pricingByModel(GetPricing())["pricing-usage-model"]
+	cached.retailOffers = offers[cached.ModelName]
+	for _, tc := range []struct{ group, name, provider, field string }{
+		{"special", "pricing-usage-model", "pricing-beta", "credits"},
+		{"default", "pricing-usage-model", "pricing-alpha", "seconds"},
+		{"special", "alias-model", "pricing-beta", "credits"},
+	} {
+		item := cached
+		item.ModelName = tc.name
+		item.retailOffers = offers[tc.name]
+		item.EnableGroup = []string{tc.group}
+		item.applyRetailOffers()
+		require.Len(t, item.BillingPluginVariants, 1)
+		assert.Equal(t, tc.provider, item.BillingPluginVariants[0].PluginKey)
+		assert.Contains(t, item.BillingUsageSchema, tc.field)
+		assert.Contains(t, item.BillingExpr, tc.field)
+		assert.Len(t, cached.BillingPluginVariants, 2)
+	}
 	previousPrice := ratio_setting.ModelPrice2JSONString()
 	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(previousPrice)) })
 	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"pricing-usage-model":0.25}`))

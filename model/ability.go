@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/samber/lo"
@@ -35,18 +36,25 @@ type AbilityWithChannel struct {
 
 func GetAllEnableAbilityWithChannels() ([]AbilityWithChannel, error) {
 	var abilities []AbilityWithChannel
-	err := DB.Table("abilities").
+	query := DB.Table("abilities").
 		Select("abilities.*, channels.type as channel_type").
 		Joins("left join channels on abilities.channel_id = channels.id").
-		Where("abilities.enabled = ?", true).
-		Scan(&abilities).Error
+		Where("abilities.enabled = ?", true)
+	if domain.Current() == domain.Retail {
+		query = query.Where("channels.status=?", common.ChannelStatusEnabled)
+	}
+	err := query.Scan(&abilities).Error
 	return abilities, err
 }
 
 func GetGroupEnabledModels(group string) []string {
 	var models []string
 	// Find distinct models
-	DB.Table("abilities").Where(commonGroupCol+" = ? and enabled = ?", group, true).Distinct("model").Pluck("model", &models)
+	q := DB.Table("abilities").Where(commonGroupCol+" = ? and enabled = ?", group, true)
+	if domain.Current() == domain.Retail {
+		q = q.Where("channel_id IN (?)", DB.Model(&Channel{}).Select("id").Where("status=?", common.ChannelStatusEnabled))
+	}
+	q.Distinct("model").Pluck("model", &models)
 	return models
 }
 

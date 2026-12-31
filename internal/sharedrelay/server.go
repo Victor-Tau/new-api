@@ -26,16 +26,16 @@ type siteKey struct {
 }
 
 type server struct {
-	current   func() (*publication.Snapshot, error)
-	now       func() time.Time
-	client    *http.Client
-	journal   journal
-	mu        sync.Mutex
-	plans     map[attemptKey]Plan
-	planned   map[siteKey]int
-	running   map[siteKey]int
-	tasks     map[attemptKey]*preparedTask
-	taskBytes int
+	current      func() (*publication.Snapshot, error)
+	now          func() time.Time
+	client       *http.Client
+	journal      journal
+	mu           sync.Mutex
+	admission    *admission
+	claiming     sync.Map
+	beforeCommit func(*entry) error
+	tasks        map[attemptKey]*preparedTask
+	taskBytes    int
 }
 
 func Register(ctx context.Context, mux *http.ServeMux, dir string, current func() (*publication.Snapshot, error)) error {
@@ -48,9 +48,9 @@ func Register(ctx context.Context, mux *http.ServeMux, dir string, current func(
 	s := &server{
 		journal: j, current: current, now: time.Now,
 		client: &http.Client{Transport: t, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		plans:  make(map[attemptKey]Plan), planned: make(map[siteKey]int), running: make(map[siteKey]int),
 	}
 	s.register(mux)
+	s.registerWebSockets(ctx, mux)
 	go func() {
 		tick := time.NewTicker(time.Hour)
 		defer tick.Stop()
@@ -69,10 +69,12 @@ func Register(ctx context.Context, mux *http.ServeMux, dir string, current func(
 }
 
 func (s *server) register(mux *http.ServeMux) {
+	s.admission = newAdmission()
+
 	s.registerMJ(mux)
 	s.registerTasks(mux)
 	mux.HandleFunc("POST "+planPath, serve(s.plan))
-	mux.Handle("POST "+executePath, publication.Hold(serve(s.execute)))
+	mux.Handle("POST "+executePath, publication.Hold(http.HandlerFunc(s.serveExecution)))
 	mux.HandleFunc("POST "+receiptPath, serve(s.receipt))
 	mux.HandleFunc("POST "+ackPath, serve(s.ack))
 }
@@ -110,7 +112,7 @@ func (s *server) plan(w http.ResponseWriter, _ *http.Request, peer string, c Can
 		return
 	}
 	if c.Domain != peer || c.SiteID <= 0 || c.RequestID == "" || len(c.RequestID) > 128 || len(c.AttemptID) != 36 ||
-		c.ChannelID <= 0 || c.Model == "" || len(c.Model) > 256 || err != nil || len(digest) != 32 {
+		c.ChannelID <= 0 || c.Model == "" || len(c.Model) > 256 || len(c.Protocol) > 128 || err != nil || len(digest) != 32 {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
@@ -138,104 +140,58 @@ func (s *server) plan(w http.ResponseWriter, _ *http.Request, peer string, c Can
 	_ = sendJSON(w, plan)
 }
 
-func (s *server) reservePlan(c Candidate, now time.Time, expires int64) (Plan, int) {
-	key := attemptKey{c.Domain, c.AttemptID}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if existing, ok := s.plans[key]; ok {
-		if existing.Candidate != c || existing.ExpiresAt <= now.Unix() {
-			return Plan{}, http.StatusConflict
+// Only callers for the same domain and attempt wait for an in-progress
+// claim. Journal I/O and upstream work never hold the admission lock.
+func (s *server) lockAttempt(key attemptKey) func() {
+	done := make(chan struct{})
+	for {
+		previous, loaded := s.claiming.LoadOrStore(key, done)
+		if !loaded {
+			return func() { s.claiming.Delete(key); close(done) }
 		}
-		return existing, http.StatusOK
+		<-previous.(chan struct{})
 	}
-	site, all := siteKey{c.Domain, c.SiteID}, siteKey{c.Domain, 0}
-	if s.planned[site] >= 1024 || s.planned[all] >= 4096 {
-		return Plan{}, http.StatusTooManyRequests
-	}
+}
+
+func (s *server) reservePlan(c Candidate, now time.Time, expires int64) (Plan, int) {
+	defer s.lockAttempt(attemptKey{c.Domain, c.AttemptID})()
 	if previous, err := s.journal.load(c.Domain, c.AttemptID); err != nil || previous != nil {
 		return Plan{}, http.StatusConflict
 	}
 	p := Plan{Candidate: c, PlanID: uuid.NewString(), ExpiresAt: min(now.Add(planLifetime).Unix(), expires)}
-	s.plans[key] = p
-	s.planned[site]++
-	s.planned[all]++
-	time.AfterFunc(planLifetime, func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.plans[key].PlanID == p.PlanID {
-			s.dropPlan(key, p)
-		}
-	})
-	return p, http.StatusOK
-}
-
-func (s *server) dropPlan(key attemptKey, p Plan) {
-	delete(s.plans, key)
-	decrement(s.planned, p.Domain, p.SiteID)
-}
-
-func decrement(counts map[siteKey]int, peer string, id int) {
-	for _, k := range []siteKey{{peer, 0}, {peer, id}} {
-		counts[k]--
-		if counts[k] == 0 {
-			delete(counts, k)
-		}
+	gate := s.admission
+	result, code := gate.apply("reserve", p, now.Unix(), 0)
+	if code == http.StatusOK && result.PlanID == p.PlanID {
+		time.AfterFunc(planLifetime, func() { gate.apply("expire", p, 0, 0) })
 	}
+	return result, code
 }
 
-// claim holds the process lock only through local admission and journal
-// creation. Network I/O never takes place under this lock.
+func (s *server) takeMJPlan(candidate Candidate, id string) bool {
+	_, code := s.admission.apply("midjourney", Plan{Candidate: candidate, PlanID: id}, s.now().Unix(), 0)
+	return code == http.StatusOK
+}
+
 func (s *server) claim(peer string, e Execution) (Plan, *entry, bool, error) {
 	raw, err := common.Marshal(e)
 	if err != nil {
 		return Plan{}, nil, false, err
 	}
-	fingerprint := Digest(raw)
 	bodyDigest := Digest(e.Body)
-	key := attemptKey{peer, e.AttemptID}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	stored, err := s.journal.load(peer, e.AttemptID)
-	if err != nil {
-		return Plan{}, nil, false, err
-	}
-	if stored != nil {
-		if stored.Fingerprint != fingerprint || stored.Result.Reference != e.Reference {
-			return Plan{}, nil, false, errInvalid
-		}
-		if stored.Pending && stored.Deadline+60 >= s.now().Unix() {
-			return Plan{}, nil, false, errInvalid
-		}
-		return Plan{}, stored, false, nil
-	}
-	p, found := s.plans[key]
-	if !found || p.PlanID != e.PlanID || p.RequestID != e.RequestID || p.SiteID != e.SiteID || p.Digest != bodyDigest {
-		return Plan{}, nil, false, errInvalid
-	}
-	now := s.now()
-	site := siteKey{peer, e.SiteID}
-	all := siteKey{peer, 0}
+	fingerprint := Digest(raw, []byte(bodyDigest))
+	defer s.lockAttempt(attemptKey{peer, e.AttemptID})()
+	claim := Plan{Candidate: Candidate{Domain: peer, SiteID: e.SiteID, AttemptID: e.AttemptID, RequestID: e.RequestID, Digest: bodyDigest}, PlanID: e.PlanID}
 	record := &entry{Fingerprint: fingerprint, Deadline: e.Deadline, Result: Receipt{Reference: e.Reference, EventID: uuid.NewString(), Status: Declined}}
-	if p.ExpiresAt > now.Unix() && now.Unix() < e.Deadline && e.Deadline <= now.Add(MaxDuration).Unix() &&
-		s.running[site] < 32 && s.running[all] < 128 {
-		record.Pending = true
-		record.Result.Status = Unknown
+	if s.beforeCommit != nil {
+		if err := s.beforeCommit(record); err != nil {
+			return Plan{}, nil, false, err
+		}
 	}
-	if err := s.journal.save(record, true); err != nil {
-		return Plan{}, nil, false, err
-	}
-	s.dropPlan(key, p)
-	if record.Pending {
-		s.running[site]++
-		s.running[all]++
-	}
-	return p, record, record.Pending, nil
+	return s.begin(claim, record)
 }
 
 func (s *server) release(peer string, siteID int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	decrement(s.running, peer, siteID)
+	s.admission.apply("release", Plan{Candidate: Candidate{Domain: peer, SiteID: siteID}}, 0, 0)
 }
 
 func (s *server) execute(w http.ResponseWriter, r *http.Request, peer string, e Execution) {
@@ -252,7 +208,8 @@ func (s *server) execute(w http.ResponseWriter, r *http.Request, peer string, e 
 		}
 		return
 	}
-	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Content-Type", "application/octet-stream")
+	frames := frameWriter{dst: w}
 	w.WriteHeader(http.StatusOK)
 	stream := http.NewResponseController(w)
 	_ = stream.SetWriteDeadline(time.Unix(e.Deadline, 0).Add(10 * time.Second))
@@ -266,7 +223,7 @@ func (s *server) execute(w http.ResponseWriter, r *http.Request, peer string, e 
 		var writeErr error
 		send := func(f frame) {
 			if writeErr == nil {
-				writeErr = sendJSON(w, f)
+				writeErr = frames.write(f)
 				if writeErr == nil {
 					writeErr = stream.Flush()
 				}
@@ -283,12 +240,12 @@ func (s *server) execute(w http.ResponseWriter, r *http.Request, peer string, e 
 			}
 		}
 		record.Pending = false
-		if err := s.journal.save(record, false); err != nil {
+		if err := s.finish(record); err != nil {
 			common.SysError(common.LogText("relay error: %s", err.Error()))
 			return
 		}
 	}
-	_ = sendJSON(w, frame{Receipt: &record.Result})
+	_ = frames.write(frame{Receipt: &record.Result})
 }
 
 func (s *server) lookup(peer string, ref Reference) (*entry, error) {

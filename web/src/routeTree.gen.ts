@@ -41,6 +41,7 @@ import { Route as AuthenticatedChatChatIdRouteImport } from './routes/_authentic
 import { Route as AuthenticatedCprGatewaysIndexRouteImport } from './routes/_authenticated/cpr-gateways/index'
 import { Route as AuthenticatedDashboardIndexRouteImport } from './routes/_authenticated/dashboard/index'
 import { Route as AuthenticatedDashboardSectionRouteImport } from './routes/_authenticated/dashboard/$section'
+import { Route as AuthenticatedDemoSideRouteImport } from './routes/_authenticated/demo/$side'
 import { Route as AuthenticatedErrorsErrorRouteImport } from './routes/_authenticated/errors/$error'
 import { Route as AuthenticatedInvoiceManagementIndexRouteImport } from './routes/_authenticated/invoice-management/index'
 import { Route as AuthenticatedInvoicesIndexRouteImport } from './routes/_authenticated/invoices/index'
@@ -246,6 +247,11 @@ const AuthenticatedDashboardSectionRoute =
     path: '/dashboard/$section',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedDemoSideRoute = AuthenticatedDemoSideRouteImport.update({
+  id: '/demo/$side',
+  path: '/demo/$side',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedErrorsErrorRoute =
   AuthenticatedErrorsErrorRouteImport.update({
     id: '/errors/$error',
@@ -505,6 +511,7 @@ export interface FileRoutesByFullPath {
   '/billing/$section': typeof AuthenticatedBillingSectionRoute
   '/chat/$chatId': typeof AuthenticatedChatChatIdRoute
   '/dashboard/$section': typeof AuthenticatedDashboardSectionRoute
+  '/demo/$side': typeof AuthenticatedDemoSideRoute
   '/errors/$error': typeof AuthenticatedErrorsErrorRoute
   '/models/$section': typeof AuthenticatedModelsSectionRoute
   '/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
@@ -575,6 +582,7 @@ export interface FileRoutesByTo {
   '/billing/$section': typeof AuthenticatedBillingSectionRoute
   '/chat/$chatId': typeof AuthenticatedChatChatIdRoute
   '/dashboard/$section': typeof AuthenticatedDashboardSectionRoute
+  '/demo/$side': typeof AuthenticatedDemoSideRoute
   '/errors/$error': typeof AuthenticatedErrorsErrorRoute
   '/models/$section': typeof AuthenticatedModelsSectionRoute
   '/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
@@ -649,6 +657,7 @@ export interface FileRoutesById {
   '/_authenticated/billing/$section': typeof AuthenticatedBillingSectionRoute
   '/_authenticated/chat/$chatId': typeof AuthenticatedChatChatIdRoute
   '/_authenticated/dashboard/$section': typeof AuthenticatedDashboardSectionRoute
+  '/_authenticated/demo/$side': typeof AuthenticatedDemoSideRoute
   '/_authenticated/errors/$error': typeof AuthenticatedErrorsErrorRoute
   '/_authenticated/models/$section': typeof AuthenticatedModelsSectionRoute
   '/_authenticated/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
@@ -722,6 +731,7 @@ export interface FileRouteTypes {
     | '/billing/$section'
     | '/chat/$chatId'
     | '/dashboard/$section'
+    | '/demo/$side'
     | '/errors/$error'
     | '/models/$section'
     | '/usage-logs/$section'
@@ -792,6 +802,7 @@ export interface FileRouteTypes {
     | '/billing/$section'
     | '/chat/$chatId'
     | '/dashboard/$section'
+    | '/demo/$side'
     | '/errors/$error'
     | '/models/$section'
     | '/usage-logs/$section'
@@ -865,6 +876,7 @@ export interface FileRouteTypes {
     | '/_authenticated/billing/$section'
     | '/_authenticated/chat/$chatId'
     | '/_authenticated/dashboard/$section'
+    | '/_authenticated/demo/$side'
     | '/_authenticated/errors/$error'
     | '/_authenticated/models/$section'
     | '/_authenticated/usage-logs/$section'
@@ -1153,6 +1165,13 @@ declare module '@tanstack/react-router' {
       path: '/dashboard/$section'
       fullPath: '/dashboard/$section'
       preLoaderRoute: typeof AuthenticatedDashboardSectionRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/demo/$side': {
+      id: '/_authenticated/demo/$side'
+      path: '/demo/$side'
+      fullPath: '/demo/$side'
+      preLoaderRoute: typeof AuthenticatedDemoSideRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/errors/$error': {
@@ -1526,6 +1545,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedBillingSectionRoute: typeof AuthenticatedBillingSectionRoute
   AuthenticatedChatChatIdRoute: typeof AuthenticatedChatChatIdRoute
   AuthenticatedDashboardSectionRoute: typeof AuthenticatedDashboardSectionRoute
+  AuthenticatedDemoSideRoute: typeof AuthenticatedDemoSideRoute
   AuthenticatedErrorsErrorRoute: typeof AuthenticatedErrorsErrorRoute
   AuthenticatedModelsSectionRoute: typeof AuthenticatedModelsSectionRoute
   AuthenticatedUsageLogsSectionRoute: typeof AuthenticatedUsageLogsSectionRoute
@@ -1560,6 +1580,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedBillingSectionRoute: AuthenticatedBillingSectionRoute,
   AuthenticatedChatChatIdRoute: AuthenticatedChatChatIdRoute,
   AuthenticatedDashboardSectionRoute: AuthenticatedDashboardSectionRoute,
+  AuthenticatedDemoSideRoute: AuthenticatedDemoSideRoute,
   AuthenticatedErrorsErrorRoute: AuthenticatedErrorsErrorRoute,
   AuthenticatedModelsSectionRoute: AuthenticatedModelsSectionRoute,
   AuthenticatedUsageLogsSectionRoute: AuthenticatedUsageLogsSectionRoute,

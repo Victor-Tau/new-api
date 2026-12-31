@@ -163,6 +163,14 @@ jobs:
           cd tokenkit
           go test -tags tokenkit_rust,netgo,osusergo -ldflags '-extldflags=-static' -count=1 ./...
 
+      - name: Verify Rust relay and combined static linkage
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          (cd internal/sharedrelay/engine && cargo fmt --check && cargo test --release --locked)
+          make build-shared-relay
+          go test -tags relay_rust,tokenkit_rust,netgo,osusergo -ldflags '-extldflags=-static' -count=1 ./internal/sharedrelay ./internal/mesh
+
   # Give packages that still link on the runner a head start. The other
   # shards only need a small download, and can use the freed Vitest runners.
   backend-other:

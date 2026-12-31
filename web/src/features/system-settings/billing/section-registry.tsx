@@ -26,7 +26,6 @@ import { QuotaSettingsSection } from '../general/quota-settings-section'
 import { PaymentSettingsSection } from '../integrations/payment-settings-section'
 import type { BillingSettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
-import { ReferralSettingsSection } from './referral-settings-section'
 
 const stripeServiceFeeSettings = z.object({
   amount: z.coerce.number().min(0).default(0),
@@ -108,8 +107,6 @@ const BILLING_SECTIONS = [
           MinTopUp: settings.MinTopUp,
           CustomCallbackAddress: settings.CustomCallbackAddress,
           PayMethods: settings.PayMethods,
-          AmountOptions: settings['payment_setting.amount_options'],
-          AmountDiscount: settings['payment_setting.amount_discount'],
           StripeApiSecret: settings.StripeApiSecret,
           StripeWebhookSecret: settings.StripeWebhookSecret,
           StripePriceId: settings.StripePriceId,
@@ -154,24 +151,6 @@ const BILLING_SECTIONS = [
           confirmedAt: settings['payment_setting.compliance_confirmed_at'] ?? 0,
           confirmedBy: settings['payment_setting.compliance_confirmed_by'] ?? 0,
         }}
-      />
-    ),
-  },
-  {
-    id: 'referral',
-    titleKey: 'Invitations and rebates',
-    build: (settings: BillingSettings) => (
-      <ReferralSettingsSection
-        defaultRateBps={settings.ReferralDefaultRebateRate}
-        exchangeRates={settings.ReferralRebateExchangeRates}
-        inviterQuota={settings.QuotaForInviter}
-        inviteeQuota={settings.QuotaForInvitee}
-        invitationDelayHours={settings.InvitationRewardDelayHours}
-        rebateDelayHours={settings.ReferralRebateDelayHours}
-        complianceConfirmed={
-          (settings['payment_setting.compliance_confirmed'] ?? false) &&
-          settings['payment_setting.compliance_terms_version'] === 'v1'
-        }
       />
     ),
   },

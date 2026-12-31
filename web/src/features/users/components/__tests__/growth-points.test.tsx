@@ -41,6 +41,7 @@ const user: User = {
   used_quota: 0,
   request_count: 0,
   group: 'VIP0',
+  permission_groups: ['claude_opus'],
   growth_amount: 250.5,
   status: 1,
 }
@@ -51,7 +52,7 @@ function renderDrawer() {
     .mockResolvedValue({ success: true, data: user })
   vi.spyOn(api, 'getGroups').mockResolvedValue({
     success: true,
-    data: ['VIP0', 'VIP1'],
+    data: ['claude_opus', 'claude_fable'],
   })
   vi.spyOn(api, 'getPermissionCatalog').mockResolvedValue({
     resources: [],
@@ -122,7 +123,9 @@ describe('user growth points', () => {
     expect(screen.getByRole('textbox', { name: 'Growth points' })).toHaveValue(
       '600.25'
     )
-    expect(screen.getByRole('combobox', { name: 'Group' })).toHaveValue('VIP1')
+    expect(api.getGroups).toHaveBeenCalledWith('permissions')
+    expect(screen.getByText('claude_opus')).toBeVisible()
+    expect(screen.queryByText('VIP1')).toBeNull()
     expect(adjust).toHaveBeenCalledWith(user.id, 600.25)
     expect(remark).toHaveValue('Unsaved remark')
     expect(updateUser).not.toHaveBeenCalled()

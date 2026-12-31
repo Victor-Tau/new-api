@@ -11,6 +11,8 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/domain"
+	"github.com/QuantumNous/new-api/internal/publication"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay"
@@ -23,7 +25,6 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
@@ -184,7 +185,7 @@ func getPreferredModelOwners(modelNames []string, groups []string) map[string]st
 	return owners
 }
 
-func buildOpenAIModel(modelName string, ownerByModel map[string]string) dto.OpenAIModels {
+func buildOpenAIModel(modelName string, ownerByModel map[string]string, groups ...string) dto.OpenAIModels {
 	var oaiModel dto.OpenAIModels
 	if staticModel, ok := openAIModelsMap[modelName]; ok {
 		oaiModel = staticModel
@@ -199,7 +200,7 @@ func buildOpenAIModel(modelName string, ownerByModel map[string]string) dto.Open
 	if owner, ok := ownerByModel[modelName]; ok && owner != "" {
 		oaiModel.OwnedBy = owner
 	}
-	oaiModel.SupportedEndpointTypes = model.GetModelSupportEndpointTypes(modelName)
+	oaiModel.SupportedEndpointTypes = model.GetModelSupportEndpointTypes(modelName, groups...)
 	return oaiModel
 }
 
@@ -229,6 +230,9 @@ func getModelListGroups(c *gin.Context) (modelListGroups, error) {
 	}
 
 	group := ratio_setting.BillingGroup(userGroup)
+	if domain.Current() == domain.Retail {
+		group = service.RequestRetailAccess(c, userGroup).Default
+	}
 	if tokenGroup != "" {
 		group = tokenGroup
 	}
@@ -242,30 +246,20 @@ func getModelListGroups(c *gin.Context) (modelListGroups, error) {
 // modelListPolicy applies the same token and pricing visibility rules to
 // the host model lists and to plugin-native model discovery.
 type modelListPolicy struct {
-	acceptUnsetPrice bool
-	limited          bool
-	models           map[string]bool
-}
-
-func modelListAcceptsUnsetRatio(c *gin.Context) bool {
-	if operation_setting.SelfUseModeEnabled {
-		return true
-	}
-	if userID := c.GetInt("id"); userID > 0 {
-		userSettings, _ := model.GetUserSetting(userID, false)
-		return userSettings.AcceptUnsetRatioModel
-	}
-	return false
+	projected bool
+	limited   bool
+	models    map[string]bool
 }
 
 func requestModelListPolicy(c *gin.Context) modelListPolicy {
-	acceptUnsetRatioModel := modelListAcceptsUnsetRatio(c)
-
+	// New retail snapshots project only priced routes, including provider
+	// quotes that cannot be resolved from a public model name alone.
+	snapshot, err := publication.Current()
 	limits, _ := common.GetContextKeyType[map[string]bool](c, constant.ContextKeyTokenModelLimit)
 	return modelListPolicy{
-		acceptUnsetPrice: acceptUnsetRatioModel,
-		limited:          common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled),
-		models:           limits,
+		projected: domain.Current() == domain.Retail && err == nil && snapshot.Catalog != nil,
+		limited:   common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled),
+		models:    limits,
 	}
 }
 
@@ -273,7 +267,7 @@ func (p modelListPolicy) allows(name string) bool {
 	if p.limited && !p.models[name] && !p.models[ratio_setting.RoutingMatchModelName(name)] {
 		return false
 	}
-	return p.acceptUnsetPrice || helper.HasModelBillingConfig(name)
+	return p.projected || helper.HasModelBillingConfig(name)
 }
 
 func organizationCatalogRequest(c *gin.Context) bool {
@@ -321,6 +315,11 @@ func organizationModel(name string) dto.OpenAIModels {
 	return dto.OpenAIModels{Id: name, Object: "model", Created: 1626777600, OwnedBy: "organization"}
 }
 
+func visibleModelNames(c *gin.Context, groups []string) []string {
+	policy := requestModelListPolicy(c)
+	return slices.DeleteFunc(service.GetGroupsEnabledModels(groups), func(name string) bool { return !policy.allows(name) })
+}
+
 func ListModels(c *gin.Context, modelType int) {
 	if organizationCatalogRequest(c) {
 		candidates, ok := organizationCatalog(c, "")
@@ -335,8 +334,7 @@ func ListModels(c *gin.Context, modelType int) {
 		writeModelList(c, modelType, items)
 		return
 	}
-	policy := requestModelListPolicy(c)
-	userModelNames := make([]string, 0)
+	c.Header("Cache-Control", "private, no-store")
 	groups, err := getModelListGroups(c)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
@@ -346,13 +344,7 @@ func ListModels(c *gin.Context, modelType int) {
 		return
 	}
 	ownerGroups := groups.ownerGroups
-	models := service.GetGroupsEnabledModels(ownerGroups)
-	for _, modelName := range models {
-		if !policy.allows(modelName) {
-			continue
-		}
-		userModelNames = append(userModelNames, modelName)
-	}
+	userModelNames := visibleModelNames(c, ownerGroups)
 
 	ownerByModel := map[string]string{}
 	if len(ownerGroups) > 0 {
@@ -360,7 +352,7 @@ func ListModels(c *gin.Context, modelType int) {
 	}
 	userOpenAiModels := make([]dto.OpenAIModels, 0, len(userModelNames))
 	for _, modelName := range userModelNames {
-		userOpenAiModels = append(userOpenAiModels, buildOpenAIModel(modelName, ownerByModel))
+		userOpenAiModels = append(userOpenAiModels, buildOpenAIModel(modelName, ownerByModel, ownerGroups...))
 	}
 
 	writeModelList(c, modelType, userOpenAiModels)
@@ -419,6 +411,27 @@ func ChannelListModels(c *gin.Context) {
 }
 
 func DashboardListModels(c *gin.Context) {
+	if domain.Current() == domain.Retail {
+		c.Header("Cache-Control", "private, no-store")
+		access := service.RequestRetailAccess(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+		rows, err := model.GetAllEnableAbilityWithChannels()
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		policy := requestModelListPolicy(c)
+		out := map[int][]string{}
+		for _, row := range rows {
+			if access.Allows(row.Group) && row.Group != "auto" && policy.allows(row.Model) && !slices.Contains(out[row.ChannelType], row.Model) {
+				out[row.ChannelType] = append(out[row.ChannelType], row.Model)
+			}
+		}
+		for _, names := range out {
+			slices.Sort(names)
+		}
+		common.ApiSuccess(c, out)
+		return
+	}
 	modelsByChannel := make(map[int][]string, len(channelId2Models))
 	for channelType, models := range channelId2Models {
 		modelsByChannel[channelType] = append([]string(nil), models...)
@@ -459,7 +472,11 @@ func RetrieveModel(c *gin.Context, modelType int) {
 		}
 		aiModel, ok = organizationModel(candidates[0].Route.Model), true
 	} else {
-		aiModel, ok = openAIModelsMap[modelId]
+		groups, err := getModelListGroups(c)
+		if err == nil && modelId != "" && slices.Contains(visibleModelNames(c, groups.ownerGroups), modelId) {
+			aiModel = buildOpenAIModel(modelId, getPreferredModelOwners([]string{modelId}, groups.ownerGroups), groups.ownerGroups...)
+			ok = true
+		}
 	}
 	if ok {
 		switch modelType {
@@ -480,7 +497,7 @@ func RetrieveModel(c *gin.Context, modelType int) {
 			Param:   "model",
 			Code:    "model_not_found",
 		}
-		c.JSON(200, gin.H{
+		c.JSON(http.StatusNotFound, gin.H{
 			"error": openAIError,
 		})
 	}

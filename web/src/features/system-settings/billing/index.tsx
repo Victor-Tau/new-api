@@ -59,6 +59,8 @@ const defaultBillingSettings: BillingSettings = {
   'tool_price_setting.prices': '{}',
   TopupGroupRatio: '',
   VipTierSetting: '',
+  RetailPricing: '',
+  'payment_setting.stack_discounts': true,
   EmailGroupRules: '',
   GroupRatio: '',
   UserUsableGroups: '',
@@ -142,7 +144,15 @@ export function BusinessBilling() {
       getSectionContent={businessRegistry.getSectionContent}
       getSectionMeta={businessRegistry.getSectionMeta}
       getGroupTitleKey={(id) =>
-        id === 'vip' ? 'Personal user management' : 'Model services'
+        [
+          'vip',
+          'referral',
+          'retail-pricing',
+          'discounts',
+          'topup-discounts',
+        ].includes(id)
+          ? 'Personal user management'
+          : 'Model services'
       }
     />
   )

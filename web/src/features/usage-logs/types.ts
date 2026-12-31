@@ -359,6 +359,9 @@ export interface LogOtherData extends Omit<LogErrorDetail, 'message'> {
   model_ratio?: number
   completion_ratio?: number
   model_price?: number
+  base_usd?: string
+  charged_usd?: string
+  retail_steps?: Array<{ name: string; ratio: number; amount_usd: string }>
   group_ratio?: number
   user_group_ratio?: number
   cache_ratio?: number

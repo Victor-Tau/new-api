@@ -112,7 +112,7 @@ func ApplyPublishedOptions(options []Option) error {
 
 // Replace only the platform-owned projection. Keep historical channel rows
 // disabled and preserve local usage counters, contracts and locked prices.
-func InstallPublishedPolicy(tx *gorm.DB, channels []Channel, groups []ModelGroupSpec, options []Option, retail bool, generation *jsplugin.RoutingGeneration) error {
+func InstallPublishedPolicy(tx *gorm.DB, channels []Channel, groups []ModelGroupSpec, options []Option, retail bool, generation *jsplugin.RoutingGeneration, catalog *PermissionCatalog) error {
 	if err := ValidatePublishedOptions(options, retail, generation); err != nil {
 		return err
 	}
@@ -121,7 +121,18 @@ func InstallPublishedPolicy(tx *gorm.DB, channels []Channel, groups []ModelGroup
 			return err
 		}
 	}
-	if err := tx.Where("channel_id > 0").Delete(&Ability{}).Error; err != nil {
+	if err := catalog.checkMembership(groups, channels); err != nil {
+		return err
+	}
+	if err := catalog.Install(tx); err != nil {
+		return err
+	}
+	var legacy []Ability
+	if retail && catalog != nil {
+		if err := tx.Where("enabled = ?", true).Find(&legacy).Error; err != nil {
+			return err
+		}
+	} else if err := tx.Where("channel_id > 0").Delete(&Ability{}).Error; err != nil {
 		return err
 	}
 	if err := tx.Model(&Channel{}).Where("id > 0").Update("status", common.ChannelStatusManuallyDisabled).Error; err != nil {
@@ -136,16 +147,32 @@ func InstallPublishedPolicy(tx *gorm.DB, channels []Channel, groups []ModelGroup
 		if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoUpdates: clause.AssignmentColumns([]string{"type", "name", "status", "models", "group", "priority", "weight", "model_mapping", "published_variant", "setting", "settings"})}).Create(c).Error; err != nil {
 			return err
 		}
+		if retail && catalog != nil {
+			continue
+		}
 		if err := c.AddAbilities(tx); err != nil {
 			return err
 		}
 	}
 	if retail {
-		return nil
+		if catalog == nil {
+			return nil
+		}
+		return InstallRetailAbilities(tx, channels, groups, legacy, catalog, generation)
+	}
+	if catalog != nil {
+		// Freeze the old inherited coefficient in the owning contract. Locked
+		// executable snapshots, explicit overrides and mode stay untouched.
+		if err := persistInheritedContractRatios(tx); err != nil {
+			return err
+		}
 	}
 	ids := map[int]bool{}
 	for i := range groups {
 		g := &groups[i]
+		if catalog != nil {
+			g.BaseRatio = 1
+		}
 		if g.ID <= 0 || ids[g.ID] || g.Version <= 0 || normalizeModelGroup(g) != nil {
 			return ErrOrganizationInput
 		}

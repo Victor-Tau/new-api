@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,7 +19,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -50,15 +50,51 @@ func authorizeSharedRequest(c *gin.Context, info *relaycommon.RelayInfo, site *m
 	case domain.Enterprise:
 		return site.Kind == model.SiteOrganization
 	case domain.Retail:
-		if site.Kind != model.SiteRetail || !model.IsChannelEnabledForGroupModel(info.UsingGroup, info.OriginModelName, info.ChannelId) {
+		if site.Kind != model.SiteRetail || info.UserId != c.GetInt("id") {
+			return false
+		}
+		userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
+		access := service.RequestRetailAccess(c, userGroup)
+		group := info.UsingGroup
+		if group == "auto" {
+			selected := common.GetContextKeyString(c, constant.ContextKeyAutoGroup)
+			group = ""
+			for _, code := range service.GetRequestAutoGroups(c, userGroup) {
+				if (selected == "" || selected == code) && model.IsChannelEnabledForGroupModel(code, info.OriginModelName, info.ChannelId) {
+					group = code
+					common.SetContextKey(c, constant.ContextKeyAutoGroup, group)
+					info.UsingGroup = group
+					break
+				}
+			}
+		}
+		if group == "" || !access.Allows(group) || !model.IsChannelEnabledForGroupModel(group, info.OriginModelName, info.ChannelId) {
 			return false
 		}
 		if info.IsPlayground {
 			return true
 		}
 		token, err := model.ValidateSiteToken(c.Request.Context(), info.TokenKey)
-		return err == nil && token.Id == info.TokenId && token.UserId == info.UserId &&
-			(!token.ModelLimitsEnabled || middleware.TokenModelLimitAllows(token.GetModelLimitsMap(), info.OriginModelName))
+		if err != nil || token.Id != info.TokenId || token.UserId != info.UserId || token.ModelLimitsEnabled && !middleware.TokenModelLimitAllows(token.GetModelLimitsMap(), info.OriginModelName) {
+			return false
+		}
+		switch token.Group {
+		case "auto":
+			groups, err := token.GetAutoGroups()
+			if err != nil {
+				return false
+			}
+			if token.AutoGroups == "" {
+				groups = access.Order
+			} else {
+				groups = access.Select(groups)
+			}
+			return slices.Contains(groups, group)
+		case "":
+			return access.Default == group
+		default:
+			return token.Group == group
+		}
 	}
 	return false
 }
@@ -70,7 +106,7 @@ func relaySharedRequest(c *gin.Context, info *relaycommon.RelayInfo) *types.NewA
 	if !authorizeSharedRequest(c, info, site) {
 		return sharedFailure(c, http.StatusForbidden)
 	}
-	body, err := sharedrelay.EncodeRequest(c, info)
+	metadata, body, err := sharedrelay.EncodeRequest(c, info)
 	if err != nil {
 		return sharedFailure(c, http.StatusBadRequest)
 	}
@@ -80,7 +116,7 @@ func relaySharedRequest(c *gin.Context, info *relaycommon.RelayInfo) *types.NewA
 	}
 	candidate := sharedrelay.Candidate{Domain: domain.Current(), SiteID: site.ID, RequestID: info.RequestId,
 		AttemptID: uuid.NewString(), Model: info.OriginModelName, ChannelID: info.ChannelId, PolicyVersion: snapshot.Version,
-		Protocol: string(info.RelayFormat), Stream: info.IsStream, Digest: sharedrelay.Digest(body)}
+		Protocol: string(info.RelayFormat), Stream: info.IsStream, Digest: sharedrelay.Digest(metadata, body)}
 	plan, err := sharedrelay.RequestPlan(ctx, candidate)
 	if err != nil {
 		return sharedFailure(c, http.StatusServiceUnavailable)
@@ -121,9 +157,6 @@ func relaySharedRequest(c *gin.Context, info *relaycommon.RelayInfo) *types.NewA
 	settlementID := uuid.NewString()
 	var orgID, memberID int
 	price := ""
-	if info.RelayMode == relayconstant.RelayModeChatCompletions && info.ChannelType == constant.ChannelTypeOpenAI {
-		price = service.SharedRetailPrice(info)
-	}
 	if info.OrganizationPrice != nil {
 		charge, err := service.OrganizationBillingCharge(info)
 		if err != nil {
@@ -132,11 +165,22 @@ func relaySharedRequest(c *gin.Context, info *relaycommon.RelayInfo) *types.NewA
 		settlementID = charge.ChargeID
 		orgID, memberID = charge.OrganizationID, charge.MemberID
 		price = charge.Price.Revision
+	} else {
+		price = service.SharedRetailPrice(info, c.ClientIP())
 	}
 	a := model.SharedRelayAttempt{Protocol: plan.Protocol, ChannelType: info.ChannelType, Playground: info.IsPlayground, Domain: plan.Domain, SiteID: plan.SiteID, RequestID: plan.RequestID, AttemptID: plan.AttemptID, PlanID: plan.PlanID,
 		SettlementID: settlementID, OrganizationID: orgID, MemberID: memberID, PriceSnapshot: price, Stream: info.IsStream, Group: info.UsingGroup, LogUsage: common.LogConsumeEnabled, ChannelID: plan.ChannelID, PolicyVersion: plan.PolicyVersion, Model: plan.Model,
 		UserID: info.UserId, TokenID: info.TokenId, FundingSource: info.BillingSource, SubscriptionID: info.SubscriptionId,
 		Reserved: info.FinalPreConsumedQuota, Deadline: time.Now().Add(sharedrelay.MaxDuration).Unix(), State: model.RelayAwaiting}
+	// Keep the trusted request origin local. The final meter replaces
+	// these attributes when posting. A lost live receipt can still recover it.
+	if orgID > 0 {
+		initial, err := common.Marshal(gin.H{"client_ip": c.ClientIP()})
+		if err != nil {
+			return sharedFailure(c, http.StatusServiceUnavailable)
+		}
+		a.Meter = string(initial)
+	}
 	a.NextCheck = a.Deadline + 60
 	if err := model.DB.Create(&a).Error; err != nil {
 		return sharedFailure(c, http.StatusServiceUnavailable)
@@ -152,7 +196,7 @@ func relaySharedRequest(c *gin.Context, info *relaycommon.RelayInfo) *types.NewA
 		return sharedFailure(c, http.StatusServiceUnavailable)
 	}
 	service.AppendUsedChannel(c, a.ChannelID)
-	exec := sharedrelay.Execution{Reference: reference(a), Deadline: a.Deadline, Body: body, Estimate: info.GetEstimatePromptTokens(), Images: info.ImageRequestCount}
+	exec := sharedrelay.Execution{Reference: reference(a), Deadline: a.Deadline, Metadata: metadata, Body: body, Estimate: info.GetEstimatePromptTokens(), Images: info.ImageRequestCount}
 
 	// After dispatch a browser disconnect may suppress further writes, but
 	// the origin must still collect and settle a definitive final receipt.
@@ -349,11 +393,12 @@ func recoverSharedReceipt(ctx context.Context, a model.SharedRelayAttempt) error
 	} else if !localRelease && (common.DecodeStrictJSON(bytes.NewBufferString(a.Receipt), &r) != nil || !r.Valid(reference(a))) {
 		return model.ErrOrganizationConflict
 	}
+	canRecoverChat := a.ChannelType == constant.ChannelTypeOpenAI && a.Protocol == string(types.RelayFormatOpenAI) && r.Usage != nil && !r.Usage.Audio && len(r.Usage.Tools) == 0 && r.Usage.Images == 0 && !r.Usage.PerCall
 	if a.State == model.RelayReview {
 		if a.TargetState == "" && r.Status != sharedrelay.Unknown {
 			target, quota, meter := model.RelayDeclined, 0, ""
 			if r.Status == sharedrelay.Completed && !r.Usage.Waived {
-				if a.ChannelType != constant.ChannelTypeOpenAI || a.Protocol != string(types.RelayFormatOpenAI) || r.Usage.Audio || len(r.Usage.Tools) > 0 || r.Usage.Images != 0 || r.Usage.PerCall {
+				if !canRecoverChat {
 					if a.Domain == domain.Enterprise {
 						if err := a.PostSharedEnterprise(); err != nil {
 							return err
@@ -400,8 +445,12 @@ func recoverSharedReceipt(ctx context.Context, a model.SharedRelayAttempt) error
 		}
 		log := &model.Log{SiteID: a.SiteID, UserId: a.UserID, TokenId: a.TokenID, ChannelId: a.ChannelID,
 			Type: model.LogTypeConsume, CreatedAt: a.CreatedAt, ModelName: a.Model, IsStream: a.Stream, Group: a.Group,
-			RequestId: a.RequestID, Quota: a.ActualQuota, PromptTokens: r.Usage.Prompt, CompletionTokens: r.Usage.Completion,
-			Other: `{"admin_info":{"recovered":true}}`}
+			RequestId: a.RequestID, Quota: a.ActualQuota, PromptTokens: r.Usage.Prompt, CompletionTokens: r.Usage.Completion}
+		var usage *dto.Usage
+		if canRecoverChat && !r.Usage.Waived {
+			usage = r.Usage.DTO()
+		}
+		service.RecoverRetailLog(a, usage, log)
 		if err := model.RecordSharedRetailLog(a.AttemptID, log); err != nil {
 			return err
 		}

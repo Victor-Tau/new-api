@@ -165,7 +165,7 @@ func TestOrganizationLogReplay(t *testing.T) {
 	applyCharge(t, reserve)
 	applyCharge(t, chargeStep(reserve, OrgSegment, 3))
 	settle := chargeStep(reserve, OrgSettle, 10)
-	settle.Usage = `{"prompt_tokens":7,"completion_tokens":2,"segments":1,"prompt":"private-input","admin_info":{"trace":"private-trace","quota_saturation":{"op":"QuotaRound","kind":"overflow","original":3000000000,"clamped":2147483647}}}`
+	settle.Usage = `{"client_ip":"192.0.2.79","prompt_tokens":7,"completion_tokens":2,"segments":1,"prompt":"private-input","admin_info":{"trace":"private-trace","quota_saturation":{"op":"QuotaRound","kind":"overflow","original":3000000000,"clamped":2147483647}}}`
 	applyCharge(t, settle)
 	refund := chargeStep(reserve, OrgRefund, 4)
 	refund.Actor = f.platform
@@ -229,6 +229,9 @@ func TestOrganizationLogReplay(t *testing.T) {
 	}
 	assert.NotEqual(t, *rows[0].OrganizationEventID, *rows[1].OrganizationEventID)
 	assert.True(t, rows[0].IsStream)
+	assert.Equal(t, "192.0.2.79", rows[0].Ip)
+	assert.NotContains(t, rows[0].Other, "192.0.2.79")
+	assert.Empty(t, rows[1].Ip)
 	assert.Equal(t, 7, rows[0].PromptTokens)
 	assert.Equal(t, 2, rows[0].CompletionTokens)
 	assert.Equal(t, 10, rows[0].Quota)

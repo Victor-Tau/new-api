@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/types"
 	"gorm.io/gorm"
 )
 
@@ -393,6 +394,14 @@ func WriteMJLog(task *Midjourney, kind int) error {
 	}
 	other := NewLogOther()
 	other.SetPublic("task_id", task.MjId)
+	var price types.PriceData
+	if common.UnmarshalJsonStr(task.PriceSnapshot, &price) == nil {
+		paid := task.Quota
+		if kind == LogTypeRefund {
+			paid = task.RefundAmount
+		}
+		other.RecordRetailPerCall(price, paid)
+	}
 	row := &Log{SiteID: task.SiteID, UserId: task.UserId, TokenId: task.TokenId, ChannelId: task.ChannelId, ModelName: task.ModelName,
 		Type: kind, RequestId: task.RequestID, CreatedAt: task.SubmitTime / 1000, Group: task.Group, Quota: task.Quota}
 	row.Username, _ = GetUsernameById(task.UserId, false)

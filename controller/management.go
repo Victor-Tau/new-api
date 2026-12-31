@@ -124,7 +124,7 @@ func init() {
 	bind("CreateOAuthProvider", "POST", "/api/custom-oauth-provider/", "", accounts, root, CreateCustomOAuthProvider)
 	bind("UpdateOAuthProvider", "PUT", "/api/custom-oauth-provider/:id", "", accounts, root, UpdateCustomOAuthProvider)
 	bind("DeleteOAuthProvider", "DELETE", "/api/custom-oauth-provider/:id", "", accounts, root, DeleteCustomOAuthProvider)
-	bind("Groups", "GET", "/api/group/", "", authz.RetailRead, admin, GetGroups)
+	bind("Groups", "GET", "/api/group/", "scope", authz.RetailRead, admin, GetGroups)
 	bind("ReadOptions", "GET", "/api/option/", "", accounts, root, GetOptions)
 	bind("SetOption", "PUT", "/api/option/", "", accounts, root, UpdateOption)
 	bind("ReadRequestPolicy", "GET", "/api/option/request_policy", "", accounts, root, GetRequestPolicy)
@@ -223,7 +223,7 @@ func checkAccountCommand(name string) func(gin.Params, []byte) (int, *service.Ve
 			if id <= 0 {
 				return 0, nil, model.ErrOrganizationInput
 			}
-			if user.Password != "" {
+			if user.Password != "" || user.PermissionGroups != nil {
 				op = service.VerificationScopeAdminUserUpdate
 			}
 		case "AdjustQuota", "RemoveUser":

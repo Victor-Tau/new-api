@@ -12,8 +12,11 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"io"
+	"math"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -35,9 +38,9 @@ func generateCreemSignature(payload string, secret string) string {
 // 验证Creem webhook签名
 func verifyCreemSignature(payload string, signature string, secret string) bool {
 	if secret == "" {
-		logger.LogWarn(context.Background(), common.LogText("Creem webhook secret is not configured test_mode=%t signature=%q body=%q", setting.CreemTestMode, signature, payload))
+		logger.LogWarn(context.Background(), common.LogText("Creem webhook secret is not configured test_mode=%t", setting.CreemTestMode))
 		if setting.CreemTestMode {
-			logger.LogInfo(context.Background(), common.LogText("Creem webhook signature check skipped reason=test_mode signature=%q body=%q", signature, payload))
+			logger.LogInfo(context.Background(), common.LogText("Creem webhook signature check skipped reason=test_mode"))
 			return true
 		}
 		return false
@@ -53,11 +56,61 @@ type CreemPayRequest struct {
 }
 
 type CreemProduct struct {
-	ProductId string  `json:"productId"`
-	Name      string  `json:"name"`
-	Price     float64 `json:"price"`
-	Currency  string  `json:"currency"`
-	Quota     int64   `json:"quota"`
+	discountMinor int64
+	ProductId     string  `json:"productId"`
+	Name          string  `json:"name"`
+	Price         float64 `json:"price"`
+	Currency      string  `json:"currency"`
+	Quota         int64   `json:"quota"`
+}
+
+// Creem products specify a fixed vendor price and wallet quota. Match
+// amount presets in the same display units used by the other gateways.
+func (p *CreemProduct) quote(user model.User) error {
+	if !(p.Price > 0) || math.IsInf(p.Price, 0) || p.Quota <= 0 || !(common.QuotaPerUnit > 0) || math.IsInf(common.QuotaPerUnit, 0) {
+		return common.NewMessage("Invalid top-up amount")
+	}
+	amount := p.Quota
+	if operation_setting.GetQuotaDisplayType() != operation_setting.QuotaDisplayTypeTokens {
+		units := decimal.NewFromInt(p.Quota).Div(decimal.NewFromFloat(common.QuotaPerUnit))
+		amount = 0
+		if units.IsInteger() && units.BigInt().IsInt64() {
+			amount = units.BigInt().Int64()
+		}
+	}
+	ratio := common.GetUserTopupGroupRatio(user.Group, user.VIPLevel)
+	// Fixed price products do not support surcharges.
+	factor := topUpDiscount(amount, min(ratio, 1))
+	base := decimal.NewFromFloat(p.Price).Shift(2).Round(0)
+	charge := base.Mul(factor).Round(0)
+	delta := base.Sub(charge)
+	if !charge.IsPositive() || delta.IsNegative() || !delta.BigInt().IsInt64() {
+		return common.NewMessage("Invalid top-up amount")
+	}
+	p.discountMinor = delta.BigInt().Int64()
+	p.Price = charge.Shift(-2).InexactFloat64()
+	return nil
+}
+
+func quotedCreemProducts(userID int) (string, error) {
+	if userID <= 0 || !isCreemTopUpEnabled() {
+		return setting.CreemProducts, nil
+	}
+	var products []CreemProduct
+	if err := common.UnmarshalJsonStr(setting.CreemProducts, &products); err != nil {
+		return "", err
+	}
+	user, err := model.GetUserVIPMembership(userID)
+	if err != nil {
+		return "", err
+	}
+	for i := range products {
+		if err := products[i].quote(user); err != nil {
+			return "", err
+		}
+	}
+	raw, err := common.Marshal(products)
+	return string(raw), err
 }
 
 type CreemAdaptor struct {
@@ -113,6 +166,11 @@ func (*CreemAdaptor) RequestPay(c *gin.Context, req *CreemPayRequest) {
 		return
 	}
 
+	if err := selectedProduct.quote(*user); err != nil {
+		paymentError(c, err)
+		return
+	}
+
 	// 生成唯一的订单引用ID
 	reference := fmt.Sprintf("creem-api-ref-%d-%d-%s", user.Id, time.Now().UnixMilli(), randstr.String(4))
 	referenceId := "ref_" + common.Sha1([]byte(reference))
@@ -128,6 +186,9 @@ func (*CreemAdaptor) RequestPay(c *gin.Context, req *CreemPayRequest) {
 		PaymentProvider: model.PaymentProviderCreem,
 		CreateTime:      time.Now().Unix(),
 		Status:          common.TopUpStatusPending,
+	}
+	if selectedProduct.discountMinor > 0 {
+		topUp.CheckoutMoney = new(selectedProduct.Price)
 	}
 	err = topUp.Insert()
 	if err != nil {
@@ -158,21 +219,7 @@ func (*CreemAdaptor) RequestPay(c *gin.Context, req *CreemPayRequest) {
 func RequestCreemPay(c *gin.Context) {
 	var req CreemPayRequest
 
-	// 读取body内容用于打印，同时保留原始数据供后续使用
-	bodyBytes, err := io.ReadAll(c.Request.Body)
-	if err != nil {
-		logger.LogError(c.Request.Context(), common.LogText("Creem failed to read payment request error=%q", err.Error()))
-		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "read query error"})
-		return
-	}
-
-	logger.LogInfo(c.Request.Context(), common.LogText("Creem payment request received user_id=%d body=%q", c.GetInt("id"), string(bodyBytes)))
-
-	// 重新设置body供后续的ShouldBindJSON使用
-	c.Request.Body = io.NopCloser(bytes.NewReader(bodyBytes))
-
-	err = c.ShouldBindJSON(&req)
-	if err != nil {
+	if err := c.ShouldBindJSON(&req); err != nil {
 		paymentError(c, common.NewMessage("Invalid parameters"))
 		return
 	}
@@ -257,16 +304,16 @@ func CreemWebhook(c *gin.Context) {
 
 	// 获取签名头
 	signature := c.GetHeader(CreemSignatureHeader)
-	logger.LogInfo(c.Request.Context(), common.LogText("Creem webhook received request path=%q client_ip=%s signature=%q body=%q", c.Request.RequestURI, c.ClientIP(), signature, string(bodyBytes)))
+	logger.LogInfo(c.Request.Context(), common.LogText("Creem webhook received request path=%q client_ip=%s", c.Request.RequestURI, c.ClientIP()))
 	if signature == "" {
-		logger.LogWarn(c.Request.Context(), common.LogText("Creem webhook missing signature path=%q client_ip=%s body=%q", c.Request.RequestURI, c.ClientIP(), string(bodyBytes)))
+		logger.LogWarn(c.Request.Context(), common.LogText("Creem webhook missing signature path=%q client_ip=%s", c.Request.RequestURI, c.ClientIP()))
 		c.AbortWithStatus(http.StatusUnauthorized)
 		return
 	}
 
 	// 验证签名
 	if !verifyCreemSignature(string(bodyBytes), signature, setting.CreemWebhookSecret) {
-		logger.LogWarn(c.Request.Context(), common.LogText("Creem webhook signature verification failed path=%q client_ip=%s signature=%q body=%q", c.Request.RequestURI, c.ClientIP(), signature, string(bodyBytes)))
+		logger.LogWarn(c.Request.Context(), common.LogText("Creem webhook signature verification failed path=%q client_ip=%s", c.Request.RequestURI, c.ClientIP()))
 		c.AbortWithStatus(http.StatusUnauthorized)
 		return
 	}
@@ -279,7 +326,7 @@ func CreemWebhook(c *gin.Context) {
 	// 解析新格式的webhook数据
 	var webhookEvent CreemWebhookEvent
 	if err := c.ShouldBindJSON(&webhookEvent); err != nil {
-		logger.LogError(c.Request.Context(), common.LogText("Creem webhook failed to parse path=%q client_ip=%s error=%q body=%q", c.Request.RequestURI, c.ClientIP(), err.Error(), string(bodyBytes)))
+		logger.LogError(c.Request.Context(), common.LogText("Creem webhook failed to parse path=%q client_ip=%s error=%q", c.Request.RequestURI, c.ClientIP(), err.Error()))
 		c.AbortWithStatus(http.StatusBadRequest)
 		return
 	}
@@ -337,7 +384,7 @@ func handleCheckoutCompleted(c *gin.Context, event *CreemWebhookEvent) {
 	if event.Object.Order.AmountPaid != nil {
 		paidAmount = *event.Object.Order.AmountPaid
 	}
-	logger.LogInfo(c.Request.Context(), common.LogText("Creem payment completed callback trade_no=%s creem_order_id=%s amount_paid=%d currency=%s product_name=%q customer_email=%q customer_name=%q", referenceId, event.Object.Order.Id, paidAmount, event.Object.Order.Currency, event.Object.Product.Name, event.Object.Customer.Email, event.Object.Customer.Name))
+	logger.LogInfo(c.Request.Context(), common.LogText("Creem payment completed callback trade_no=%s creem_order_id=%s amount_paid=%d currency=%s product_name=%q", referenceId, event.Object.Order.Id, paidAmount, event.Object.Order.Currency, event.Object.Product.Name))
 
 	// 查询本地订单确认存在
 	topUp := model.GetTopUpByTradeNo(referenceId)
@@ -353,6 +400,15 @@ func handleCheckoutCompleted(c *gin.Context, event *CreemWebhookEvent) {
 		return
 	}
 
+	if topUp.CheckoutMoney != nil {
+		expected := decimal.NewFromFloat(*topUp.CheckoutMoney).Shift(2).Round(0)
+		actual := decimal.NewFromInt(int64(paidAmount))
+		// Tax can be inclusive or added at checkout.
+		if !expected.Equal(actual) && !expected.Equal(actual.Sub(decimal.NewFromInt(int64(event.Object.Order.TaxAmount)))) {
+			c.AbortWithStatus(http.StatusConflict)
+			return
+		}
+	}
 	// 处理充值，传入客户邮箱和姓名信息
 	customerEmail := event.Object.Customer.Email
 	customerName := event.Object.Customer.Name
@@ -378,9 +434,10 @@ func handleCheckoutCompleted(c *gin.Context, event *CreemWebhookEvent) {
 }
 
 type CreemCheckoutRequest struct {
-	ProductId string `json:"product_id"`
-	RequestId string `json:"request_id"`
-	Customer  struct {
+	DiscountCode string `json:"discount_code,omitempty"`
+	ProductId    string `json:"product_id"`
+	RequestId    string `json:"request_id"`
+	Customer     struct {
 		Email string `json:"email"`
 	} `json:"customer"`
 	Metadata map[string]string `json:"metadata,omitempty"`
@@ -390,6 +447,40 @@ type CreemCheckoutResponse struct {
 	CheckoutUrl string `json:"checkout_url"`
 	Id          string `json:"id"`
 }
+
+// Each checkout gets one product-scoped, expiring redemption. Never
+// retry at full price or persist a discount code in payment logs.
+func creemCheckoutDiscount(ctx context.Context, checkoutURL string, product *CreemProduct) (string, error) {
+	body, err := common.Marshal(map[string]any{
+		"name": "Wallet top-up", "type": "fixed", "amount": product.discountMinor,
+		"currency": strings.ToUpper(product.Currency), "duration": "once",
+		"max_redemptions": 1, "expiry_date": time.Now().UTC().Add(30 * time.Minute).Format(time.RFC3339),
+		"applies_to_products": []string{product.ProductId},
+	})
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(checkoutURL, "/checkouts")+"/discounts", bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("x-api-key", setting.CreemApiKey)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := creemHTTPClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var response struct {
+		Code string `json:"code"`
+	}
+	if resp.StatusCode/100 != 2 || common.DecodeJson(io.LimitReader(resp.Body, 64<<10), &response) != nil || response.Code == "" {
+		return "", errors.New("Creem discount unavailable")
+	}
+	return response.Code, nil
+}
+
+var creemHTTPClient = &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func genCreemLink(ctx context.Context, referenceId string, product *CreemProduct, email string, username string) (string, error) {
 	if setting.CreemApiKey == "" {
@@ -420,6 +511,14 @@ func genCreemLink(ctx context.Context, referenceId string, product *CreemProduct
 		},
 	}
 
+	if product.discountMinor > 0 {
+		code, err := creemCheckoutDiscount(ctx, apiUrl, product)
+		if err != nil {
+			return "", err
+		}
+		requestData.DiscountCode = code
+	}
+
 	// 序列化请求数据
 	jsonData, err := common.Marshal(requestData)
 	if err != nil {
@@ -427,7 +526,7 @@ func genCreemLink(ctx context.Context, referenceId string, product *CreemProduct
 	}
 
 	// 创建 HTTP 请求
-	req, err := http.NewRequest("POST", apiUrl, bytes.NewBuffer(jsonData))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiUrl, bytes.NewReader(jsonData))
 	if err != nil {
 		return "", fmt.Errorf("failed to create HTTP request: %v", err)
 	}
@@ -436,13 +535,10 @@ func genCreemLink(ctx context.Context, referenceId string, product *CreemProduct
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-api-key", setting.CreemApiKey)
 
-	logger.LogInfo(ctx, common.LogText("Creem payment request sent api_url=%s product_id=%s email=%q trade_no=%s", apiUrl, product.ProductId, email, referenceId))
+	logger.LogInfo(ctx, common.LogText("Creem payment request sent api_url=%s product_id=%s trade_no=%s", apiUrl, product.ProductId, referenceId))
 
 	// 发送请求
-	client := &http.Client{
-		Timeout: 30 * time.Second,
-	}
-	resp, err := client.Do(req)
+	resp, err := creemHTTPClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("failed to send HTTP request: %v", err)
 	}
@@ -453,8 +549,6 @@ func genCreemLink(ctx context.Context, referenceId string, product *CreemProduct
 	if err != nil {
 		return "", fmt.Errorf("failed to read response: %v", err)
 	}
-
-	logger.LogInfo(ctx, common.LogText("Creem API response received trade_no=%s status_code=%d body=%q", referenceId, resp.StatusCode, string(body)))
 
 	// 检查响应状态
 	if resp.StatusCode/100 != 2 {
@@ -471,6 +565,5 @@ func genCreemLink(ctx context.Context, referenceId string, product *CreemProduct
 		return "", fmt.Errorf("Creem API resp no checkout url ")
 	}
 
-	logger.LogInfo(ctx, common.LogText("Creem payment link created trade_no=%s response_id=%s checkout_url=%q", referenceId, checkoutResp.Id, checkoutResp.CheckoutUrl))
 	return checkoutResp.CheckoutUrl, nil
 }

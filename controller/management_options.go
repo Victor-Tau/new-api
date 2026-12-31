@@ -24,7 +24,7 @@ func personalSetting(key string, explicit bool) bool {
 	}
 	switch key {
 	case "EmailVerificationEnabled", "EmailDomainRestrictionEnabled", "EmailDomainWhitelist", "EmailAliasRestrictionEnabled",
-		"QuotaForNewUser", "QuotaForInviter", "QuotaForInvitee", "GroupRatio", "GroupGroupRatio", "UserUsableGroups", "AutoGroups", "DefaultUseAutoGroup", "MaxTokenAutoGroups", "TopupGroupRatio", "VipTierSetting", "EmailGroupRules",
+		"QuotaForNewUser", "QuotaForInviter", "QuotaForInvitee", "GroupRatio", "GroupGroupRatio", "UserUsableGroups", "AutoGroups", "DefaultUseAutoGroup", "MaxTokenAutoGroups", "TopupGroupRatio", "VipTierSetting", "EmailGroupRules", model.RetailPricingOption, model.TopUpDiscountOption,
 		"PayAddress", "PayMethods", "Price", "MinTopUp", "InvoiceMinimumCNY", "TopUpLink", "CustomCallbackAddress",
 		"QuotaRemindEnabled", "QuotaRemindThreshold", "DataExportEnabled", "DataExportInterval", "DataExportDefaultTime", "LogConsumeEnabled", "PreConsumedQuota",
 		"FileUploadPermission", "FileDownloadPermission", "ImageUploadPermission", "ImageDownloadPermission",

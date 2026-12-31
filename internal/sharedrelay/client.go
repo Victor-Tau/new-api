@@ -1,7 +1,6 @@
 package sharedrelay
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -58,7 +57,7 @@ func ExecuteResponse(ctx context.Context, e Execution, send func(int, string, []
 }
 
 func ExecuteWithAudit(ctx context.Context, e Execution, send func(int, string, []byte), audit func(*PluginAudit)) (*Receipt, error) {
-	raw, err := common.Marshal(e)
+	raw, err := encodeHeader(e)
 	if err != nil {
 		return nil, ErrNotSent
 	}
@@ -66,7 +65,7 @@ func ExecuteWithAudit(ctx context.Context, e Execution, send func(int, string, [
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }})
 	ctx, cancel := context.WithDeadline(ctx, time.Unix(e.Deadline, 0).Add(10*time.Second))
 	defer cancel()
-	resp, err := mesh.Do(ctx, domain.Relay, executePath, raw)
+	resp, err := mesh.ExecuteRelay(ctx, raw, e.Metadata, e.Body)
 	if err != nil {
 		if !connected.Load() {
 			return nil, ErrNotSent
@@ -77,33 +76,7 @@ func ExecuteWithAudit(ctx context.Context, e Execution, send func(int, string, [
 	if resp.StatusCode != http.StatusOK {
 		return nil, errInvalid
 	}
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(nil, maxResponse*2)
-	audited := false
-	for scanner.Scan() {
-		var reply frame
-		if common.Unmarshal(scanner.Bytes(), &reply) != nil {
-			return nil, errInvalid
-		}
-		if reply.Audit != nil {
-			if audited || len(reply.Data) > 0 || reply.Receipt != nil || !reply.Audit.Valid() {
-				return nil, errInvalid
-			}
-			if audit != nil {
-				audit(reply.Audit)
-			}
-			audited = true
-			continue
-		}
-		if reply.Receipt != nil && len(reply.Data) == 0 && reply.Receipt.Valid(e.Reference) {
-			return reply.Receipt, nil
-		}
-		if reply.Receipt != nil || len(reply.Data) == 0 || len(reply.Data) > maxResponse || (reply.Status != 0 && (reply.Status < 200 || reply.Status > 299)) {
-			return nil, errInvalid
-		}
-		send(reply.Status, reply.ContentType, reply.Data)
-	}
-	return nil, io.ErrUnexpectedEOF
+	return readFrames(resp.Body, e.Reference, send, audit)
 }
 
 func Lookup(ctx context.Context, ref Reference) (*Receipt, error) {

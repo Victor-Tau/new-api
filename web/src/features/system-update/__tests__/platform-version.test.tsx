@@ -17,8 +17,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClientProvider, type QueryClient } from '@tanstack/react-query'
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import i18n from 'i18next'
 import {
   afterAll,
   afterEach,
@@ -30,6 +31,7 @@ import {
 } from 'vitest'
 
 import { UpdateCheckerSection } from '@/features/system-settings/maintenance/update-checker-section'
+import zhCN from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 import { createAppQueryClient } from '@/lib/query-client'
 import { ROLE } from '@/lib/roles'
@@ -50,8 +52,11 @@ vi.hoisted(() => {
 
 let client: QueryClient
 let runningVersion: string | null
+let managed: boolean
+let enabled: boolean
 
 beforeAll(() => {
+  i18n.addResourceBundle('zhCN', 'translation', zhCN.translation, true, true)
   if (!HTMLElement.prototype.getAnimations) {
     Object.defineProperty(HTMLElement.prototype, 'getAnimations', {
       configurable: true,
@@ -69,6 +74,8 @@ beforeEach(() => {
   useAuthStore
     .getState()
     .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  managed = true
+  enabled = true
   runningVersion = 'v0.7.0'
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/system-update/status') {
@@ -77,8 +84,8 @@ beforeEach(() => {
         data: {
           success: true,
           data: {
-            managed: true,
-            enabled: true,
+            managed,
+            enabled,
             version: runningVersion,
             state: { phase: 'idle', active: runningVersion },
           },
@@ -89,7 +96,14 @@ beforeEach(() => {
       return {
         data: {
           success: true,
-          data: [{ tag_name: 'v0.7.1', draft: false, prerelease: false }],
+          data: [
+            {
+              tag_name: 'v0.7.1',
+              draft: false,
+              prerelease: false,
+              body: 'Coordinated release',
+            },
+          ],
         },
       }
     }
@@ -97,7 +111,8 @@ beforeEach(() => {
   })
 })
 
-afterEach(() => {
+afterEach(async () => {
+  await act(() => i18n.changeLanguage('en'))
   client.clear()
   useAuthStore.getState().auth.reset()
   useSystemUpdateStore.setState({ snapshot: null })
@@ -128,6 +143,8 @@ test('platform header, maintenance and download use the running version when pub
   expect(
     await dialog.findByRole('button', { name: 'Download update' })
   ).toBeEnabled()
+  await act(() => i18n.changeLanguage('zhCN'))
+  expect(await dialog.findByRole('button', { name: '下载更新' })).toBeEnabled()
 })
 
 test('a failed update status never enables download from stale public config and a recheck recovers', async () => {
@@ -143,6 +160,11 @@ test('a failed update status never enables download from stale public config and
   const dialog = within(await screen.findByRole('dialog'))
   expect(await dialog.findByText('Cannot read update status')).toBeVisible()
   expect(dialog.getByText('Unknown version')).toBeVisible()
+  await act(() => i18n.changeLanguage('zhCN'))
+  expect(await dialog.findByText('无法读取更新状态')).toBeVisible()
+  expect(dialog.getByRole('button', { name: '检查更新' })).toBeEnabled()
+  expect(dialog.queryByRole('link', { name: '四服务升级步骤' })).toBeNull()
+  await act(() => i18n.changeLanguage('en'))
   expect(dialog.queryByRole('button', { name: 'Download update' })).toBeNull()
   runningVersion = 'v0.7.1'
   await user.click(dialog.getByRole('button', { name: 'Check for updates' }))
@@ -174,4 +196,66 @@ test('opening maintenance refreshes a cached release against the running version
   expect(await dialog.findByText('No updates available')).toBeVisible()
   expect(dialog.queryByRole('button', { name: 'Download update' })).toBeNull()
   expect(within(trigger).getByText('v0.7.1')).toBeInTheDocument()
+})
+
+test('unmanaged deployments retain versions and link to the coordinated manual upgrade in both languages', async () => {
+  managed = false
+  enabled = false
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={client}>
+      <SystemUpdateAction />
+    </QueryClientProvider>
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'New version available: v0.7.1' })
+  )
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(await dialog.findByText('v0.7.0')).toBeVisible()
+  expect(
+    await dialog.findByRole('link', { name: 'Four-service upgrade guide' })
+  ).toHaveAttribute(
+    'href',
+    'https://github.com/Victor-Tau/new-api/blob/main/docs/deployment/deployment.md#在线升级'
+  )
+  expect(
+    dialog.queryByText('Online updates require a signed Docker release.')
+  ).toBeNull()
+  expect(dialog.queryByRole('button', { name: 'Download update' })).toBeNull()
+  expect(dialog.queryByRole('button', { name: 'Restart service' })).toBeNull()
+  expect(
+    dialog.getByRole('button', { name: 'Check for updates' })
+  ).toBeEnabled()
+  await act(() => i18n.changeLanguage('zhCN'))
+  expect(
+    await dialog.findByRole('link', { name: '四服务升级步骤' })
+  ).toBeVisible()
+  expect(dialog.getByText(/手动升级/)).toBeVisible()
+  expect(await dialog.findByRole('region', { name: '发布说明' })).toBeVisible()
+})
+
+test('managed deployments that cannot install still explain the signed release requirement', async () => {
+  enabled = false
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={client}>
+      <SystemUpdateAction />
+    </QueryClientProvider>
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'New version available: v0.7.1' })
+  )
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(
+    await dialog.findByText('Online updates require a signed Docker release.')
+  ).toBeVisible()
+  expect(
+    dialog.queryByRole('link', { name: 'Four-service upgrade guide' })
+  ).toBeNull()
+  expect(dialog.queryByRole('button', { name: 'Download update' })).toBeNull()
+  await act(() => i18n.changeLanguage('zhCN'))
+  expect(
+    await dialog.findByText('在线更新需要使用已签名的 Docker 发布版本。')
+  ).toBeVisible()
+  expect(dialog.queryByRole('button', { name: '下载更新' })).toBeNull()
 })

@@ -10,6 +10,7 @@
 | 在临时 PostgreSQL 上运行测试 | [`with-test-postgres.sh`](./with-test-postgres.sh) | 仅供 GitHub 托管 Linux 运行器调用，自动清理隔离的容器与网络。Ubuntu 24.04 单测分片用 `--native <命令>` 在内存盘初始化独立 PostgreSQL 16 实例，仅监听回环地址，退出时清理 |
 | 复现 CI 根模块测试分片 | [`test-go-shard.py`](./test-go-shard.py) | 按[本地验证](../docs/deployment/local-development.md#go)准备嵌入页和隔离的 PostgreSQL，从仓库根目录运行 `python3 scripts/test-go-shard.py matrix` 列出包和分片序号。用 `python3 scripts/test-go-shard.py controller 1` 复现一片。用 `other` 选择剩余包。完整静态检查单独运行 `GOWORK=off go vet ./...` |
 | 验证中转性能与逐笔对账 | [`relay_load.sh`](./relay_load.sh) | 本地使用模拟上游和临时数据库 |
+| 对比共享 Relay 吞吐与内存回收 | [`compare-shared-relay.sh`](./compare-shared-relay.sh) | Linux 本机，按[对照步骤](../docs/architecture/relay-performance.md#共享-relay-对照)复跑 |
 
 `time_test.sh` 依赖 `curl`、`awk` 和 `bc`。测试本站时，`<domain>` 填域名和站点前缀，例如 `user.example.com/retail`。省略协议和尾斜杠。脚本会追加 `/v1/chat/completions` 并通过 HTTPS 请求，默认模型为 `gpt-3.5-turbo`。输出包含各次请求的状态码和耗时，以及平均值和标准差。
 
@@ -54,6 +55,8 @@
 上表的请求耗时数组依次为 P50、P95、P99，单位为微秒。没有样本的分组返回 `null`。历史逐轮数据保存在 [testdata](./testdata/)，比较前请核对并发数、缓存模式和计时终点。解读方法见[短请求与高并发收尾](../docs/architecture/relay-performance.md#短请求与高并发收尾)。
 
 ## 其他工具
+
+- [demo-browser.mjs](./demo-browser.mjs) 由 [TestDemoBrowser](../internal/siteapp/process_test.go) 启动，通过标准输入接收临时测试账号，验证内嵌平台与两个客户站的真实接口。命令见[企业站验证](../docs/deployment/local-development.md#企业站验证)。
 
 - [`electron/build.sh`](../electron/build.sh) 可在本地 `electron/` 目录执行。[现有 Windows 工作流](../.github/workflows/electron-build.yml)直接运行 `npm run build:win` 打包。
 - [`web/scripts/`](../web/scripts/) 提供前端翻译同步、版权头和格式化工具，由 `web/package.json` 的脚本调用。

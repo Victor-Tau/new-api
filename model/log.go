@@ -410,7 +410,7 @@ func RecordUnmeteredRequest(c *gin.Context) {
 	if _, logged := c.Get(string(constant.ContextKeyConsumeLog)); logged && common.LogConsumeEnabled {
 		return
 	}
-	row := &Log{Type: LogTypeRequest, CreatedAt: common.GetTimestamp(), RequestId: c.GetString(common.RequestIdKey), UserId: c.GetInt("id"),
+	row := &Log{Type: LogTypeRequest, Ip: c.ClientIP(), CreatedAt: common.GetTimestamp(), RequestId: c.GetString(common.RequestIdKey), UserId: c.GetInt("id"),
 		Username: c.GetString("username"), TokenId: c.GetInt("token_id"), TokenName: c.GetString("token_name"),
 		ModelName: c.GetString(string(constant.ContextKeyOriginalModel)), ChannelId: c.GetInt("channel_id"),
 		Group: c.GetString(string(constant.ContextKeyUsingGroup)), IsStream: c.GetBool(string(constant.ContextKeyIsStream))}

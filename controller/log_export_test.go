@@ -481,6 +481,7 @@ func TestUnmeteredRequestLogging(t *testing.T) {
 		assert.Equal(t, 17, row.UserId)
 		assert.Equal(t, site.ID, row.SiteID)
 		assert.NotEmpty(t, row.RequestId)
+		assert.Equal(t, "192.0.2.1", row.Ip)
 		assert.Contains(t, row.Other, "/v1/tasks/:key")
 		assert.NotContains(t, row.Other, "private-")
 	}

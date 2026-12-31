@@ -306,6 +306,8 @@ export type BillingSettings = {
   'billing_setting.plugin_billing_expr': string
   'tool_price_setting.prices': string
   TopupGroupRatio: string
+  RetailPricing: string
+  'payment_setting.stack_discounts': boolean
   VipTierSetting: string
   EmailGroupRules: string
   GroupRatio: string

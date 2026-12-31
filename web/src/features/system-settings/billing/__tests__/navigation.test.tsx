@@ -74,6 +74,11 @@ async function openPage(path: string, role: number) {
   const routes = [
     createRoute({
       getParentRoute,
+      path: '/dashboard/$section',
+      component: () => <div>Model permission groups</div>,
+    }),
+    createRoute({
+      getParentRoute,
       path: '/system-settings/billing/$section',
       beforeLoad: SettingsRoute.options.beforeLoad as Guard,
     }),
@@ -110,8 +115,11 @@ async function openPage(path: string, role: number) {
 }
 
 it.each([
+  ['referral', 'Personal user management', 'Invitation and rebate management'],
   ['vip', 'Personal user management', 'VIP Management'],
-  ['group-pricing', 'Model services', 'Group Pricing'],
+  ['retail-pricing', 'Personal user management', 'Retail pricing'],
+  ['discounts', 'Personal user management', 'Discount groups'],
+  ['topup-discounts', 'Personal user management', 'Top-up discounts'],
   ['model-pricing', 'Model services', 'Model Pricing'],
 ])(
   'redirects old %s links to the new business page with its own title and breadcrumb even if options fail to load',
@@ -135,7 +143,11 @@ it.each([
 )
 
 it.each([
+  '/billing/referral',
   '/billing/vip',
+  '/billing/retail-pricing',
+  '/billing/discounts',
+  '/billing/topup-discounts',
   '/billing/group-pricing',
   '/billing/model-pricing',
   '/administrators',
@@ -145,3 +157,12 @@ it.each([
   expect(await screen.findByText('Forbidden')).toBeVisible()
   expect(get).not.toHaveBeenCalled()
 })
+
+it.each(['/billing/group-pricing', '/system-settings/billing/group-pricing'])(
+  'redirects %s to model permissions without loading price settings',
+  async (path) => {
+    const router = await openPage(path, ROLE.SUPER_ADMIN)
+    expect(await screen.findByText('Model permission groups')).toBeVisible()
+    expect(router.state.location.pathname).toBe('/dashboard/model-groups')
+  }
+)

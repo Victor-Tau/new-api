@@ -41,6 +41,7 @@ export const userSchema = z.object({
   used_quota: z.number(),
   request_count: z.number(),
   group: z.string(),
+  permission_groups: z.array(z.string()).nullish(),
   growth_amount: z.number().optional(),
   aff_code: z.string().optional(),
   aff_count: z.number().optional(),
@@ -119,6 +120,7 @@ export interface UserFormData {
   password?: string
   quota?: number // Only used when updating user
   group?: string // Only used when updating user
+  permission_groups?: string[]
   remark?: string // Only used when updating user
 }
 

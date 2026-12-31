@@ -27,6 +27,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-redis/redis/v8"
 
@@ -810,7 +811,6 @@ func TestUpdateUserSettingKeepsWhatTheRequestLeavesOut(t *testing.T) {
 	}
 	kept := func(setting dto.UserSetting) dto.UserSetting {
 		setting.Language, setting.SidebarModules, setting.BillingPreference = stored.Language, stored.SidebarModules, stored.BillingPreference
-		setting.RecordIpLog = true
 		return setting
 	}
 	switchesChanged := `{"notify_type":"email","quota_warning_threshold":0,"quota_warning_enabled":true,"channel_notify_enabled":false,"upstream_model_update_notify_enabled":false,"record_ip_log":false}`
@@ -829,7 +829,6 @@ func TestUpdateUserSettingKeepsWhatTheRequestLeavesOut(t *testing.T) {
 			want: kept(dto.UserSetting{
 				NotifyType: dto.NotifyTypeWebhook, WebhookUrl: "https://example.com/hook", WebhookSecret: "hook-secret",
 				QuotaWarningThreshold: 2000, QuotaWarningEnabled: &off, ChannelNotifyEnabled: &on, UpstreamModelUpdateNotifyEnabled: true,
-				AcceptUnsetRatioModel: true,
 			}),
 		},
 		{
@@ -874,10 +873,10 @@ func TestUpdateUserSettingKeepsWhatTheRequestLeavesOut(t *testing.T) {
 	}
 }
 
-func TestGetSelfReportsIPLoggingEnabledForLegacySettings(t *testing.T) {
+func TestGetSelfOmitsRetiredSettings(t *testing.T) {
 	db := setupManageUserTestDB(t)
 	user := model.User{Username: "ip-setting-owner", Role: common.RoleCommonUser,
-		Setting: `{"record_ip_log":false,"external_setting":9007199254740993}`}
+		Setting: `{"accept_unset_model_ratio_model":true,"record_ip_log":false,"external_setting":9007199254740993}`}
 	require.NoError(t, db.Create(&user).Error)
 
 	recorder := httptest.NewRecorder()
@@ -893,7 +892,8 @@ func TestGetSelfReportsIPLoggingEnabledForLegacySettings(t *testing.T) {
 	}
 	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
 	require.True(t, response.Success)
-	assert.Contains(t, response.Data.Setting, `"record_ip_log":true`)
+	assert.NotContains(t, response.Data.Setting, "record_ip_log")
+	assert.NotContains(t, response.Data.Setting, "accept_unset_model_ratio_model")
 	assert.Contains(t, response.Data.Setting, `"external_setting":9007199254740993`)
 }
 
@@ -1000,6 +1000,23 @@ func TestOwnedManagement(t *testing.T) {
 	require.NoError(t, db.Where("username=?", "ordinary").First(&customer).Error)
 	assert.Equal(t, common.RoleCommonUser, customer.Role)
 	assert.False(t, model.IsAdmin(customer.Id))
+	// An empty permission catalog must not replace subscription group choices.
+	roles := call("Groups", authz.RetailRead, 0, "billing-groups", admin, gin.H{})
+	require.Equal(t, http.StatusOK, roles.Code, roles.Body.String())
+	groups := call("Groups", authz.RetailRead, 0, "permission-groups", admin, gin.H{"Filters": url.Values{"scope": {"permissions"}}})
+	require.Equal(t, http.StatusOK, groups.Code, groups.Body.String())
+	assert.Contains(t, groups.Body.String(), `"data":[]`)
+	assert.NotEqual(t, groups.Body.String(), roles.Body.String())
+	require.NotNil(t, customer.GetSetting().PermissionGroups)
+	assert.Empty(t, *customer.GetSetting().PermissionGroups)
+	input := gin.H{"Input": []byte(fmt.Sprintf(`{"id":%d,"username":"ordinary","group":%q,"permission_groups":[]}`, customer.Id, customer.Group))}
+	assert.Equal(t, http.StatusBadRequest, call("UpdateUser", authz.RetailAccounts, customer.Id, "missing-proof", admin, input).Code)
+	input["Verification"] = service.VerificationMethodTwoFA
+	res := call("UpdateUser", authz.RetailAccounts, customer.Id, "verified-permissions", admin, input)
+	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+	require.Contains(t, res.Body.String(), `"success":true`)
+	input["Input"] = []byte(fmt.Sprintf(`{"id":%d,"username":"ordinary","group":%q,"permission_groups":["not-published"]}`, customer.Id, customer.Group))
+	assert.Contains(t, call("UpdateUser", authz.RetailAccounts, customer.Id, "bad-grant", admin, input).Body.String(), `"success":false`)
 	require.NoError(t, db.AutoMigrate(&model.SystemTask{}))
 	require.NoError(t, db.Create(&model.SystemTask{TaskID: "retail-task", Type: model.SystemTaskTypeLogCleanup, Status: model.SystemTaskStatusRunning}).Error)
 	assert.Equal(t, http.StatusForbidden, call("Jobs", authz.RetailBillingRead, 0, "retail-jobs", admin, gin.H{}).Code)
@@ -1062,6 +1079,24 @@ func TestOwnedManagement(t *testing.T) {
 	var saved model.Option
 	require.NoError(t, db.First(&saved, "key=?", "MinTopUp").Error)
 	assert.Equal(t, "64", saved.Value)
+	require.NoError(t, model.InitializeRetailPricing())
+	priceInput, err := common.Marshal(gin.H{"key": model.RetailPricingOption, "value": `{"version":0,"prices":[{"name":"default","global":1},{"name":"sale","global":0.1}],"discounts":[],"customers":{"8":{"price":"sale"}}}`})
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusForbidden, call("SetOption", authz.RetailAccounts, 0, "no-sale", admin, gin.H{"Input": priceInput}).Code)
+	require.Contains(t, call("SetOption", authz.RetailAccounts, 0, "retail-sale", root, gin.H{"Input": priceInput}).Body.String(), `"success":true`)
+	quoted, err := model.RetailQuoteForUser(account.Id, "opus")
+	require.NoError(t, err)
+	assert.Equal(t, .1, quoted.Ratio)
+	require.Contains(t, call("SetOption", authz.RetailAccounts, 0, "retail-sale-stale", root, gin.H{"Input": priceInput}).Body.String(), `"success":false`)
+	topUpInput, err := common.Marshal(gin.H{"key": model.TopUpDiscountOption, "value": `{"stack":false,"options":[100],"ratios":{"VIP1":0.99},"discounts":{"100":0.9}}`})
+	require.NoError(t, err)
+	require.Contains(t, call("SetOption", authz.RetailAccounts, 0, "retail-promo", root, gin.H{"Input": topUpInput}).Body.String(), `"success":true`)
+	require.NoError(t, model.LoadOptionsFromDatabase())
+	assert.False(t, operation_setting.GetPaymentSetting().StackDiscounts)
+	assert.Equal(t, .9, operation_setting.GetPaymentSetting().AmountDiscount[100])
+	assert.Equal(t, .99, common.GetTopupGroupRatio("VIP1"))
+	assert.Error(t, model.UpdateOption(model.TopUpDiscountOption, `{"stack":true,"options":[100],"ratios":{"VIP1":0.99},"discounts":{"100":1.5}}`))
+	assert.False(t, operation_setting.GetPaymentSetting().StackDiscounts)
 	assert.Equal(t, http.StatusBadRequest, call("TopUps", authz.RetailBillingRead, 0, "filters", admin, gin.H{"Filters": url.Values{"arbitrary": {"x"}}}).Code)
 	assert.Equal(t, http.StatusNotFound, call("Login", authz.RetailAccounts, 0, "customer-session", root, gin.H{}).Code)
 }

@@ -131,6 +131,8 @@ func InitOptionMap() {
 	common.OptionMap["WaffoPancakeStoreID"] = setting.WaffoPancakeStoreID
 	common.OptionMap["WaffoPancakeProductID"] = setting.WaffoPancakeProductID
 	common.OptionMap["TopupGroupRatio"] = common.TopupGroupRatio2JSONString()
+	retailJSON, _ := common.Marshal(retailPricing.Load())
+	common.OptionMap[RetailPricingOption] = string(retailJSON)
 	vipJSON, _ := common.Marshal(CurrentVIPSettings())
 	emailGroupJSON, _ := common.Marshal(emailGroupSettings.Load())
 	common.OptionMap[vipTierOption] = string(vipJSON)
@@ -223,6 +225,9 @@ func LoadOptionsFromDatabase() error {
 	}()
 	passkeyOptions := make(map[string]string)
 	for _, option := range options {
+		if strings.HasPrefix(option.Key, groupScopePrefix) {
+			continue
+		}
 		if IsPasskeyDomainOption(option.Key) {
 			passkeyOptions[option.Key] = option.Value
 			continue
@@ -247,6 +252,9 @@ func SyncOptions(frequency int) {
 }
 
 func validateOptionValue(key string, value string) error {
+	if strings.HasPrefix(key, groupScopePrefix) {
+		return ErrOrganizationInput
+	}
 	switch key {
 	case setting.StripeSmallTopUpFeeOption:
 		_, err := setting.ParseStripeTopUpFeeSettings(value)
@@ -269,6 +277,9 @@ func validateOptionValue(key string, value string) error {
 			return common.NewMessage("Invalid parameters")
 		}
 		return nil
+	case RetailPricingOption:
+		_, err := parseRetailPricing(value)
+		return err
 	case vipTierOption:
 		_, err := parseVIPSettings(value)
 		return err
@@ -334,6 +345,12 @@ func validateOptionValue(key string, value string) error {
 }
 
 func UpdateOption(key string, value string) error {
+	if key == TopUpDiscountOption {
+		return saveTopUpDiscounts(value)
+	}
+	if key == RetailPricingOption {
+		return saveRetailPricing(value)
+	}
 	if key == "QuotaPerUnit" || key == vipTierOption || key == emailGroupOption || key == topupRatioOption ||
 		key == invoiceMinimumOption || key == ReferralDefaultRateOption || key == ReferralExchangeRatesOption ||
 		key == ReferralRebateDelayOption || key == InvitationRewardDelayOption ||
@@ -454,6 +471,12 @@ func updateOptionMap(key string, value string) (err error) {
 	common.OptionMapRWMutex.Lock()
 	defer common.OptionMapRWMutex.Unlock()
 	switch key {
+	case RetailPricingOption:
+		policy, err := parseRetailPricing(value)
+		if err != nil {
+			return err
+		}
+		retailPricing.Store(policy)
 	case vipTierOption:
 		settings, err := parseVIPSettings(value)
 		if err != nil {

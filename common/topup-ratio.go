@@ -84,6 +84,9 @@ func GetTopupGroupRatio(name string) float64 {
 func GetUserTopupGroupRatio(group string, level *int) float64 {
 	topupGroupRatioMutex.RLock()
 	defer topupGroupRatioMutex.RUnlock()
+	if _, special, vip := SplitUserGroup(group); vip && level != nil {
+		group = ComposeUserGroup(*level, special)
+	}
 	if ratio, ok := topupGroupRatio[group]; ok {
 		if ratio == 0 {
 			return 1

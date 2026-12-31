@@ -234,12 +234,14 @@ func (a SharedRelayAttempt) PostSharedEnterprise() error {
 		return err
 	}
 	kind := OrgReview
+	var usage string
 	switch a.TargetState {
 	case RelaySettled:
 		if a.Meter == "" || a.Receipt == "" {
 			return ErrOrganizationOperation
 		}
 		kind = OrgSettle
+		usage = a.Meter
 	case RelayDeclined:
 		kind = OrgRelease
 	case "":
@@ -248,7 +250,7 @@ func (a SharedRelayAttempt) PostSharedEnterprise() error {
 	}
 	_, err := ApplyOrganizationOperation(OrganizationOperation{
 		OrganizationID: a.OrganizationID, ChargeID: a.SettlementID, Kind: kind, OperationID: kind + ":" + a.SettlementID,
-		Actor: Actor{SiteID: a.SiteID, UserID: a.UserID, RequestID: a.RequestID}, Amount: int64(a.ActualQuota), Usage: a.Meter,
+		Actor: Actor{SiteID: a.SiteID, UserID: a.UserID, RequestID: a.RequestID}, Amount: int64(a.ActualQuota), Usage: usage,
 	})
 	if err != nil || kind == OrgReview {
 		return err

@@ -444,6 +444,14 @@ func InitDomainDB(name string) (err error) {
 			return err
 		}
 	}
+	if err = cleanRetiredSettings(primary, &User{}); err != nil {
+		return err
+	}
+	if directory != nil {
+		if err = cleanRetiredSettings(directory, &organizationUser{}); err != nil {
+			return err
+		}
+	}
 	DB, LOG_DB, organizationDB = primary, logs, directory
 	organizationDisabled = directory == nil
 	if directory != nil {

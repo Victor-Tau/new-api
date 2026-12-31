@@ -59,38 +59,11 @@ func (j journal) load(peer, attemptID string) (*entry, error) {
 
 func (j journal) save(e *entry, first bool) error {
 	path := j.path(e.Result.Domain, e.Result.AttemptID)
-	dir, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
 	raw, err := common.Marshal(e)
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir.Name(), ".pending-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(raw)
-	if err == nil {
-		err = f.Sync()
-	}
-	err = errors.Join(err, f.Close())
-	if err != nil {
-		return err
-	}
-	if first {
-		// A second executor, even in another process, cannot claim the ID.
-		err = os.Link(f.Name(), path)
-	} else {
-		err = os.Rename(f.Name(), path)
-	}
-	if err != nil {
-		return err
-	}
-	return dir.Sync()
+	return persist(path, raw, first)
 }
 
 // Retain acknowledged entries beyond the lifetime of their plan and grant.

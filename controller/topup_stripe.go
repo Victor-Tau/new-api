@@ -658,8 +658,8 @@ type stripeTopUpQuote struct {
 	Currency string
 }
 
-// VIP discounts reduce the charge. Custom groups scale only the wallet
-// credit. Preset discounts never change the credited quantity.
+// Retain historical custom wallet bonuses above 1. Discounts reduce
+// checkout money, leaving the purchased quantity intact.
 func checkedStripeQuote(c *gin.Context, id int, amount int64, group string, level *int) (stripeTopUpQuote, bool) {
 	if !isStripeTopUpEnabled() {
 		paymentError(c, common.NewMessage("Unsupported payment channel"))
@@ -687,13 +687,11 @@ func checkedStripeQuote(c *gin.Context, id int, amount int64, group string, leve
 		paymentError(c, common.NewMessage("Invalid top-up amount"))
 		return stripeTopUpQuote{}, false
 	}
-	chargeRatio := decimal.NewFromInt(1)
 	walletAmount := q.units
-	if level == nil {
+	if level == nil && ratio > 1 {
 		walletAmount = walletAmount.Mul(decimal.NewFromFloat(ratio))
 		q.unroundedQuota = q.unroundedQuota.Mul(decimal.NewFromFloat(ratio))
-	} else {
-		chargeRatio = decimal.NewFromFloat(ratio)
+		ratio = 1
 	}
 	q.quota, err = validateCreditedQuota(q.unroundedQuota)
 	if err == nil {
@@ -703,8 +701,10 @@ func checkedStripeQuote(c *gin.Context, id int, amount int64, group string, leve
 		paymentError(c, err)
 		return stripeTopUpQuote{}, false
 	}
-	if discount := operation_setting.GetPaymentSetting().AmountDiscount[int(amount)]; discount > 0 && !math.IsInf(discount, 0) {
-		chargeRatio = chargeRatio.Mul(decimal.NewFromFloat(discount))
+	chargeRatio := topUpDiscount(amount, ratio)
+	if !chargeRatio.IsPositive() {
+		paymentError(c, common.NewMessage("Invalid top-up amount"))
+		return stripeTopUpQuote{}, false
 	}
 	fee, err := stripeSmallTopUpFee(amount)
 	var quote stripeTopUpQuote

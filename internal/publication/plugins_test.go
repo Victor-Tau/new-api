@@ -20,7 +20,7 @@ func TestPluginPublication(t *testing.T) {
 		domain.Set(domain.Platform)
 	}
 	db := testdb.Open(t)
-	require.NoError(t, db.AutoMigrate(&PolicyRelease{}, &PolicyDelivery{}, &model.TaskPlugin{}, &model.Channel{}, &model.Option{}, &model.ModelGroup{}, &model.ModelGroupChannel{}, &model.ModelGroupModel{}))
+	require.NoError(t, db.AutoMigrate(&PolicyRelease{}, &PolicyDelivery{}, &model.TaskPlugin{}, &model.Channel{}, &model.Option{}, &model.Model{}, &model.Vendor{}, &model.ModelGroup{}, &model.ModelGroupChannel{}, &model.ModelGroupModel{}))
 	source := `export const meta = {apiVersion:1, key:"custom", version:"1.0.0", name:"Custom", author:{name:"Test"}, configSchema:{type:"object", properties:{key:{type:"string",title:"Key",format:"password"}}}};
 export function egress(){ return {action:"continue"}; }`
 	report := `export const meta = {apiVersion:1, key:"reporter", version:"1.0.0", name:"Reporter", author:{name:"Test"}, configSchema:{type:"object", properties:{key:{type:"string",title:"Key",format:"password"}}}};

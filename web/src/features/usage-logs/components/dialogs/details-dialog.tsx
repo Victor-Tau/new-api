@@ -185,7 +185,7 @@ function BillingBreakdown(props: {
   const isTieredExpr = other.billing_mode === 'tiered_expr'
   const tieredSummary = getTieredBillingSummary(other, log.model_name)
 
-  const rows: Array<{ label: string; value: string }> = []
+  const rows: Array<{ key?: string; label: string; value: string }> = []
   const priceOpts = { digitsLarge: 4, digitsSmall: 6, abbreviate: false }
   const fmtPrice = (usd: number) => formatBillingCurrencyFromUSD(usd, priceOpts)
   const baseInputUSD = other.model_ratio != null ? other.model_ratio * 2.0 : 0
@@ -241,7 +241,34 @@ function BillingBreakdown(props: {
   const userGR = other.user_group_ratio
   const isUserGR = userGR != null && Number.isFinite(userGR) && userGR !== -1
   const effectiveGR = isUserGR ? userGR : other.group_ratio
-  if (effectiveGR != null && Number.isFinite(effectiveGR)) {
+  if (other.base_usd != null) {
+    rows.push({
+      label: t('Model base amount'),
+      value: fmtPrice(Number(other.base_usd)),
+    })
+  }
+  if (Array.isArray(other.retail_steps)) {
+    for (const [index, step] of other.retail_steps.entries()) {
+      if (typeof step?.name === 'string' && Number.isFinite(step.ratio)) {
+        rows.push({
+          key: `${index === 0 ? 'price' : 'discount'}-${step.name}`,
+          label: `${step.name} × ${step.ratio}`,
+          value: fmtPrice(Number(step.amount_usd)),
+        })
+      }
+    }
+  }
+  if (other.charged_usd != null) {
+    rows.push({
+      label: log.type === 6 ? t('Refund') : t('Actual charge'),
+      value: fmtPrice(Number(other.charged_usd)),
+    })
+  }
+  if (
+    !other.retail_steps &&
+    effectiveGR != null &&
+    Number.isFinite(effectiveGR)
+  ) {
     rows.push({
       label: isUserGR ? t('User Exclusive Ratio') : t('Group Ratio'),
       value: `${formatRatio(effectiveGR)}x`,
@@ -368,7 +395,12 @@ function BillingBreakdown(props: {
   return (
     <DetailSection label={t('Billing Details')}>
       {rows.map((row) => (
-        <DetailRow key={row.label} label={row.label} value={row.value} mono />
+        <DetailRow
+          key={row.key ?? row.label}
+          label={row.label}
+          value={row.value}
+          mono
+        />
       ))}
       {usageFacts.length > 0 && (
         <>
@@ -1293,14 +1325,16 @@ export function DetailsDialog(props: DetailsDialogProps) {
           <TokenBreakdown log={props.log} other={other} />
         )}
 
-        {/* Billing breakdown (consume type) */}
-        {isConsume && other && !isViolation && (
-          <BillingBreakdown
-            log={props.log}
-            other={other}
-            isAdmin={props.isAdmin}
-          />
-        )}
+        {/* Refund details use the amount originally debited. */}
+        {(isConsume || (isRefund && other?.charged_usd != null)) &&
+          other &&
+          !isViolation && (
+            <BillingBreakdown
+              log={props.log}
+              other={other}
+              isAdmin={props.isAdmin}
+            />
+          )}
 
         {/* Tiered pricing breakdown (when billing_mode is tiered_expr) */}
         {isTieredBilling && other?.expr_b64 && (

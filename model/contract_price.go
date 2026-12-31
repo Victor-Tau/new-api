@@ -80,6 +80,7 @@ type ContractUsageField struct {
 }
 
 type contractPricing struct {
+	generation       *jsplugin.RoutingGeneration
 	db               *gorm.DB
 	values           map[string]map[string]any
 	channels         map[int]Channel
@@ -285,7 +286,10 @@ func (p *contractPricing) providerPricing(price *ContractPrice, channel Channel,
 	if channel.Setting != nil && *channel.Setting != "" && common.UnmarshalJsonStr(*channel.Setting, &config) != nil {
 		return ErrContractPrice
 	}
-	generation := jsplugin.DefaultRegistry.Generation()
+	generation := p.generation
+	if generation == nil {
+		generation = jsplugin.DefaultRegistry.Generation()
+	}
 	overrides := p.values[billing_setting.PluginBillingExprOption]
 	for _, key := range config.TaskPluginBindings() {
 		plugin, ok := generation.Get(key)

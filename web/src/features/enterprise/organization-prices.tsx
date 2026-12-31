@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
@@ -25,8 +25,10 @@ import { Dialog } from '@/components/dialog'
 import { EmptyState } from '@/components/empty-state'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import type { TokenAutoGroupsConfig } from '@/features/keys/types'
 import { DynamicPricingBreakdown } from '@/features/pricing/components/dynamic-pricing-breakdown'
+import { formatNumber } from '@/lib/format'
 
 import {
   pageSize,
@@ -56,7 +58,12 @@ type Candidate = {
   tools?: { name: string; price_per_thousand: number }[]
   image_rules?: { condition: string; multiplier: number }[]
 }
-type Offering = { model_name: string; prices: Candidate[] }
+type Offering = {
+  model_name: string
+  vendor_id?: number
+  vendor_name?: string
+  prices: Candidate[]
+}
 type Quote = Candidate & { model: string }
 
 function PriceSummary(props: { value: Quote }) {
@@ -64,12 +71,13 @@ function PriceSummary(props: { value: Quote }) {
   const { price } = useOrganizationAmounts()
   const q = props.value
   if (q.ratio === 0) return <span>{t('Free')}</span>
-  if (q.billing_mode === 'per_call')
+  if (q.billing_mode === 'per_call') {
     return (
       <span>
         {price(q.model_price * q.ratio)} / {t('request')}
       </span>
     )
+  }
   if (q.billing_mode === 'ratio') {
     const input = ((q.model_ratio * 1_000_000) / q.quota_per_unit) * q.ratio
     return (
@@ -101,8 +109,9 @@ function PriceDetails(props: { value: Quote; onClose: () => void }) {
     [t('Audio input'), base * q.audio_ratio],
     [t('Audio output'), base * q.audio_ratio * q.audio_completion_ratio],
   ]
-  if (q.audio_input_price > 0)
+  if (q.audio_input_price > 0) {
     rates.push([t('Separate audio input price'), q.audio_input_price])
+  }
   return (
     <Dialog
       open
@@ -110,17 +119,9 @@ function PriceDetails(props: { value: Quote; onClose: () => void }) {
       onOpenChange={(open) => {
         if (!open) props.onClose()
       }}
-      description={
-        q.group +
-        ' · ' +
-        t('Effective ratio') +
-        ' ' +
-        q.ratio +
-        '× · ' +
-        t('Contract version') +
-        ' ' +
-        q.version
-      }
+      description={`${q.group} · ${t('Effective ratio')} ${q.ratio}× · ${t(
+        'Contract version'
+      )} ${q.version}`}
     >
       <div className='flex flex-col gap-4 text-sm'>
         {q.billing_mode === 'tiered_expr' && (
@@ -178,40 +179,108 @@ function PriceDetails(props: { value: Quote; onClose: () => void }) {
   )
 }
 
+function catalogGroups(models: Offering[], noVendor: string, locale?: string) {
+  const offerings = new Map<string, Offering>()
+  for (const item of models) {
+    if (!item.prices?.length) continue
+    const existing = offerings.get(item.model_name)
+    if (existing) existing.prices.push(...item.prices)
+    else offerings.set(item.model_name, { ...item, prices: [...item.prices] })
+  }
+  // Only use the vendor assigned by the server, including for renamed models.
+  const ordered = [...offerings.values()]
+    .map((item) => ({
+      ...item,
+      vendorID: String(item.vendor_id ?? 0),
+      vendor: item.vendor_name || noVendor,
+    }))
+    .sort((a, b) => a.vendor.localeCompare(b.vendor, locale))
+  return {
+    ordered,
+    vendors: new Map(ordered.map((item) => [item.vendorID, item.vendor])),
+  }
+}
+
 function Catalog() {
   const { t } = useTranslation()
   const query = useOrganizationData<Offering[]>('/api/pricing')
   const [filter, setFilter] = useState('')
   const [page, setPage] = useState(1)
-  const [selected, setSelected] = useState<Quote>()
+  const [selected, setSelected] = useState<string>()
+  const [vendor, setVendor] = useState('')
+  const [choices, setChoices] = useState(new Map<string, number>())
+  const { locale } = useOrganizationAmounts()
+  const noVendor = t('No vendor')
+  const { ordered, vendors } = useMemo(
+    () => catalogGroups(query.data ?? [], noVendor, locale),
+    [query.data, noVendor, locale]
+  )
   return (
     <OrganizationData query={query}>
-      {(models) => {
+      {() => {
         const keyword = filter.trim().toLowerCase()
-        const rows = models.flatMap((model) =>
-          model.prices
+        const currentVendor = vendors.has(vendor) ? vendor : ''
+        const rows = ordered.flatMap((item) => {
+          if (currentVendor && item.vendorID !== currentVendor) return []
+          const name = item.model_name
+          const match =
+            name.toLowerCase().includes(keyword) ||
+            item.vendor.toLowerCase().includes(keyword)
+          const prices = item.prices
+            .map((quote, index) => ({ ...quote, index }))
             .filter(
-              (q) =>
-                model.model_name.toLowerCase().includes(keyword) ||
-                q.group.toLowerCase().includes(keyword)
+              (quote) => match || quote.group.toLowerCase().includes(keyword)
             )
-            .map((q) => ({ ...q, model: model.model_name }))
+          if (!prices.length) return []
+          const current =
+            prices.find((quote) => quote.index === choices.get(name)) ??
+            prices[0]
+          return [{ ...current, model: name, vendor: item.vendor, prices }]
+        })
+        const currentPage = Math.min(
+          page,
+          Math.max(1, Math.ceil(rows.length / pageSize))
         )
+        const details = rows.find((row) => row.model === selected)
         return (
           <div className='flex min-w-0 flex-col gap-4'>
-            <Input
-              className='max-w-md'
-              type='search'
-              aria-label={t('Search models or groups')}
-              placeholder={t('Search models or groups')}
-              value={filter}
-              onChange={(e) => {
-                setFilter(e.target.value)
-                setPage(1)
-              }}
-            />
+            <div className='flex flex-wrap gap-2'>
+              <NativeSelect
+                aria-label={t('Vendor')}
+                value={currentVendor}
+                className='max-w-full'
+                onChange={(event) => {
+                  setVendor(event.target.value)
+                  setPage(1)
+                }}
+              >
+                <NativeSelectOption value=''>
+                  {t('All Vendors')}
+                </NativeSelectOption>
+                {[...vendors].map(([id, label]) => (
+                  <NativeSelectOption key={id} value={id}>
+                    {label}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+              <Input
+                className='max-w-md'
+                type='search'
+                aria-label={t('Search models or groups')}
+                placeholder={t('Search models or groups')}
+                value={filter}
+                onChange={(e) => {
+                  setFilter(e.target.value)
+                  setPage(1)
+                }}
+              />
+            </div>
             <StaticDataTable
-              data={rows.slice((page - 1) * pageSize, page * pageSize)}
+              data={rows.slice(
+                (currentPage - 1) * pageSize,
+                currentPage * pageSize
+              )}
+              getRowKey={(row) => row.model}
               emptyContent={t('No matching models')}
               columns={[
                 {
@@ -227,7 +296,41 @@ function Catalog() {
                     </div>
                   ),
                 },
-                { id: 'group', header: t('Model group'), cell: (q) => q.group },
+                { id: 'vendor', header: t('Vendor'), cell: (q) => q.vendor },
+                {
+                  id: 'group',
+                  header: t('Model group'),
+                  cell: (q) =>
+                    q.prices.length === 1 ? (
+                      q.group
+                    ) : (
+                      <NativeSelect
+                        aria-label={t('Quote for {{model}}', {
+                          model: q.model,
+                        })}
+                        value={q.index}
+                        className='max-w-64'
+                        onChange={(event) => {
+                          const index = Number(event.target.value)
+                          setChoices((prev) =>
+                            new Map(prev).set(q.model, index)
+                          )
+                        }}
+                      >
+                        {q.prices.map((entry) => (
+                          <NativeSelectOption
+                            key={entry.index}
+                            value={entry.index}
+                          >
+                            {entry.group} ·{' '}
+                            {t('Quote {{number}}', {
+                              number: formatNumber(entry.index + 1, locale),
+                            })}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                    ),
+                },
                 {
                   id: 'contract',
                   header: t('Contract'),
@@ -239,7 +342,7 @@ function Catalog() {
                 {
                   id: 'ratio',
                   header: t('Effective ratio'),
-                  cell: (q) => q.ratio + '×',
+                  cell: (q) => `${q.ratio}×`,
                 },
                 {
                   id: 'price',
@@ -253,7 +356,7 @@ function Catalog() {
                     <Button
                       size='sm'
                       variant='outline'
-                      onClick={() => setSelected(q)}
+                      onClick={() => setSelected(q.model)}
                     >
                       {t('Price details')}
                     </Button>
@@ -262,14 +365,14 @@ function Catalog() {
               ]}
             />
             <OrganizationPage
-              page={page}
+              page={currentPage}
               rows={rows.length}
               total={rows.length}
               onChange={setPage}
             />
-            {selected && (
+            {details && (
               <PriceDetails
-                value={selected}
+                value={details}
                 onClose={() => setSelected(undefined)}
               />
             )}

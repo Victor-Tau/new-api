@@ -144,7 +144,7 @@ func Distribute() func(c *gin.Context) {
 						return
 					}
 					if playgroundRequest.Group != "" {
-						if !service.GroupInUserUsableGroups(common.GetContextKeyString(c, constant.ContextKeyUserGroup), playgroundRequest.Group) && playgroundRequest.Group != usingGroup {
+						if !service.RequestRetailAccess(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup)).Allows(playgroundRequest.Group) && (domain.Current() == domain.Retail || playgroundRequest.Group != usingGroup) {
 							abortRelayWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorGroupAccessDenied))
 							return
 						}
@@ -196,7 +196,7 @@ func Distribute() func(c *gin.Context) {
 		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
 		if setupErr := SetupContextForSelectedChannel(c, channel, modelRequest.Model); setupErr != nil {
-			if enterprise {
+			if enterprise || domain.Current() == domain.Retail && setupErr.StatusCode == http.StatusForbidden {
 				abortRelayWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorTokenNoModelAccess))
 				return
 			}
@@ -773,6 +773,9 @@ func ExecutionModel(c *gin.Context) (string, error) {
 }
 
 func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, modelName string) *types.NewAPIError {
+	if channel != nil && !service.RetailChannelAllowed(c, common.GetContextKeyString(c, constant.ContextKeyUsingGroup), modelName, channel.Id) {
+		return types.NewErrorWithStatusCode(errors.New(i18n.T(c, i18n.MsgDistributorTokenNoModelAccess)), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
+	}
 	return setupSelectedChannel(c, channel, modelName, domain.Current() == "")
 }
 

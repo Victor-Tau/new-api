@@ -15,7 +15,7 @@ ARG TARGETARCH
 ENV GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64}
 ENV GOEXPERIMENT=greenteagc
 
-RUN apk add --no-cache cargo gcc musl-dev binutils
+RUN apk add --no-cache cargo gcc musl-dev binutils make
 WORKDIR /build
 
 ADD go.mod go.sum ./
@@ -28,13 +28,13 @@ ADD pluginkit/go.mod ./pluginkit/go.mod
 RUN go mod download
 
 COPY . .
-RUN cd tokenkit/rust && cargo build --release --locked
+RUN make RELEASE_COMMIT=local build-tokenkit-rust build-shared-relay
 RUN test "$GOARCH" = amd64 && test "$(uname -m)" = x86_64 && \
     RUSTFLAGS="-C target-feature=+crt-static" cargo build --manifest-path cpr-transfer/Cargo.toml --release --locked --target x86_64-unknown-linux-musl --target-dir cpr-transfer/target && \
     mkdir -p internal/cprgateway/dist && cp cpr-transfer/target/x86_64-unknown-linux-musl/release/cpr-transfer internal/cprgateway/dist/ && \
     readelf -l internal/cprgateway/dist/cpr-transfer > /tmp/cpr-headers && ! grep -q INTERP /tmp/cpr-headers
 COPY --from=builder /build/web/dist ./web/dist
-RUN go build -tags tokenkit_rust,netgo,osusergo,cpr_gateway -pgo="$(go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo" -ldflags "-s -w -extldflags=-static -X 'github.com/QuantumNous/new-api/common.Version=$(if test -s VERSION; then cat VERSION; else echo v0.0.0; fi)'" -o new-api
+RUN go build -tags relay_rust,tokenkit_rust,netgo,osusergo,cpr_gateway -pgo="$(go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo" -ldflags "-s -w -extldflags=-static -X 'github.com/QuantumNous/new-api/common.Version=$(if test -s VERSION; then cat VERSION; else echo v0.0.0; fi)'" -o new-api
 
 FROM debian:bookworm-slim@sha256:f06537653ac770703bc45b4b113475bd402f451e85223f0f2837acbf89ab020a
 

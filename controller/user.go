@@ -324,11 +324,9 @@ func Register(c *gin.Context) {
 	}
 	emailGroup := ""
 	if requireEmail {
-		emailGroup = model.GroupForEmail(verifiedEmail)
-		if emailGroup != "" {
-			cleanUser.Group = common.ComposeUserGroup(0, emailGroup)
-			cleanUser.SetSetting(dto.UserSetting{EmailGroup: emailGroup})
-		}
+		domain, group := model.VerifiedEmailDiscount(verifiedEmail)
+		emailGroup = group
+		cleanUser.SetSetting(dto.UserSetting{EmailGroup: group, VerifiedDiscountDomain: domain})
 	}
 	if err := cleanUser.Insert(inviterId); err != nil {
 		if errors.Is(err, model.ErrEmailAlreadyTaken) {
@@ -567,7 +565,9 @@ func buildSelfUserData(user *model.User) map[string]any {
 	if settingsJSON == nil {
 		settingsJSON = make(map[string]common.RawMessage)
 	}
-	settingsJSON["record_ip_log"] = common.RawMessage("true")
+	delete(settingsJSON, "legacy_permissions")
+	delete(settingsJSON, "record_ip_log")
+	delete(settingsJSON, "accept_unset_model_ratio_model")
 	permissions := calculateUserPermissions(user.Role)
 	permissions["admin_permissions"] = authz.Capabilities(user.Id, user.Role)
 	affCode := ""
@@ -732,7 +732,8 @@ func GetUserModels(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	groups := service.GetUserUsableGroups(user.Group)
+	access := service.RequestRetailAccess(c, user.Group)
+	groups := access.Groups
 	group := c.Query("group")
 	var groupsToQuery []string
 	switch {
@@ -741,8 +742,8 @@ func GetUserModels(c *gin.Context) {
 			groupsToQuery = append(groupsToQuery, g)
 		}
 	case group == "auto":
-		if _, ok := groups[group]; ok {
-			groupsToQuery = service.GetUserAutoGroup(user.Group)
+		if access.Allows(group) {
+			groupsToQuery = access.Order
 		}
 	default:
 		if _, ok := groups[group]; ok {
@@ -752,7 +753,7 @@ func GetUserModels(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
-		"data":    service.GetGroupsEnabledModels(groupsToQuery),
+		"data":    visibleModelNames(c, groupsToQuery),
 	})
 }
 
@@ -793,7 +794,11 @@ func UpdateUser(c *gin.Context) {
 	}
 	// Resetting a password or rewriting the admin permission matrix changes what
 	// the managed account can do or who can sign in to it.
-	if updatePassword || updatedUser.AdminPermissions != nil {
+	if updatedUser.PermissionGroups != nil && !service.ValidRetailGrants(*updatedUser.PermissionGroups) {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if updatePassword || updatedUser.AdminPermissions != nil || updatedUser.PermissionGroups != nil {
 		authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserUpdate, service.AdminUserContext{UserID: updatedUser.Id})
 		if authorization == nil {
 			return
@@ -1474,7 +1479,6 @@ type UpdateUserSettingRequest struct {
 	GotifyPriority                   int     `json:"gotify_priority,omitempty"`
 	UpstreamModelUpdateNotifyEnabled *bool   `json:"upstream_model_update_notify_enabled,omitempty"`
 	ChannelNotifyEnabled             *bool   `json:"channel_notify_enabled,omitempty"`
-	AcceptUnsetModelRatioModel       bool    `json:"accept_unset_model_ratio_model"`
 }
 
 func UpdateUserSetting(c *gin.Context) {
@@ -1569,8 +1573,6 @@ func UpdateUserSetting(c *gin.Context) {
 	if err := model.ModifyUserSetting(user.Id, func(settings *dto.UserSetting) {
 		settings.NotifyType = req.QuotaWarningType
 		settings.QuotaWarningThreshold = req.QuotaWarningThreshold
-		settings.AcceptUnsetRatioModel = req.AcceptUnsetModelRatioModel
-		settings.RecordIpLog = true
 		if req.QuotaWarningEnabled != nil {
 			settings.QuotaWarningEnabled = req.QuotaWarningEnabled
 		}

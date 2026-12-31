@@ -1,0 +1,24 @@
+//go:build linux && relay_load
+
+package sharedrelay
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/stretchr/testify/require"
+)
+
+func setupLoadServer(s *server, mux *http.ServeMux) {
+	s.plans = make(map[attemptKey]Plan)
+	s.planned = make(map[siteKey]int)
+	s.running = make(map[siteKey]int)
+	s.register(mux)
+}
+func loadEngine(s *server) (string, float64) { return "go/v1.1.1", 0 }
+func loadExecution(t *testing.T, data []byte) (Execution, string) {
+	body, err := common.Marshal(Request{Path: "/v1/chat/completions", Header: http.Header{"Content-Type": {"application/json"}}, Data: data})
+	require.NoError(t, err)
+	return Execution{Body: body}, Digest(body)
+}

@@ -34,6 +34,7 @@ export const userFormSchema = z.object({
   quota_dollars: z.number().min(0).optional(),
   growth_amount: z.number().optional(),
   group: z.string().optional(),
+  permission_groups: z.array(z.string()).optional(),
   remark: z.string().optional(),
 })
 
@@ -78,6 +79,9 @@ export function transformFormDataToPayload(
   if (userId !== undefined) {
     // For update: quota is adjusted atomically via /api/user/manage, not sent here
     payload.group = data.group
+    if (data.permission_groups) {
+      payload.permission_groups = data.permission_groups
+    }
     payload.remark = data.remark || undefined
     payload.id = userId
   }
@@ -93,6 +97,7 @@ export function transformUserToFormDefaults(user: User): UserFormValues {
     quota_dollars: quotaUnitsToDollars(user.quota),
     growth_amount: user.growth_amount,
     group: user.group || DEFAULT_GROUP,
+    permission_groups: user.permission_groups ?? undefined,
     remark: user.remark || '',
   }
 }

@@ -55,15 +55,19 @@ TEST_POSTGRES_DSN='postgres://127.0.0.1:5432/newapi_test?sslmode=disable' make t
 
 ### Rust
 
-使用支持 Rust 2024 的稳定工具链、C 编译器和 OpenSSL 命令行。在 Linux 上检查[独立网关](../../cpr-transfer/README.md)和 [TokenKit](../../tokenkit/README.md#rust-分词)。重建静态库后再运行 Go 对照测试。发布前在所选测试环境验证更新策略与 TokenKit，发布工作流只构建组件和校验成品。
+使用支持 Rust 2024 的稳定工具链、C 编译器、GNU binutils 和 OpenSSL 命令行。在 Linux amd64 上分别检查[独立 CPR 网关](../../cpr-transfer/README.md)、[共享 Relay](../../internal/sharedrelay/engine/Cargo.toml) 和 [TokenKit](../../tokenkit/README.md#rust-分词)。重建静态库后再运行 Go 对照测试。发布前在所选测试环境验证更新策略与原生组件，发布工作流负责构建组件和校验成品。
 
 ```bash
 (cd cpr-transfer && cargo test --locked)
 (cd tokenkit/rust && cargo test --locked)
-make build-tokenkit-rust
+(cd internal/sharedrelay/engine && cargo fmt --check && cargo test --release --locked)
+make build-tokenkit-rust build-shared-relay
+CGO_ENABLED=1 GOWORK=off go test -tags relay_rust,tokenkit_rust,netgo,osusergo -ldflags '-extldflags=-static' -count=1 ./internal/mesh ./internal/sharedrelay
 GOWORK=off go test -count=1 ./internal/update
 (cd tokenkit && CGO_ENABLED=1 GOWORK=off go test -tags tokenkit_rust,netgo,osusergo -ldflags '-extldflags=-static' -count=1 ./...)
 ```
+
+默认 `go test` 使用 Go 开发实现。测试实际发布路径时，加 `-tags relay_rust` 启用 Rust 执行引擎。两站联调先准备独立的 `newapi_test` 与 `organization_users_test` 数据库，设置 `TEST_POSTGRES_DSN` 指向前者，运行 `TEST_DOMAIN_DATABASES=1 go test -count=1 -tags relay_rust -run '^TestShared(RelaySite|Socket|Task)Cutover$' ./router`。压测见[共享 Relay 对照](../architecture/relay-performance.md#共享-relay-对照)。
 
 ### 文档
 
@@ -153,4 +157,13 @@ TEST_DOMAIN_DATABASES=1 go test -v -count=1 -run '^TestShared(RelaySite|Socket|T
 export TEST_DOMAIN_BIN_DIR="$PWD/build/domain-commands"
 go build -o "$TEST_DOMAIN_BIN_DIR/" ./cmd/...
 go test -v -count=1 -run '^TestDomainProcesses$' ./internal/siteapp
+```
+
+管理员可在平台顶栏打开「用户测试 Demo」。B 端需要企业目录读取权限，填已登记的企业路径与测试账号。C 端需要个人用户读取权限，填已创建的个人测试账号。操作写入真实客户库，请只用测试账号。测试密钥使用自动分组，额度为零，一小时后过期。请为测试账号授予有效模型权限组，企业账号还须有生效的合同与成员授权。切换企业前先退出测试账号。测试会话在访问令牌过期或平台重启时结束。
+
+浏览器联调沿用上述隔离库与测试目录。将 `NODE_PATH` 设置为本机含 `playwright-core` 的 `node_modules` 目录，`TEST_CHROMIUM` 设置为 Chromium 可执行文件绝对路径。先在 `web/` 执行 `bun run build`，再在仓库根目录执行以下命令。测试通过回环 HTTPS 入口加载内嵌控制台，无须部署 `web/customer-dist`。
+
+```bash
+go build -o "$TEST_DOMAIN_BIN_DIR/" ./cmd/platform ./cmd/enterprise ./cmd/retail ./cmd/domain-init
+TEST_DEMO_BROWSER=1 go test -v -count=1 -run '^TestDemoBrowser$' ./internal/siteapp
 ```

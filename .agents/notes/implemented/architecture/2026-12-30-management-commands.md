@@ -14,7 +14,7 @@ Status: implemented
 
 [状态变更与企业命令](../../../../internal/management/management.go)的回执与业务变更在同一事务提交。已有支付、订阅等处理函数自行提交事务和刷新缓存。原站在这些函数执行前先持久化操作号及带密钥的内容摘要。收到同号命令时复核摘要，重复成功只返回执行结果，兑换码等一次性内容不会再次返回。回执尚未完成时返回冲突，需按请求号核对原站记录，禁止自动重做。
 
-[设置](../../../../controller/management_options.go)中的个人支付、商品分组、邀请、会员和第三方登录在个人服务修改。邮箱、验证方式与显示单位可分别指定站点。模型价格和注册开关仍须发布版本。安全验证依据见 [OWASP ASVS 5.0.0](https://asvs.owasp.org/) 与 [会话管理指南](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)。
+[设置](../../../../controller/management_options.go)中的个人支付、[零售定价、消费折扣及充值优惠](../feature/2026-12-31-retail-pricing.md)、邀请、会员和第三方登录在个人服务修改。邮箱、验证方式与显示单位可分别指定站点。模型价格和注册开关仍须发布版本。安全验证依据见 [OWASP ASVS 5.0.0](https://asvs.owasp.org/) 与 [会话管理指南](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)。
 
 ## Alternatives considered
 

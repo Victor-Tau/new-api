@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 )
 
 // LogTaskConsumption 记录任务消费日志和统计信息（仅记录，不涉及实际扣费）。
@@ -78,6 +79,9 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model
 		setTaskImageCount(other, snap.UsageFacts["image_count"])
 	} else {
 		setTaskImageCount(other, info.PriceData.OtherRatios()["image_count"])
+	}
+	if task != nil && task.PrivateData.BillingContext != nil {
+		recordTaskRetailAmounts(other, task.PrivateData.BillingContext, nil, info.PriceData.Quota)
 	}
 	appendTaskLogInfo(task, other)
 	attachQuotaSaturation(c, info, other)
@@ -156,6 +160,26 @@ func taskAdjustTokenQuota(ctx context.Context, task *model.Task, delta int) {
 	if err != nil {
 		logger.LogWarn(ctx, common.LogText("failed to adjust token quota (delta=%d, task=%s): %s", delta, task.TaskID, err.Error()))
 	}
+}
+
+// The submit and refund logs carry their matching base. A correction carries
+// only the difference, so summing charges minus refunds gives actual usage.
+func recordTaskRetailAmounts(other *model.LogOther, bc *model.TaskBillingContext, actualBase *float64, charged int) {
+	if bc == nil || bc.Retail == nil || !(bc.Retail.QuotaPerUnit > 0) || math.IsInf(bc.Retail.QuotaPerUnit, 0) {
+		return
+	}
+	if bc.RetailBaseQuota != nil && *bc.RetailBaseQuota >= 0 && !math.IsInf(*bc.RetailBaseQuota, 0) {
+		amount := decimal.NewFromFloat(*bc.RetailBaseQuota)
+		if actualBase != nil {
+			if !(*actualBase >= 0) || math.IsInf(*actualBase, 0) {
+				return
+			}
+			amount = decimal.NewFromFloat(*actualBase).Sub(amount).Abs()
+		}
+		other.RecordRetailAmounts(bc.Retail, amount, charged)
+		return
+	}
+	other.SetPublic("charged_usd", decimal.NewFromInt(int64(charged)).Div(decimal.NewFromFloat(bc.Retail.QuotaPerUnit)).String())
 }
 
 // taskBillingOther 从 task 的 BillingContext 构建日志 Other 字段。
@@ -297,6 +321,7 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 	other := taskBillingOther(task)
 	other.SetPublic("task_id", task.TaskID)
 	other.SetPublic("reason", reason)
+	recordTaskRetailAmounts(other, task.PrivateData.BillingContext, nil, quota)
 	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
 		UserId:    task.UserId,
 		LogType:   model.LogTypeRefund,
@@ -322,6 +347,10 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 // reason 写入日志内容（例如按 token 重算或 adaptor 调整）。
 // clamps 可选：若计算 actualQuota 时发生额度饱和，将其记入日志 admin_info（仅管理员可见）。
 func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int, reason *common.Message, clamps ...*common.QuotaClamp) {
+	recalculateTaskQuota(ctx, task, actualQuota, nil, reason, clamps...)
+}
+
+func recalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int, actualBase *float64, reason *common.Message, clamps ...*common.QuotaClamp) {
 	if organizationTask(task) {
 		return
 	}
@@ -376,6 +405,14 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	other.SetPublic("task_id", task.TaskID)
 	other.SetPublic("pre_consumed_quota", preConsumedQuota)
 	other.SetPublic("actual_quota", actualQuota)
+	if bc := task.PrivateData.BillingContext; bc != nil && bc.Retail != nil {
+		// Older adaptors may only return the final charge. Do not infer usage from it.
+		source := *bc
+		if actualBase == nil {
+			source.RetailBaseQuota = nil
+		}
+		recordTaskRetailAmounts(other, &source, actualBase, logQuota)
+	}
 	for _, clamp := range clamps {
 		attachQuotaSaturationToOther(other, clamp)
 	}
@@ -405,33 +442,32 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 
 	modelName := taskModelName(task)
 
-	// 获取模型价格和倍率
-	modelRatio, hasRatioSetting, _ := ratio_setting.GetModelRatio(modelName)
-	// 只有配置了倍率(非固定价格)时才按 token 重新计费
-	if !hasRatioSetting || modelRatio <= 0 {
-		return false
-	}
-
-	// 获取用户和组的倍率信息
-	group := task.Group
-	if group == "" {
-		user, err := model.GetUserById(task.UserId, false)
-		if err == nil {
-			group = user.Group
+	var modelRatio, finalGroupRatio float64
+	if bc := task.PrivateData.BillingContext; bc != nil && bc.Retail != nil {
+		modelRatio, finalGroupRatio = bc.ModelRatio, bc.Retail.Ratio
+	} else {
+		// Legacy tasks predate the stored personal price.
+		var ok bool
+		modelRatio, ok, _ = ratio_setting.GetModelRatio(modelName)
+		if !ok {
+			return false
+		}
+		group := task.Group
+		if group == "" {
+			if user, err := model.GetUserById(task.UserId, false); err == nil {
+				group = user.Group
+			}
+		}
+		if group == "" {
+			return false
+		}
+		finalGroupRatio, ok = ratio_setting.GetGroupGroupRatio(group, group)
+		if !ok {
+			finalGroupRatio = ratio_setting.GetGroupRatio(group)
 		}
 	}
-	if group == "" {
+	if modelRatio <= 0 {
 		return false
-	}
-
-	groupRatio := ratio_setting.GetGroupRatio(group)
-	userGroupRatio, hasUserGroupRatio := ratio_setting.GetGroupGroupRatio(group, group)
-
-	var finalGroupRatio float64
-	if hasUserGroupRatio {
-		finalGroupRatio = userGroupRatio
-	} else {
-		finalGroupRatio = groupRatio
 	}
 
 	// 计算 OtherRatios 乘积（视频折扣、时长等）
@@ -449,7 +485,8 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 		"group_ratio":      fmt.Sprintf("%.2f", finalGroupRatio),
 		"other_multiplier": fmt.Sprintf("%.4f", otherMultiplier),
 	})
-	RecalculateTaskQuota(ctx, task, actualQuota, reason, clamp)
+	baseQuota := float64(totalTokens) * modelRatio * otherMultiplier
+	recalculateTaskQuota(ctx, task, actualQuota, &baseQuota, reason, clamp)
 	return true
 }
 
@@ -518,7 +555,7 @@ func FinishOrganizationTask(task *model.Task, from model.TaskStatus, result *rel
 		return review()
 	}
 	// Persist only bounded facts in the frozen schema's order.
-	meter := organizationUsage{BillingUnit: billingexpr.BillingUnitRequest}
+	meter := organizationUsage{BillingUnit: billingexpr.BillingUnitRequest, BaseQuota: quote.ActualQuotaBeforeGroup}
 	for _, field := range charge.Price.UsageFields {
 		meter.TaskFacts = append(meter.TaskFacts, usage[field.Name])
 	}

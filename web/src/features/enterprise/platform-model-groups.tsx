@@ -17,29 +17,35 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import type { z } from 'zod'
 
 import { StaticDataTable } from '@/components/data-table'
 import { EmptyState } from '@/components/empty-state'
+import { ErrorState } from '@/components/error-state'
+import { LoadingState } from '@/components/loading-state'
+import { MultiSelect } from '@/components/multi-select'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Form,
   FormField,
   FormLabel,
+  FormMessage,
+  FormDescription,
   FormControl,
   FormItem,
 } from '@/components/ui/form'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
 import { ROLE } from '@/lib/roles'
 import { splitPlatform } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { useEnterpriseWrite } from './api'
+import { getEnterprise, useEnterpriseWrite } from './api'
 import {
   groupSchema,
   modelGroupsPath,
@@ -88,9 +94,10 @@ export function ModelGroups(props: { rows: ModelGroup[] }) {
             ),
           },
           {
-            id: 'ratio',
-            header: t('Base ratio'),
-            cell: (g) => String(g.base_ratio) + '×',
+            id: 'vendor',
+            header: t('Vendor'),
+            cell: (g) =>
+              g.vendor_name ?? (g.vendor_id ? `#${g.vendor_id}` : '—'),
           },
           {
             id: 'models',
@@ -136,32 +143,56 @@ export function ModelGroups(props: { rows: ModelGroup[] }) {
 
 function GroupEditor(props: { group?: ModelGroup; close: () => void }) {
   const { t } = useTranslation()
-  const { saved } = usePlatform()
+  const { saved, key } = usePlatform()
+  const choices = useQuery({
+    queryKey: [...key, 'permission-choices'],
+    queryFn: () =>
+      getEnterprise<{ id: number; name: string; models: string[] }[]>(
+        `${modelGroupsPath}/choices`
+      ),
+    gcTime: 0,
+  })
   const write = useEnterpriseWrite()
   const current = props.group
+  const legacy = current && !current.vendor_id ? current : undefined
+  const allowlistHint = legacy
+    ? t(
+        'Select at least one model to migrate this group. Only existing models from the chosen vendor are preselected.'
+      )
+    : t('Leave empty to include all models from this vendor.')
   const form = useForm({
-    resolver: zodResolver(groupSchema),
+    resolver: zodResolver(
+      groupSchema.refine((values) => !legacy || values.whitelist.length > 0, {
+        path: ['whitelist'],
+        message: t('Select at least one target model'),
+      })
+    ),
     defaultValues: {
       name: current?.name ?? '',
       code: current?.code ?? '',
-      base_ratio: String(current?.base_ratio ?? 1),
+      vendor_id: current?.vendor_id ? String(current.vendor_id) : '',
+      public: current?.public ?? false,
+      whitelist: current?.whitelist ?? [],
+      blacklist: current?.blacklist ?? [],
       enabled: current?.enabled ?? false,
-      models: current?.models.join('\n') ?? '',
       channel_ids: current?.channel_ids.join(', ') ?? '',
       reason: '',
     },
   })
+  const vendorID = useWatch({ control: form.control, name: 'vendor_id' })
+  const selectedVendor = choices.data?.find((v) => String(v.id) === vendorID)
+  const options =
+    selectedVendor?.models.map((name) => ({ label: name, value: name })) ?? []
   const submit = useMutation({
     retry: false,
     mutationFn: (values: z.infer<typeof groupSchema>) =>
       write(
         current ? 'put' : 'post',
-        current ? modelGroupsPath + '/' + current.id : modelGroupsPath,
+        current ? `${modelGroupsPath}/${current.id}` : modelGroupsPath,
         {
           ...values,
           version: current?.version ?? 0,
-          base_ratio: Number(values.base_ratio),
-          models: splitList(values.models),
+          vendor_id: Number(values.vendor_id),
           channel_ids: splitList(values.channel_ids).map(Number),
         },
         { action: 'model_group', organizationID: 0, targetID: current?.id ?? 0 }
@@ -187,10 +218,20 @@ function GroupEditor(props: { group?: ModelGroup; close: () => void }) {
             input={{ readOnly: !!current }}
           />
           <PlatformField name='name' label={t('Display name')} />
-          <PlatformField
-            name='base_ratio'
-            label={t('Base ratio')}
-            input={{ inputMode: 'decimal' }}
+          <FormField
+            control={form.control}
+            name='public'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Show to visitors')}</FormLabel>
+                <FormControl>
+                  <Switch
+                    checked={field.value}
+                    onCheckedChange={field.onChange}
+                  />
+                </FormControl>
+              </FormItem>
+            )}
           />
           <FormField
             control={form.control}
@@ -208,12 +249,81 @@ function GroupEditor(props: { group?: ModelGroup; close: () => void }) {
             )}
           />
         </div>
-        <PlatformField
-          name='models'
-          label={t('Models')}
-          multiline
-          hint={t('Enter one exact model name per line.')}
+        {choices.isPending && <LoadingState />}
+        {choices.isError && (
+          <ErrorState onRetry={() => void choices.refetch()} />
+        )}
+        <FormField
+          control={form.control}
+          name='vendor_id'
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>{t('Vendor')}</FormLabel>
+              <FormControl>
+                <NativeSelect
+                  {...field}
+                  disabled={!choices.data}
+                  onChange={(e) => {
+                    const chosen = choices.data?.find(
+                      (v) => String(v.id) === e.target.value
+                    )
+                    const names = new Set(chosen?.models)
+                    field.onChange(e)
+                    form.setValue(
+                      'whitelist',
+                      legacy?.models.filter((model) => names.has(model)) ?? [],
+                      { shouldValidate: form.formState.isSubmitted }
+                    )
+                    form.setValue('blacklist', [])
+                  }}
+                >
+                  <NativeSelectOption value=''>
+                    {t('Select a vendor')}
+                  </NativeSelectOption>
+                  {choices.data?.map((v) => (
+                    <NativeSelectOption key={v.id} value={String(v.id)}>
+                      {v.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
         />
+        {(['whitelist', 'blacklist'] as const).map((name) => (
+          <FormField
+            key={name}
+            control={form.control}
+            name={name}
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>
+                  {name === 'whitelist'
+                    ? t('Model allowlist')
+                    : t('Model blocklist')}
+                </FormLabel>
+                <FormControl>
+                  <MultiSelect
+                    disabled={!selectedVendor}
+                    options={options}
+                    selected={field.value}
+                    onChange={field.onChange}
+                    allowCreate={false}
+                  />
+                </FormControl>
+                <FormDescription>
+                  {name === 'whitelist'
+                    ? allowlistHint
+                    : t(
+                        'Excluded models are removed after applying the allowlist.'
+                      )}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+        ))}
         <PlatformField
           name='channel_ids'
           label={t('Channel IDs')}

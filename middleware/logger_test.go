@@ -165,3 +165,52 @@ func TestRelayCompletionLogIncludesEarlyRejection(t *testing.T) {
 	assert.NotContains(t, raw, "private")
 	assert.NotContains(t, access, "private-session")
 }
+
+func TestPublicAccessLogsCoverDispatchAndEarlyRejection(t *testing.T) {
+	prev, consume := gin.DefaultWriter, common.LogConsumeEnabled
+	t.Cleanup(func() { gin.DefaultWriter, common.LogConsumeEnabled = prev, consume })
+	t.Setenv("TRUSTED_PROXIES", "127.0.0.1")
+	var log bytes.Buffer
+	gin.DefaultWriter, common.LogConsumeEnabled = &log, false
+	engine := gin.New()
+	require.NoError(t, ConfigureTrustedProxies(engine))
+	SetUpPublicLogger(engine)
+	engine.Use(PanicRecover(), RequestId())
+	engine.GET("/files/:key", func(c *gin.Context) { c.Status(http.StatusOK) })
+	engine.GET("/private", func(c *gin.Context) { c.AbortWithStatus(http.StatusUnauthorized) })
+	engine.GET("/redirect", func(c *gin.Context) { c.Redirect(http.StatusFound, "/private") })
+	engine.GET("/error", func(c *gin.Context) { c.Status(http.StatusInternalServerError) })
+	rejected, err := PublicRejections()
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		path   string
+		status int
+		early  bool
+	}{
+		{"/files/confidential", 200, false}, {"/private", 401, false}, {"/redirect", 302, false}, {"/error", 500, false}, {"/invalid", 404, true}, {"/invalid", 400, true}, {"/invalid", 503, true},
+	} {
+		for _, peer := range []string{"127.0.0.1", "192.0.2.100"} {
+			log.Reset()
+			req := httptest.NewRequest("GET", tc.path+"?unknown=confidential", strings.NewReader("confidential"))
+			req.RemoteAddr = peer + ":12345"
+			req.Header.Set("X-Forwarded-For", "203.0.113.2")
+			req.Header.Set("Authorization", "confidential")
+			w := httptest.NewRecorder()
+			if tc.early {
+				RejectPublicRequest(rejected, w, req, tc.status)
+			} else {
+				engine.ServeHTTP(w, req)
+			}
+			assert.Equal(t, tc.status, w.Code)
+			expected := peer
+			if peer == "127.0.0.1" {
+				expected = "203.0.113.2"
+			}
+			id := w.Header().Get(common.RequestIdKey)
+			require.NotEmpty(t, id)
+			assert.Equal(t, 1, strings.Count(log.String(), id))
+			assert.Contains(t, log.String(), expected)
+			assert.NotContains(t, log.String(), "confidential")
+		}
+	}
+}
