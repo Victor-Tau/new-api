@@ -18,6 +18,6 @@
 - [x] 保留各服务的数据和权限边界。敏感操作须验证身份并审计，已存密钥不明文回显，不写入日志或普通配置快照。验证越权操作被拒绝。
 - [ ] 分别核对全新安装和已有配置升级。原有配置可继续使用并由后台接管，修改后重启服务仍然有效，同步更新使用和部署说明。
 
-**阶段验收**　v1.5.0 的[后台配置入口](./docs/deployment/environment-variables.md#后台配置入口)按服务列出可编辑项和部署绑定状态。超级管理员可直接配置、替换、核对和撤销上游凭据，紧急停用、恢复并测试渠道。普通推理测试可能收费。Midjourney、Midjourney Plus、即梦只检查上游应答。TestSharedChannelOperations、TestOrganizationProofBindsSiteActionTargetAndBody、TestServiceSettings 和 TestDomainProcesses 验证双向 TLS、越权拒绝、过期与重放、覆盖冲突、候选失败恢复、空库和 v1.4.0 初始化升级。测试使用 PostgreSQL 16.16 和本地模拟上游，未接入生产服务。Chromium 在 375 和 1280 像素下核对了凭据和运行参数操作。
+**阶段验收**　[已发布 v1.5.0](https://github.com/Victor-Tau/new-api/releases/tag/v1.5.0)，[发布验证](./docs/issues.md#已发布)通过。[后台配置入口](./docs/deployment/environment-variables.md#后台配置入口)按服务列出可编辑项和部署绑定状态。超级管理员可直接配置、替换、核对和撤销上游凭据，紧急停用、恢复并测试渠道。普通推理测试可能收费。Midjourney、Midjourney Plus、即梦只检查上游应答。TestSharedChannelOperations、TestOrganizationProofBindsSiteActionTargetAndBody、TestServiceSettings 和 TestDomainProcesses 验证双向 TLS、越权拒绝、过期与重放、覆盖冲突、候选失败恢复、空库和 v1.4.0 初始化升级。测试使用 PostgreSQL 16.16 和本地模拟上游，未接入生产服务。Chromium 在 375 和 1280 像素下核对了凭据和运行参数操作。
 
 **剩余范围**　安装阶段的数据库归属与连接、服务身份及信任链、宿主端口和挂载、SSH 信任清单等仍由安装器或运维控制。服务配置只显示这些绑定的状态。运维单独挂载的紧急禁用名单仍具有否决权。要从后台接管这些项目，需要由宿主端受限地协调变更，核实四个服务的归属、连通性和失败恢复。未给业务进程开放任意路径、宿主 Docker 控制或跨域凭据。
