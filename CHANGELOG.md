@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v1.3.0...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v1.4.0...main)
+
+## [v1.4.0](https://github.com/Victor-Tau/new-api/compare/v1.3.0...v1.4.0) - 2026-12-31
 
 - **[升级核对](./docs/deployment/deployment.md#在线升级)**　已有权限组默认关闭「默认对 C 端用户开放」。过去未授权且无法判断原因的账号保持原范围，请在用户管理核对后再恢复继承。渠道关联改在模型权限组中维护。
 - 用户管理分列展示并筛选生效权限组与定价组。可批量调整授权、换组和手动折扣，查看模型数、折扣来源及逐渠道报价，启停个人 API Key。
