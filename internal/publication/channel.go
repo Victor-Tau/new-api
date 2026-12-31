@@ -11,7 +11,6 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pkg/modelmapping"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 )
@@ -32,7 +31,7 @@ type Execution struct {
 }
 
 // Route is a positive list of site-visible policy. In particular it cannot
-// carry an upstream path, auth template, proxy, plugin config or CPR profile.
+// carry an upstream path, auth template, proxy or CPR profile.
 type Route struct {
 	IncomingPath           string   `json:"incoming_path"`
 	Converter              string   `json:"converter,omitempty"`
@@ -41,11 +40,6 @@ type Route struct {
 }
 
 type Routing struct {
-	PluginMatches              map[string]string      `json:"plugin_matches,omitempty"`
-	RequestPlugins             []string               `json:"request_plugins,omitempty"`
-	TaskPluginKey              string                 `json:"task_plugin_key,omitempty"`
-	TaskExtendPluginKeys       []string               `json:"task_extend_plugin_keys,omitempty"`
-	PluginRoutes               map[string]bool        `json:"plugin_routes,omitempty"`
 	Routes                     []Route                `json:"routes,omitempty"`
 	RequestTypes               []string               `json:"request_types,omitempty"`
 	UAFilterMode               string                 `json:"ua_filter_mode,omitempty"`
@@ -74,7 +68,6 @@ func projectChannel(row model.Channel, target string) Channel {
 	c.Group, c.Weight, c.Priority = row.Group, uint(row.GetWeight()), row.GetPriority()
 	set, other := row.GetSetting(), row.GetOtherSettings()
 	c.Routing = &Routing{
-		RequestPlugins: set.RequestPlugins, TaskPluginKey: set.TaskPluginKey, TaskExtendPluginKeys: set.TaskExtendPluginKeys, PluginRoutes: other.PluginRoutes,
 		RequestTypes: set.RequestTypes, UAFilterMode: set.UAFilterMode, UAKeywords: set.UAKeywords,
 		ResponsesWebSocketEnabled: set.ResponsesWebSocketEnabled, ResponsesWebSocketRequired: set.ResponsesWebSocketRequired,
 		PassThroughBodyEnabled: set.PassThroughBodyEnabled, NoChargeEmptyFailure: set.NoChargeEmptyFailure,
@@ -97,12 +90,11 @@ func (c Channel) siteChannel() model.Channel {
 		return row
 	}
 	row.SetSetting(dto.ChannelSettings{
-		RequestPlugins: r.RequestPlugins, TaskPluginKey: r.TaskPluginKey, TaskExtendPluginKeys: r.TaskExtendPluginKeys,
 		RequestTypes: r.RequestTypes, UAFilterMode: r.UAFilterMode, UAKeywords: r.UAKeywords,
 		ResponsesWebSocketEnabled: r.ResponsesWebSocketEnabled, ResponsesWebSocketRequired: r.ResponsesWebSocketRequired,
 		PassThroughBodyEnabled: r.PassThroughBodyEnabled, NoChargeEmptyFailure: r.NoChargeEmptyFailure,
 	})
-	other := dto.ChannelOtherSettings{PluginRoutes: r.PluginRoutes, AllowServiceTier: r.AllowServiceTier, ForceServiceTier: r.ForceServiceTier,
+	other := dto.ChannelOtherSettings{AllowServiceTier: r.AllowServiceTier, ForceServiceTier: r.ForceServiceTier,
 		AllowSpeed: r.AllowSpeed, AllowInferenceGeo: r.AllowInferenceGeo}
 	if len(r.Routes) > 0 {
 		other.AdvancedCustom = &dto.AdvancedCustomConfig{}
@@ -114,10 +106,7 @@ func (c Channel) siteChannel() model.Channel {
 	}
 	// A CPR projection has no origin or profile. Never derive executable
 	// routes from this incoming-path-only document.
-	data, _ := common.Marshal(struct {
-		dto.ChannelOtherSettings
-		Matches map[string]string `json:"plugin_matches,omitempty"`
-	}{other, r.PluginMatches})
+	data, _ := common.Marshal(other)
 	row.OtherSettings = string(data)
 	return row
 }
@@ -135,8 +124,6 @@ func (c Channel) relayChannel() *model.Channel {
 }
 
 type credential struct {
-	Plugin         string                `json:"plugin,omitempty"`
-	LoginSecret    string                `json:"login_secret,omitempty"`
 	AllowHTTP      bool                  `json:"allow_http,omitempty"`
 	Type           int                   `json:"type"`
 	BaseURL        string                `json:"base_url"`
@@ -171,7 +158,7 @@ func validateBaseURL(row *model.Channel) error {
 }
 
 func PrepareChannel(c *model.Channel) error {
-	if c == nil || !validType(c.Type) || strings.TrimSpace(c.Group) == "" || strings.TrimSpace(c.Models) == "" || strings.TrimSpace(c.Name) == "" || c.Key != "" {
+	if c == nil || !validType(c.Type) || c.HasRetiredBindings() || strings.TrimSpace(c.Group) == "" || strings.TrimSpace(c.Models) == "" || strings.TrimSpace(c.Name) == "" || c.Key != "" {
 		return errInvalid
 	}
 	if c.BaseURL == nil {
@@ -209,7 +196,7 @@ func resolveCredential(c Channel, secret credential) (*model.Channel, error) {
 	if secret.Type == 0 {
 		secret.Type = constant.ChannelTypeOpenAI
 	}
-	if row.Type != secret.Type || row.GetBaseURL() != secret.BaseURL || strings.HasPrefix(secret.BaseURL, "http://") && !secret.AllowHTTP || validateBaseURL(row) != nil || modelmapping.Validate(c.ModelMapping) != nil || row.ValidateSettings() != nil {
+	if !validType(row.Type) || row.HasRetiredBindings() || row.Type != secret.Type || row.GetBaseURL() != secret.BaseURL || strings.HasPrefix(secret.BaseURL, "http://") && !secret.AllowHTTP || validateBaseURL(row) != nil || modelmapping.Validate(c.ModelMapping) != nil || row.ValidateSettings() != nil {
 		return nil, errInvalid
 	}
 	other := row.GetOtherSettings()
@@ -232,16 +219,6 @@ func resolveCredential(c Channel, secret credential) (*model.Channel, error) {
 		}
 	}
 	keys := slices.Clone(secret.Keys)
-	if secret.LoginSecret != "" {
-		loaded, err := loginInventory(row, secret)
-		if err != nil {
-			return nil, err
-		}
-		if len(loaded) == 0 {
-			return nil, ErrLoginRequired
-		}
-		keys = loaded
-	}
 	if secret.Key != "" {
 		if len(keys) > 0 {
 			return nil, errInvalid
@@ -262,7 +239,7 @@ func resolveCredential(c Channel, secret credential) (*model.Channel, error) {
 		keys[0] = key
 	}
 	for _, k := range keys {
-		if strings.TrimSpace(k) == "" || row.Type == constant.ChannelTypeOpenAI && strings.ContainsAny(k, " \t\r\n") {
+		if common.ContainsRetiredCredential(k) || strings.TrimSpace(k) == "" || row.Type == constant.ChannelTypeOpenAI && strings.ContainsAny(k, " \t\r\n") {
 			return nil, errInvalid
 		}
 	}
@@ -290,29 +267,6 @@ func resolveCredential(c Channel, secret credential) (*model.Channel, error) {
 			return nil, errInvalid
 		}
 		status[idx] = common.ChannelStatusManuallyDisabled
-	}
-	for idx, line := range keys {
-		if secret.LoginSecret != "" {
-			value, _ := jsplugin.ParseCredential(line)
-			if value.NeedsLogin {
-				status[idx] = common.ChannelStatusAutoDisabled
-			}
-			continue
-		}
-		if !strings.HasPrefix(strings.TrimSpace(line), "{") {
-			continue
-		}
-		fresh, disabled, err := loadRelayCredential(row, idx, line)
-		if err != nil {
-			return nil, err
-		}
-		keys[idx] = fresh
-		if disabled {
-			status[idx] = common.ChannelStatusAutoDisabled
-		}
-	}
-	if len(status) == len(keys) && secret.LoginSecret != "" {
-		return nil, ErrLoginRequired
 	}
 	if len(status) == len(keys) {
 		return nil, errInvalid
@@ -342,35 +296,4 @@ func (c Channel) ExecutionDigest() string {
 		return ""
 	}
 	return checksum(raw)
-}
-
-// PluginMatchDigest exposes only equality for a declared read-route selector.
-// Opaque per-channel plugin configuration remains confined to the relay.
-func PluginMatchDigest(plugin, name, value string) string {
-	raw, _ := common.Marshal([]string{plugin, name, value})
-	return checksum(raw)
-}
-
-func projectReadMatches(row model.Channel, c *Channel, generation *jsplugin.RoutingGeneration) {
-	if c.Routing == nil || c.Type != constant.ChannelTypeTaskPlugin {
-		return
-	}
-	plugin, ok := generation.Get(c.Routing.TaskPluginKey)
-	if !ok {
-		return
-	}
-	var config map[string]any
-	if common.Unmarshal(plugin.ChannelConfigFor(row.GetOtherSettings().PluginConfig), &config) != nil {
-		return
-	}
-	for _, route := range plugin.Meta.Routes {
-		name := route.MatchParam
-		value, _ := config[name].(string)
-		if route.Type == jsplugin.RouteTypeRead && name != "" && value != "" {
-			if c.Routing.PluginMatches == nil {
-				c.Routing.PluginMatches = make(map[string]string)
-			}
-			c.Routing.PluginMatches[name] = PluginMatchDigest(plugin.Meta.Key, name, value)
-		}
-	}
 }

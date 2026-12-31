@@ -98,6 +98,9 @@ func TestDomainDatabase(t *testing.T) {
 				assert.NotSame(t, DB, LOG_DB)
 				assert.True(t, LOG_DB.Migrator().HasIndex(&AuditLog{}, "idx_audit_time_event"))
 				assert.False(t, DB.Migrator().HasTable(&Log{}))
+				assert.False(t, DB.Migrator().HasTable("task_plugins"))
+				assert.False(t, DB.Migrator().HasTable("task_dispatches"))
+
 				assert.Equal(t, name == domain.Enterprise, DB.Migrator().HasTable(&OrganizationWallet{}))
 				assert.Equal(t, name == domain.Retail, DB.Migrator().HasTable(&TopUp{}))
 				assert.Error(t, DB.Omit("AffCode").Create(&User{Username: "wrong", Role: common.RoleAdminUser, Quota: 10}).Error)
@@ -289,5 +292,81 @@ func checkRetailMJ(t *testing.T, boot int) {
 		require.NoError(t, common.UnmarshalJsonStr(log.Other, &amounts))
 		assert.Equal(t, "5", amounts["base_usd"])
 		assert.Equal(t, "0.5", amounts["charged_usd"])
+	}
+}
+
+// Old submissions and dispatch evidence remain readable. Removing a binding
+// cannot silently enable a channel on a later boot.
+func TestRetiredChannelUpgradePreservesHistory(t *testing.T) {
+	db := useModelDatabase(t, &Channel{}, &Ability{}, &Option{}, &Task{}, &OrganizationWallet{})
+	live := Channel{Type: 60, Name: "ordinary", Group: "main", Models: "chat", Status: common.ChannelStatusEnabled, Setting: common.GetPointer(`{"request_plugins":[]}`)}
+	require.NoError(t, db.Create(&live).Error)
+	require.NoError(t, live.AddAbilities(db))
+	var retiredIDs []int
+	for _, ch := range []Channel{
+		{Type: 36}, {Type: 50}, {Type: 52}, {Type: 54}, {Type: 55}, {Type: 61},
+		{Type: 60, Setting: common.GetPointer(`{"task_extend_plugin_keys":["provider"]}`)},
+		{Type: 1, Setting: common.GetPointer(`{"request_\u0070lugins":["required"]}`)},
+		{Type: 1, OtherSettings: `{"plugin_config":{"source":"do not execute"}}`},
+	} {
+		ch.Models, ch.Group, ch.Status = "legacy", "main", common.ChannelStatusEnabled
+		require.NoError(t, db.Create(&ch).Error)
+		retiredIDs = append(retiredIDs, ch.Id)
+		require.NoError(t, db.Create(&Ability{Group: ch.Group, Model: ch.Models, ChannelId: ch.Id, Enabled: true}).Error)
+		require.Error(t, ch.ValidateSettings())
+		ok, _ := ChannelSatisfiesFilters(&ch, ch.Models, nil)
+		assert.False(t, ok)
+	}
+	require.NoError(t, db.Exec("CREATE TABLE task_dispatches (state text, reserved int)").Error)
+	require.NoError(t, db.Exec("INSERT INTO task_dispatches VALUES ('pending',200)").Error)
+	require.NoError(t, db.Create(&OrganizationWallet{OrganizationID: 1, Balance: 700, Reserved: 200}).Error)
+	task := Task{TaskID: "old", Platform: "old-driver", Status: TaskStatusInProgress, Quota: 200, UserId: 7, ChannelId: retiredIDs[0], PrivateData: TaskPrivateData{UpstreamTaskID: "provider-job", Key: "legacy-private"}}
+	require.NoError(t, db.Create(&task).Error)
+	require.NoError(t, db.Create(&[]Option{
+		{Key: "TaskPluginEnabled", Value: "true"},
+		{Key: "billing_setting.plugin_billing_expr", Value: "malformed-old-value"},
+		{Key: "request_plugin_setting.instances", Value: "private-old-configuration"},
+		{Key: "ModelPrice", Value: `{"chat":1}`},
+	}).Error)
+	for range 2 {
+		require.NoError(t, disableRetiredChannels(db))
+		var channels []Channel
+		require.NoError(t, db.Where("status=?", common.ChannelStatusEnabled).Find(&channels).Error)
+		require.Len(t, channels, 1)
+		assert.Equal(t, live.Id, channels[0].Id)
+		rows, err := AllOption()
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		assert.Equal(t, "ModelPrice", rows[0].Key)
+		assert.Error(t, UpdateOption("TaskPluginEnabled", "true"))
+		assert.Error(t, UpdateOptionsBulk(map[string]string{"request_plugin_setting.instances": "[]"}))
+		var count int64
+		require.NoError(t, db.Model(&Ability{}).Where("enabled=?", true).Count(&count).Error)
+		assert.EqualValues(t, 1, count)
+		require.NoError(t, db.Table("task_dispatches").Where("state=? AND reserved=?", "pending", 200).Count(&count).Error)
+		assert.EqualValues(t, 1, count)
+		var wallet OrganizationWallet
+		require.NoError(t, db.First(&wallet, 1).Error)
+		assert.EqualValues(t, 200, wallet.Reserved)
+		assert.EqualValues(t, 700, wallet.Balance)
+		rowsHistory := TaskGetAllUserTask(7, 0, 10, SyncTaskQueryParams{})
+		require.Len(t, rowsHistory, 1)
+		assert.Equal(t, TaskStatus(TaskStatusInProgress), rowsHistory[0].Status)
+		assert.EqualValues(t, 200, rowsHistory[0].Quota)
+		assert.Empty(t, rowsHistory[0].PrivateData)
+		admin := TaskGetAllTasks(0, 10, SyncTaskQueryParams{})
+		require.Len(t, admin, 1)
+		assert.Equal(t, "provider-job", admin[0].PrivateData.UpstreamTaskID)
+		assert.False(t, UpdateChannelStatus(retiredIDs[0], "", common.ChannelStatusEnabled, "test"))
+		for i, typ := range []int{36, 50, 52, 54, 55, 61} {
+			_, err := SaveRouteDraft(retiredIDs[i], func(Channel) (Channel, error) {
+				return Channel{Type: 1, Models: "chat", Group: "main"}, nil
+			})
+			require.ErrorIs(t, err, ErrOrganizationInput)
+			var preserved Channel
+			require.NoError(t, db.First(&preserved, retiredIDs[i]).Error)
+			assert.Equal(t, typ, preserved.Type)
+			assert.Equal(t, "legacy", preserved.Models)
+		}
 	}
 }

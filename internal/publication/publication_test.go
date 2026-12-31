@@ -1,6 +1,7 @@
 package publication
 
 import (
+	"net/http"
 	"testing"
 	"time"
 
@@ -18,7 +19,7 @@ func TestVersionedProjectionAndRollback(t *testing.T) {
 		domain.Set(domain.Platform)
 	}
 	db := testdb.Open(t)
-	require.NoError(t, db.AutoMigrate(&PolicyRelease{}, &PolicyDelivery{}, &model.TaskPlugin{}, &model.Channel{}, &model.Ability{}, &model.Option{}, &model.Model{}, &model.Vendor{}, &model.ModelGroup{}, &model.ModelGroupChannel{}, &model.ModelGroupModel{}))
+	require.NoError(t, db.AutoMigrate(&PolicyRelease{}, &PolicyDelivery{}, &model.Channel{}, &model.Ability{}, &model.Option{}, &model.Model{}, &model.Vendor{}, &model.ModelGroup{}, &model.ModelGroupChannel{}, &model.ModelGroupModel{}))
 	c := model.Channel{Id: 1, Name: "example", Key: "upstream-secret", Type: constant.ChannelTypeOpenAI, Models: "chat", Group: "VIP0", Status: common.ChannelStatusEnabled}
 	require.NoError(t, db.Create(&c).Error)
 	group := model.ModelGroup{Code: "legacy", Name: "Legacy", Enabled: true, BaseRatio: 1}
@@ -127,4 +128,25 @@ func TestSubscriberRejectsExpiredStaleAndConflictingData(t *testing.T) {
 	_, err = send(s)
 	require.NoError(t, err)
 	assert.True(t, common.RegisterEnabled)
+}
+
+func TestRetiredPublicationCannotBeReplayed(t *testing.T) {
+	db := testdb.Open(t)
+	require.NoError(t, db.AutoMigrate(&PolicyRelease{}, &PolicyDelivery{}))
+	require.NoError(t, db.Create(&PolicyRelease{Version: 2}).Error)
+	for _, target := range subscribers {
+		raw, err := common.Marshal(map[string]any{"plugins": map[string]string{"source": "old-script-marker"}, "target": target, "version": 1, "expires_at": time.Now().Add(time.Hour).Unix()})
+		require.NoError(t, err)
+		e := envelope{checksum(raw), raw}
+		body, err := common.Marshal(e)
+		require.NoError(t, err)
+		delivery := PolicyDelivery{Version: 1, Target: target, Checksum: e.Checksum, Body: body}
+		require.NoError(t, db.Create(&delivery).Error)
+		assert.Equal(t, http.StatusConflict, deliver(t.Context(), delivery))
+		_, err = installVersion(target, e, false)
+		require.ErrorIs(t, err, errInvalid)
+	}
+	preview, err := Inspect(db, 1)
+	require.ErrorIs(t, err, errInvalid)
+	assert.Empty(t, preview.Draft)
 }

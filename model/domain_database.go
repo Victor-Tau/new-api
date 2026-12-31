@@ -42,7 +42,7 @@ func domainTables(name string) ([]any, error) {
 		&TwoFA{}, &TwoFABackupCode{}, &PasskeyCredential{}, &LoginEncryptionKey{},
 		&ExternalIdentityClaim{}, &UserOAuthBinding{}, &CustomOAuthProvider{}, &UserAccessToken{},
 		&Channel{}, &Ability{}, &Model{}, &Vendor{}, &Token{}, &RiskRule{}, &RiskEvent{},
-		&TaskPlugin{}, &CasbinRule{}, &AuthzRole{}, &SystemTask{}, &SystemTaskLock{}, &PerfMetric{},
+		&CasbinRule{}, &AuthzRole{}, &SystemTask{}, &SystemTaskLock{}, &PerfMetric{},
 	}
 	switch name {
 	case domain.Platform:
@@ -444,6 +444,9 @@ func InitDomainDB(name string) (err error) {
 			return err
 		}
 	}
+	if err = disableRetiredChannels(primary); err != nil {
+		return err
+	}
 	if err = cleanRetiredSettings(primary, &User{}); err != nil {
 		return err
 	}
@@ -462,4 +465,28 @@ func InitDomainDB(name string) (err error) {
 	}
 	common.SetRetailSitePath(key)
 	return nil
+}
+
+// Keep original rows for inspection and retain all existing task holds.
+// This upgrade runs under the domain writer lock, requires no DDL and can
+// be repeated on an empty schema or after a partially completed upgrade.
+func disableRetiredChannels(db *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		var channels []Channel
+		return tx.Select("id", "type", "setting", "settings").FindInBatches(&channels, 256, func(batch *gorm.DB, _ int) error {
+			var ids []int
+			for i := range channels {
+				if channels[i].HasRetiredBindings() {
+					ids = append(ids, channels[i].Id)
+				}
+			}
+			if len(ids) == 0 {
+				return nil
+			}
+			if err := batch.Model(&Channel{}).Where("id IN ? AND status <> ?", ids, common.ChannelStatusManuallyDisabled).UpdateColumn("status", common.ChannelStatusManuallyDisabled).Error; err != nil {
+				return err
+			}
+			return batch.Model(&Ability{}).Where("channel_id IN ? AND enabled = ?", ids, true).UpdateColumn("enabled", false).Error
+		}).Error
+	})
 }

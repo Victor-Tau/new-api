@@ -116,9 +116,7 @@ func TestGetAndValidOpenAIImageRequestMultipartStream(t *testing.T) {
 }
 
 // Provider `parameters.n` is still bounded at ingress so a malformed multiplier
-// is a client error, but the billing quantity always follows the top-level n:
-// Ali image requests are served by the alibaba task plugin, which owns the
-// DashScope parameters.n semantics.
+// is a client error, but the billing quantity always follows the top-level n.
 func TestImageBillingRequestValidatesProviderCountWithoutOverriding(t *testing.T) {
 	for _, tc := range []struct {
 		body    string

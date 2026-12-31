@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	taskdto "github.com/QuantumNous/new-api/dto"
@@ -17,14 +18,11 @@ import (
 	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
-
-	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
 )
 
@@ -34,7 +32,7 @@ type ModelRequest struct {
 }
 
 // RequireHTTPResponsesChannel applies to the external HTTP create route before
-// either the plugin endpoint or the distributor selects a channel.
+// the distributor selects a channel.
 func RequireHTTPResponsesChannel() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		service.GetChannelConstraints(c).AddFilter(taskdto.ChannelFilter{Kind: taskdto.FilterResponsesHTTP})
@@ -82,7 +80,6 @@ func Distribute() func(c *gin.Context) {
 			Kind:        taskdto.FilterRequestPath,
 			RequestPath: requestPath,
 		})
-		service.AppendTaskPluginIdentityFilter(c, c.GetString("expected_task_plugin_key"))
 		modelRequest, shouldSelectChannel, err := getModelRequest(c)
 		if err != nil {
 			abortRelayWithOpenAiMessage(c, invalidRequestStatus(err), i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
@@ -157,22 +154,13 @@ func Distribute() func(c *gin.Context) {
 			selectionStart := time.Now()
 			usingGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
 			var selectErr *service.ChannelSelectError
-			if value, exists := c.Get(contextKeyTaskPluginEndpointSelection); exists && !pinned {
-				if selected, ok := value.(taskPluginEndpointSelection); ok && selected.Model == modelRequest.Model && selected.Channel != nil && selected.Channel.Status == common.ChannelStatusEnabled {
-					if matches, _ := model.ChannelSatisfiesFilters(selected.Channel, modelRequest.Model, constraints.Filters); matches {
-						channel = selected.Channel
-					}
-				}
-			}
-			if channel == nil {
-				channel, _, selectErr = service.SelectChannelForRequest(c, modelRequest.Model, &service.RetryParam{
-					Ctx:         c,
-					ModelName:   modelRequest.Model,
-					TokenGroup:  usingGroup,
-					RequestPath: requestPath,
-					Retry:       common.GetPointer(0),
-				})
-			}
+			channel, _, selectErr = service.SelectChannelForRequest(c, modelRequest.Model, &service.RetryParam{
+				Ctx:         c,
+				ModelName:   modelRequest.Model,
+				TokenGroup:  usingGroup,
+				RequestPath: requestPath,
+				Retry:       common.GetPointer(0),
+			})
 			timing := common.GetRelayTiming(c)
 			timing.RecordSelection(selectionStart)
 			if selectErr != nil {
@@ -180,9 +168,6 @@ func Distribute() func(c *gin.Context) {
 				if selectErr.Code == types.ErrorCodeResponsesWebSocketRequired {
 					abortResponsesWebSocketRequired(c, modelRequest.Model, selectErr.Channel)
 					return
-				}
-				if selectErr.FilterKind == taskdto.FilterTaskPluginIdentity {
-					logTaskPluginChannelDecision(c, selectErr.Channel, modelRequest.Model, "channel_rejected", "identity_mismatch")
 				}
 				message := selectErr.Message
 				if selectErr.NoAvailableChannel {
@@ -211,130 +196,12 @@ func Distribute() func(c *gin.Context) {
 	}
 }
 
-// noAvailableChannelMessage logs candidate plugin keys under the request ID.
-// A 503 also tells the caller when a task plugin claims the model.
 func noAvailableChannelMessage(c *gin.Context, group, modelName, messageID string) string {
-	value, exists := c.Get(jsplugin.ContextKeyPinnedPlugin)
-	pinned, ok := value.(jsplugin.PinnedPlugin)
-	if exists && ok && pinned.Plugin != nil {
-		keys := []string{pinned.Plugin.Meta.Key}
-		if _, candidates := pinnedCandidatePlugins(c); len(candidates) > 0 {
-			keys = nil
-			for _, candidate := range candidates {
-				if candidate != nil {
-					keys = append(keys, candidate.Meta.Key)
-				}
-			}
-		}
-		logger.LogWarn(c, common.LogText("task_plugin subsystem=distribution event=no_available_channel group=%q model=%q plugins=%q reason=no_eligible_channel", group, modelName, strings.Join(keys, ",")))
-		if messageID == i18n.MsgDistributorNoAvailableChannel {
-			messageID = i18n.MsgDistributorNoAvailableChannelTaskPlugin
-		}
-	}
 	return i18n.T(c, messageID, map[string]any{"Group": group, "Model": modelName})
 }
 
-func channelMatchesExpectedTaskPlugin(c *gin.Context, channel *model.Channel, expected string) bool {
-	if channel == nil {
-		return false
-	}
-	if c != nil {
-		if _, matched := pinnedEndpointCandidateForChannel(c, channel, expected); matched {
-			return true
-		}
-	}
-	if expected == "" {
-		return channel.Type != constant.ChannelTypeTaskPlugin
-	}
-	if channel.Type == constant.ChannelTypeTaskPlugin || channel.Type == constant.ChannelTypeNewAPI {
-		return channel.GetSetting().BindsTaskPlugin(expected)
-	}
-
-	if c == nil {
-		return false
-	}
-	value, exists := c.Get(jsplugin.ContextKeyPinnedPlugin)
-	pinned, ok := value.(jsplugin.PinnedPlugin)
-	if !exists || !ok || pinned.Generation == nil || pinned.Plugin == nil || pinned.Plugin.Meta.Key != expected {
-		return false
-	}
-	return slices.Contains(pinned.Plugin.Meta.ChannelTypes, channel.Type)
-}
-
-// pinnedCandidatePlugins returns the plugins a pinned shared host endpoint, or
-// a native route several plugins declare, may execute, in ascending key order.
-func pinnedCandidatePlugins(c *gin.Context) (*jsplugin.RoutingGeneration, []*jsplugin.LoadedPlugin) {
-	if value, exists := c.Get(jsplugin.ContextKeyPinnedEndpoint); exists {
-		pinned, ok := value.(jsplugin.PinnedEndpoint)
-		if !ok || pinned.Generation == nil || pinned.Plugin == nil {
-			return nil, nil
-		}
-		if len(pinned.Candidates) == 0 {
-			return pinned.Generation, []*jsplugin.LoadedPlugin{pinned.Plugin}
-		}
-		plugins := make([]*jsplugin.LoadedPlugin, 0, len(pinned.Candidates))
-		for _, candidate := range pinned.Candidates {
-			plugins = append(plugins, candidate.Plugin)
-		}
-		return pinned.Generation, plugins
-	}
-	if value, exists := c.Get(jsplugin.ContextKeyPinnedRoute); exists {
-		pinned, ok := value.(jsplugin.PinnedRoute)
-		if !ok || pinned.Generation == nil || len(pinned.Candidates) < 2 {
-			return nil, nil
-		}
-		plugins := make([]*jsplugin.LoadedPlugin, 0, len(pinned.Candidates))
-		for _, candidate := range pinned.Candidates {
-			plugins = append(plugins, candidate.Plugin)
-		}
-		return pinned.Generation, plugins
-	}
-	return nil, nil
-}
-
-// pinnedEndpointCandidateForChannel returns the index, among
-// pinnedCandidatePlugins, of the candidate that executes on channel.
-func pinnedEndpointCandidateForChannel(c *gin.Context, channel *model.Channel, expected string) (int, bool) {
-	if c == nil || channel == nil || expected == "" {
-		return -1, false
-	}
-	generation, candidates := pinnedCandidatePlugins(c)
-	if generation == nil {
-		return -1, false
-	}
-	expectedOwned := false
-	selected := -1
-	setting := channel.GetSetting()
-	for index, candidate := range candidates {
-		if candidate == nil {
-			continue
-		}
-		if candidate.Meta.Key == expected {
-			expectedOwned = true
-		}
-		// A New API channel may bind several candidates, and a built-in
-		// channel type may be declared by several. The first candidate in
-		// generation order that the channel serves executes, so the billing
-		// provider depends only on the channel and the request, never on
-		// which channels an earlier retry attempt happened to try.
-		if selected >= 0 {
-			continue
-		}
-		if channel.Type == constant.ChannelTypeTaskPlugin || channel.Type == constant.ChannelTypeNewAPI {
-			if setting.BindsTaskPlugin(candidate.Meta.Key) {
-				selected = index
-			}
-			continue
-		}
-		if slices.Contains(candidate.Meta.ChannelTypes, channel.Type) {
-			selected = index
-		}
-	}
-	return selected, expectedOwned && selected >= 0
-}
-
 // Classify the inbound protocol, independent of Accept, upstream conversion and
-// any later changes to stream by a request plugin. An ambiguous flag cannot
+// later changes to stream. An ambiguous flag cannot
 // qualify for a channel with a request type restriction.
 func channelRequestType(req *http.Request, stream, audioSSE, ambiguous bool) string {
 	path := common.NormalizeRelayPath(req.URL.Path)
@@ -366,12 +233,6 @@ func channelRequestType(req *http.Request, stream, audioSSE, ambiguous bool) str
 
 // getModelFromRequest reads the model and request type from JSON or form data.
 func getModelFromRequest(c *gin.Context) (*ModelRequest, error) {
-	if cached, exists := c.Get(contextKeyTaskPluginEndpointModel); exists {
-		if modelRequest, ok := cached.(ModelRequest); ok {
-			cachedRequest := modelRequest
-			return &cachedRequest, nil
-		}
-	}
 	if strings.HasPrefix(c.Request.Header.Get("Content-Type"), "application/json") {
 		return getModelFromJSONBody(c)
 	}
@@ -549,9 +410,7 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 	var modelRequest ModelRequest
 	shouldSelectChannel := true
 	var err error
-	if modelName := c.GetString("resolved_task_model"); modelName != "" {
-		modelRequest.Model = modelName
-	} else if strings.Contains(c.Request.URL.Path, "/mj/") {
+	if strings.Contains(c.Request.URL.Path, "/mj/") {
 		relayMode := relayconstant.Path2RelayModeMidjourney(c.Request.URL.Path)
 		if relayMode == relayconstant.RelayModeMidjourneyTaskFetch ||
 			relayMode == relayconstant.RelayModeMidjourneyTaskFetchByCondition ||
@@ -596,49 +455,6 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 			}
 		}
 		c.Set("relay_mode", relayMode)
-	} else if strings.Contains(c.Request.URL.Path, "/v1/videos/") && strings.HasSuffix(c.Request.URL.Path, "/remix") {
-		relayMode := relayconstant.RelayModeVideoSubmit
-		c.Set("relay_mode", relayMode)
-		shouldSelectChannel = false
-	} else if strings.Contains(c.Request.URL.Path, "/v1/videos") {
-		//curl https://api.openai.com/v1/videos \
-		//  -H "Authorization: Bearer $OPENAI_API_KEY" \
-		//  -F "model=sora-2" \
-		//  -F "prompt=A calico cat playing a piano on stage"
-		//	-F input_reference="@image.jpg"
-		relayMode := relayconstant.RelayModeUnknown
-		if c.Request.Method == http.MethodPost {
-			relayMode = relayconstant.RelayModeVideoSubmit
-			req, err := getModelFromRequest(c)
-			if err != nil {
-				return nil, false, err
-			}
-			if req != nil {
-				modelRequest.Model = req.Model
-			}
-		} else if c.Request.Method == http.MethodGet {
-			relayMode = relayconstant.RelayModeVideoFetchByID
-			shouldSelectChannel = false
-			modelRequest.Model = getTaskOriginModelName(c)
-		}
-		c.Set("relay_mode", relayMode)
-	} else if strings.Contains(c.Request.URL.Path, "/v1/video/generations") {
-		relayMode := relayconstant.RelayModeUnknown
-		if c.Request.Method == http.MethodPost {
-			req, err := getModelFromRequest(c)
-			if err != nil {
-				return nil, false, err
-			}
-			modelRequest.Model = req.Model
-			relayMode = relayconstant.RelayModeVideoSubmit
-		} else if c.Request.Method == http.MethodGet {
-			relayMode = relayconstant.RelayModeVideoFetchByID
-			shouldSelectChannel = false
-			modelRequest.Model = getTaskOriginModelName(c)
-		}
-		if _, ok := c.Get("relay_mode"); !ok {
-			c.Set("relay_mode", relayMode)
-		}
 	} else if strings.HasPrefix(c.Request.URL.Path, "/v1beta/models/") || strings.HasPrefix(c.Request.URL.Path, "/v1/models/") {
 		// Gemini API 路径处理: /v1beta/models/gemini-2.0-flash:generateContent
 		relayMode := relayconstant.RelayModeGemini
@@ -720,7 +536,7 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 		common.SetContextKey(c, constant.ContextKeyTokenGroup, modelRequest.Group)
 	}
 
-	// Gemini, realtime and native task routes can resolve a model without
+	// Gemini, realtime and Midjourney routes can resolve a model without
 	// reading a JSON/form body. An earlier classification always wins.
 	if _, captured := common.GetContextKey(c, constant.ContextKeyClientRequestFilter); !captured {
 		service.CaptureClientRequest(c, channelRequestType(c.Request, false, false, false))
@@ -740,27 +556,6 @@ func TokenModelLimitAllows(limit map[string]bool, model string) bool {
 		return true
 	}
 	return limit[ratio_setting.RoutingMatchModelName(model)]
-}
-
-// 修复 #4834: GET /v1/video/generations/:task_id && /v1/video/:task_id 此前不解析 model，
-// 当 token 启用「可用模型限制」时，下游 modelLimitEnable 校验会因
-// modelRequest.Model 为空而误报 "This token has no access to model"。
-// 从已存储的任务记录中回填 OriginModelName 即可让校验走在正确的模型上。
-func getTaskOriginModelName(c *gin.Context) string {
-	if !common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled) {
-		return ""
-	}
-
-	taskId := c.Param("task_id")
-	if taskId == "" {
-		return ""
-	}
-
-	userId := c.GetInt("id")
-	if task, exist, err := model.GetByTaskId(userId, taskId); err == nil && exist && task != nil {
-		return task.Properties.OriginModelName
-	}
-	return ""
 }
 
 // ExecutionModel reads the same model fields used at site admission.
@@ -791,57 +586,8 @@ func setupSelectedChannel(c *gin.Context, channel *model.Channel, modelName stri
 			http.StatusForbidden, types.ErrOptionWithSkipRetry())
 	}
 	c.Set("original_model", modelName) // for retry
-	expectedPlugin := c.GetString("expected_task_plugin_key")
-	if channel == nil {
-		logTaskPluginChannelDecision(c, nil, modelName, "channel_rejected", "nil_channel")
-		return types.NewError(errors.New("channel is nil"), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
-	}
-	if expectedPlugin != "" && !channelMatchesExpectedTaskPlugin(c, channel, expectedPlugin) {
-		logTaskPluginChannelDecision(c, channel, modelName, "channel_rejected", "identity_mismatch")
-		return types.NewError(
-			errors.New("selected channel does not match the pinned task plugin"),
-			types.ErrorCodeGetChannelFailed,
-			types.ErrOptionWithSkipRetry(),
-		)
-	}
-	if index, matched := pinnedEndpointCandidateForChannel(c, channel, expectedPlugin); matched {
-		previousPlugin := ""
-		var selected *jsplugin.LoadedPlugin
-		var generation *jsplugin.RoutingGeneration
-		if value, exists := c.Get(jsplugin.ContextKeyPinnedEndpoint); exists {
-			if pinned, ok := value.(jsplugin.PinnedEndpoint); ok && index < len(pinned.Candidates) && pinned.Candidates[index].Plugin != pinned.Plugin {
-				candidate := pinned.Candidates[index]
-				previousPlugin, selected, generation = pinned.Plugin.Meta.Key, candidate.Plugin, pinned.Generation
-				pinned.Plugin = candidate.Plugin
-				pinned.Protocol = candidate.Protocol
-				pinned.Operation = candidate.Operation
-				c.Set(jsplugin.ContextKeyPinnedEndpoint, pinned)
-			}
-		} else if value, exists := c.Get(jsplugin.ContextKeyPinnedRoute); exists {
-			if pinned, ok := value.(jsplugin.PinnedRoute); ok && pinned.Plugin != nil && pinned.Candidates[index].Plugin != pinned.Plugin {
-				candidate := pinned.Candidates[index]
-				previousPlugin, selected, generation = pinned.Plugin.Meta.Key, candidate.Plugin, pinned.Generation
-				pinned.Plugin = candidate.Plugin
-				pinned.Route = candidate.Route
-				c.Set(jsplugin.ContextKeyPinnedRoute, pinned)
-			}
-		}
-		if selected != nil {
-			c.Set(jsplugin.ContextKeyPinnedPlugin, jsplugin.PinnedPlugin{Generation: generation, Plugin: selected})
-			c.Set("expected_task_plugin_key", selected.Meta.Key)
-			c.Set("task_plugin_key", selected.Meta.Key)
-			c.Set("platform", selected.Meta.Key)
-			logger.LogDebug(
-				c,
-				"task_plugin subsystem=endpoint event=provider_selected generation=%d previous_plugin=%q plugin=%q model=%q channel_id=%d channel_type=%d",
-				generation.Number,
-				previousPlugin,
-				selected.Meta.Key,
-				modelName,
-				channel.Id,
-				channel.Type,
-			)
-		}
+	if channel.HasRetiredBindings() {
+		return types.NewError(errors.New("channel unavailable"), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 	}
 	common.SetContextKey(c, constant.ContextKeyChannelId, channel.Id)
 	common.SetContextKey(c, constant.ContextKeyChannelName, channel.Name)
@@ -849,29 +595,7 @@ func setupSelectedChannel(c *gin.Context, channel *model.Channel, modelName stri
 	common.SetContextKey(c, constant.ContextKeyChannelCreateTime, channel.CreatedTime)
 	common.SetContextKey(c, constant.ContextKeyChannelSetting, channel.GetSetting())
 	otherSettings := channel.GetOtherSettings()
-	// An ordinary request on a task plugin channel runs on the relay routes of
-	// its plugin, pinned for the request like a task relay pins its plugin.
-	var providerPlugin any
-	if channel.Type == constant.ChannelTypeTaskPlugin && c.GetString("expected_task_plugin_key") == "" {
-		generation := jsplugin.DefaultRegistry.Generation()
-		if plugin, ok := generation.Get(channel.GetSetting().TaskPluginKey); ok && plugin.Meta.HasProviderPart() {
-			providerPlugin = jsplugin.PinnedPlugin{Generation: generation, Plugin: plugin}
-			otherSettings.AdvancedCustom = plugin.Meta.ChannelRelayConfig(plugin.ChannelConfigFor(otherSettings.PluginConfig), otherSettings.PluginRoutes)
-		}
-	}
 	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, otherSettings)
-	common.SetContextKey(c, constant.ContextKeyProviderPlugin, providerPlugin)
-	switch channel.Type {
-	case constant.ChannelTypeTaskPlugin:
-		c.Set("task_plugin_key", channel.GetSetting().TaskPluginKey)
-	case constant.ChannelTypeNewAPI:
-		// The bound plugin verified above executes; ordinary requests through
-		// the same gateway channel carry no pinned plugin.
-		if executing := c.GetString("expected_task_plugin_key"); executing != "" {
-			c.Set("task_plugin_key", executing)
-		}
-	}
-	logTaskPluginChannelDecision(c, channel, modelName, "channel_selected", "")
 	paramOverride := channel.GetParamOverride()
 	headerOverride := channel.GetHeaderOverride()
 	if mergedParam, applied := service.ApplyChannelAffinityOverrideTemplate(c, paramOverride); applied {
@@ -918,8 +642,6 @@ func setupSelectedChannel(c *gin.Context, channel *model.Channel, modelName stri
 		c.Set("api_version", channel.Other)
 	case constant.ChannelTypeGemini:
 		c.Set("api_version", channel.Other)
-	case constant.ChannelTypeAli:
-		c.Set("plugin", channel.Other)
 	case constant.ChannelCloudflare:
 		c.Set("api_version", channel.Other)
 	case constant.ChannelTypeMokaAI:

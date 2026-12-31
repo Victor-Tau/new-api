@@ -6,7 +6,7 @@ New API 是用 Go 编写的 AI API 网关：对外提供统一的模型接口，
 
 1.0.0 提供[平台、个人、企业及共享模型服务](../deployment/environment-variables.md#分域运行)，由各自的运行账号和数据库归属记录限定唯一写入者。平台只处理管理会话，通过双向 TLS 向所属站点提交管理命令和发布配置。客户站只提供 API。个人服务独立管理支付和订阅，企业服务继续成对维护主体与资料。共享执行服务只接收受限方案，原站负责资金。
 
-安装只接受[全新的独立数据库](../deployment/deployment.md#业务域分库)。模型服务按发布版本加载渠道和插件，验证本地凭据后调用适配器。客户前端独立部署，内嵌页面仅供平台使用。
+首次安装使用[全新的独立数据库](../deployment/deployment.md#业务域分库)。已有实例请先查看[升级清单](../deployment/deployment.md#从-v111-升级)。模型服务按发布版本加载渠道，验证本地凭据后调用适配器。客户前端独立部署，内嵌页面仅供平台使用。
 
 ### 系统架构图
 
@@ -27,10 +27,10 @@ New API 是用 Go 编写的 AI API 网关：对外提供统一的模型接口，
 | 位置 | 职责 |
 | --- | --- |
 | `main.go` | 选择服务或初始化命令，运行入口位于 `internal/siteapp/` |
-| `router/` | 路由注册：管理 API、模型中转、任务、插件路由和前端静态资源 |
+| `router/` | 路由注册：管理 API、模型中转、Midjourney 和前端静态资源 |
 | `middleware/` | 鉴权、限流、渠道分发、审计、可信代理 |
 | `controller/` | 请求处理：管理接口、中转入口、支付回调 |
-| `service/` | 业务逻辑：渠道选择、计费结算、会话、邮件、任务轮询；`service/authz/` 是基于 Casbin 的授权 |
+| `service/` | 业务逻辑：渠道选择、计费结算、会话、邮件、Midjourney 状态查询；`service/authz/` 是基于 Casbin 的授权 |
 | `model/` | GORM 数据模型、迁移和缓存 |
 | `relay/` | 上游中转；`relay/channel/` 下每个目录对应一类上游适配器 |
 | `setting/` | 运行时可修改的系统配置 |
@@ -38,21 +38,20 @@ New API 是用 Go 编写的 AI API 网关：对外提供统一的模型接口，
 | `oauth/` | OAuth/OIDC 登录提供方 |
 | `i18n/` | 后端文案（英语、简体中文） |
 | `logger/` | 日志输出 |
-| `pkg/` | 内部库：计费表达式、插件注册与路由、缓存、模型映射、性能指标等 |
+| `pkg/` | 内部库：计费表达式、缓存、模型映射、性能指标等 |
 | `internal/cprtransfer/`、`internal/cprgateway/` | 类型 65 的专属传输与远程网关管理。独立 Rust 网关见 [cpr-transfer](../../cpr-transfer/README.md) |
 | `internal/update/` | 单实例 Docker 部署的在线更新与回退 |
-| `plugins/tasks/` | 内置 JavaScript 任务插件 |
+| [`internal/sharedrelay/`](../../internal/sharedrelay/) | 正式版由 Rust 管理执行名额、方案、协议帧和回执，Go 负责站点通信及调用渠道适配器 |
 | `web/` | React 控制台 |
 | `electron/` | 桌面端封装 |
 | `e2e/` | 跨层测试 |
 
-三个独立的 Go 模块通过根 `go.mod` 的 `replace` 引用，必须能脱离根模块单独构建：
+根 `go.mod` 通过 `replace` 引用两个可独立构建的 Go 模块。
 
 | 模块 | 职责 |
 | --- | --- |
 | [`relaykit/`](../../relaykit/README.md) | 协议 DTO 与协议转换 |
 | [`tokenkit/`](../../tokenkit/README.md) | 文本和图片 Token 计数与估算。Linux amd64 发布版通过 Rust 加速文本处理，详见[中转性能分析](./relay-performance.md) |
-| [`pluginkit/`](../../pluginkit/README.md) | 插件 API v1 契约与 JavaScript 执行层 |
 
 ## 站点与账号
 
@@ -78,9 +77,9 @@ New API 是用 Go 编写的 AI API 网关：对外提供统一的模型接口，
 
 `GET /retail/v1/responses`（WebSocket）在收到首个 `response.create` 事件后才选择渠道，限流按事件执行。
 
-个人站任务请求（`/retail/v1/tasks/{pluginKey}` 和带个人站前缀的插件路由）由 JavaScript 插件构造上游请求，提交后由后台任务轮询并结算。
+个人站通过[独立的 Midjourney 接口](../../internal/sharedrelay/midjourney.go)提交原生异步任务。[原站](../../model/midjourney.go)保存付款方和价格，按回执记录扣款或退款。旧版其他任务仅保留[历史记录](../../model/task.go)，不再提交、轮询或下载产物。
 
-企业请求另行检查[合同、成员、Key 和模型组](../../model/organization_authorization.go)。[企业计费](../../service/organization_funding.go)在接入上游前联合预留企业钱包、成员周期和 Key 额度，结算沿用请求快照。企业异步任务通过 `/{org}/v1/tasks/{pluginKey}` 提交，后台按原企业、周期和价格处理。开放的企业协议见 [API 接入](../guides/api-endpoints.md)。
+企业请求另行检查[合同、成员、Key 和模型组](../../model/organization_authorization.go)。[企业计费](../../service/organization_funding.go)在接入上游前联合预留企业钱包、成员周期和 Key 额度，结算沿用请求快照。开放的企业协议见 [API 接入](../guides/api-endpoints.md)。
 
 ## 数据存储
 
@@ -104,8 +103,6 @@ New API 是用 Go 编写的 AI API 网关：对外提供统一的模型接口，
 | `web/dist`、`web/dist/index.html` | 常规构建由 `web/console.go` 嵌入，正式发布经 `internal/releasebundle/assets.go` 嵌入 |
 | `web/public/email-assets/*.png` | `web/email_assets.go` |
 | `service/email_templates/email.html` | `service/email_template.go` |
-| `plugins/tasks/` | `plugins/embed.go` |
-| `pluginkit/v1.schema.json`、`pluginkit/v1.d.ts` | `pluginkit/host.go` |
 | `i18n/locales/*.yaml` | `i18n/i18n.go` |
 | `common/log_text.zh-CN.json` | `common/log_text.go` |
 | `common/limiter/lua/rate_limit.lua` | `common/limiter/limiter.go` |

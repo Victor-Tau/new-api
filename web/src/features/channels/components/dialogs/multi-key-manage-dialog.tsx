@@ -36,7 +36,6 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
-import { toIntlLocale } from '@/i18n/languages'
 import {
   ADMIN_PERMISSION_ACTIONS,
   ADMIN_PERMISSION_RESOURCES,
@@ -48,7 +47,6 @@ import {
   translateServerText,
 } from '@/lib/server-error-message'
 import { splitPlatform } from '@/lib/site'
-import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -60,10 +58,7 @@ import {
   disableAllMultiKeys,
   deleteDisabledMultiKeys,
 } from '../../api'
-import {
-  CHANNEL_TYPE_TASK_PLUGIN,
-  MULTI_KEY_FILTER_OPTIONS,
-} from '../../constants'
+import { MULTI_KEY_FILTER_OPTIONS } from '../../constants'
 import {
   channelsQueryKeys,
   formatTimestamp,
@@ -71,9 +66,7 @@ import {
   getMultiKeyConfirmMessage,
   isDestructiveAction,
 } from '../../lib'
-import { formatChannelBalanceSummary } from '../../lib/channel-balance'
 import type { KeyStatus, MultiKeyConfirmAction } from '../../types'
-import { ChannelBalanceDetails } from '../channel-balance-details'
 import { useChannels } from '../channels-provider'
 import { StatisticsCard } from './multi-key-statistics-card'
 import { MultiKeyTableRowActions } from './multi-key-table-row-actions'
@@ -87,14 +80,8 @@ export function MultiKeyManageDialog({
   open,
   onOpenChange,
 }: MultiKeyManageDialogProps) {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const { currentRow } = useChannels()
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  // A plugin channel queries the balance of each key.
-  const keyBalances =
-    currentRow?.type === CHANNEL_TYPE_TASK_PLUGIN
-      ? currentRow.balance_detail?.keys
-      : undefined
   const queryClient = useQueryClient()
   const currentUser = useAuthStore((s) => s.auth.user)
   const canEditSensitive =
@@ -231,10 +218,6 @@ export function MultiKeyManageDialog({
       if (response?.success) {
         toast.success(getServerMessage(response) || t('Operation successful'))
         queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
-        // A plugin channel's edit drawer lists the same lines beside this dialog.
-        queryClient.invalidateQueries({
-          queryKey: channelsQueryKeys.pluginCredentials(currentRow.id),
-        })
 
         // Reload data - reset to page 1 for bulk actions
         const isBulkAction = type.includes('all') || type === 'delete-disabled'
@@ -303,11 +286,7 @@ export function MultiKeyManageDialog({
         description={t(
           'Manage multi-key status and configuration for this channel'
         )}
-        // Key balances add a column, which needs the wider dialog.
-        contentClassName={cn(
-          'flex max-h-[min(90dvh,var(--dialog-available-height))] max-w-5xl flex-col',
-          keyBalances && 'sm:max-w-5xl'
-        )}
+        contentClassName='flex max-h-[min(90dvh,var(--dialog-available-height))] max-w-5xl flex-col'
         titleClassName='flex items-center gap-2'
         contentHeight='min(72vh, 720px)'
         bodyClassName='space-y-4'
@@ -452,37 +431,6 @@ export function MultiKeyManageDialog({
                     className: 'w-32',
                     cell: (key) => renderStatusBadge(key.status),
                   },
-                  ...(keyBalances
-                    ? [
-                        {
-                          id: 'balance',
-                          header: t('Balance'),
-                          className: 'w-48',
-                          cellClassName: 'text-sm',
-                          cell: (key: KeyStatus) => {
-                            const result = keyBalances[String(key.index)]
-                            if (!result) return '-'
-                            // Wraps, so the key actions stay in view.
-                            return (
-                              <div className='max-w-56 space-y-0.5 whitespace-normal'>
-                                <div className='font-medium'>
-                                  {/* A key has no USD balance of its own. */}
-                                  {formatChannelBalanceSummary(
-                                    result,
-                                    Number.NaN,
-                                    { locale }
-                                  )}
-                                </div>
-                                <ChannelBalanceDetails
-                                  result={result}
-                                  className='text-muted-foreground'
-                                />
-                              </div>
-                            )
-                          },
-                        },
-                      ]
-                    : []),
                   {
                     id: 'reason',
                     header: t('Disabled Reason'),

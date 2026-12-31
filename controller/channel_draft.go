@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"slices"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -15,7 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// SaveRouteDraft uses the same provider, filter, plugin and permission checks
+// SaveRouteDraft uses the same provider, filter and permission checks
 // as ordinary channel edits. Upstream keys remain in the execution inventory.
 func SaveRouteDraft(c *gin.Context) {
 	raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 4<<20))
@@ -36,7 +35,6 @@ func SaveRouteDraft(c *gin.Context) {
 		c.AbortWithStatus(http.StatusBadRequest)
 		return
 	}
-	bind := authz.Can(c.GetInt("id"), c.GetInt("role"), authz.TaskPluginBind)
 	sensitive := authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite)
 	row, err := model.SaveRouteDraft(patch.Id, func(stored model.Channel) (model.Channel, error) {
 		var next model.Channel
@@ -81,9 +79,6 @@ func SaveRouteDraft(c *gin.Context) {
 		}
 		if err := validateChannel(&next, false); err != nil {
 			return next, err
-		}
-		if !bind && (next.Type == constant.ChannelTypeTaskPlugin || !slices.Equal(next.GetSetting().TaskPluginBindings(), stored.GetSetting().TaskPluginBindings())) {
-			return next, common.NewMessage("Unauthorized, insufficient privileges")
 		}
 		return next, publication.PrepareChannel(&next)
 	})

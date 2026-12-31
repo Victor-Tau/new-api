@@ -58,7 +58,7 @@ jobs:
           echo "image=$ImageOS" >> "$GITHUB_OUTPUT"
           version=$(go env GOVERSION)
           # An exact fallback match can outrank a more recent CI prefix.
-          deps="${{ hashFiles('go.sum', 'relaykit/go.sum', 'tokenkit/go.sum', 'pluginkit/go.sum') }}"
+          deps="${{ hashFiles('go.sum', 'relaykit/go.sum', 'tokenkit/go.sum') }}"
           echo "fallback=setup-go-Linux-x64-$ImageOS-go-${version#go}-${deps:0:24}" >> "$GITHUB_OUTPUT"
       # Only the vet/build job primes a new revision. It finishes before
       # the matrix restores it. Go verifies build inputs again on every hit.
@@ -94,10 +94,6 @@ jobs:
         working-directory: tokenkit
         run: go vet ./...
 
-      - name: Vet pluginkit independently
-        working-directory: pluginkit
-        run: go vet ./...
-
       - name: Build root module
         run: go build ./...
 
@@ -107,10 +103,6 @@ jobs:
 
       - name: Build tokenkit independently
         working-directory: tokenkit
-        run: go build ./...
-
-      - name: Build pluginkit independently
-        working-directory: pluginkit
         run: go build ./...
 
       - name: Link shared Go test binaries once
@@ -148,11 +140,10 @@ jobs:
             go.sum
             relaykit/go.sum
             tokenkit/go.sum
-            pluginkit/go.sum
 
       - name: Test independent modules
         run: |
-          for module in relaykit tokenkit pluginkit; do
+          for module in relaykit tokenkit; do
             (cd "$module" && go test -count=1 ./...)
           done
       - name: Test Rust token counting against the Go implementation
@@ -379,10 +370,9 @@ jobs:
           psql "$TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE enterprise_test'
           (cd model && "$RUNNER_TEMP/tests/model.test" -test.v -test.parallel=2 -test.timeout=10m -test.run '^TestDomainDatabase$') | tee "$RUNNER_TEMP/domain-database.log"
           grep -F -- '--- PASS: TestDomainDatabase ' "$RUNNER_TEMP/domain-database.log"
-          (cd router && "$RUNNER_TEMP/tests/router.test" -test.v -test.parallel=2 -test.timeout=10m -test.run '^TestShared(RelaySite|Socket|Task)Cutover$') | tee "$RUNNER_TEMP/shared-relay.log"
+          (cd router && "$RUNNER_TEMP/tests/router.test" -test.v -test.parallel=2 -test.timeout=10m -test.run '^TestShared(RelaySite|Socket)Cutover$') | tee "$RUNNER_TEMP/shared-relay.log"
           grep -F -- '--- PASS: TestSharedRelaySiteCutover ' "$RUNNER_TEMP/shared-relay.log"
           grep -F -- '--- PASS: TestSharedSocketCutover ' "$RUNNER_TEMP/shared-relay.log"
-          grep -F -- '--- PASS: TestSharedTaskCutover ' "$RUNNER_TEMP/shared-relay.log"
       - name: Verify four service processes and recovery after relay downtime
         if: matrix.postgres == '16'
         run: |

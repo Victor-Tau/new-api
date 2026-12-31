@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"gorm.io/gorm"
 )
 
@@ -95,6 +96,9 @@ func intersectGroupRoutes(models []groupRouteModel, channels []groupRouteChannel
 	}
 	routes := []ModelGroupRoute{}
 	for _, row := range channels {
+		if constant.IsRetiredChannelType(row.Type) {
+			continue
+		}
 		channel := Channel{Models: row.Models}
 		for _, name := range channel.GetModels() {
 			if allowed[name] {

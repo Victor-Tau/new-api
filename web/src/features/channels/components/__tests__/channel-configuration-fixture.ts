@@ -20,12 +20,10 @@ import { QueryClient } from '@tanstack/react-query'
 import { cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, vi } from 'vitest'
 
-import type { RequestPluginInstance } from '@/features/task-plugins/types'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
-import type { TaskPluginOption } from '../../api'
 import { channelSchema, type Channel } from '../../types'
 
 export const originalAuth = useAuthStore.getState().auth
@@ -34,42 +32,6 @@ export const originalAuth = useAuthStore.getState().auth
 export let fixture: {
   client: QueryClient
   channel: Channel
-  pluginOptions: TaskPluginOption[]
-  requestPluginInstances: RequestPluginInstance[]
-}
-
-export const plugins: TaskPluginOption[] = [
-  {
-    key: 'video-a',
-    name: 'Video A',
-    icon: 'text:VA',
-    baseUrl: 'https://a.example',
-    models: ['video-a-1'],
-    upstreams: ['vendor', 'new_api'],
-  },
-  {
-    key: 'video-b',
-    name: 'Video B',
-    icon: 'text:VB',
-    baseUrl: 'https://b.example',
-    models: ['video-b-1'],
-    upstreams: ['vendor', 'new_api'],
-  },
-  {
-    // Vendor-only: bindable to a Task Plugin channel, never to a New API one.
-    key: 'no-address',
-    name: 'No Address',
-    icon: 'text:NA',
-    models: ['video-c-1'],
-  },
-]
-
-export const soraPlugin: TaskPluginOption = {
-  key: 'sora',
-  name: 'Sora',
-  icon: 'text',
-  baseUrl: 'https://video.example',
-  models: ['sora-2'],
 }
 
 export function deferredResponse<T>() {
@@ -82,8 +44,6 @@ export function deferredResponse<T>() {
 
 beforeEach(() => {
   fixture = {
-    pluginOptions: plugins,
-    requestPluginInstances: [],
     channel: channelSchema.parse({
       id: 42,
       name: 'Existing channel',
@@ -117,17 +77,6 @@ beforeEach(() => {
     }
     if (url === '/api/channel/fetch_models/42') {
       return { data: { success: true, data: ['upstream-model'] } }
-    }
-    if (url === '/api/task_plugin_options') {
-      return { data: { success: true, data: fixture.pluginOptions } }
-    }
-    if (url === '/api/request_plugin/instances') {
-      return {
-        data: {
-          success: true,
-          data: { instances: fixture.requestPluginInstances },
-        },
-      }
     }
     if (url === '/api/channel/models') {
       return { data: { success: true, data: [{ id: 'custom-model' }] } }

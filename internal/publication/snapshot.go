@@ -21,9 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/internal/mesh"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pkg/modelmapping"
-	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
 	"github.com/gorilla/websocket"
 	"gorm.io/gorm"
 )
@@ -43,7 +41,6 @@ type Channel struct {
 	Weight        uint       `json:"weight,omitempty"`
 }
 type Snapshot struct {
-	Plugins   PluginPolicy             `json:"plugins"`
 	Target    string                   `json:"target"`
 	Version   int64                    `json:"version"`
 	ExpiresAt int64                    `json:"expires_at"`
@@ -84,6 +81,7 @@ var (
 	install        sync.Mutex
 	gate           sync.RWMutex
 	currentDigest  string
+	retiredThrough int64 // floor retained when a legacy policy cannot be activated
 	errInvalid     = errors.New("invalid configuration")
 	errUnavailable = errors.New("no active configuration")
 )
@@ -105,8 +103,7 @@ func Hold(next http.Handler) http.Handler {
 	})
 }
 
-// HoldTurn keeps the current registry and request plugin bindings in sync
-// for a single conversion on a persistent connection.
+// HoldTurn pins the current policy for one turn of a persistent connection.
 func HoldTurn() func() {
 	gate.RLock()
 	return gate.RUnlock
@@ -122,17 +119,6 @@ func Current() (*Snapshot, error) {
 }
 
 func (s *Snapshot) validate(target string) error {
-	policy, err := s.Plugins.compile()
-	if err != nil {
-		return err
-	}
-	return s.validatePolicy(target, policy)
-}
-
-func (s *Snapshot) validatePolicy(target string, policy *jsplugin.PreparedPolicy) error {
-	if err := s.Plugins.validate(target, policy); err != nil {
-		return err
-	}
 	if s.Target != target || s.Version <= 0 || s.ExpiresAt <= 0 {
 		return errInvalid
 	}
@@ -162,8 +148,7 @@ func (s *Snapshot) validatePolicy(target string, policy *jsplugin.PreparedPolicy
 			if c.CredentialRef != "" || c.BaseURL != "" || c.Execution != nil || c.Group == "" ||
 				settings.ValidateRequestFilters() != nil || other.ForceServiceTier.Validate() != nil ||
 				settings.ResponsesWebSocketRequired && !settings.ResponsesWebSocketEnabled ||
-				constant.IsAdvancedCustomChannel(c.Type) && (other.AdvancedCustom == nil || len(other.AdvancedCustom.Routes) == 0) ||
-				c.Type == constant.ChannelTypeTaskPlugin && settings.TaskPluginKey == "" {
+				constant.IsAdvancedCustomChannel(c.Type) && (other.AdvancedCustom == nil || len(other.AdvancedCustom.Routes) == 0) {
 				return errInvalid
 			}
 		default:
@@ -186,7 +171,7 @@ func (s *Snapshot) validatePolicy(target string, policy *jsplugin.PreparedPolicy
 		}
 		return nil
 	}
-	return model.ValidatePublishedOptions(s.Options, target == domain.Retail, policy.Generation())
+	return model.ValidatePublishedOptions(s.Options, target == domain.Retail)
 }
 
 func (s *Snapshot) routes() []model.Channel {
@@ -238,7 +223,7 @@ func installVersion(target string, e envelope, restore bool) (Receipt, error) {
 	receipt := Receipt{s.Version, e.Checksum}
 	install.Lock()
 	defer install.Unlock()
-	if !restore && s.ExpiresAt <= time.Now().Unix() {
+	if s.Version <= retiredThrough || !restore && s.ExpiresAt <= time.Now().Unix() {
 		return Receipt{}, errInvalid
 	}
 	if old := active.Load(); old != nil && s.Version <= old.Version {
@@ -247,8 +232,7 @@ func installVersion(target string, e envelope, restore bool) (Receipt, error) {
 		}
 		return Receipt{}, errInvalid
 	}
-	policy, err := s.Plugins.compile()
-	if err != nil || s.validatePolicy(target, policy) != nil {
+	if s.validate(target) != nil {
 		return Receipt{}, errInvalid
 	}
 	body, err := common.Marshal(e)
@@ -258,39 +242,33 @@ func installVersion(target string, e envelope, restore bool) (Receipt, error) {
 	var options []model.Option
 	if target == domain.Relay {
 		for _, c := range s.Channels {
-			if ValidateRoute == nil {
-				return Receipt{}, errInvalid
-			}
-			if validation := ValidateRoute(c); validation != nil && !errors.Is(validation, ErrLoginRequired) {
+			if ValidateRoute == nil || ValidateRoute(c) != nil {
 				return Receipt{}, errInvalid
 			}
 		}
 	} else {
-		options, err = model.CompletePublishedOptions(s.Options, s.Target == domain.Retail, policy.Generation())
+		options, err = model.CompletePublishedOptions(s.Options, s.Target == domain.Retail)
 		if err != nil {
 			return Receipt{}, err
 		}
 	}
 	gate.Lock()
 	defer gate.Unlock()
-	err = policy.Commit(func() error {
-		if restore {
-			return nil
-		}
+	if !restore {
 		if target == domain.Relay {
-			return persistFile(body)
+			err = persistFile(body)
+		} else {
+			err = model.DB.Transaction(func(tx *gorm.DB) error {
+				if err := model.InstallPublishedPolicy(tx, s.routes(), s.Groups, options, s.Target == domain.Retail, s.Catalog); err != nil {
+					return err
+				}
+				return tx.Save(&InstalledPolicy{ID: 1, Body: body}).Error
+			})
 		}
-		return model.DB.Transaction(func(tx *gorm.DB) error {
-			if err := model.InstallPublishedPolicy(tx, s.routes(), s.Groups, options, s.Target == domain.Retail, policy.Generation(), s.Catalog); err != nil {
-				return err
-			}
-			return tx.Save(&InstalledPolicy{ID: 1, Body: body}).Error
-		})
-	})
-	if err != nil {
-		return Receipt{}, err
+		if err != nil {
+			return Receipt{}, err
+		}
 	}
-	request_plugin_setting.ApplyPublishedInstances(s.Plugins.Instances)
 	if target != domain.Relay {
 		if err = model.ApplyPublishedOptions(options); err != nil {
 			active.Store(nil)
@@ -329,7 +307,18 @@ func Register(mux *http.ServeMux) error {
 		if err := common.Unmarshal(body, &e); err != nil {
 			return err
 		}
-		if _, err := installVersion(domain.Current(), e, true); err != nil {
+		// Earlier releases always shipped executable extensions. Start the
+		// management listener without activating that policy, so the platform
+		// can replace it. Corrupt or otherwise invalid snapshots still fail.
+		var previous struct {
+			Target  string
+			Version int64
+			Plugins common.RawMessage
+		}
+		if checksum(e.Payload) == e.Checksum && common.Unmarshal(e.Payload, &previous) == nil && len(previous.Plugins) > 0 && previous.Target == domain.Current() && previous.Version > 0 {
+			retiredThrough = previous.Version
+			common.SysLog(common.LogText("Previous policy is incompatible. Publish a new configuration before serving traffic."))
+		} else if _, err := installVersion(domain.Current(), e, true); err != nil {
 			return err
 		}
 	}

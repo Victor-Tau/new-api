@@ -28,8 +28,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
-	"github.com/QuantumNous/new-api/relay"
-	"github.com/QuantumNous/new-api/relay/requestplugin"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/router"
 	"github.com/QuantumNous/new-api/service"
@@ -89,9 +87,6 @@ func load(owner string) error {
 		constant.Setup = true
 	}
 	model.InitOptionMap()
-	if owner == domain.Platform {
-		controller.SyncTaskPluginsOnce()
-	}
 	if err := loadSiteSettings(owner); err != nil {
 		return err
 	}
@@ -181,10 +176,6 @@ func Run(owner string, assets router.WebAssets) error {
 	}
 	if owner != domain.Platform {
 		perfmetrics.Init()
-		service.GetTaskAdaptorFunc = func(platform constant.TaskPlatform) service.TaskPollingAdaptor {
-			return relay.GetTaskAdaptor(platform)
-		}
-		service.ReportTaskFunc = requestplugin.ReportTask
 	}
 	controller.RegisterScheduledSystemTasks()
 	service.StartSystemTaskRunner()

@@ -190,6 +190,19 @@ func TestPricingNativeChannelEndpointTypesUnchanged(t *testing.T) {
 	assert.Equal(t, []constant.EndpointType{constant.EndpointTypeAnthropic, constant.EndpointTypeOpenAI}, byModel["claude-3-5-sonnet"])
 }
 
+func TestPricingNativeJimengVendor(t *testing.T) {
+	const name = "jimeng_high_aes_general_v21_L"
+	metadata, vendors := map[string]*Model{}, map[int]*Vendor{}
+	initDefaultVendorMapping(metadata, vendors, []AbilityWithChannel{
+		{Ability: Ability{Model: name}, ChannelType: constant.ChannelTypeJimeng},
+	})
+	require.NotNil(t, metadata[name])
+	assert.Equal(t, -1015, metadata[name].VendorID)
+	require.NotNil(t, vendors[-1015])
+	assert.Equal(t, "即梦", vendors[-1015].Name)
+	assert.Equal(t, "Jimeng.Color", vendors[-1015].Icon)
+}
+
 func TestInitChannelCacheInvalidatesPricingCache(t *testing.T) {
 	resetPricingEndpointTestTables(t)
 

@@ -49,7 +49,6 @@ import {
   UserCog,
   Info,
   LogIn,
-  Workflow,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
@@ -59,14 +58,12 @@ import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { DynamicPricingBreakdown } from '@/features/pricing/components/dynamic-pricing-breakdown'
-import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
 import { BILLING_PRICING_VARS } from '@/features/pricing/lib/billing-expr'
 import { compileBillingExpression } from '@/features/pricing/lib/billing-expression/parser'
 import {
   getCachePriceLabels,
   getCachePricingMode,
 } from '@/features/pricing/lib/cache-pricing'
-import { pluginUsageSchema } from '@/features/pricing/lib/plugin-pricing'
 import { PolicyDecisionRecord } from '@/features/system-settings/request-policies/decision-record'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
@@ -99,12 +96,7 @@ import {
 } from '../../lib/utils'
 import { USAGE_BILLING_PATH, type LogOtherData } from '../../types'
 import { ResponseModelDetails } from '../model-badge'
-import { PluginAuthorLink } from '../plugin-author-link'
 import { ServiceTierBadge } from '../request-metadata'
-import {
-  RequestPluginAdminSteps,
-  RequestPluginRecord,
-} from '../request-plugin-record'
 import { UsageCount } from '../token-metrics-cell'
 import { DetailRow, DetailSection } from './log-detail-layout'
 import { RequestIdentifiers } from './request-identifiers'
@@ -585,13 +577,6 @@ export function DetailsDialog(props: DetailsDialogProps) {
     !isViolation &&
     other?.billing_mode === 'tiered_expr' &&
     !!other?.expr_b64
-  const pricingData = usePricingData(props.open && isTieredBilling)
-  const billingUsageSchema = pluginUsageSchema(
-    pricingData.models.find(
-      (model) => model.model_name === props.log.model_name
-    ),
-    other?.admin_info?.task_plugin?.key
-  )
   const hasAudioTokens = other?.ws || other?.audio
   const showTiming = isTimingLogType(props.log.type)
   const showAdminIp =
@@ -1043,57 +1028,8 @@ export function DetailsDialog(props: DetailsDialogProps) {
           </DetailSection>
         )}
 
-        {props.isAdmin && adminInfo?.task_plugin ? (
-          <DetailSection label={t('Task Plugin')}>
-            <DetailRow
-              label={t('Plugin key')}
-              value={adminInfo.task_plugin.key}
-              mono
-            />
-            <DetailRow label={t('Name')} value={adminInfo.task_plugin.name} />
-            {adminInfo.task_plugin.version ? (
-              <DetailRow
-                label={t('Version')}
-                value={adminInfo.task_plugin.version}
-                mono
-              />
-            ) : null}
-            {adminInfo.task_plugin.author ? (
-              <DetailRow
-                label={t('Plugin author')}
-                value={
-                  <PluginAuthorLink
-                    author={adminInfo.task_plugin.author}
-                    showUrl
-                  />
-                }
-              />
-            ) : null}
-          </DetailSection>
-        ) : null}
-
-        {props.isAdmin && adminInfo?.request_plugins?.length ? (
-          <DetailSection label={t('Request processing steps')}>
-            <RequestPluginAdminSteps steps={adminInfo.request_plugins} />
-          </DetailSection>
-        ) : null}
-
         {props.isRoot && other?.root_info ? (
           <DetailSection label={t('Root Diagnostics')}>
-            {other.root_info.task_plugin ? (
-              <>
-                <DetailRow
-                  label={t('API Version')}
-                  value={String(other.root_info.task_plugin.api_version)}
-                  mono
-                />
-                <DetailRow
-                  label={t('Plugin Generation')}
-                  value={String(other.root_info.task_plugin.generation)}
-                  mono
-                />
-              </>
-            ) : null}
             {other.root_info.upstream_task_id ? (
               <DetailRow
                 label={t('Upstream Task ID')}
@@ -1354,8 +1290,6 @@ export function DetailsDialog(props: DetailsDialogProps) {
               matchedFixedPrice={other.fixed_price}
               requestRules={other.request_rules}
               hideCacheColumns={!hasAnyCacheTokens(other)}
-              usageSchema={billingUsageSchema}
-              usageFacts={other.usage_facts}
             />
           </DetailSection>
         )}
@@ -1429,19 +1363,6 @@ export function DetailsDialog(props: DetailsDialogProps) {
             )}
           </DetailSection>
         )}
-
-        {other?.request_plugins?.length ? (
-          <DetailSection
-            icon={<Workflow className='size-3.5' aria-hidden='true' />}
-            iconTone='chart-3'
-            label={t('Request processing')}
-          >
-            <RequestPluginRecord
-              items={other.request_plugins}
-              loadIcons={props.isRoot}
-            />
-          </DetailSection>
-        ) : null}
 
         {/* Param override */}
         {other?.po && Array.isArray(other.po) && other.po.length > 0 && (

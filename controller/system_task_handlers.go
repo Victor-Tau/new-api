@@ -14,7 +14,7 @@ import (
 )
 
 // RegisterScheduledSystemTasks wires the periodic channel test, balance update,
-// upstream model update, async task polling (Midjourney / Suno / video) and
+// upstream model update, Midjourney polling and
 // task history cleanup jobs into the system task framework so a DB lease
 // guards concurrent execution and each run is recorded
 // as one task row. Call this before service.StartSystemTaskRunner.
@@ -31,16 +31,12 @@ func RegisterScheduledSystemTasks() {
 			service.RegisterSystemTaskHandler(referralRebatesHandler{})
 			service.RegisterSystemTaskHandler(midjourneyPollHandler{})
 		}
-		if owner == domain.Retail || owner == domain.Enterprise {
-			service.RegisterSystemTaskHandler(asyncTaskPollHandler{})
-		}
 		return
 	}
 	service.RegisterSystemTaskHandler(channelTestHandler{})
 	service.RegisterSystemTaskHandler(channelBalanceHandler{})
 	service.RegisterSystemTaskHandler(modelUpdateHandler{})
 	service.RegisterSystemTaskHandler(midjourneyPollHandler{})
-	service.RegisterSystemTaskHandler(asyncTaskPollHandler{})
 	service.RegisterSystemTaskHandler(systemTaskCleanupHandler{})
 	service.RegisterSystemTaskHandler(referralRebatesHandler{})
 	service.RegisterSystemTaskHandler(organizationLogsHandler{})
@@ -234,26 +230,6 @@ func (midjourneyPollHandler) NewPayload() any { return nil }
 
 func (midjourneyPollHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
 	summary := runMidjourneyTaskUpdateOnce(ctx, service.NewSystemTaskProgressReporter(task, runnerID))
-	finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, summary, nil)
-}
-
-// asyncTaskPollHandler runs one async-task (Suno/video) polling pass per
-// scheduled run. Like midjourneyPollHandler, Enabled() folds in the unfinished
-// task existence check so an idle system schedules no rows.
-type asyncTaskPollHandler struct{}
-
-func (asyncTaskPollHandler) Type() string { return model.SystemTaskTypeAsyncTaskPoll }
-
-func (asyncTaskPollHandler) Enabled() bool {
-	return constant.UpdateTask && model.HasUnfinishedSyncTasks()
-}
-
-func (asyncTaskPollHandler) Interval() time.Duration { return 15 * time.Second }
-
-func (asyncTaskPollHandler) NewPayload() any { return nil }
-
-func (asyncTaskPollHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
-	summary := service.RunTaskPollingOnce(ctx, service.NewSystemTaskProgressReporter(task, runnerID))
 	finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, summary, nil)
 }
 

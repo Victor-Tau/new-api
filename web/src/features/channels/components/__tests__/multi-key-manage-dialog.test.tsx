@@ -42,7 +42,7 @@ afterEach(async () => {
 
 const multiKeyChannel = {
   id: 7,
-  type: 61,
+  type: 1,
   key: '',
   name: 'Account Live',
   status: 1,
@@ -87,7 +87,7 @@ function OpenDialog(props: { channel: Channel }) {
 
 test('translates the disabled reasons the server writes and shows upstream text as written', async () => {
   i18next.addResourceBundle('zhCN', 'translation', {
-    'Plugin credential needs a new login': '插件凭证需要重新登录',
+    'Invalid API key': 'API 密钥无效',
   })
   await i18next.changeLanguage('zhCN')
   const upstream = 'upstream said {{bad}}'
@@ -100,7 +100,7 @@ test('translates the disabled reasons the server writes and shows upstream text 
             index: 0,
             status: 3,
             disabled_time: 1,
-            reason: 'Plugin credential needs a new login',
+            reason: 'Invalid API key',
           },
           { index: 1, status: 3, disabled_time: 1, reason: upstream },
         ],
@@ -124,7 +124,7 @@ test('translates the disabled reasons the server writes and shows upstream text 
     </QueryClientProvider>
   )
 
-  expect(await screen.findByText('插件凭证需要重新登录')).toBeInTheDocument()
+  expect(await screen.findByText('API 密钥无效')).toBeInTheDocument()
   expect(screen.getByText(upstream)).toBeInTheDocument()
 })
 
@@ -190,9 +190,9 @@ test('after a key is deleted, Escape closes Manage Keys and not the dialog that 
     { channel_id: 7, action: 'delete_key', key_index: 1 },
     expect.anything()
   )
-  // The credential panel in the edit drawer shows the lines that are left.
+  // Refresh the channel list after the key count changes.
   expect(invalidate).toHaveBeenCalledWith({
-    queryKey: channelsQueryKeys.pluginCredentials(7),
+    queryKey: channelsQueryKeys.lists(),
   })
   await waitFor(() =>
     expect(manage.contains(document.activeElement)).toBe(true)
@@ -205,58 +205,4 @@ test('after a key is deleted, Escape closes Manage Keys and not the dialog that 
     ).not.toBeInTheDocument()
   )
   expect(screen.getByRole('dialog', { name: 'Edit Channel' })).toBeVisible()
-})
-
-test('a plugin channel shows each key its own balance', async () => {
-  vi.spyOn(api, 'post').mockResolvedValue(
-    keyStatusResponse([
-      { index: 0, status: 1 },
-      { index: 1, status: 1 },
-      { index: 2, status: 1 },
-    ])
-  )
-  const channel = channelSchema.parse({
-    ...multiKeyChannel,
-    channel_info: { ...multiKeyChannel.channel_info, multi_key_size: 3 },
-    balance_detail: {
-      amount: null,
-      currency: 'USD',
-      unlimited: false,
-      windows: [],
-      keys: {
-        '0': { amount: 42, currency: 'CNY', unlimited: false, windows: [] },
-        '1': {
-          amount: null,
-          currency: 'USD',
-          unlimited: false,
-          windows: [{ name: 'Daily', used: 30, limit: 40 }],
-          error: 'Key rejected by upstream',
-        },
-      },
-    },
-  })
-
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <ChannelsProvider>
-        <OpenDialog channel={channel} />
-      </ChannelsProvider>
-    </QueryClientProvider>
-  )
-
-  const first = await screen.findByRole('row', { name: /^#1\s/ })
-  expect(within(first).getByText('CN¥42')).toBeInTheDocument()
-  const second = screen.getByRole('row', { name: /^#2\s/ })
-  expect(within(second).getByText('75% used')).toBeInTheDocument()
-  expect(within(second).getByText('Daily: 30 / 40')).toBeInTheDocument()
-  expect(
-    within(second).getByText('Last error: Key rejected by upstream')
-  ).toBeInTheDocument()
-  const balanceColumn = screen
-    .getAllByRole('columnheader')
-    .findIndex((header) => header.textContent === 'Balance')
-  const third = screen.getByRole('row', { name: /^#3\s/ })
-  expect(within(third).getAllByRole('cell')[balanceColumn]).toHaveTextContent(
-    /^-$/
-  )
 })

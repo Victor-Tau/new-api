@@ -70,7 +70,6 @@ export const QUOTA_TYPES = {
   ALL: 'all',
   TOKEN: 'token',
   REQUEST: 'request',
-  TASK: 'task',
 } as const
 
 export type QuotaTypeOption = (typeof QUOTA_TYPES)[keyof typeof QUOTA_TYPES]
@@ -83,7 +82,6 @@ export function getQuotaTypeLabels(
     [QUOTA_TYPES.ALL]: t('All Models'),
     [QUOTA_TYPES.TOKEN]: t('Token-based'),
     [QUOTA_TYPES.REQUEST]: t('Per Request'),
-    [QUOTA_TYPES.TASK]: t('Task billing'),
   }
 }
 
@@ -97,7 +95,6 @@ export const ENDPOINT_TYPES = {
   JINA_RERANK: 'jina-rerank',
   IMAGE_GENERATION: 'image-generation',
   EMBEDDINGS: 'embeddings',
-  OPENAI_VIDEO: 'openai-video',
 } as const
 
 export type EndpointTypeOption =
@@ -116,7 +113,6 @@ export function getEndpointTypeLabels(
     [ENDPOINT_TYPES.JINA_RERANK]: 'Rerank',
     [ENDPOINT_TYPES.IMAGE_GENERATION]: t('Image'),
     [ENDPOINT_TYPES.EMBEDDINGS]: t('Embeddings'),
-    [ENDPOINT_TYPES.OPENAI_VIDEO]: t('Video'),
   }
 }
 

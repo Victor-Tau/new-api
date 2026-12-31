@@ -5226,9 +5226,9 @@
         ]
       }
     },
-    "/api/task/": {
+    "/api/task": {
       "get": {
-        "summary": "获取所有任务",
+        "summary": "查询历史任务记录",
         "deprecated": false,
         "description": "👨‍💼 需要管理员权限（Admin）",
         "tags": [
@@ -5253,7 +5253,7 @@
     },
     "/api/task/self": {
       "get": {
-        "summary": "获取个人任务",
+        "summary": "查询个人历史任务记录",
         "deprecated": false,
         "description": "🔐 需要登录（User权限）",
         "tags": [

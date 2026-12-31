@@ -129,12 +129,6 @@ func runProgram(prog *vm.Program, requestRules []RequestRuleTrace, usedVars map[
 			}
 			return result.Value()
 		},
-		"u": func(name string) any {
-			if request.Usage == nil {
-				return nil
-			}
-			return request.Usage[strings.TrimSpace(name)]
-		},
 		"has": func(source any, substr string) bool {
 			if source == nil || substr == "" {
 				return false

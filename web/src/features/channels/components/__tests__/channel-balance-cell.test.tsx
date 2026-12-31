@@ -26,26 +26,18 @@ import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
-import type { TaskPluginOption } from '../../api'
 import { channelSchema, type ChannelBalanceDetail } from '../../types'
 import { BalanceCell } from '../channels-columns'
 import { ChannelsProvider } from '../channels-provider'
 
 const originalAuth = useAuthStore.getState().auth
 let client: QueryClient
-const pluginOptions: TaskPluginOption[] = [
-  { key: 'with-balance', name: 'With balance', models: [], balance: true },
-  { key: 'no-balance', name: 'No balance', models: [], balance: false },
-]
 
-function pluginChannel(
-  pluginKey: string,
-  balanceDetail?: ChannelBalanceDetail | null
-) {
+function testChannel(balanceDetail?: ChannelBalanceDetail | null) {
   return channelSchema.parse({
     id: 5,
-    name: 'Plugin channel',
-    type: 61,
+    name: 'Example channel',
+    type: 1,
     key: '',
     status: 1,
     created_time: 1,
@@ -53,12 +45,11 @@ function pluginChannel(
     response_time: 0,
     balance: 3,
     balance_updated_time: 1_762_000_000,
-    setting: JSON.stringify({ task_plugin_key: pluginKey }),
     balance_detail: balanceDetail,
   })
 }
 
-function renderCell(channel: ReturnType<typeof pluginChannel>) {
+function renderCell(channel: ReturnType<typeof testChannel>) {
   return render(
     <QueryClientProvider client={client}>
       <ChannelsProvider>
@@ -79,9 +70,6 @@ beforeEach(() => {
     },
   })
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/task_plugin_options') {
-      return { data: { success: true, data: pluginOptions } }
-    }
     if (url === '/api/channel/update_balance/5') {
       return {
         data: {
@@ -91,8 +79,6 @@ beforeEach(() => {
           balance_detail: {
             amount: 88,
             currency: 'CNY',
-            unlimited: false,
-            windows: [],
           },
         },
       }
@@ -112,11 +98,9 @@ test('a balance in another currency is shown in that currency, and a query repor
   const success = vi.spyOn(toast, 'success')
   const user = userEvent.setup()
   renderCell(
-    pluginChannel('with-balance', {
+    testChannel({
       amount: 42,
       currency: 'CNY',
-      unlimited: false,
-      windows: [],
     })
   )
 
@@ -125,64 +109,4 @@ test('a balance in another currency is shown in that currency, and a query repor
   await waitFor(() =>
     expect(success).toHaveBeenCalledWith('Balance updated: CN¥88')
   )
-})
-
-test('an unlimited balance says so', async () => {
-  renderCell(
-    pluginChannel('with-balance', {
-      amount: null,
-      currency: 'USD',
-      unlimited: true,
-      windows: [],
-    })
-  )
-
-  expect(await screen.findByText('Unlimited')).toBeInTheDocument()
-})
-
-test('a balance of limits only shows its fullest limit, and the hover lists every limit, the update time and the last error', async () => {
-  const user = userEvent.setup()
-  renderCell(
-    pluginChannel('with-balance', {
-      amount: null,
-      currency: 'USD',
-      unlimited: false,
-      windows: [
-        { name: '5-hour', used: 45, limit: 50, unit: 'requests' },
-        { name: { en: 'Weekly', zh: '每周' }, used: 10, limit: 100 },
-      ],
-      error: 'Upstream answered 429',
-    })
-  )
-
-  const badge = (await screen.findByText('90% used')).parentElement
-  expect(badge).toHaveClass('text-destructive')
-  expect(badge?.querySelector('svg')).not.toBeNull()
-
-  await user.hover(screen.getByText('90% used'))
-  expect(await screen.findByText(/^5-hour: 45 \/ 50 requests$/)).toBeVisible()
-  expect(screen.getByText(/^Weekly: 10 \/ 100$/)).toBeVisible()
-  expect(screen.getByText(/^Last updated:/)).toBeVisible()
-  expect(screen.getByText('Last error: Upstream answered 429')).toBeVisible()
-  expect(screen.getByText('Click to update balance')).toBeVisible()
-})
-
-test('a plugin channel whose plugin cannot query a balance shows none and offers no query', async () => {
-  const user = userEvent.setup()
-  renderCell(pluginChannel('no-balance'))
-
-  await waitFor(() =>
-    expect(api.get).toHaveBeenCalledWith('/api/task_plugin_options')
-  )
-  const badge = await screen.findByText('-')
-  await user.hover(badge)
-  const tooltip = await waitFor(() => {
-    const content = document.querySelector('[data-slot="tooltip-content"]')
-    expect(content).not.toBeNull()
-    return content
-  })
-  expect(tooltip).toHaveTextContent(/-$/)
-  expect(tooltip).not.toHaveTextContent('Click to update balance')
-  await user.click(badge)
-  expect(api.get).not.toHaveBeenCalledWith('/api/channel/update_balance/5')
 })

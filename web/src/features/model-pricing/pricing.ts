@@ -19,12 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { t } from 'i18next'
 
 import { combineBillingExpr } from '@/features/pricing/lib/billing-expr'
-import { splitPluginBillingExprKey } from '@/features/pricing/lib/plugin-pricing'
 import type { PricingModel } from '@/features/pricing/types'
-import {
-  usesTaskModelPricing,
-  type ModelRatioData,
-} from '@/features/system-settings/models/model-pricing-core'
+import type { ModelRatioData } from '@/features/system-settings/models/model-pricing-core'
 import {
   buildModelRow,
   buildModelSnapshots,
@@ -45,17 +41,9 @@ export const PRICING_KEYS = [
   'AudioCompletionRatio',
   'billing_setting.billing_mode',
   'billing_setting.billing_expr',
-  'billing_setting.plugin_billing_expr',
 ] as const
 export type PricingKey = (typeof PRICING_KEYS)[number]
-export type PricingValues = Partial<
-  Record<
-    Exclude<PricingKey, 'billing_setting.plugin_billing_expr'>,
-    number | string
-  >
-> & {
-  'billing_setting.plugin_billing_expr'?: Record<string, string>
-}
+export type PricingValues = Partial<Record<PricingKey, number | string>>
 export type PricingOptions = Record<PricingKey, string>
 
 export type CacheWriteMode = 'none' | 'standard' | 'claude_ttl' | 'openai_ttl'
@@ -69,13 +57,8 @@ export type LegacyBillingDetails = {
 }
 
 export function modelPricingDisplay(
-  entry: Pick<ModelPricingEntry, 'model_name' | 'effective' | 'usage_schema'> &
-    Partial<
-      Pick<
-        ModelPricingEntry,
-        'configured' | 'cache_write_mode' | 'plugin_variants'
-      >
-    >
+  entry: Pick<ModelPricingEntry, 'model_name' | 'effective'> &
+    Partial<Pick<ModelPricingEntry, 'configured' | 'cache_write_mode'>>
 ): PricingModel {
   const values = entry.effective
   return {
@@ -123,13 +106,6 @@ export function modelPricingDisplay(
       typeof values['billing_setting.billing_expr'] === 'string'
         ? values['billing_setting.billing_expr']
         : undefined,
-    billing_usage_schema: usesTaskModelPricing(
-      pricingRow(entry.model_name, values),
-      entry.usage_schema,
-      entry.plugin_variants
-    )
-      ? entry.usage_schema
-      : undefined,
   }
 }
 
@@ -157,9 +133,6 @@ export function pricingOptions(
       if (key === 'billing_setting.billing_expr') {
         value = values.BillingExpr ?? value
       }
-      if (key === 'billing_setting.plugin_billing_expr') {
-        value = values.PluginBillingExpr ?? value
-      }
       return [key, typeof value === 'string' ? value : '{}']
     })
   ) as PricingOptions
@@ -177,7 +150,6 @@ export function pricingRows(options: PricingOptions): ModelPricingSnapshot[] {
     audioCompletionRatio: options.AudioCompletionRatio,
     billingMode: options['billing_setting.billing_mode'],
     billingExpr: options['billing_setting.billing_expr'],
-    pluginBillingExpr: options['billing_setting.plugin_billing_expr'],
   })
 }
 
@@ -202,19 +174,6 @@ export function pricingRow(
 ): ModelRatioData {
   const options = Object.fromEntries(
     PRICING_KEYS.map((key) => {
-      if (key === 'billing_setting.plugin_billing_expr') {
-        return [
-          key,
-          JSON.stringify(
-            Object.fromEntries(
-              Object.entries(values[key] ?? {}).map(([plugin, expression]) => [
-                `${plugin}::${name}`,
-                expression,
-              ])
-            )
-          ),
-        ]
-      }
       return [
         key,
         JSON.stringify(
@@ -231,15 +190,11 @@ export function pricingRow(
     ...row,
     name,
     billingMode,
-    pluginBillingExpr: values['billing_setting.plugin_billing_expr'],
   }
 }
 
 export function pricingFromDraft(data: ModelRatioData): PricingValues {
   const values: PricingValues = {
-    ...(data.pluginBillingExpr === undefined
-      ? {}
-      : { 'billing_setting.plugin_billing_expr': data.pluginBillingExpr }),
     'billing_setting.billing_mode':
       data.billingMode === 'tiered_expr' ? 'tiered_expr' : 'ratio',
   }
@@ -274,17 +229,7 @@ export function applyPricingDraft(
   names: string[] = [data.name]
 ): PricingOptions {
   const values = pricingFromDraft(data)
-  if (names.length === 1 && names[0] === data.name) {
-    return applyPricingValues(options, values, names)
-  }
-  // Provider bindings belong to each model. Copy only the shared model price
-  // to other models, while still committing the source provider draft.
-  const copied = { ...values }
-  delete copied['billing_setting.plugin_billing_expr']
-  const next = applyPricingValues(options, copied, names)
-  return names.includes(data.name)
-    ? applyPricingValues(next, values, [data.name])
-    : next
+  return applyPricingValues(options, values, names)
 }
 
 function applyPricingValues(
@@ -298,21 +243,6 @@ function applyPricingValues(
         string,
         number | string
       >
-      if (key === 'billing_setting.plugin_billing_expr') {
-        // Model-only imports and batch copies retain each target's provider prices.
-        if (values[key] === undefined) return [key, JSON.stringify(map)]
-        for (const name of names) {
-          for (const variant of Object.keys(map)) {
-            if (splitPluginBillingExprKey(variant)?.[1] === name) {
-              delete map[variant]
-            }
-          }
-          for (const [plugin, expression] of Object.entries(values[key])) {
-            map[`${plugin}::${name}`] = expression
-          }
-        }
-        return [key, JSON.stringify(map)]
-      }
       for (const name of names) {
         delete map[name]
         if (values[key] !== undefined) {
@@ -341,17 +271,6 @@ export function pricingValuesByModel(
     for (const [name, value] of Object.entries(map)) {
       if (typeof value !== 'number' && typeof value !== 'string') {
         throw new Error(t('Invalid pricing value'))
-      }
-      if (key === 'billing_setting.plugin_billing_expr') {
-        const parts = splitPluginBillingExprKey(name)
-        if (!parts || typeof value !== 'string') {
-          throw new Error(t('Invalid pricing value'))
-        }
-        const [plugin, modelName] = parts
-        const model = models.get(modelName) ?? {}
-        model[key] = { ...model[key], [plugin]: value }
-        models.set(modelName, model)
-        continue
       }
       const model = models.get(name) ?? {}
       model[key] = value
@@ -384,10 +303,7 @@ export function applyPriceSyncSelections(
           .split('_')
           .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
           .join('') as PricingKey
-        if (
-          PRICING_KEYS.includes(key) &&
-          key !== 'billing_setting.plugin_billing_expr'
-        ) {
+        if (PRICING_KEYS.includes(key)) {
           next[key] = value
         }
       }

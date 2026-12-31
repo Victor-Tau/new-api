@@ -34,9 +34,7 @@ var defaultVendorRules = map[string]string{
 	"grok":     "xAI",
 	"llama":    "Meta",
 	"doubao":   "字节跳动",
-	"kling":    "快手",
 	"jimeng":   "即梦",
-	"vidu":     "Vidu",
 }
 
 // 供应商默认图标映射
@@ -61,9 +59,7 @@ var defaultVendorIcons = map[string]string{
 	"xAI":        "XAI",
 	"Meta":       "Ollama",
 	"字节跳动":       "Doubao.Color",
-	"快手":         "Kling.Color",
 	"即梦":         "Jimeng.Color",
-	"Vidu":       "Vidu",
 	"微软":         "AzureAI",
 	"Microsoft":  "AzureAI",
 	"Azure":      "AzureAI",
@@ -123,11 +119,9 @@ var defaultVendorDisplayIDs = map[string]int{
 	"Mistral":    -1010,
 	"Moonshot":   -1011,
 	"OpenAI":     -1012,
-	"Vidu":       -1013,
 	"xAI":        -1014,
 	"即梦":         -1015,
 	"字节跳动":       -1016,
-	"快手":         -1017,
 	"智谱":         -1018,
 	"百度":         -1019,
 	"腾讯":         -1020,

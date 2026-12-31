@@ -31,7 +31,6 @@ import (
 	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -364,9 +363,6 @@ func startChatExecutor(t *testing.T, upstream *httptest.Server, owner string) {
 	if os.Getenv("TEST_SOCKET_OWNER") != "" {
 		addCPRSocketFixture(t, cmd, upstream, root, save)
 	}
-	if os.Getenv("TEST_TASK_OWNER") != "" {
-		cmd.Env = append(cmd.Env, "TEST_DRIVER=1", "RELAY_UPSTREAM_CHANNEL_10="+fmt.Sprintf(`{"base_url":%q,"type":%d,"key":"private-key"}`, upstream.URL, constant.ChannelTypeTaskPlugin))
-	}
 	var output bytes.Buffer
 	cmd.Stderr = &output
 	cmd.Stdout = &output
@@ -410,11 +406,6 @@ func TestPrivateExecutor(t *testing.T) {
 	routes := publication.Snapshot{Target: domain.Relay, Version: 3, ExpiresAt: time.Now().Add(time.Hour).Unix(), Channels: []publication.Channel{
 		{ID: 8, Models: "X,X-live", BaseURL: os.Getenv("TEST_BASE_URL"), Type: constant.ChannelTypeOpenAI, CredentialRef: "CHANNEL_8", Execution: &publication.Execution{Setting: new(`{"responses_websocket_enabled":true}`)}},
 	}}
-	if os.Getenv("TEST_DRIVER") == "1" {
-		_, err := jsplugin.DefaultRegistry.Register(taskDriver, jsplugin.Options{})
-		require.NoError(t, err)
-		routes.Channels = append(routes.Channels, publication.Channel{ID: 10, Models: "test-task", BaseURL: os.Getenv("TEST_BASE_URL"), Type: constant.ChannelTypeTaskPlugin, CredentialRef: "CHANNEL_10", Execution: &publication.Execution{Setting: new(`{"task_plugin_key":"domain-test"}`)}})
-	}
 	if os.Getenv("CPR_TRANSFER_PROFILES_FILE") != "" {
 		routes.Channels = append(routes.Channels, publication.Channel{ID: 11, Type: constant.ChannelTypeCPR, Models: "X-cpr", BaseURL: os.Getenv("TEST_BASE_URL"), CredentialRef: "CHANNEL_11",
 			Execution: &publication.Execution{Setting: new(`{"responses_websocket_enabled":true}`), Settings: `{"cpr":{"profile":"test","mode":"private","private_ws":true,"sample_permyriad":10000}}`}})

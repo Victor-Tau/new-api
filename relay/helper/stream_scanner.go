@@ -49,8 +49,7 @@ func getScannerBufferSize() int {
 	return DefaultMaxScannerBufferSize
 }
 
-// NewStreamScanner shares relay scanner configuration. Callers buffering bounded
-// task state may additionally cap a line without increasing the configured limit.
+// NewStreamScanner shares relay scanner configuration. Callers may cap a line without increasing the configured limit.
 func NewStreamScanner(reader io.Reader, maxBytes ...int) *bufio.Scanner {
 	limit := getScannerBufferSize()
 	if len(maxBytes) > 0 && maxBytes[0] > 0 {

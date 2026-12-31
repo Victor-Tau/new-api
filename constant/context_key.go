@@ -15,7 +15,6 @@ const (
 	ContextKeyTokenKey               ContextKey = "token_key"
 	ContextKeyTokenId                ContextKey = "token_id"
 	ContextKeyTokenGroup             ContextKey = "token_group"
-	ContextKeyOriginTasks            ContextKey = "origin_tasks"
 	ContextKeyChannelConstraints     ContextKey = "channel_constraints"
 	ContextKeyClientRequestFilter    ContextKey = "client_request_filter"
 	ContextKeyTokenModelLimitEnabled ContextKey = "token_model_limit_enabled"
@@ -40,9 +39,6 @@ const (
 	ContextKeyChannelIsMultiKey        ContextKey = "channel_is_multi_key"
 	ContextKeyChannelMultiKeyIndex     ContextKey = "channel_multi_key_index"
 	ContextKeyChannelKey               ContextKey = "channel_key"
-	// ContextKeyProviderPlugin holds the jsplugin.PinnedPlugin whose relay
-	// routes serve this request on a task plugin channel.
-	ContextKeyProviderPlugin ContextKey = "provider_plugin"
 
 	// ContextKeyCPRAttempt gives the gateway sole responsibility for generation retries.
 	ContextKeyCPRAttempt ContextKey = "cpr_attempt"
@@ -80,10 +76,6 @@ const (
 	ContextKeyLanguage             ContextKey = "language"
 	ContextKeyIsStream             ContextKey = "is_stream"
 	ContextKeyResponseStreamStatus ContextKey = "response_stream_status"
-	// ContextKeyConsumeLog holds the *model.RecordConsumeLogParams of the
-	// request's last consume log, which request plugin report hooks read.
-	ContextKeyConsumeLog ContextKey = "consume_log"
-
 	// ContextKeyAuditLogged marks that the current request has already recorded
 	// a manage/operation audit log inside the handler. When set, the admin-audit
 	// fallback in authHelper (finishAdminAudit) skips its record to avoid

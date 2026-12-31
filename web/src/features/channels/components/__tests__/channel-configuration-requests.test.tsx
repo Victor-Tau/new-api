@@ -274,30 +274,6 @@ test.each([
   }
 )
 
-test('configuration from fields unsupported by the selected provider stays unmarked', async () => {
-  fixture.channel = {
-    ...fixture.channel,
-    type: 61,
-    setting:
-      '{"task_plugin_key":"video-a","force_format":true,"responses_websocket_enabled":true}',
-    settings:
-      '{"allow_speed":true,"allow_service_tier":true,"upstream_model_update_check_enabled":true,"ollama_openai_chat":true}',
-  }
-  render(<ConfigurationHarness currentRow={fixture.channel} />)
-  await screen.findByDisplayValue('Existing channel')
-  expect(
-    screen.getByRole('tab', { name: /Request & Response/ })
-  ).not.toHaveAccessibleName(/Configured/)
-  expect(
-    screen.getByRole('tab', { name: /Other Settings/ })
-  ).not.toHaveAccessibleName(/Configured/)
-  expect(
-    screen.queryByRole('switch', {
-      name: 'Use OpenAI-compatible Ollama chat API',
-    })
-  ).not.toBeInTheDocument()
-})
-
 test('an Ollama channel marks a saved OpenAI-compatible chat setting in Request & Response and saves the toggled value', async () => {
   fixture.channel = {
     ...fixture.channel,

@@ -398,7 +398,7 @@ function checkExpressionTypes(ast: ExpressionNode): void {
         result = 'number'
       }
     } else if (node.kind === 'call') {
-      if (['param', 'header', 'u', ...TIME_FUNCTIONS].includes(node.name)) {
+      if (['param', 'header', ...TIME_FUNCTIONS].includes(node.name)) {
         requireType(node.args[0], 'string')
       }
       if (node.name === 'header') result = 'string'

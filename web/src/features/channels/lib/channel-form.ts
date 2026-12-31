@@ -23,7 +23,6 @@ import {
   CHANNEL_TYPE_CPR,
   CHANNEL_TYPE_NEW_API,
   CHANNEL_TYPE_OLLAMA,
-  CHANNEL_TYPE_TASK_PLUGIN,
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
   CHANNEL_STATUS,
@@ -51,7 +50,6 @@ import {
   validateAdvancedCustomConfig,
   withCPRAuth,
 } from './advanced-custom'
-import { readTaskExtendPluginKeys } from './channel-plugin-extensions'
 import { supportsResponsesWebSocket } from './responses-websocket'
 
 // ============================================================================
@@ -248,9 +246,6 @@ export const channelFormSchema = z
     name: z.string().min(1, ERROR_MESSAGES.REQUIRED_NAME),
     type: z.number().min(0, ERROR_MESSAGES.REQUIRED_TYPE),
     base_url: z.string().optional(),
-    task_plugin_key: z.string().optional(),
-    task_extend_plugin_keys: z.array(z.string()).optional(),
-    request_plugins: z.array(z.string()).optional(),
     request_types: requestTypesSchema.optional(),
     ua_filter_mode: uaModeSchema.optional(),
     ua_keywords: uaKeywordsSchema.optional(),
@@ -343,21 +338,10 @@ export const channelFormSchema = z
     allow_speed: z.boolean().optional(), // Anthropic: speed mode control
     claude_beta_query: z.boolean().optional(), // Anthropic: beta query passthrough
     ollama_openai_chat: z.boolean().optional(), // Ollama: OpenAI-compatible /v1/chat/completions instead of native /api/chat
-    disable_task_polling_sleep: z.boolean().optional(),
     // Upstream model update settings (stored in settings JSON)
     upstream_model_update_check_enabled: z.boolean().optional(),
     upstream_model_update_auto_sync_enabled: z.boolean().optional(),
     upstream_model_update_ignored_models: z.string().optional(),
-    // The bound plugin's channel settings (type 61, stored in settings JSON)
-    plugin_config: z.record(z.string(), z.unknown()).optional(),
-    // Switches of the bound plugin's relay routes that differ from their
-    // defaults (type 61, stored in settings JSON)
-    plugin_routes: z.record(z.string(), z.boolean()).optional(),
-    // Their values as typed, null until edited (not sent to backend)
-    plugin_config_draft: z
-      .record(z.string(), z.unknown())
-      .nullable()
-      .optional(),
   })
   .superRefine((data, ctx) => {
     if (data.ua_filter_mode) {
@@ -408,10 +392,8 @@ export const channelFormSchema = z
       [
         3,
         8,
-        36,
         45,
         CHANNEL_TYPE_NEW_API,
-        CHANNEL_TYPE_TASK_PLUGIN,
         CHANNEL_TYPE_VLLM,
         CHANNEL_TYPE_SGLANG,
       ].includes(data.type) &&
@@ -422,12 +404,6 @@ export const channelFormSchema = z
         'base_url',
         'Base URL is required for this channel type'
       )
-    }
-    if (
-      data.type === CHANNEL_TYPE_TASK_PLUGIN &&
-      !data.task_plugin_key?.trim()
-    ) {
-      addRequiredIssue(ctx, 'task_plugin_key', 'Task plugin is required')
     }
 
     if (data.type === CHANNEL_TYPE_CPR) {
@@ -596,9 +572,6 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   name: '',
   type: 1,
   base_url: '',
-  task_plugin_key: '',
-  task_extend_plugin_keys: [],
-  request_plugins: [],
   request_types: [],
   ua_filter_mode: '',
   ua_keywords: [],
@@ -658,15 +631,11 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   allow_speed: false,
   claude_beta_query: false,
   ollama_openai_chat: false,
-  disable_task_polling_sleep: false,
   upstream_model_update_check_enabled: false,
   upstream_model_update_auto_sync_enabled: false,
   upstream_model_update_ignored_models: '',
   advanced_custom: '',
   cpr: CPR_DEFAULTS,
-  plugin_config: {},
-  plugin_routes: {},
-  plugin_config_draft: null,
 }
 
 // ============================================================================
@@ -681,9 +650,6 @@ export function transformChannelToFormDefaults(
 ): ChannelFormValues {
   // Parse channel extra settings from setting field
   let extraSettings = {
-    task_plugin_key: '',
-    task_extend_plugin_keys: [] as string[],
-    request_plugins: [] as string[],
     request_types: [] as z.infer<typeof requestTypesSchema>,
     ua_filter_mode: '' as z.infer<typeof uaModeSchema>,
     ua_keywords: [] as string[],
@@ -710,13 +676,6 @@ export function transformChannelToFormDefaults(
       )
       const uaMode = uaModeSchema.safeParse(parsed.ua_filter_mode).data ?? ''
       extraSettings = {
-        task_plugin_key: parsed.task_plugin_key || '',
-        task_extend_plugin_keys: readTaskExtendPluginKeys(channel.type, parsed),
-        request_plugins: Array.isArray(parsed.request_plugins)
-          ? parsed.request_plugins.filter(
-              (id: unknown): id is string => typeof id === 'string'
-            )
-          : [],
         request_types:
           requestTypesSchema.safeParse(parsed.request_types).data ?? [],
         ua_filter_mode: uaMode,
@@ -762,15 +721,12 @@ export function transformChannelToFormDefaults(
   let allowSpeed = false
   let claudeBetaQuery = false
   let ollamaOpenAIChat = false
-  let disableTaskPollingSleep = false
   let upstreamModelUpdateCheckEnabled = false
   let upstreamModelUpdateAutoSyncEnabled = false
   let upstreamModelUpdateIgnoredModels = ''
   let advancedCustom =
     channel.type === CHANNEL_TYPE_CPR ? CPR_DEFAULT_ROUTES : ''
   let cpr = CPR_DEFAULTS
-  let pluginConfig: Record<string, unknown> = {}
-  let pluginRoutes: Record<string, boolean> = {}
 
   if (channel.settings) {
     try {
@@ -792,7 +748,6 @@ export function transformChannelToFormDefaults(
       allowSpeed = parsed.allow_speed === true
       claudeBetaQuery = parsed.claude_beta_query === true
       ollamaOpenAIChat = parsed.ollama_openai_chat === true
-      disableTaskPollingSleep = parsed.disable_task_polling_sleep === true
       upstreamModelUpdateCheckEnabled =
         parsed.upstream_model_update_check_enabled === true
       upstreamModelUpdateAutoSyncEnabled =
@@ -814,16 +769,6 @@ export function transformChannelToFormDefaults(
       }
       if (parsed.advanced_custom) {
         advancedCustom = stringifyAdvancedCustomConfig(parsed.advanced_custom)
-      }
-      if (isJsonObjectValue(parsed.plugin_config)) {
-        pluginConfig = parsed.plugin_config
-      }
-      if (isJsonObjectValue(parsed.plugin_routes)) {
-        pluginRoutes = Object.fromEntries(
-          Object.entries(parsed.plugin_routes).filter(
-            (entry): entry is [string, boolean] => typeof entry[1] === 'boolean'
-          )
-        )
       }
     } catch (error) {
       // eslint-disable-next-line no-console
@@ -883,16 +828,12 @@ export function transformChannelToFormDefaults(
     allow_speed: allowSpeed,
     claude_beta_query: claudeBetaQuery,
     ollama_openai_chat: ollamaOpenAIChat,
-    disable_task_polling_sleep: disableTaskPollingSleep,
     allow_safety_identifier: allowSafetyIdentifier,
     upstream_model_update_check_enabled: upstreamModelUpdateCheckEnabled,
     upstream_model_update_auto_sync_enabled: upstreamModelUpdateAutoSyncEnabled,
     upstream_model_update_ignored_models: upstreamModelUpdateIgnoredModels,
     advanced_custom: advancedCustom,
     cpr,
-    plugin_config: pluginConfig,
-    plugin_routes: pluginRoutes,
-    plugin_config_draft: null,
   }
 }
 
@@ -900,25 +841,11 @@ export function transformChannelToFormDefaults(
  * Build the setting JSON string from form extra settings
  */
 export function buildSettingJSON(formData: ChannelFormValues): string {
-  // Plugin-backed channels expose these switches when their plugin supports them.
   const responsesWebSocketEnabled =
-    (supportsResponsesWebSocket(formData.type) ||
-      formData.type === CHANNEL_TYPE_TASK_PLUGIN) &&
+    supportsResponsesWebSocket(formData.type) &&
     formData.responses_websocket_enabled === true
 
   const settingObj: Record<string, unknown> = {
-    task_plugin_key:
-      formData.type === CHANNEL_TYPE_TASK_PLUGIN
-        ? formData.task_plugin_key?.trim() || ''
-        : undefined,
-    task_extend_plugin_keys:
-      formData.type === CHANNEL_TYPE_NEW_API &&
-      formData.task_extend_plugin_keys?.length
-        ? formData.task_extend_plugin_keys
-        : undefined,
-    request_plugins: formData.request_plugins?.length
-      ? formData.request_plugins
-      : undefined,
     force_format: formData.force_format || false,
     thinking_to_content: formData.thinking_to_content || false,
     proxy: formData.proxy?.trim() || '',
@@ -1092,15 +1019,7 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     delete settingsObj.ollama_openai_chat
   }
 
-  settingsObj.disable_task_polling_sleep =
-    formData.disable_task_polling_sleep === true
-
-  // Upstream model update settings (for model-fetchable channel types; a
-  // plugin channel shows them when its plugin can list models)
-  if (
-    MODEL_FETCHABLE_TYPES.has(formData.type) ||
-    formData.type === CHANNEL_TYPE_TASK_PLUGIN
-  ) {
+  if (MODEL_FETCHABLE_TYPES.has(formData.type)) {
     settingsObj.upstream_model_update_check_enabled =
       formData.upstream_model_update_check_enabled === true
     settingsObj.upstream_model_update_auto_sync_enabled =
@@ -1160,24 +1079,6 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     }
   } else if ('advanced_custom' in settingsObj) {
     delete settingsObj.advanced_custom
-  }
-
-  // Only set values are kept; the plugin's defaults apply to the rest.
-  if (
-    formData.type === CHANNEL_TYPE_TASK_PLUGIN &&
-    Object.keys(formData.plugin_config ?? {}).length > 0
-  ) {
-    settingsObj.plugin_config = formData.plugin_config
-  } else {
-    delete settingsObj.plugin_config
-  }
-  if (
-    formData.type === CHANNEL_TYPE_TASK_PLUGIN &&
-    Object.keys(formData.plugin_routes ?? {}).length > 0
-  ) {
-    settingsObj.plugin_routes = formData.plugin_routes
-  } else {
-    delete settingsObj.plugin_routes
   }
 
   return JSON.stringify(settingsObj)

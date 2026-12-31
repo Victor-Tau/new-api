@@ -3,7 +3,6 @@ package billingexpr
 import (
 	"fmt"
 	"math"
-	"slices"
 	"strings"
 	"sync"
 
@@ -111,12 +110,11 @@ func usesRequestProbe(node ast.Node) bool {
 }
 
 type cachedEntry struct {
-	prog          *vm.Program
-	usedVars      map[string]bool
-	usedUsageKeys map[string]bool
-	requestRules  []RequestRuleTrace
-	version       int
-	fixedPricing  bool
+	prog         *vm.Program
+	usedVars     map[string]bool
+	requestRules []RequestRuleTrace
+	version      int
+	fixedPricing bool
 }
 
 var (
@@ -145,7 +143,6 @@ var compileEnvPrototypeV1 = map[string]any{
 	"_trace_int":  func(int, bool, int) int { return 1 },
 	"header":      func(string) string { return "" },
 	"param":       func(string) any { return nil },
-	"u":           func(string) any { return nil },
 	"has":         func(any, string) bool { return false },
 	"hour":        func(string) int { return 0 },
 	"minute":      func(string) int { return 0 },
@@ -201,6 +198,14 @@ func compileEntryFromCacheByHash(exprStr, hash string) (*cachedEntry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("expr compile error: %w", err)
 	}
+	// A nested call with an unknown callee can survive type checking or
+	// disappear during optimization. Never reinterpret a retired cost rule.
+	if ast.Find(tree.Node, func(node ast.Node) bool {
+		identifier, ok := node.(*ast.IdentifierNode)
+		return ok && identifier.Value == "u"
+	}) != nil {
+		return nil, fmt.Errorf("expr compile error: unsupported identifier %q", "u")
+	}
 	fixedPricing := ast.Find(tree.Node, func(node ast.Node) bool {
 		identifier, ok := node.(*ast.IdentifierNode)
 		return ok && identifier.Value == "fixed"
@@ -220,12 +225,11 @@ func compileEntryFromCacheByHash(exprStr, hash string) (*cachedEntry, error) {
 	}
 
 	entry := &cachedEntry{
-		prog:          prog,
-		usedVars:      extractUsedVars(prog),
-		usedUsageKeys: extractUsedUsageKeys(prog),
-		requestRules:  patcher.requestRules,
-		version:       version,
-		fixedPricing:  fixedPricing,
+		prog:         prog,
+		usedVars:     extractUsedVars(prog),
+		requestRules: patcher.requestRules,
+		version:      version,
+		fixedPricing: fixedPricing,
 	}
 	cacheMu.Lock()
 	if len(cache) >= maxCacheSize {
@@ -270,27 +274,6 @@ func extractUsedVars(prog *vm.Program) map[string]bool {
 	return vars
 }
 
-func extractUsedUsageKeys(prog *vm.Program) map[string]bool {
-	keys := make(map[string]bool)
-	ast.Find(prog.Node(), func(node ast.Node) bool {
-		call, ok := node.(*ast.CallNode)
-		if !ok || len(call.Arguments) != 1 {
-			return false
-		}
-		callee, ok := call.Callee.(*ast.IdentifierNode)
-		if !ok || callee.Value != "u" {
-			return false
-		}
-		literal, ok := call.Arguments[0].(*ast.StringNode)
-		if !ok {
-			return false
-		}
-		keys[strings.TrimSpace(literal.Value)] = true
-		return false
-	})
-	return keys
-}
-
 // UsedVars returns the set of identifier names referenced by an expression.
 // The result is cached alongside the compiled program. Returns nil for empty input.
 func UsedVars(exprStr string) map[string]bool {
@@ -318,45 +301,6 @@ func UsedVarsByHash(exprStr, hash string) map[string]bool {
 	cacheMu.RUnlock()
 	if ok {
 		return entry.usedVars
-	}
-	return nil
-}
-
-// chatQuantityVars are the quantities a chat request fills: the token counts of
-// its response and the image count it asks for. Task usage billing has none of
-// them, so there the token counts would read 0 and image_count 1.
-var chatQuantityVars = []string{"p", "c", "len", "cr", "cc", "cc1h", "cc12h", "img", "img_cr", "img_o", "ai", "ao", "image_count"}
-
-// UsesChatQuantities reports whether an expression reads a chat request
-// quantity, including in branches the current request would not evaluate.
-func UsesChatQuantities(exprStr string) bool {
-	usedVars := UsedVars(exprStr)
-	return slices.ContainsFunc(chatQuantityVars, func(name string) bool { return usedVars[name] })
-}
-
-// UsedUsageKeys returns literal keys referenced by u("...") calls. Calls with
-// dynamic arguments are intentionally omitted because they cannot be
-// validated statically.
-func UsedUsageKeys(exprStr string) map[string]bool {
-	if exprStr == "" {
-		return nil
-	}
-	hash := ExprHashString(exprStr)
-	cacheMu.RLock()
-	if entry, ok := cache[hash]; ok {
-		cacheMu.RUnlock()
-		return entry.usedUsageKeys
-	}
-	cacheMu.RUnlock()
-
-	if _, err := compileFromCacheByHash(exprStr, hash); err != nil {
-		return nil
-	}
-	cacheMu.RLock()
-	entry, ok := cache[hash]
-	cacheMu.RUnlock()
-	if ok {
-		return entry.usedUsageKeys
 	}
 	return nil
 }

@@ -16,11 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { TaskLog, TaskPluginInfo, TaskPluginRuntimeInfo } from '../types'
+import type { TaskLog } from '../types'
 
 export interface TaskDetailAccess {
-  plugin?: TaskPluginInfo
-  runtime?: TaskPluginRuntimeInfo
   upstreamTaskId?: string
 }
 
@@ -29,14 +27,6 @@ export function resolveTaskDetailAccess(
   isAdmin: boolean,
   isRoot: boolean
 ): TaskDetailAccess {
-  if (!isAdmin) return {}
-
-  const access: TaskDetailAccess = {
-    plugin: log.admin_info?.task_plugin,
-  }
-  if (!isRoot) return access
-
-  access.runtime = log.root_info?.task_plugin
-  access.upstreamTaskId = log.root_info?.upstream_task_id
-  return access
+  if (!isAdmin || !isRoot) return {}
+  return { upstreamTaskId: log.root_info?.upstream_task_id }
 }

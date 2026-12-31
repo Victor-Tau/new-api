@@ -53,7 +53,7 @@ func (s *server) serveExecution(w http.ResponseWriter, r *http.Request) {
 	s.execute(w, r, peer, e)
 }
 
-// Only the initial status, plug-in audit and terminal receipt are JSON.
+// Only the initial status and terminal receipt are JSON.
 // A data frame is [BE32 size | bytes]. Bit 31 identifies a control frame.
 const controlBit uint32 = 1 << 31
 
@@ -86,11 +86,11 @@ func (w *frameWriter) write(f frame) error {
 	return err
 }
 
-func readFrames(src io.Reader, ref Reference, send func(int, string, []byte), audit func(*PluginAudit)) (*Receipt, error) {
+func readFrames(src io.Reader, ref Reference, send func(int, string, []byte)) (*Receipt, error) {
 	r := bufio.NewReader(src)
 	var meta frame
 	var data []byte
-	var audited, started bool
+	var started bool
 	for {
 		var header [4]byte
 		if _, err := io.ReadFull(r, header[:]); err != nil {
@@ -125,18 +125,10 @@ func readFrames(src io.Reader, ref Reference, send func(int, string, []byte), au
 		}
 		switch {
 		case control.Receipt != nil:
-			if control.Audit != nil || !control.Receipt.Valid(ref) || control.Status != 0 || control.ContentType != "" {
+			if !control.Receipt.Valid(ref) || control.Status != 0 || control.ContentType != "" {
 				return nil, errInvalid
 			}
 			return control.Receipt, nil
-		case control.Audit != nil:
-			if started || audited || !control.Audit.Valid() || control.Status != 0 || control.ContentType != "" {
-				return nil, errInvalid
-			}
-			if audit != nil {
-				audit(control.Audit)
-			}
-			audited = true
 		default:
 			if started || (control.Status != 0 && control.Status/100 != 2) {
 				return nil, errInvalid

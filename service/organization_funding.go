@@ -97,18 +97,7 @@ func organizationAttempt(c *gin.Context, info *relaycommon.RelayInfo) (model.Org
 			return attempt, model.ErrSiteMismatch
 		}
 	}
-	if price.TaskUsageBilling {
-		if info.TaskRelayInfo == nil {
-			return attempt, model.ErrContractPrice
-		}
-		attempt.TaskID = info.PublicTaskID
-		attempt.TaskSnapshot, err = model.OrganizationTaskDigest(attempt.TaskID, price.Revision, info.TieredBillingSnapshot)
-		if err != nil {
-			return attempt, err
-		}
-	}
 	return model.OrganizationCharge{
-		TaskID: attempt.TaskID, TaskSnapshot: attempt.TaskSnapshot,
 		SiteID: binding.SiteID, OrganizationID: binding.OrganizationID, MemberID: binding.MemberID,
 		UserID: userID, TokenID: tokenID, ContractID: chosen.Contract.ID, ContractVersion: chosen.Contract.Version,
 		ModelGroupID: chosen.Group.ID, Model: chosen.Route.Model, ChannelID: chosen.Route.ChannelID, Price: chosen.Price,

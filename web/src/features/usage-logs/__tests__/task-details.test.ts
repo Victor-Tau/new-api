@@ -34,24 +34,7 @@ const task: TaskLog = {
   quota: 100,
   submit_time: 1,
   status: 'SUCCESS',
-  admin_info: {
-    task_plugin: {
-      key: 'document-parser',
-      name: 'Document Parser',
-      version: '1.2.3',
-      author: {
-        name: 'Community Maintainer',
-        url: 'https://plugins.example.com/maintainers/community',
-      },
-    },
-  },
   root_info: {
-    task_plugin: {
-      key: 'document-parser',
-      version: '1.2.3',
-      api_version: 1,
-      generation: 42,
-    },
     upstream_task_id: 'upstream-private',
   },
 }
@@ -61,16 +44,12 @@ describe('task detail access', () => {
     assert.deepEqual(resolveTaskDetailAccess(task, false, false), {})
   })
 
-  test('gives admins plugin identity without root diagnostics', () => {
-    assert.deepEqual(resolveTaskDetailAccess(task, true, false), {
-      plugin: task.admin_info?.task_plugin,
-    })
+  test('hides root diagnostics from admins', () => {
+    assert.deepEqual(resolveTaskDetailAccess(task, true, false), {})
   })
 
-  test('adds runtime and upstream diagnostics for root', () => {
+  test('adds upstream diagnostics for root', () => {
     assert.deepEqual(resolveTaskDetailAccess(task, true, true), {
-      plugin: task.admin_info?.task_plugin,
-      runtime: task.root_info?.task_plugin,
       upstreamTaskId: 'upstream-private',
     })
   })

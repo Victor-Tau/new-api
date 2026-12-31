@@ -59,11 +59,7 @@ import {
 } from '@/lib/admin-permissions'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { CHANNEL_TYPE_CPR } from '../constants'
-import {
-  useChannelBalanceQueryable,
-  useChannelModelFetchable,
-} from '../hooks/use-task-plugin-option'
+import { CHANNEL_TYPE_CPR, MODEL_FETCHABLE_TYPES } from '../constants'
 import {
   channelsQueryKeys,
   handleDeleteChannel,
@@ -84,8 +80,8 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const { t } = useTranslation()
   const layout = useContext(ChannelRowActionsLayoutContext)
   const channel = row.original
-  const modelFetchable = useChannelModelFetchable(channel)
-  const balanceQueryable = useChannelBalanceQueryable(channel)
+  const modelFetchable = MODEL_FETCHABLE_TYPES.has(channel.type)
+  const balanceQueryable = channel.type !== CHANNEL_TYPE_CPR
   const { setOpen, setCurrentRow, upstream } = useChannels()
   const queryClient = useQueryClient()
   const currentUser = useAuthStore((s) => s.auth.user)

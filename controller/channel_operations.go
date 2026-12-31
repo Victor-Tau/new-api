@@ -16,7 +16,6 @@ import (
 	"github.com/QuantumNous/new-api/internal/publication"
 	"github.com/QuantumNous/new-api/internal/sharedrelay"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/service"
 )
 
 const channelOperationPath = "/configuration/channel"
@@ -32,16 +31,15 @@ type channelOperation struct {
 }
 
 type channelOperationResult struct {
-	Codex          map[string]any                     `json:"codex,omitempty"`
-	Models         []string                           `json:"models,omitempty"`
-	CPR            map[string]any                     `json:"cpr,omitempty"`
-	CPRPath        string                             `json:"cpr_path,omitempty"`
-	CPRBusy        bool                               `json:"cpr_busy,omitempty"`
-	CPRUnavailable bool                               `json:"cpr_unavailable,omitempty"`
-	Balance        *float64                           `json:"balance,omitempty"`
-	RawResponse    string                             `json:"raw_response,omitempty"`
-	PluginBalances map[int]model.ChannelBalanceDetail `json:"plugin_balances,omitempty"`
-	KeyCount       int                                `json:"key_count,omitempty"`
+	KeyCount       int            `json:"key_count,omitempty"`
+	Codex          map[string]any `json:"codex,omitempty"`
+	Models         []string       `json:"models,omitempty"`
+	CPR            map[string]any `json:"cpr,omitempty"`
+	CPRPath        string         `json:"cpr_path,omitempty"`
+	CPRBusy        bool           `json:"cpr_busy,omitempty"`
+	CPRUnavailable bool           `json:"cpr_unavailable,omitempty"`
+	Balance        *float64       `json:"balance,omitempty"`
+	RawResponse    string         `json:"raw_response,omitempty"`
 }
 
 var errChannelOperation = errors.New("channel operation unavailable")
@@ -70,23 +68,6 @@ func requestChannelOperation(ctx context.Context, row *model.Channel, op channel
 }
 
 func RegisterChannelOperations(mux *http.ServeMux) {
-	mux.Handle("POST "+service.RelayLoginPath, publication.Hold(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var op service.RelayLoginOperation
-		if mesh.Peer(r.Context()) != domain.Platform || common.DecodeStrictJSON(http.MaxBytesReader(w, r.Body, 1<<20), &op) != nil || !sharedrelay.ChannelAllowed(op.ID) {
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		reply, err := service.RunRelayLogin(r.Context(), op)
-		body, encodeErr := common.Marshal(reply)
-		if err != nil || encodeErr != nil {
-			w.WriteHeader(http.StatusBadGateway)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write(body)
-	})))
-	mux.Handle("POST "+pluginReadPath, publication.Hold(http.HandlerFunc(servePluginRead)))
 	mux.HandleFunc("POST "+channelOperationPath, func(w http.ResponseWriter, r *http.Request) {
 		if mesh.Peer(r.Context()) != domain.Platform || domain.Current() != domain.Relay {
 			w.WriteHeader(http.StatusForbidden)
@@ -179,28 +160,6 @@ func runChannelOperation(ctx context.Context, row *model.Channel, op channelOper
 		}
 		return out, nil
 	case "balance":
-		if row.Type == constant.ChannelTypeTaskPlugin {
-			plugin, ok := service.PluginOfChannel(row)
-			if !ok || !pluginReportsBalance(plugin) {
-				return out, errChannelOperation
-			}
-			keys := row.GetKeys()
-			out.KeyCount = len(keys)
-			out.PluginBalances = make(map[int]model.ChannelBalanceDetail)
-			for i, key := range keys {
-				if status, ok := row.ChannelInfo.MultiKeyStatusList[i]; ok && status != common.ChannelStatusEnabled {
-					continue
-				}
-				keyCtx, cancel := context.WithTimeout(ctx, balanceQueryTimeout)
-				balance, err := queryPluginKeyBalance(keyCtx, row, plugin, i, key)
-				cancel()
-				if err != nil {
-					return out, errChannelOperation
-				}
-				out.PluginBalances[i] = model.ChannelBalanceDetail{BalanceResult: balance}
-			}
-			return out, nil
-		}
 		if row.ChannelInfo.IsMultiKey {
 			return out, errChannelOperation
 		}
@@ -224,20 +183,6 @@ func platformBalance(row *model.Channel) (channelBalanceResult, error) {
 	response, err := requestChannelOperation(ctx, row, channelOperation{Action: "balance"})
 	if err != nil {
 		return channelBalanceResult{}, err
-	}
-	if row.Type == constant.ChannelTypeTaskPlugin {
-		if len(response.PluginBalances) == 0 || response.KeyCount <= 0 || response.KeyCount > 65536 {
-			return channelBalanceResult{}, errChannelOperation
-		}
-		copy := *row
-		copy.ChannelInfo.IsMultiKey = response.KeyCount > 1
-		copy.ChannelInfo.MultiKeySize = response.KeyCount
-		detail, err := service.UpdatePluginKeyBalances(&copy, response.PluginBalances)
-		if err != nil || detail == nil {
-			return channelBalanceResult{}, errChannelOperation
-		}
-		balance, _ := usdBalance(detail.BalanceResult)
-		return channelBalanceResult{Balance: balance, Detail: detail}, nil
 	}
 	if response.RawResponse != "" {
 		return channelBalanceResult{RawResponse: response.RawResponse}, nil

@@ -18,7 +18,7 @@ runs:
         echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
         # Restrict fallback to the same compiler and release profile. Changes
         # to local dev targets, the console or tests do not affect this key.
-        profile=$(grep -E '^release-(go|tags|profile) =' makefile | sha256sum | cut -c1-16)
+        profile=$(grep -E '^release-(go|tags) =' makefile | sha256sum | cut -c1-16)
         echo "prefix=release-go-$ImageOS-$(go env GOVERSION)-$(cc -dumpfullversion)-$profile" >> "$GITHUB_OUTPUT"
     - id: packages
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9

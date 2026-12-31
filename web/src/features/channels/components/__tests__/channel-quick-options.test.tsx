@@ -36,7 +36,6 @@ import {
   CHANNEL_TYPE_CPR,
   CHANNEL_TYPE_NEW_API,
   CHANNEL_TYPE_SUB2API,
-  CHANNEL_TYPE_TASK_PLUGIN,
 } from '../../constants'
 import { CHANNEL_TYPE_ADVANCED_CUSTOM } from '../../lib/advanced-custom'
 import {
@@ -410,25 +409,6 @@ describe("don't charge failures without output quick option", () => {
   )
 })
 
-test('task plugin channels hide both passthrough switches', () => {
-  render(
-    <QuickOptionsHarness
-      channelType={CHANNEL_TYPE_TASK_PLUGIN}
-      confirm={() => Promise.resolve(true)}
-    />
-  )
-  expect(screen.queryByRole('switch', BODY_SWITCH)).not.toBeInTheDocument()
-  expect(screen.queryByRole('switch', HEADERS_SWITCH)).not.toBeInTheDocument()
-  expect(
-    screen.queryByRole('switch', {
-      name: "Don't charge failures without output",
-    })
-  ).not.toBeInTheDocument()
-  expect(
-    screen.getByRole('switch', { name: 'Auto-disable channel' })
-  ).toBeInTheDocument()
-})
-
 describe('responses websocket quick option', () => {
   const WEBSOCKET_SWITCH = { name: 'Responses WebSocket' }
 
@@ -448,20 +428,17 @@ describe('responses websocket quick option', () => {
     expect(screen.getByRole('switch', WEBSOCKET_SWITCH)).toBeInTheDocument()
   })
 
-  test.each([14, CHANNEL_TYPE_TASK_PLUGIN])(
-    'is hidden for channel type %s',
-    (channelType) => {
-      render(
-        <QuickOptionsHarness
-          channelType={channelType}
-          confirm={() => Promise.resolve(true)}
-        />
-      )
-      expect(
-        screen.queryByRole('switch', WEBSOCKET_SWITCH)
-      ).not.toBeInTheDocument()
-    }
-  )
+  test.each([14])('is hidden for channel type %s', (channelType) => {
+    render(
+      <QuickOptionsHarness
+        channelType={channelType}
+        confirm={() => Promise.resolve(true)}
+      />
+    )
+    expect(
+      screen.queryByRole('switch', WEBSOCKET_SWITCH)
+    ).not.toBeInTheDocument()
+  })
 
   test.each(['stacked', 'inline'] as const)(
     'clears the force setting from the %s quick options when WebSocket is disabled',

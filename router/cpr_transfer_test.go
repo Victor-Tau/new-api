@@ -28,9 +28,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
-	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
@@ -104,7 +102,7 @@ func TestCPRTransferRelay(t *testing.T) {
 	aborted := make(chan struct{}, 8)
 	var reject atomic.Int32
 	var responseOverride atomic.Pointer[string]
-	var hold, blockReply atomic.Bool
+	var hold atomic.Bool
 	release := make(chan struct{})
 	drain := sync.OnceFunc(func() { close(release) })
 	defer drain()
@@ -161,17 +159,6 @@ func TestCPRTransferRelay(t *testing.T) {
 		stream := gjson.GetBytes(raw, "stream").Bool()
 		if stream {
 			w.Header().Set("Content-Type", "text/event-stream")
-		}
-		if blockReply.Load() {
-			io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"blocked-output\"}\n\n")
-			w.(http.Flusher).Flush()
-			select {
-			case <-r.Context().Done():
-				aborted <- struct{}{}
-			case <-time.After(5 * time.Second):
-				t.Error("reply stop did not cancel the origin")
-			}
-			return
 		}
 		if custom := responseOverride.Load(); custom != nil {
 			if strings.HasPrefix(*custom, ": heartbeat") {
@@ -596,42 +583,10 @@ data: {"type":"response.completed","response":{"status":"completed","id":"r","ou
 	require.True(t, <-oldTurn)
 	h.waitIdle(t)
 
-	// When a reply plugin stops the first output, the receiver may already
-	// have issued a snapshot. The next successful turn must still start FULL.
-	registerRelayPlugin(t, `export const meta = {apiVersion:1, key:"cpr-test-reply", name:"CPR reply", version:"1.0.0", author:{name:"Test"}};
-export function reply(ctx, res) {
-  if (res.outputs.some(output => output.text.includes("blocked-output"))) {
-    return {action:"stop", code:"reply.blocked", message:"Stopped by fixture"};
-  }
-  return {action:"continue"};
-}`)
-	setReplies := func(instances string) {
-		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: instances}))
-	}
-	t.Cleanup(func() { setReplies("[]") })
-	setReplies(`[{"id":"cpr-reply","name":"Check","plugin":"cpr-test-reply","enabled":true,"global":true}]`)
-	blockReply.Store(true)
-	var stoppedDirect relayOutcome
-	opts.OnUnavailable = "reject"
-	for _, mode := range []string{"direct", "private"} {
-		opts.Mode = mode
-		save()
-		stopped := h.post(t, responses, body(0))
-		require.Len(t, arrivals, 1)
-		require.Equal(t, mode == "direct", (<-arrivals).direct)
-		waitForAbort()
-		require.Contains(t, stopped.body, "reply.blocked")
-		require.NotContains(t, stopped.body, "blocked-output")
-		if mode == "direct" {
-			stoppedDirect = stopped
-		} else {
-			require.Equal(t, stoppedDirect.status, stopped.status)
-			require.Equal(t, stoppedDirect.quota, stopped.quota)
-			require.Equal(t, stoppedDirect.log.CompletionTokens, stopped.log.CompletionTokens)
-		}
-	}
-	blockReply.Store(false)
-	setReplies("[]")
+	// Rebuild the private cache after the direct turn. Stop the gateway
+	// only after the same client has used both FULL and DELTA.
+	opts.Mode, opts.OnUnavailable = "private", "reject"
+	save()
 	full, _ := send(responses, body(1), true)
 	require.Contains(t, full.log.Other, "cpr-full")
 	delta, _ := send(responses, body(2), true)

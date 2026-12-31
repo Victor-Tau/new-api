@@ -41,7 +41,7 @@ func credential(channel publication.Channel) (*upstream, error) {
 		base = "https://api.openai.com"
 	}
 	if common.UnmarshalJsonStr(os.Getenv("RELAY_UPSTREAM_"+ref), &target) != nil ||
-		target.Key == "" || strings.ContainsAny(target.Key, " \r\n\t") || target.BaseURL != base {
+		target.Key == "" || strings.ContainsAny(target.Key, " \r\n\t") || common.ContainsRetiredCredential(target.Key) || target.BaseURL != base {
 		return nil, errInvalid
 	}
 	u, err := url.Parse(base)
@@ -52,6 +52,9 @@ func credential(channel publication.Channel) (*upstream, error) {
 }
 
 func ValidateRoute(channel publication.Channel) error {
+	if constant.IsRetiredChannelType(channel.Type) {
+		return errInvalid
+	}
 	_, err := publication.ResolveChannel(channel)
 	return err
 }
@@ -65,7 +68,7 @@ func executionChannel(snapshot *publication.Snapshot, c Candidate) (*model.Chann
 			continue
 		}
 		models := strings.Split(ch.Models, ",")
-		if !slices.Contains(models, c.Model) && !slices.Contains(models, ratio_setting.RoutingMatchModelName(c.Model)) {
+		if constant.IsRetiredChannelType(ch.Type) || !slices.Contains(models, c.Model) && !slices.Contains(models, ratio_setting.RoutingMatchModelName(c.Model)) {
 			return nil, errInvalid
 		}
 		return publication.ResolveChannel(ch)

@@ -123,9 +123,6 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *rel
 	if info.IsStream {
 		req.Set("X-DashScope-SSE", "enable")
 	}
-	if c.GetString("plugin") != "" {
-		req.Set("X-DashScope-Plugin", c.GetString("plugin"))
-	}
 	return nil
 }
 
@@ -152,17 +149,9 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 	}
 }
 
-// ConvertImageRequest is not implemented: Ali image generation and editing
-// are served by the alibaba task plugin through the openai_image host
-// protocol, which claims every declared image model on /v1/images/*. A model
-// reaching this adaptor is not declared by the plugin (or is named
-// differently from the Bailian model list), so the request cannot be served.
-// The rejection is a 400 that skips channel retries: every channel of this
-// type refuses the same name, and a retryable 500 would only hide the
-// misconfiguration behind unrelated channels.
 func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.ImageRequest) (any, error) {
 	return nil, types.NewErrorWithStatusCode(
-		fmt.Errorf("image model %q is not served by the alibaba task plugin; use a Bailian image model name declared by the plugin or map it with the channel model mapping", info.UpstreamModelName),
+		fmt.Errorf("image model %q is not supported by this channel", info.UpstreamModelName),
 		types.ErrorCodeInvalidRequest,
 		http.StatusBadRequest,
 		types.ErrOptionWithSkipRetry(),

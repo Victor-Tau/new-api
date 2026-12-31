@@ -37,7 +37,7 @@ fi
 (
   set -e
   export GOWORK=off
-  for module in . relaykit tokenkit pluginkit; do
+  for module in . relaykit tokenkit; do
     (cd "$module" && go vet ./... && go build ./...)
   done
 )
@@ -45,7 +45,7 @@ fi
 
 `make start-api` 默认运行 `go run . platform`。可用 `make start-api NEW_API_SERVICE=retail` 选择单个角色。该命令需要预先[初始化独立数据库](./deployment.md#业务域分库)并配置[服务环境](./environment-variables.md#分域运行)。编译命令不会自动创建数据库。使用 Docker 联调见[开发镜像](#使用开发镜像)。
 
-独立模块可在各自目录运行 `GOWORK=off go test ./...`。运行四个模块的 `make test` 时，先准备仅供测试的 PostgreSQL 数据库，并用 `TEST_POSTGRES_DSN` 传入连接地址。[internal/testdb](../../internal/testdb/postgres.go) 要求地址为回环 IP、库名以 `_test` 结尾，测试账号须能创建和删除 schema。示例假定已创建 `newapi_test` 并配置好本机认证。
+独立模块可在各自目录运行 `GOWORK=off go test ./...`。运行三个模块的 `make test` 时，先准备仅供测试的 PostgreSQL 数据库，并用 `TEST_POSTGRES_DSN` 传入连接地址。[internal/testdb](../../internal/testdb/postgres.go) 要求地址为回环 IP、库名以 `_test` 结尾，测试账号须能创建和删除 schema。示例假定已创建 `newapi_test` 并配置好本机认证。
 
 ```bash
 TEST_POSTGRES_DSN='postgres://127.0.0.1:5432/newapi_test?sslmode=disable' make test
@@ -67,7 +67,7 @@ GOWORK=off go test -count=1 ./internal/update
 (cd tokenkit && CGO_ENABLED=1 GOWORK=off go test -tags tokenkit_rust,netgo,osusergo -ldflags '-extldflags=-static' -count=1 ./...)
 ```
 
-默认 `go test` 使用 Go 开发实现。测试实际发布路径时，加 `-tags relay_rust` 启用 Rust 执行引擎。两站联调先准备独立的 `newapi_test` 与 `organization_users_test` 数据库，设置 `TEST_POSTGRES_DSN` 指向前者，运行 `TEST_DOMAIN_DATABASES=1 go test -count=1 -tags relay_rust -run '^TestShared(RelaySite|Socket|Task)Cutover$' ./router`。压测见[共享 Relay 对照](../architecture/relay-performance.md#共享-relay-对照)。
+默认 `go test` 使用 Go 开发实现。测试实际发布路径时，加 `-tags relay_rust` 启用 Rust 执行引擎。两站联调先准备独立的 `newapi_test` 与 `organization_users_test` 数据库，设置 `TEST_POSTGRES_DSN` 指向前者，运行 `TEST_DOMAIN_DATABASES=1 go test -count=1 -tags relay_rust -run '^TestShared(RelaySite|Socket)Cutover$' ./router`。压测见[共享 Relay 对照](../architecture/relay-performance.md#共享-relay-对照)。
 
 ### 文档
 
@@ -126,7 +126,7 @@ chmod +x "new-api-$tag" &&
 | 工作流 | 检查或产物 |
 | --- | --- |
 | Release (Linux amd64) | 带签名的镜像和更新清单、二进制及校验和、Docker 安装包、客户静态包、Compose 配置和安装脚本 |
-| CI 后端 | 根模块及三个独立 Go 模块的 vet、构建和测试，Rust 与 Go 计数对照 |
+| CI 后端 | 根模块及两个独立 Go 模块的 vet、构建和测试，Rust 与 Go 计数对照 |
 | CI 企业多租户 | 隔离验证站点和账务数据表、独立日志和 ClickHouse 投递。PostgreSQL 另验证分域空库初始化、拒绝旧库与服务恢复 |
 | CI 前端 | 变更文件的 lint 和格式检查、Bun 类型检查、两套构建和分片执行的全量 Vitest 测试。前后端测试、静态检查和构建并行执行 |
 | CI 传输验证 | 仅手动触发 CI 时运行，检查独立 CPR 网关、PostgreSQL 配置往返、HTTPS 代理、中转和并发取消 |
@@ -153,11 +153,13 @@ chmod +x "new-api-$tag" &&
 export TEST_POSTGRES_DSN='postgres://127.0.0.1:5432/newapi_test?sslmode=disable'
 TEST_LOCAL_MATRIX=1 TEST_ORGANIZATION_DATABASES=1 go test -v -count=1 -run '^TestOrganizationUserDatabase$' ./model
 TEST_DOMAIN_DATABASES=1 go test -v -count=1 -run '^TestDomainDatabase$' ./model
-TEST_DOMAIN_DATABASES=1 go test -v -count=1 -run '^TestShared(RelaySite|Socket|Task)Cutover$' ./router
+TEST_DOMAIN_DATABASES=1 go test -v -count=1 -run '^TestShared(RelaySite|Socket)Cutover$' ./router
 export TEST_DOMAIN_BIN_DIR="$PWD/build/domain-commands"
 go build -o "$TEST_DOMAIN_BIN_DIR/" ./cmd/...
 go test -v -count=1 -run '^TestDomainProcesses$' ./internal/siteapp
 ```
+
+复核[上一版升级](./deployment.md#从-v111-升级)时，在 v1.1.1 源码目录构建独立的 `go build -o /tmp/new-api-previous-init ./cmd/domain-init`，回到新版目录设置 `TEST_PREVIOUS_DOMAIN_INIT=/tmp/new-api-previous-init` 后再次运行 TestDomainProcesses 和 TestDemoBrowser。测试使用旧版建库并写入旧配置、派发记录和预留标记，再启动同一套新版进程。只用本地隔离测试库。
 
 管理员可在平台顶栏打开「用户测试 Demo」。B 端需要企业目录读取权限，填已登记的企业路径与测试账号。C 端需要个人用户读取权限，填已创建的个人测试账号。操作写入真实客户库，请只用测试账号。测试密钥使用自动分组，额度为零，一小时后过期。请为测试账号授予有效模型权限组，企业账号还须有生效的合同与成员授权。切换企业前先退出测试账号。测试会话在访问令牌过期或平台重启时结束。
 

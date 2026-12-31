@@ -16,7 +16,6 @@ import (
 )
 
 type ChannelSettings struct {
-	TaskPluginKey              string `json:"task_plugin_key,omitempty"`
 	ForceFormat                bool   `json:"force_format,omitempty"`
 	ThinkingToContent          bool   `json:"thinking_to_content,omitempty"`
 	Proxy                      string `json:"proxy"`
@@ -25,12 +24,6 @@ type ChannelSettings struct {
 	ResponsesWebSocketRequired bool   `json:"responses_websocket_required,omitempty"`
 	SystemPrompt               string `json:"system_prompt,omitempty"`
 	SystemPromptOverride       bool   `json:"system_prompt_override,omitempty"`
-	// TaskExtendPluginKeys lists the task plugins a New API channel (type 60)
-	// is extended with. The upstream gateway may host many plugins, so the
-	// channel serves every listed plugin's models while the request still pins
-	// the executing plugin. TaskPluginKey remains the single type-61 binding
-	// and stays valid on a New API channel as well.
-	TaskExtendPluginKeys []string `json:"task_extend_plugin_keys,omitempty"`
 	// HTTPProtocol controls outbound HTTP version negotiation for this channel.
 	// Accepted values: "", "auto" (default), "http1".
 	HTTPProtocol string `json:"http_protocol,omitempty"`
@@ -44,9 +37,6 @@ type ChannelSettings struct {
 	// a single event, for upstreams that do not bill such failures. Off keeps
 	// charging the estimate.
 	NoChargeEmptyFailure bool `json:"no_charge_empty_failure,omitempty"`
-	// RequestPlugins lists the request plugin instances the channel binds,
-	// by instance id, in run order.
-	RequestPlugins []string `json:"request_plugins,omitempty"`
 	// Match the client's request before conversion to the upstream protocol.
 	RequestTypes []string `json:"request_types,omitempty"`
 	UAFilterMode string   `json:"ua_filter_mode,omitempty"`
@@ -109,31 +99,6 @@ func (s *ChannelSettings) AllowsRequest(requestType, userAgent string) bool {
 		return strings.Contains(agent, strings.ToLower(strings.TrimSpace(word)))
 	})
 	return matched == (s.UAFilterMode == "allowlist")
-}
-
-// BindsTaskPlugin reports whether the channel is bound to the task plugin,
-// either through the single binding or the New API extension list.
-func (s ChannelSettings) BindsTaskPlugin(key string) bool {
-	if key == "" {
-		return false
-	}
-	return s.TaskPluginKey == key || slices.Contains(s.TaskExtendPluginKeys, key)
-}
-
-// TaskPluginBindings returns the sorted, de-duplicated set of task plugins the
-// channel binds through either field, so callers can compare bindings as a set.
-func (s ChannelSettings) TaskPluginBindings() []string {
-	bindings := make([]string, 0, len(s.TaskExtendPluginKeys)+1)
-	if s.TaskPluginKey != "" {
-		bindings = append(bindings, s.TaskPluginKey)
-	}
-	for _, key := range s.TaskExtendPluginKeys {
-		if key != "" && !slices.Contains(bindings, key) {
-			bindings = append(bindings, key)
-		}
-	}
-	slices.Sort(bindings)
-	return bindings
 }
 
 const (
@@ -296,12 +261,11 @@ type ChannelOtherSettings struct {
 	ClaudeBetaQuery                       bool                  `json:"claude_beta_query,omitempty"`  // Claude 渠道是否强制追加 ?beta=true
 	AllowServiceTier                      bool                  `json:"allow_service_tier,omitempty"` // 是否允许 service_tier 透传（默认过滤以避免额外计费）
 	ForceServiceTier                      *ForcedServiceTier    `json:"force_service_tier,omitempty"`
-	AllowInferenceGeo                     bool                  `json:"allow_inference_geo,omitempty"`        // 是否允许 inference_geo 透传（仅 Claude，默认过滤以满足数据驻留合规
-	AllowSpeed                            bool                  `json:"allow_speed,omitempty"`                // 是否允许 speed 透传（仅 Claude，默认过滤以避免意外切换推理速度模式）
-	AllowSafetyIdentifier                 bool                  `json:"allow_safety_identifier,omitempty"`    // 是否允许 safety_identifier 透传（默认过滤以保护用户隐私）
-	DisableStore                          bool                  `json:"disable_store,omitempty"`              // 是否禁用 store 透传（默认允许透传，禁用后可能导致 Codex 无法使用）
-	AllowIncludeObfuscation               bool                  `json:"allow_include_obfuscation,omitempty"`  // 是否允许 stream_options.include_obfuscation 透传（默认过滤以避免关闭流混淆保护）
-	DisableTaskPollingSleep               bool                  `json:"disable_task_polling_sleep,omitempty"` // 是否跳过异步任务轮询间隔
+	AllowInferenceGeo                     bool                  `json:"allow_inference_geo,omitempty"`       // 是否允许 inference_geo 透传（仅 Claude，默认过滤以满足数据驻留合规
+	AllowSpeed                            bool                  `json:"allow_speed,omitempty"`               // 是否允许 speed 透传（仅 Claude，默认过滤以避免意外切换推理速度模式）
+	AllowSafetyIdentifier                 bool                  `json:"allow_safety_identifier,omitempty"`   // 是否允许 safety_identifier 透传（默认过滤以保护用户隐私）
+	DisableStore                          bool                  `json:"disable_store,omitempty"`             // 是否禁用 store 透传（默认允许透传，禁用后可能导致 Codex 无法使用）
+	AllowIncludeObfuscation               bool                  `json:"allow_include_obfuscation,omitempty"` // 是否允许 stream_options.include_obfuscation 透传（默认过滤以避免关闭流混淆保护）
 	AwsKeyType                            AwsKeyType            `json:"aws_key_type,omitempty"`
 	AwsApiType                            AwsApiType            `json:"aws_api_type,omitempty"`
 	UpstreamModelUpdateCheckEnabled       bool                  `json:"upstream_model_update_check_enabled,omitempty"`        // 是否检测上游模型更新
@@ -319,13 +283,6 @@ type ChannelOtherSettings struct {
 	// rejection. Empty follows the default allow policy. Accepted values:
 	// "", "allow", "safe", "strict".
 	ToolLossPolicy string `json:"tool_loss_policy,omitempty"`
-	// PluginConfig is the config a type-61 channel gives its plugin, checked
-	// against the plugin's meta.channelConfig when the channel is saved.
-	PluginConfig json.RawMessage `json:"plugin_config,omitempty"`
-	// PluginRoutes switches relay routes of a type-61 channel's plugin on or
-	// off, keyed by route (see pluginkit.RelayRouteKey). Only entries that
-	// differ from the route's default are kept.
-	PluginRoutes map[string]bool `json:"plugin_routes,omitempty"`
 }
 
 func (s *ChannelOtherSettings) IsOpenRouterEnterprise() bool {

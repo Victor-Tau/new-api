@@ -9,7 +9,6 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 )
@@ -23,7 +22,7 @@ func withServiceTier(body []byte, value string) ([]byte, error) {
 }
 
 // FinalizeTextRequest applies the channel policy after conversion, filtering
-// and overrides so egress checks and logs see the tier sent upstream.
+// and overrides so logs see the tier sent upstream.
 func FinalizeTextRequest(c *gin.Context, info *relaycommon.RelayInfo, body []byte) ([]byte, *types.NewAPIError) {
 	if tier := info.ForcedServiceTier(c); tier != nil {
 		var err error
@@ -31,9 +30,6 @@ func FinalizeTextRequest(c *gin.Context, info *relaycommon.RelayInfo, body []byt
 		if err != nil {
 			return nil, newConvertRequestFailedError(c, info, err)
 		}
-	}
-	if apiErr := requestplugin.Egress(c, info, body); apiErr != nil {
-		return nil, apiErr
 	}
 	observeUpstreamServiceTier(info, body, nil)
 	return body, nil
@@ -51,7 +47,7 @@ func mappedPassthroughBody(c *gin.Context, info *relaycommon.RelayInfo, storage 
 		return nil, types.NewError(err, types.ErrorCodeReadRequestBodyFailed, types.ErrOptionWithSkipRetry())
 	}
 	if strings.HasPrefix(c.ContentType(), "multipart/form-data") {
-		body, err = requestplugin.MapFormModel(c.GetHeader("Content-Type"), body, info.UpstreamModelName)
+		body, err = mapFormModel(c.GetHeader("Content-Type"), body, info.UpstreamModelName)
 	} else {
 		doc := ojson.NewDoc(body)
 		if info.IsModelMapped {
@@ -75,12 +71,6 @@ func mappedPassthroughBody(c *gin.Context, info *relaycommon.RelayInfo, storage 
 func prepareTextPassthrough(c *gin.Context, info *relaycommon.RelayInfo, original common.BodyStorage) (common.ReplayableBody, io.Closer, *types.NewAPIError) {
 	storage, apiErr := mappedPassthroughBody(c, info, original)
 	if apiErr != nil {
-		return nil, nil, apiErr
-	}
-	if apiErr := requestplugin.PassThrough(c, info, storage); apiErr != nil {
-		if storage != original {
-			storage.Close()
-		}
 		return nil, nil, apiErr
 	}
 	observeUpstreamServiceTier(info, nil, storage)

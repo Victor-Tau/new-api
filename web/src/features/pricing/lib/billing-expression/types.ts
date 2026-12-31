@@ -47,7 +47,6 @@ export const BILLING_FUNCTIONS: Readonly<Record<string, number>> = {
   param: 1,
   header: 1,
   has: 2,
-  u: 1,
   hour: 1,
   minute: 1,
   weekday: 1,
@@ -131,14 +130,12 @@ export type BillingSimulationContext = {
   tokens?: Partial<Record<TokenVariable, number>>
   /** Absent means unknown. An explicitly provided empty request means empty. */
   request?: { body?: unknown; headers?: Record<string, string> }
-  usage?: Record<string, unknown>
   now?: Date
 }
 export type BillingEvaluationResult =
   | ExpressionFailure
   | {
       status: 'success'
-      /** Token expressions are unscaled; task expressions already return cost. */
       cost: number
       billingUnit: 'token' | 'request'
       fixedPrice?: number

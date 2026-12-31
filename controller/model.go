@@ -14,7 +14,6 @@ import (
 	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/internal/publication"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay"
 	"github.com/QuantumNous/new-api/relay/channel/ai360"
 	"github.com/QuantumNous/new-api/relay/channel/lingyiwanwu"
@@ -106,9 +105,6 @@ func init() {
 		}
 		apiType, success := common.ChannelType2APIType(i)
 		if !success || apiType == constant.APITypeAIProxyLibrary {
-			if models := channelTypePluginModels(i); len(models) > 0 {
-				channelId2Models[i] = models
-			}
 			continue
 		}
 		meta := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
@@ -117,29 +113,10 @@ func init() {
 		adaptor := relay.GetAdaptor(apiType)
 		adaptor.Init(meta)
 		channelId2Models[i] = adaptor.GetModelList()
-		if len(channelId2Models[i]) == 0 {
-			if models := channelTypePluginModels(i); len(models) > 0 {
-				channelId2Models[i] = models
-			}
-		}
 	}
 	openAIModels = lo.UniqBy(openAIModels, func(m dto.OpenAIModels) string {
 		return m.Id
 	})
-}
-
-// channelTypePluginModels lists the models of every plugin declaring a
-// built-in channel type, each once, in plugin key order.
-func channelTypePluginModels(channelType int) []string {
-	var models []string
-	for _, plugin := range jsplugin.DefaultRegistry.PluginsByChannelType(channelType) {
-		for _, name := range plugin.Meta.Models {
-			if !slices.Contains(models, name) {
-				models = append(models, name)
-			}
-		}
-	}
-	return models
 }
 
 func channelOwnerName(channelType int) string {
@@ -244,7 +221,7 @@ func getModelListGroups(c *gin.Context) (modelListGroups, error) {
 }
 
 // modelListPolicy applies the same token and pricing visibility rules to
-// the host model lists and to plugin-native model discovery.
+// the model lists.
 type modelListPolicy struct {
 	projected bool
 	limited   bool
@@ -435,14 +412,6 @@ func DashboardListModels(c *gin.Context) {
 	modelsByChannel := make(map[int][]string, len(channelId2Models))
 	for channelType, models := range channelId2Models {
 		modelsByChannel[channelType] = append([]string(nil), models...)
-	}
-	for channelType := 1; channelType < constant.ChannelTypeDummy; channelType++ {
-		if channelType == constant.ChannelTypeCPR {
-			continue
-		}
-		if models := channelTypePluginModels(channelType); len(models) > 0 {
-			modelsByChannel[channelType] = models
-		}
 	}
 	c.JSON(200, gin.H{
 		"success": true,

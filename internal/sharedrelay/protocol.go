@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 )
@@ -76,15 +75,12 @@ type Receipt struct {
 	HTTPStatus int    `json:"http_status,omitempty"`
 }
 
-type PluginAudit = relaycommon.RequestPluginAudit
-
 // Data frames are transient. A replay returns only the terminal receipt.
 type frame struct {
-	Audit       *PluginAudit `json:"plugin_audit,omitempty"`
-	Data        []byte       `json:"-"`
-	ContentType string       `json:"content_type,omitempty"`
-	Status      int          `json:"status,omitempty"`
-	Receipt     *Receipt     `json:"receipt,omitempty"`
+	Data        []byte   `json:"-"`
+	ContentType string   `json:"content_type,omitempty"`
+	Status      int      `json:"status,omitempty"`
+	Receipt     *Receipt `json:"receipt,omitempty"`
 }
 
 func Digest(parts ...[]byte) string {

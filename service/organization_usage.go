@@ -26,7 +26,6 @@ type organizationUsage struct {
 	ClientIP          string                   `json:"client_ip,omitempty"`
 	BaseQuota         float64                  `json:"base_quota"`
 	IsStream          bool                     `json:"is_stream,omitempty"`
-	TaskFacts         []any                    `json:"task_facts,omitempty"`
 	PromptTokens      int                      `json:"prompt_tokens"`
 	CompletionTokens  int                      `json:"completion_tokens"`
 	CacheTokens       int                      `json:"cache_tokens,omitempty"`

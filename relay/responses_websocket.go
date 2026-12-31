@@ -2,7 +2,6 @@ package relay
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -24,13 +23,11 @@ import (
 	"github.com/QuantumNous/new-api/internal/publication"
 	"github.com/QuantumNous/new-api/middleware"
 	appmodel "github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/pkg/wsmanager"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
-	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -312,13 +309,8 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	started := time.Now()
 	var info *relaycommon.RelayInfo
 	billingPrepared := false
-	var ingressSteps []relaycommon.RequestPluginStep
-	var ingressRecord []relaycommon.RequestPluginRecord
 	var channelID int
 	var errorLogged bool
-	// stopErr is the error the client gets for a response a request plugin
-	// stopped while checking its text.
-	var stopErr *types.NewAPIError
 	var completed bool
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -330,23 +322,20 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		}
 		if info == nil && modelName != "" {
 			info = &relaycommon.RelayInfo{OriginModelName: modelName, UsingGroup: common.GetContextKeyString(c, appconstant.ContextKeyUsingGroup), StartTime: started}
-			info.SetRequestPluginIngress(ingressSteps, ingressRecord)
 		}
 		if state.transfer != nil {
-			state.transfer.Finish(completed && apiErr == nil && stopErr == nil, common.GetRelayTiming(c).FirstOutputMS())
+			state.transfer.Finish(completed && apiErr == nil, common.GetRelayTiming(c).FirstOutputMS())
 		}
 		// Local encoder pressure carries no evidence about upstream health.
 		if s.transferEpoch == "" || !c.GetBool("cpr_local_busy") {
 			perfmetrics.RecordRelayResult(c.Request.Context(), info, apiErr)
 		}
 		if !errorLogged {
-			service.RecordRelayFailure(c, channelID, cmp.Or(apiErr, stopErr), info)
+			service.RecordRelayFailure(c, channelID, apiErr, info)
 		}
 		if info != nil && billingPrepared {
 			apiErr = RefundFailedRequestBilling(c, info, apiErr)
 		}
-		// The request plugins' report hooks get the response once it settled.
-		requestplugin.Report(c, types.RelayFormatOpenAIResponses, info, ingressRecord, cmp.Or(apiErr, stopErr))
 	}()
 	if modelName == "" {
 		return newResponsesWSInvalidRequestError(errors.New("model is required"))
@@ -354,17 +343,6 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	common.SetContextKey(c, appconstant.ContextKeyOriginalModel, modelName)
 	common.SetContextKey(c, appconstant.ContextKeyRequestStartTime, time.Now())
 	service.CaptureClientRequest(c, dto.RequestTypeWebSocket)
-	// As on HTTP, the request plugins' ingress reads the create before the
-	// model access and channel checks; a changed body is decoded again.
-	changed, ingressSteps, ingressRecord, ingressErr := requestplugin.SocketIngress(c, types.RelayFormatOpenAIResponses)
-	if ingressErr != nil {
-		return ingressErr
-	}
-	if changed {
-		if apiErr = reloadResponsesWSCreate(c, &create); apiErr != nil {
-			return apiErr
-		}
-	}
 	if apiErr = checkResponsesWSModelAccess(c, modelName); apiErr != nil {
 		return apiErr
 	}
@@ -390,7 +368,6 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		channelID = s.lockedChannelID
 		info = relaycommon.GenRelayInfoResponsesWebSocket(c, &create.Request, create.Body)
 		info.IsStream = true
-		info.SetRequestPluginIngress(ingressSteps, ingressRecord)
 		if apiErr = PrepareRequestBilling(c, info); apiErr != nil {
 			return apiErr
 		}
@@ -431,7 +408,6 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			if info == nil {
 				info = relaycommon.GenRelayInfoResponsesWebSocket(c, &create.Request, create.Body)
 				info.IsStream = true
-				info.SetRequestPluginIngress(ingressSteps, ingressRecord)
 				if apiErr = PrepareRequestBilling(c, info); apiErr != nil {
 					return apiErr
 				}
@@ -501,7 +477,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				s.lockedCPRUserGroup = common.GetContextKeyString(c, appconstant.ContextKeyUserGroup)
 				s.lockedCPRTokenGroup = common.GetContextKeyString(c, appconstant.ContextKeyTokenGroup)
 			}
-			s.lockedRoute, _ = connectionOtherSettings(c, channel).AdvancedCustom.MatchPathForModel(c.Request.URL.Path, modelName)
+			s.lockedRoute, _ = channel.GetOtherSettings().AdvancedCustom.MatchPathForModel(c.Request.URL.Path, modelName)
 			s.lockedContext = make(map[appconstant.ContextKey]any)
 			for _, key := range []appconstant.ContextKey{
 				appconstant.ContextKeyChannelId, appconstant.ContextKeyChannelName, appconstant.ContextKeyChannelType,
@@ -509,7 +485,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				appconstant.ContextKeyChannelParamOverride, appconstant.ContextKeyChannelHeaderOverride, appconstant.ContextKeyChannelOrganization,
 				appconstant.ContextKeyChannelAutoBan, appconstant.ContextKeyChannelModelMapping, appconstant.ContextKeyChannelStatusCodeMapping,
 				appconstant.ContextKeyChannelIsMultiKey, appconstant.ContextKeyChannelMultiKeyIndex, appconstant.ContextKeyChannelKey, appconstant.ContextKeyChannelBaseUrl,
-				appconstant.ContextKeyUpstreamRequestOrigin, appconstant.ContextKeyProviderPlugin,
+				appconstant.ContextKeyUpstreamRequestOrigin,
 			} {
 				if value, ok := c.Get(string(key)); ok {
 					s.lockedContext[key] = value
@@ -529,48 +505,11 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 		info.ObserveOutboundModel(field.Str)
 	}
 
-	// The request plugins' reply check reads the text of the response before
-	// the client gets it; without a reply or report instance the events go
-	// out untouched.
-	socket := requestplugin.ResponsesSocket(c, info, func(message []byte) {
-		if err := s.writeClient(websocket.TextMessage, message); err != nil {
-			s.shutdown(websocket.CloseInternalServerErr, "")
-			return
-		}
-		// Reply plugins may buffer, mask or discard the original delta.
-		var delivered dto.ResponsesStreamResponse
-		if common.Unmarshal(message, &delivered) == nil {
-			helper.RecordResponsesOutput(c, &delivered)
-		}
-	})
-	// terminalOf is the event that ends the response for the client: the
-	// reply check reads the rest of the text first, and a response it
-	// stopped ends with the error instead.
 	var responseID string
 	terminalOf := func(incoming responsesWSMessage) *responsesWSMessage {
-		if socket != nil && stopErr == nil && incoming.kind == websocket.TextMessage {
-			if body := socket.Terminal(incoming.body); body != nil {
-				incoming.body = body
-			}
-			stopErr = socket.Stopped()
-		}
-		if stopErr == nil {
-			incoming.body = service.RiskClientPayload(c, incoming.body)
-			return &incoming
-		}
-		openAIErr := stopErr.ToOpenAIError(common.UpstreamAddresses(c)...)
-		body, _ := common.Marshal(&responsesWSErrorEvent{Type: "error", Status: stopErr.StatusCode, EventID: create.EventID, StreamID: create.StreamID, ResponseID: responseID, Error: &openAIErr})
-		return &responsesWSMessage{kind: websocket.TextMessage, body: body}
+		incoming.body = service.RiskClientPayload(c, incoming.body)
+		return &incoming
 	}
-	// finishSocket ends the reply check of a response that ended without
-	// its terminal event.
-	finishSocket := func() {
-		if socket != nil && stopErr == nil {
-			socket.Finish()
-			stopErr = socket.Stopped()
-		}
-	}
-
 	accumulator := service.NewResponsesUsageAccumulator(info)
 	info.StreamStatus = relaycommon.NewStreamStatus()
 	info.StreamStatus.RequireTerminal()
@@ -586,15 +525,12 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 	var pendingControl []byte
 	var sentControl []byte
 	awaitingInterruptAck := false
-	// cancelled is set once the response.cancel of a stop went upstream.
-	cancelled := false
 	for {
 		select {
 		case incoming := <-state.inbox:
 			idle.Reset(timeout)
 			if incoming.err != nil {
 				attempt.Failed()
-				finishSocket()
 				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonScannerErr, incoming.err)
 				state.closeCode, state.closeReason = websocket.CloseInternalServerErr, "upstream connection closed"
 				ConsumeResponsesQuota(c, info, accumulator.Finish())
@@ -658,11 +594,8 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 							sentControl = nil
 							awaitingInterruptAck = false
 						}
-						// A stopped response sends nothing more before its error.
-						if stopErr == nil {
-							if err := s.writeClient(incoming.kind, incoming.body); err != nil {
-								s.shutdown(websocket.CloseInternalServerErr, "")
-							}
+						if err := s.writeClient(incoming.kind, incoming.body); err != nil {
+							s.shutdown(websocket.CloseInternalServerErr, "")
 						}
 						continue
 					}
@@ -756,18 +689,13 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				ConsumeResponsesQuota(c, info, accumulator.Finish())
 				return nil
 			}
-			if stopErr == nil {
-				if currentEvent {
-					incoming.body = service.RiskClientPayload(c, incoming.body)
-				}
-				if socket != nil && incoming.kind == websocket.TextMessage {
-					socket.Event(incoming.body)
-					stopErr = socket.Stopped()
-				} else if err := s.writeClient(incoming.kind, incoming.body); err != nil {
-					s.shutdown(websocket.CloseInternalServerErr, "")
-				} else if currentEvent {
-					helper.RecordResponsesOutput(c, &event.ResponsesStreamResponse)
-				}
+			if currentEvent {
+				incoming.body = service.RiskClientPayload(c, incoming.body)
+			}
+			if err := s.writeClient(incoming.kind, incoming.body); err != nil {
+				s.shutdown(websocket.CloseInternalServerErr, "")
+			} else if currentEvent {
+				helper.RecordResponsesOutput(c, &event.ResponsesStreamResponse)
 			}
 			if accepted && pendingControl != nil {
 				if err := s.writeTarget(websocket.TextMessage, pendingControl); err != nil {
@@ -776,28 +704,7 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 				sentControl = pendingControl
 				pendingControl = nil
 			}
-			if stopErr != nil && !cancelled && sentControl == nil {
-				// A stop ends the response as a client cancel does; the
-				// upstream terminal settles it and the client gets the error.
-				cancelled = true
-				cancel := map[string]string{"type": "response.cancel", "event_id": "evt_" + common.GetUUID()}
-				if responseID != "" {
-					cancel["response_id"] = responseID
-				}
-				if create.StreamID != "" {
-					cancel["stream_id"] = create.StreamID
-				}
-				body, _ := common.Marshal(cancel)
-				if err := s.writeTarget(websocket.TextMessage, body); err != nil {
-					s.shutdown(websocket.CloseInternalServerErr, "")
-				}
-				sentControl = body
-			}
 		case control := <-state.controls:
-			if stopErr != nil {
-				// The response is already ending.
-				continue
-			}
 			if pendingControl != nil || sentControl != nil {
 				if control.interruptResponseID == "" {
 					s.sendError(c, control.eventID, control.streamID, newResponsesWSInvalidRequestError(errors.New("a response control event is already pending")))
@@ -818,7 +725,6 @@ func (s *responsesWSSession) runCall(c *gin.Context, state *responsesWSCallState
 			awaitingInterruptAck = control.interruptResponseID != ""
 		case <-idle.C:
 			attempt.Failed()
-			finishSocket()
 			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, context.DeadlineExceeded)
 			state.closeCode, state.closeReason = websocket.CloseInternalServerErr, "upstream response timed out"
 			ConsumeResponsesQuota(c, info, accumulator.Finish())
@@ -900,10 +806,7 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 	// this model. Only the fields that shape the upstream handshake force a
 	// reconnect: target path, protocol conversion and credential placement.
 	// Other channel types match the zero route on both sides.
-	if pinned, ok := s.lockedContext[appconstant.ContextKeyProviderPlugin]; ok {
-		c.Set(string(appconstant.ContextKeyProviderPlugin), pinned)
-	}
-	otherSettings := connectionOtherSettings(c, channel)
+	otherSettings := channel.GetOtherSettings()
 	route, matched := otherSettings.AdvancedCustom.MatchPathForModel(c.Request.URL.Path, model)
 	if channel.Type == appconstant.ChannelTypeCPR {
 		previous, ok := s.lockedContext[appconstant.ContextKeyChannelOtherSetting].(dto.ChannelOtherSettings)
@@ -920,7 +823,7 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 			return types.NewErrorWithStatusCode(errors.New("upstream connection settings changed; reconnect required"), types.ErrorCodeAccessDenied, http.StatusForbidden, types.ErrOptionWithSkipRetry())
 		}
 	}
-	requiresRoute := appconstant.SupportsProtectedCPRRoute(channel.Type) || channel.Type == appconstant.ChannelTypeTaskPlugin
+	requiresRoute := appconstant.SupportsProtectedCPRRoute(channel.Type)
 	if requiresRoute && !matched ||
 		strings.TrimSpace(route.UpstreamPath) != strings.TrimSpace(s.lockedRoute.UpstreamPath) ||
 		route.IsNative() != s.lockedRoute.IsNative() ||
@@ -977,42 +880,6 @@ func (s *responsesWSSession) restoreConnectionContext(c *gin.Context, model stri
 	policy := service.RequestPolicy(c)
 	policy.BeginAttempt(channel, s.lockedGroup)
 	policy.AddEvent(service.PolicyEvent{ChannelID: channel.Id, Decision: service.PolicyDecision{Action: "select", Reason: "pinned_channel", Source: "channel_constraint"}})
-	return nil
-}
-
-// connectionOtherSettings is the channel's other settings as its requests use
-// them: a task plugin channel runs on the relay routes of the plugin pinned
-// for the connection, with the channel's plugin config.
-func connectionOtherSettings(c *gin.Context, channel *appmodel.Channel) dto.ChannelOtherSettings {
-	otherSettings := channel.GetOtherSettings()
-	pinned, _ := common.GetContextKey(c, appconstant.ContextKeyProviderPlugin)
-	if plugin, ok := pinned.(jsplugin.PinnedPlugin); ok && channel.Type == appconstant.ChannelTypeTaskPlugin {
-		otherSettings.AdvancedCustom = plugin.Plugin.Meta.ChannelRelayConfig(plugin.Plugin.ChannelConfigFor(otherSettings.PluginConfig), otherSettings.PluginRoutes)
-	}
-	return otherSettings
-}
-
-// reloadResponsesWSCreate decodes a create body the request plugins' ingress
-// changed, with the checks the first decode applied.
-func reloadResponsesWSCreate(c *gin.Context, create *responsesWSCreateRequest) *types.NewAPIError {
-	storage, err := common.GetBodyStorage(c)
-	var body []byte
-	if err == nil {
-		body, err = storage.Bytes()
-	}
-	var request dto.OpenAIResponsesRequest
-	if err == nil {
-		err = common.Unmarshal(body, &request)
-	}
-	if err == nil && helper.ExceedsMaxTokensLimit(request.MaxOutputTokens) {
-		err = errors.New("max_output_tokens is invalid")
-	}
-	if err != nil {
-		return newResponsesWSInvalidRequestError(err)
-	}
-	request.Stream = nil
-	request.StreamOptions = nil
-	create.Request = request
 	return nil
 }
 

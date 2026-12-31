@@ -22,7 +22,7 @@ type WebAssets struct {
 	IndexPage []byte
 }
 
-func SetWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher gin.HandlerFunc) {
+func SetWebRouter(router *gin.Engine, assets WebAssets) {
 	if assets.Directory == "" {
 		assets.Directory = "web/dist"
 	}
@@ -30,12 +30,6 @@ func SetWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher gin.Han
 	compress := gzip.Gzip(gzip.DefaultCompression)
 
 	router.NoRoute(
-		func(c *gin.Context) {
-			site := model.RequestSite(c.Request.Context())
-			if pluginDispatcher != nil && site != nil && site.Kind == model.SiteRetail {
-				pluginDispatcher(c)
-			}
-		},
 		func(c *gin.Context) {
 			path := c.Request.URL.Path
 			if c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead {
@@ -117,15 +111,11 @@ func isConsolePage(site *model.Site, path string) bool {
 		if domain.Current() == domain.Platform && (path == "/forgot-password" || path == "/user/reset") {
 			return true
 		}
-		if len(parts) == 4 && parts[0] == "oauth" && parts[1] == "plugin" && parts[3] == "callback" {
-			return true
-		}
-
 		switch path {
 		case "/dashboard/organizations", "/dashboard/organization-users", "/dashboard/model-groups", "/dashboard/pricing", "/dashboard/billing",
 			"/demo/enterprise", "/demo/retail", "/administrators", "/billing/retail-pricing", "/billing/discounts", "/billing/topup-discounts", "/billing/vip", "/billing/referral", "/billing/group-pricing", "/billing/model-pricing",
-			"/setup", "/dashboard/users", "/dashboard/architecture", "/invoice-management", "/channels", "/request-processing", "/system-settings",
-			"/cpr-gateways", "/models", "/redemption-codes", "/subscriptions", "/task-plugins", "/system-info", "/risk-audit", "/users":
+			"/setup", "/dashboard/users", "/dashboard/architecture", "/invoice-management", "/channels", "/system-settings",
+			"/cpr-gateways", "/models", "/redemption-codes", "/subscriptions", "/system-info", "/risk-audit", "/users":
 			return true
 		}
 		if len(parts) == 2 && parts[0] == "models" {

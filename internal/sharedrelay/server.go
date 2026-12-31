@@ -30,12 +30,9 @@ type server struct {
 	now          func() time.Time
 	client       *http.Client
 	journal      journal
-	mu           sync.Mutex
 	admission    *admission
 	claiming     sync.Map
 	beforeCommit func(*entry) error
-	tasks        map[attemptKey]*preparedTask
-	taskBytes    int
 }
 
 func Register(ctx context.Context, mux *http.ServeMux, dir string, current func() (*publication.Snapshot, error)) error {
@@ -72,7 +69,6 @@ func (s *server) register(mux *http.ServeMux) {
 	s.admission = newAdmission()
 
 	s.registerMJ(mux)
-	s.registerTasks(mux)
 	mux.HandleFunc("POST "+planPath, serve(s.plan))
 	mux.Handle("POST "+executePath, publication.Hold(http.HandlerFunc(s.serveExecution)))
 	mux.HandleFunc("POST "+receiptPath, serve(s.receipt))

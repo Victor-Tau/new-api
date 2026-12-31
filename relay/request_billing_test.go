@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -18,7 +19,23 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
+
+func setupRelayChannelDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	previousDB := model.DB
+	previousCache := common.MemoryCacheEnabled
+	database := testdb.Open(t)
+	require.NoError(t, database.AutoMigrate(&model.Channel{}))
+	model.DB = database
+	common.MemoryCacheEnabled = false
+	t.Cleanup(func() {
+		model.DB = previousDB
+		common.MemoryCacheEnabled = previousCache
+	})
+	return database
+}
 
 // A stream the upstream ends without a single event is refunded only on a
 // channel that does not charge such failures, and it is logged even with

@@ -72,8 +72,6 @@ const SYNC_FIELDS = [
 type PriceLine = { label: string; value: string }
 type PriceGroup = { key: string; title?: string; lines: PriceLine[] }
 
-// Expression tiers in the lines the upstream price sync shows. A provider's
-// own expression is titled with its plugin key.
 function getExpressionGroups(
   expression: string,
   t: Translate,
@@ -133,12 +131,6 @@ function getPriceGroups(
     }
     const lines = getSyncPriceLines(values, t)
     if (lines.length > 0) groups.push({ key: '', lines })
-  }
-  const providers = Object.entries(snapshot.pluginBillingExpr ?? {}).sort(
-    ([a], [b]) => a.localeCompare(b)
-  )
-  for (const [plugin, expression] of providers) {
-    groups.push(...getExpressionGroups(expression, t, plugin))
   }
   return groups
 }

@@ -18,7 +18,6 @@ const (
 	EndpointTypeJinaRerank            = types.EndpointTypeJinaRerank
 	EndpointTypeImageGeneration       = types.EndpointTypeImageGeneration
 	EndpointTypeEmbeddings            = types.EndpointTypeEmbeddings
-	EndpointTypeOpenAIVideo           = types.EndpointTypeOpenAIVideo
 )
 
 // Model names the distributor assigns to /v1/tools/search and /v1/tools/fetch,

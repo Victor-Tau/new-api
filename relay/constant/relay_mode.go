@@ -35,8 +35,8 @@ const (
 	RelayModeAudioTranscription // whisper
 	RelayModeAudioTranslation   // whisper
 
-	RelayModeVideoFetchByID
-	RelayModeVideoSubmit
+	_ // Retired modes. Keep the remaining numeric identifiers stable.
+	_
 
 	RelayModeRerank
 

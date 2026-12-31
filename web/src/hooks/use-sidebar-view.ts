@@ -27,7 +27,6 @@ import type {
   SidebarBadges,
 } from '@/components/layout/types'
 import { useInvoiceCounts } from '@/features/invoices/hooks/use-invoice-counts'
-import { useModelPricingIssueBadge } from '@/features/system-settings/models/pricing-issues'
 import { toIntlLocale } from '@/i18n/languages'
 import { hasPermission } from '@/lib/admin-permissions'
 import { formatNumber } from '@/lib/format'
@@ -58,7 +57,6 @@ export function useSidebarView(): ResolvedSidebarView {
   const { t, i18n } = useTranslation()
   const pathname = useLocation({ select: (l) => l.pathname })
   const userRole = useAuthStore((s) => s.auth.user?.role)
-  const modelPricingBadge = useModelPricingIssueBadge()
   const billingRead = useAuthStore((s) =>
     hasPermission(s.auth.user, 'retail', 'billing_read')
   )
@@ -67,7 +65,6 @@ export function useSidebarView(): ResolvedSidebarView {
   )
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const badges: SidebarBadges = {
-    modelPricing: modelPricingBadge,
     invoices:
       counts.unconfirmed > 0
         ? formatNumber(counts.unconfirmed, locale)

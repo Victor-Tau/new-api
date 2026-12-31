@@ -34,10 +34,6 @@ import {
   type ModelRow,
 } from './model-pricing-snapshots'
 import { PriceChangeBadge, PriceChangeSummary } from './price-change-diff'
-import { PRICING_ISSUE_REASONS, type ModelPricingIssue } from './pricing-issues'
-
-export const TASK_PRICING_MODE_FILTER = 'tiered_expr_task'
-export const PRICE_ATTENTION_FILTER = 'needs-attention'
 
 const filterBySelectedValues = (
   rowValue: unknown,
@@ -53,9 +49,6 @@ type BuildModelRatioColumnsOptions = {
   onRestore: (name: string) => void
   onEdit: (model: ModelRow) => void
   deleteDisabled?: boolean
-  taskModelNames?: Set<string>
-  /** Task model prices the gateway reports a plugin cannot charge, by model. */
-  pricingIssues?: Map<string, ModelPricingIssue[]>
   t: (key: string, options?: Record<string, unknown>) => string
 }
 
@@ -64,8 +57,6 @@ export function buildModelRatioColumns({
   onRestore,
   onEdit,
   deleteDisabled,
-  taskModelNames,
-  pricingIssues,
   t,
 }: BuildModelRatioColumnsOptions): ColumnDef<ModelRow>[] {
   return [
@@ -98,24 +89,7 @@ export function buildModelRatioColumns({
         <DataTableColumnHeader column={column} title={t('Model name')} />
       ),
       cell: ({ row }) => {
-        const issues = pricingIssues?.get(row.original.name)
-        const isTaskModel = Boolean(taskModelNames?.has(row.original.name))
-        const hasConfiguredTaskPricing =
-          row.original.billingMode === 'tiered_expr' &&
-          Boolean(row.original.billingExpr)
-        // A price that needs attention must not look configured.
-        const showTaskPricingBadge =
-          !issues && isTaskModel && hasConfiguredTaskPricing
-        const showTieredBadge =
-          !issues && row.original.billingMode === 'tiered_expr' && !isTaskModel
-        const issueText = issues
-          ?.map((issue) =>
-            t('{{name}}: {{reason}}', {
-              name: issue.plugin_name,
-              reason: t(PRICING_ISSUE_REASONS[issue.reason]),
-            })
-          )
-          .join(' · ')
+        const showTieredBadge = row.original.billingMode === 'tiered_expr'
         const changeKind = getPriceChangeKind(row.original)
 
         return (
@@ -137,13 +111,6 @@ export function buildModelRatioColumns({
                   className='bg-muted text-foreground shrink-0 px-2 font-normal'
                 />
               ) : null}
-              {showTaskPricingBadge && !row.original.isDraftDeleted ? (
-                <StatusBadge
-                  label={t('Task pricing')}
-                  copyable={false}
-                  className='bg-muted text-foreground shrink-0 px-2 font-normal'
-                />
-              ) : null}
               {row.original.hasConflict && (
                 <StatusBadge
                   label={t('Conflict')}
@@ -152,31 +119,13 @@ export function buildModelRatioColumns({
                   className='shrink-0'
                 />
               )}
-              {issues ? (
-                <StatusBadge
-                  label={t('Price needs attention')}
-                  variant='warning'
-                  copyable={false}
-                  className='shrink-0'
-                />
-              ) : null}
             </div>
             {changeKind === 'modified' ? (
               <PriceChangeSummary row={row.original} />
             ) : null}
-            {issueText ? (
-              <span
-                className='text-muted-foreground truncate text-xs'
-                title={issueText}
-              >
-                {issueText}
-              </span>
-            ) : null}
           </div>
         )
       },
-      // The only option is PRICE_ATTENTION_FILTER.
-      filterFn: (row) => Boolean(pricingIssues?.has(row.original.name)),
       enableHiding: false,
     },
     {
@@ -189,20 +138,8 @@ export function buildModelRatioColumns({
           {t(getModeLabel(row.original.billingMode))}
         </span>
       ),
-      filterFn: (row, id, value) => {
-        if (filterBySelectedValues(row.getValue(id), value)) return true
-        if (
-          !Array.isArray(value) ||
-          !value.includes(TASK_PRICING_MODE_FILTER)
-        ) {
-          return false
-        }
-        return (
-          Boolean(taskModelNames?.has(row.original.name)) &&
-          row.original.billingMode === 'tiered_expr' &&
-          Boolean(row.original.billingExpr)
-        )
-      },
+      filterFn: (row, id, value) =>
+        filterBySelectedValues(row.getValue(id), value),
       meta: { label: t('Mode') },
     },
     {

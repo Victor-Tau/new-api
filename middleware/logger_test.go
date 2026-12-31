@@ -118,7 +118,12 @@ func TestSetUpLoggerOmitsQueryCredentialsTakenOutByHandlers(t *testing.T) {
 			gin.DefaultWriter = &output
 			router := gin.New()
 			SetUpLogger(router)
-			router.POST("/v1beta/models/:action", NativeRouteCredential("google"), func(c *gin.Context) {
+			router.POST("/v1beta/models/:action", func(c *gin.Context) {
+				q := c.Request.URL.Query()
+				q.Del("key")
+				c.Request.URL.RawQuery = q.Encode()
+				c.Next()
+			}, func(c *gin.Context) {
 				c.Status(http.StatusNoContent)
 			})
 			response := httptest.NewRecorder()

@@ -121,7 +121,7 @@ func siteRoute(c *gin.Context) {
 		return
 	}
 	route := c.FullPath()
-	// NoRoute has its own plugin and page policy.
+	// NoRoute has its own page policy.
 	if route == "" {
 		return
 	}
@@ -138,14 +138,10 @@ func siteAllows(kind, method, route string) bool {
 	if method == http.MethodGet && route == "/api/site/config" {
 		return kind == model.SitePlatform || kind == model.SiteOrganization
 	}
-	if kind == model.SiteOrganization && method == http.MethodHead && route == "/v1/tasks/:key/artifacts/:artifact_key/content" {
-		return true
-	}
 	if kind == model.SiteOrganization && method == http.MethodGet {
 		switch route {
 		case "/api/organization/registration", "/api/organization/overview", "/api/organization/usage", "/api/organization/ledger", "/api/organization/usage/export", "/api/organization/ledger/export", "/api/organization/reconciliation",
 			"/api/usage/token/", "/dashboard/billing/usage", "/dashboard/billing/subscription", "/v1/dashboard/billing/usage", "/v1/dashboard/billing/subscription",
-			"/v1/tasks/:key", "/v1/tasks/:key/artifacts", "/v1/tasks/:key/artifacts/:artifact_key/content",
 			"/v1/responses", "/v1/realtime", "/v1/models", "/v1/models/:model", "/v1/codex/models", "/v1beta/models", "/v1beta/openai/models",
 			"/api/user/self/groups", "/api/user/models", "/api/pricing":
 			return true
@@ -153,7 +149,7 @@ func siteAllows(kind, method, route string) bool {
 	}
 	if kind == model.SiteOrganization && method == http.MethodPost {
 		switch route {
-		case "/api/organization/register", "/v1/tasks/:key", "/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/messages", "/v1/embeddings", "/v1/audio/speech", "/v1/audio/transcriptions", "/v1/audio/translations", "/pg/chat/completions":
+		case "/api/organization/register", "/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/messages", "/v1/embeddings", "/v1/audio/speech", "/v1/audio/transcriptions", "/v1/audio/translations", "/pg/chat/completions":
 			return true
 		}
 	}
@@ -203,7 +199,6 @@ func siteAllows(kind, method, route string) bool {
 	if under(route,
 		"/api/log/self", "/api/log/token", "/api/audit/self", "/api/data/self",
 		"/api/data/flow/self", "/api/data/users/monthly-ranking", "/api/mj/self", "/api/task/self",
-		"/api/task/:task_id/artifacts",
 	) {
 		return retail
 	}
@@ -211,8 +206,8 @@ func siteAllows(kind, method, route string) bool {
 		return under(route,
 			"/api/demo/retail", "/api/demo/enterprise", "/api/admin/administrators", "/api/admin/model-groups", "/api/admin/organizations", "/api/setup", "/api/system-update", "/api/risk-audit", "/api/cpr-gateways",
 			"/api/status/test", "/api/invoice-management", "/api/option", "/api/custom-oauth-provider",
-			"/api/performance", "/api/ratio_sync", "/api/plugin", "/api/task_plugin_options",
-			"/api/request_plugin", "/api/channel", "/api/authz", "/api/redemption",
+			"/api/performance", "/api/ratio_sync",
+			"/api/channel", "/api/authz", "/api/redemption",
 			"/api/audit", "/api/log", "/api/system-task", "/api/data",
 			"/api/group", "/api/prefill_group", "/api/mj", "/api/task",
 			"/api/vendors", "/api/models", "/api/deployments",

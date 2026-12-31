@@ -19,12 +19,11 @@ RUN apk add --no-cache cargo gcc musl-dev binutils make
 WORKDIR /build
 
 ADD go.mod go.sum ./
-# relaykit, tokenkit and pluginkit are local submodules referenced via replace;
+# relaykit and tokenkit are local submodules referenced via replace;
 # their go.mod files must be present for go mod download to resolve the main
 # module graph.
 ADD relaykit/go.mod ./relaykit/go.mod
 ADD tokenkit/go.mod ./tokenkit/go.mod
-ADD pluginkit/go.mod ./pluginkit/go.mod
 RUN go mod download
 
 COPY . .
@@ -34,7 +33,7 @@ RUN test "$GOARCH" = amd64 && test "$(uname -m)" = x86_64 && \
     mkdir -p internal/cprgateway/dist && cp cpr-transfer/target/x86_64-unknown-linux-musl/release/cpr-transfer internal/cprgateway/dist/ && \
     readelf -l internal/cprgateway/dist/cpr-transfer > /tmp/cpr-headers && ! grep -q INTERP /tmp/cpr-headers
 COPY --from=builder /build/web/dist ./web/dist
-RUN go build -tags relay_rust,tokenkit_rust,netgo,osusergo,cpr_gateway -pgo="$(go list -m -f '{{.Dir}}' github.com/MoeForge/moejs)/default.pgo" -ldflags "-s -w -extldflags=-static -X 'github.com/QuantumNous/new-api/common.Version=$(if test -s VERSION; then cat VERSION; else echo v0.0.0; fi)'" -o new-api
+RUN go build -tags relay_rust,tokenkit_rust,netgo,osusergo,cpr_gateway -ldflags "-s -w -extldflags=-static -X 'github.com/QuantumNous/new-api/common.Version=$(if test -s VERSION; then cat VERSION; else echo v0.0.0; fi)'" -o new-api
 
 FROM debian:bookworm-slim@sha256:f06537653ac770703bc45b4b113475bd402f451e85223f0f2837acbf89ab020a
 

@@ -55,24 +55,6 @@ func TestManagement(t *testing.T) {
 	require.NoError(t, db.Create(&sites).Error)
 	mux := http.NewServeMux()
 	Register(mux)
-	if name != domain.Platform {
-		require.NoError(t, db.AutoMigrate(&model.Task{}))
-		require.NoError(t, db.Create(&[]model.Task{
-			{Platform: "plug", TaskID: "private-task", Status: model.TaskStatusSubmitted},
-			{Platform: "plug", TaskID: "finished", Status: model.TaskStatusSuccess},
-			{Platform: "plug", TaskID: "stopped", Status: model.TaskStatusFailure},
-		}).Error)
-		action := retailPluginUsage
-		if name == domain.Enterprise {
-			action = enterprisePluginUsage
-		}
-		assert.Equal(t, http.StatusForbidden, send(t, mux, action, 0, "not-root", nil).Code)
-		data, err := common.Marshal(command{Permission: authz.TaskPluginBind, Role: common.RoleRootUser, AdminID: 42, SiteID: 1, RequestID: common.NewRequestId(), OperationID: "counts", Reason: "review", Payload: common.RawMessage("null")})
-		require.NoError(t, err)
-		res := meshtest.Call(t, mux, domain.Platform, name, "/management/"+action, data)
-		require.Equal(t, http.StatusOK, res.Code)
-		assert.JSONEq(t, `{"plug":1}`, res.Body.String())
-	}
 	switch name {
 	case domain.Platform:
 		root := model.User{Username: "operator", Role: common.RoleRootUser, Password: "fixture"}

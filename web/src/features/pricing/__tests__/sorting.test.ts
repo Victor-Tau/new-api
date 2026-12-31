@@ -69,12 +69,6 @@ const models = [
     billing_mode: 'tiered_expr',
     billing_expr: 'tier("request", fixed(0.02))',
   }),
-  pricingModel('expr-task', {
-    billing_mode: 'tiered_expr',
-    billing_expr: 'tier("base", u("seconds") * 0.1)',
-    billing_usage_schema: { seconds: { type: 'number', unit: 'second' } },
-    billing_usage_examples: [{ label: '5s', facts: { seconds: 5 } }],
-  }),
 ]
 
 describe('price sorting', () => {
@@ -88,7 +82,6 @@ describe('price sorting', () => {
         'expr-long-context',
         'legacy-per-call',
         'expr-fixed',
-        'expr-task',
       ],
     ],
     [
@@ -100,7 +93,6 @@ describe('price sorting', () => {
         'expr-input-only',
         'legacy-per-call',
         'expr-fixed',
-        'expr-task',
       ],
     ],
     [
@@ -112,13 +104,11 @@ describe('price sorting', () => {
         'legacy-per-call',
         'expr-input-only',
         'expr-fixed',
-        'expr-task',
       ],
     ],
     [
       SORT_OPTIONS.REQUEST_PRICE_HIGH,
       [
-        'expr-task',
         'legacy-per-call',
         'expr-fixed',
         'legacy-ratio',
@@ -135,39 +125,6 @@ describe('price sorting', () => {
       )
     }
   )
-})
-
-test('sorts a plugin model by the token price its ordinary requests pay', () => {
-  // Ratio 0.25 is $0.5 / 1M input tokens; the plugin has no price.
-  const dualUse = pricingModel('dual-use', {
-    model_ratio: 0.25,
-    completion_ratio: 4,
-    billing_usage_schema: { seconds: { type: 'number', unit: 'second' } },
-    ordinary_pricing: true,
-    billing_plugin_variants: [
-      {
-        plugin_key: 'alpha',
-        plugin_name: 'Alpha',
-        billing_mode: 'tiered_expr',
-        billing_expr: '',
-        billing_usage_schema: { seconds: { type: 'number', unit: 'second' } },
-      },
-    ],
-  })
-  expect(
-    sortModels([...models, dualUse], SORT_OPTIONS.INPUT_PRICE_LOW).map(
-      (m) => m.model_name
-    )
-  ).toEqual([
-    'expr-input-only',
-    'dual-use',
-    'expr-tokens',
-    'legacy-ratio',
-    'expr-long-context',
-    'legacy-per-call',
-    'expr-fixed',
-    'expr-task',
-  ])
 })
 
 describe('model order sorting', () => {

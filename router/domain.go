@@ -53,7 +53,7 @@ func DomainRouter(engine *gin.Engine, owner string, assets WebAssets) http.Handl
 		group := engine.Group("/api/option/publication", middleware.DisableCache(), middleware.RootAuth())
 		group.GET("", inspectPolicy)
 		group.POST("", middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimit(), publishPolicy)
-		SetWebRouter(engine, assets, nil)
+		SetWebRouter(engine, assets)
 	} else {
 		engine.GET("/api/site/bootstrap", middleware.DisableCache(), func(c *gin.Context) {
 			site := model.RequestSite(c.Request.Context())
@@ -67,12 +67,6 @@ func DomainRouter(engine *gin.Engine, owner string, assets WebAssets) http.Handl
 			}
 		})
 		SetRelayRouter(engine)
-		SetTaskPluginProtocolRouter(engine)
-		SetVideoRouter(engine)
-		SetTaskRouter(engine)
-		if owner == domain.Retail {
-			engine.NoRoute(SetPluginRouter(engine), func(c *gin.Context) { c.AbortWithStatus(http.StatusNotFound) })
-		}
 	}
 	return dispatchSite(engine, owner)
 }

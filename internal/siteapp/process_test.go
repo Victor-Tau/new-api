@@ -3,6 +3,8 @@ package siteapp_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net"
 	"net/http"
@@ -113,6 +115,10 @@ func testDomainProcesses(t *testing.T, browser bool) {
 		return l.Addr().String()
 	}
 	services := map[string]*process{}
+	previous := os.Getenv("TEST_PREVIOUS_DOMAIN_INIT")
+	if previous != "" {
+		require.True(t, filepath.IsAbs(previous))
+	}
 	for _, name := range []string{domain.Platform, domain.Retail, domain.Enterprise, domain.Relay} {
 		p := &process{dir: t.TempDir()}
 		services[name] = p
@@ -138,7 +144,11 @@ func testDomainProcesses(t *testing.T, browser bool) {
 		if name == domain.Enterprise {
 			p.env = append(p.env, "ORG_SQL_DSN="+directory)
 		}
-		init := exec.CommandContext(t.Context(), filepath.Join(bin, "domain-init"), name)
+		initializer := filepath.Join(bin, "domain-init")
+		if previous != "" {
+			initializer = previous
+		}
+		init := exec.CommandContext(t.Context(), initializer, name)
 		init.Dir, init.Env = p.dir, p.env
 		out, err := init.CombinedOutput()
 		require.NoError(t, err, "%s", out)
@@ -168,6 +178,11 @@ func testDomainProcesses(t *testing.T, browser bool) {
 	var runBrowser func(string)
 	if browser {
 		runBrowser = demoBrowser(t, platform, platformDB, stores)
+	}
+	var baseVersion int64
+	if previous != "" {
+		baseVersion = 7
+		seedPreviousRelease(t, services, stores, platformDB, baseVersion)
 	}
 	verifyMJ := midjourneyFixture(t, platformDB, relay, retail, stores[domain.Retail])
 	start(domain.Platform)
@@ -217,9 +232,20 @@ func testDomainProcesses(t *testing.T, browser bool) {
 		require.Equal(t, 404, retail.status("/acme/api/status"))
 	}
 	verifySites()
+	for _, old := range []string{"/platform/task-plugins", "/platform/request-processing", "/platform/oauth/plugin/old/callback", "/platform/api/plugin/task", "/platform/api/task_plugin_options", "/platform/api/request_plugin/instances", "/platform/api/option/model_pricing/issues"} {
+		require.Equal(t, http.StatusNotFound, platform.status(old), old)
+	}
+	for _, route := range []string{"/v1/tasks/old", "/v1/videos/old/content", "/v1/responses/old", "/api/task/old/artifacts", "/old/jobs/id"} {
+		require.Equal(t, http.StatusNotFound, retail.status("/retail"+route), route)
+		require.Equal(t, http.StatusNotFound, enterprise.status("/acme"+route), route)
+	}
 	publish := func() {
 		draft, err := publication.Inspect(platformDB, 0)
 		require.NoError(t, err)
+		data, err := common.Marshal(draft)
+		require.NoError(t, err)
+		require.NotContains(t, string(data), "old-script-marker")
+		require.NotContains(t, string(data), "plugins")
 		_, err = publication.Publish(platformDB, 1, uuid.NewString(), draft.Approval)
 		require.NoError(t, err)
 	}
@@ -230,14 +256,14 @@ func testDomainProcesses(t *testing.T, browser bool) {
 		}, 30*time.Second, 250*time.Millisecond)
 	}
 	publish()
-	waitFor(1, 2)
+	waitFor(baseVersion+1, 2)
 	verifySites()
 	if browser {
 		runBrowser(op.InitialPassword)
 		return
 	}
 	start(domain.Relay)
-	waitFor(1, 3)
+	waitFor(baseVersion+1, 3)
 	require.FileExists(t, filepath.Join(relay.dir, "policy.json"))
 	platform.stop(t)
 	for _, p := range []*process{relay, retail, enterprise} {
@@ -262,9 +288,9 @@ func testDomainProcesses(t *testing.T, browser bool) {
 	relay.stop(t)
 	verifySites()
 	publish()
-	waitFor(2, 2)
+	waitFor(baseVersion+2, 2)
 	start(domain.Relay)
-	waitFor(2, 3)
+	waitFor(baseVersion+2, 3)
 	verifyMJ()
 	checkFederatedLogs(t, platform, enterprise, platformDB, stores, site, reader)
 }
@@ -490,5 +516,45 @@ func midjourneyFixture(t *testing.T, platform *gorm.DB, relay, retail *process, 
 		require.Contains(t, data, "1234")
 		code, _ = call("GET", "image/"+first, "", token.Key)
 		require.Equal(t, 404, code)
+	}
+}
+
+// Run the same service and browser checks after a previous release created
+// the schemas. Seed inert markers rather than executing any old code.
+func seedPreviousRelease(t *testing.T, services map[string]*process, stores map[string]string, platform *gorm.DB, version int64) {
+	t.Helper()
+	expires := time.Now().Add(time.Hour).Unix()
+	require.NoError(t, platform.Create(&publication.PolicyRelease{Version: version, ExpiresAt: expires, RequestID: "older-release"}).Error)
+	for name, p := range services {
+		p.env = append(p.env, "TASK_PLUGIN_ENABLED=true", "PLUGIN_CONCURRENCY=4")
+		if name == domain.Platform {
+			require.NoError(t, platform.Exec("INSERT INTO task_plugins (key,api_version,version,source,source_hash,enabled,active,created_at) VALUES (?,1,?,?,?,true,true,1)", "old", "1.0.0", "old-script-marker", "invalid").Error)
+			require.NoError(t, platform.Create(&model.Option{Key: "TaskPluginEnabled", Value: "true"}).Error)
+			require.NoError(t, platform.Create(&model.Channel{Id: 66, Type: 61, Status: common.ChannelStatusEnabled, Models: "old", Group: "VIP0", Name: "obsolete", Setting: new(`{"task_plugin_key":"old"}`)}).Error)
+			continue
+		}
+		raw, err := common.Marshal(map[string]any{"target": name, "version": version, "expires_at": expires, "plugins": map[string]any{"overrides": []any{map[string]string{"source": "old-script-marker", "key": "old"}}}})
+		require.NoError(t, err)
+		sum := sha256.Sum256(raw)
+		checksum := hex.EncodeToString(sum[:])
+		body, err := common.Marshal(map[string]any{"checksum": checksum, "payload": common.RawMessage(raw)})
+		require.NoError(t, err)
+		require.NoError(t, platform.Create(&publication.PolicyDelivery{Version: version, Target: name, Checksum: checksum, Body: body}).Error)
+		if name == domain.Relay {
+			require.NoError(t, os.WriteFile(filepath.Join(p.dir, "policy.json"), body, 0600))
+			continue
+		}
+		db, err := gorm.Open(postgres.Open(stores[name]))
+		require.NoError(t, err)
+		pool, err := db.DB()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = pool.Close() })
+		require.NoError(t, db.Create(&publication.InstalledPolicy{ID: 1, Body: body}).Error)
+		require.NoError(t, db.Exec("INSERT INTO task_dispatches (attempt_id, task_id, state, reserved) VALUES ('unknown','legacy-task','pending',200)").Error)
+		t.Cleanup(func() {
+			var n int64
+			require.NoError(t, db.Table("task_dispatches").Where("attempt_id = 'unknown' AND state='pending' AND reserved=200").Count(&n).Error)
+			require.EqualValues(t, 1, n)
+		})
 	}
 }

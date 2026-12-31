@@ -29,14 +29,8 @@ import {
 import type { ModelOrder, PricingModel } from '../types'
 import { compileBillingExpression } from './billing-expression/parser'
 import { visitExpression } from './billing-expression/types'
-import {
-  getCardExamplePrice,
-  getDynamicPricingSummary,
-  hasTaskUsageSchema,
-  isUnconfiguredTaskUsageModel,
-} from './dynamic-price'
+import { getDynamicPricingSummary } from './dynamic-price'
 import { isTokenBasedModel } from './model-helpers'
-import { withBasePricing } from './plugin-pricing'
 import { calculateTokenPrice } from './price'
 
 // ----------------------------------------------------------------------------
@@ -88,9 +82,7 @@ export function filterByGroup(
 export function getModelQuotaType(
   listedModel: PricingModel
 ): Exclude<QuotaTypeOption, 'all'> | undefined {
-  const model = withBasePricing(listedModel)
-  // Task-usage models retain their own category.
-  if (hasTaskUsageSchema(model)) return QUOTA_TYPES.TASK
+  const model = listedModel
 
   if (model.billing_mode === 'tiered_expr' && model.billing_expr) {
     const compiled = compileBillingExpression(model.billing_expr)
@@ -157,18 +149,14 @@ const PRICE_SORTS: Partial<
 
 /**
  * Base USD price shown on the model card: input/output per 1M tokens, request
- * per call (task models use their first usage example). Undefined when the
+ * per call. Undefined when the
  * model has no price of that kind.
  */
 function getSortPrice(
   listedModel: PricingModel,
   kind: SortPriceKind
 ): number | undefined {
-  const model = withBasePricing(listedModel)
-  if (kind === 'request') {
-    const example = getCardExamplePrice(model, { tokenUnit: 'M' })
-    if (example) return example.total
-  }
+  const model = listedModel
   const summary = getDynamicPricingSummary(model, { tokenUnit: 'M' })
   if (kind === 'request') {
     if (summary) {
@@ -184,7 +172,7 @@ function getSortPrice(
       (entry) => entry.field === field && entry.unit === 'token'
     )?.value
   }
-  if (!isTokenBasedModel(model) || isUnconfiguredTaskUsageModel(model)) {
+  if (!isTokenBasedModel(model)) {
     return undefined
   }
   return calculateTokenPrice(model, kind, 1)

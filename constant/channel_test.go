@@ -7,6 +7,10 @@ import (
 )
 
 func TestGetChannelBaseURLIsBoundsSafe(t *testing.T) {
-	assert.Empty(t, GetChannelBaseURL(ChannelTypeTaskPlugin))
+	for _, id := range []int{36, 50, 52, 54, 55, 61} {
+		assert.True(t, IsRetiredChannelType(id))
+		assert.Empty(t, GetChannelBaseURL(id))
+		assert.NotContains(t, ChannelTypeNames, id)
+	}
 	assert.Empty(t, GetChannelBaseURL(9999))
 }

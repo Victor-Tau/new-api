@@ -15,7 +15,6 @@ import (
 	"github.com/QuantumNous/new-api/internal/publication"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
@@ -28,7 +27,6 @@ const SocketOpeningFrame = "relay_opening_frame"
 // identity. The subject is an opaque site-scoped partition for CPR caching.
 // No customer bearer, upstream key, URL or browser subprotocol is forwarded.
 type SocketGrant struct {
-	IngressGroup  string      `json:"ingress_group,omitempty"`
 	SiteID        int         `json:"site_id"`
 	ChannelID     int         `json:"channel_id"`
 	Version       int64       `json:"version"`
@@ -73,9 +71,8 @@ func dialExecutionSocket(c *gin.Context, info *relaycommon.RelayInfo, attempt *c
 		return nil, failure
 	}
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s/%d/%d/%d", domain.Current(), site.ID, info.UserId, info.TokenId)))
-	early, group := requestplugin.AttemptGroups(c, info.UsingGroup)
-	grant := SocketGrant{IngressGroup: early, SiteID: site.ID, ChannelID: info.ChannelId, Version: current.Version, RequestID: info.RequestId,
-		Subject: hex.EncodeToString(sum[:]), Model: info.OriginModelName, Group: group, Header: socketHeaders(c.Request.Header)}
+	grant := SocketGrant{SiteID: site.ID, ChannelID: info.ChannelId, Version: current.Version, RequestID: info.RequestId,
+		Subject: hex.EncodeToString(sum[:]), Model: info.OriginModelName, Group: info.ExecutionGroup(c), Header: socketHeaders(c.Request.Header)}
 	var initial []byte
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAIRealtime:

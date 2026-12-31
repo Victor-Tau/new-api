@@ -61,7 +61,28 @@ func TestFixedPriceRejectsInvalidLeavesIncludingUnselectedBranches(t *testing.T)
 	}
 }
 
-func TestFixedPriceQuotaBoundariesAndUnsupportedTaskSnapshots(t *testing.T) {
+func TestUnsupportedBillingFunctionCannotReserveOrSettle(t *testing.T) {
+	for _, expression := range []string{
+		`tier("base", u("seconds") * 0.4)`,
+		`v1:u(header("quantity"))`,
+		`true ? tier("tokens", p) : tier("other", u("count"))`,
+	} {
+		t.Run(expression, func(t *testing.T) {
+			_, err := billingexpr.CompileFromCache(expression)
+			require.Error(t, err)
+			snap := &billingexpr.BillingSnapshot{
+				ExprString: expression, ExprHash: billingexpr.ExprHashString(expression),
+				GroupRatio: 1, QuotaPerUnit: 500000, EstimatedPromptTokens: 100,
+			}
+			require.Error(t, snap.EstimateRequest(billingexpr.RequestInput{}, 1))
+			assert.Zero(t, snap.EstimatedQuotaAfterGroup)
+			_, err = billingexpr.ComputeTieredQuota(snap, billingexpr.TokenParams{P: 100})
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestFixedPriceQuotaBoundaries(t *testing.T) {
 	for _, tc := range []struct {
 		name, expression string
 		group            float64
@@ -86,9 +107,6 @@ func TestFixedPriceQuotaBoundariesAndUnsupportedTaskSnapshots(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
-			snap.TaskUsageBilling = true
-			_, err = billingexpr.ComputeTieredQuota(snap, billingexpr.TokenParams{})
-			require.ErrorContains(t, err, "task usage")
 		})
 	}
 	const optimized = `true ? tier("tokens", p) : tier("request", fixed(0.01))`
@@ -1163,7 +1181,6 @@ func TestFrontendSimulationContract(t *testing.T) {
 		Tokens      billingexpr.TokenParams
 		Body        map[string]any
 		Headers     map[string]string
-		Usage       map[string]any
 		Cost        float64
 		Tier        string
 		Multipliers []float64
@@ -1177,7 +1194,7 @@ func TestFrontendSimulationContract(t *testing.T) {
 		t.Run(tc.Name, func(t *testing.T) {
 			body, err := common.Marshal(tc.Body)
 			require.NoError(t, err)
-			cost, trace, err := billingexpr.RunExprWithRequest(tc.Expression, tc.Tokens, billingexpr.RequestInput{Body: body, Headers: tc.Headers, Usage: tc.Usage, ImageCount: tc.ImageCount})
+			cost, trace, err := billingexpr.RunExprWithRequest(tc.Expression, tc.Tokens, billingexpr.RequestInput{Body: body, Headers: tc.Headers, ImageCount: tc.ImageCount})
 			require.NoError(t, err)
 			assert.InDelta(t, tc.Cost, cost, 1e-9)
 			assert.Equal(t, tc.Tier, trace.MatchedTier)

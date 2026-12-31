@@ -1,6 +1,7 @@
 package sharedrelay
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -14,7 +15,6 @@ import (
 // A pending entry is synced before the first possible upstream write. After
 // a crash it is evidence of a possible charge, never permission to resend.
 type entry struct {
-	Task        *taskBinding       `json:"task,omitempty"`
 	Fingerprint string             `json:"fingerprint"`
 	Deadline    int64              `json:"deadline"`
 	Result      Receipt            `json:"result"`
@@ -42,6 +42,8 @@ func (j journal) path(peer, attemptID string) string {
 	return filepath.Join(string(j), peer, Digest([]byte(attemptID))+".json")
 }
 
+// Preserve unrecognized historical receipts, including retired task
+// bindings, for offline reconciliation. Never acknowledge or rewrite them.
 func (j journal) load(peer, attemptID string) (*entry, error) {
 	raw, err := os.ReadFile(j.path(peer, attemptID))
 	if errors.Is(err, os.ErrNotExist) {
@@ -51,7 +53,7 @@ func (j journal) load(peer, attemptID string) (*entry, error) {
 		return nil, err
 	}
 	var e entry
-	if common.Unmarshal(raw, &e) != nil || e.Result.Domain != peer || e.Result.AttemptID != attemptID || !e.Result.Valid(e.Result.Reference) {
+	if common.DecodeStrictJSON(bytes.NewReader(raw), &e) != nil || e.Result.Domain != peer || e.Result.AttemptID != attemptID || !e.Result.Valid(e.Result.Reference) {
 		return nil, errInvalid
 	}
 	return &e, nil
@@ -82,7 +84,7 @@ func (j journal) prune(now time.Time) error {
 			return err
 		}
 		var e entry
-		if common.Unmarshal(raw, &e) == nil && e.Acked {
+		if common.DecodeStrictJSON(bytes.NewReader(raw), &e) == nil && e.Acked {
 			return os.Remove(path)
 		}
 		return nil

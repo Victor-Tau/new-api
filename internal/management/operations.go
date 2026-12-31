@@ -67,8 +67,6 @@ func validPage(page, size int) bool {
 func execute(ctx context.Context, tx *gorm.DB, actor model.Actor, action string, cmd command, auditID int) (any, error) {
 	id := cmd.Target
 	switch action {
-	case retailPluginUsage, enterprisePluginUsage:
-		return pluginCounts(tx, cmd)
 	case ExportUsers:
 		var input UserQuery
 		if cmd.decode(&input) != nil || input.Before < 0 || id != 0 {

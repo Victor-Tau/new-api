@@ -51,7 +51,7 @@ test('new and existing unrestricted channels omit both filters', () => {
   expect(JSON.parse(cleared)).toEqual(settings)
 })
 
-test.each([1, 58, 61, 65])(
+test.each([1, 58, 65])(
   'channel %s keeps both filters across edits, copies and provider changes',
   (type) => {
     const filters = {
@@ -71,8 +71,6 @@ test.each([1, 58, 61, 65])(
       balance_updated_time: 0,
       setting: JSON.stringify({
         ...filters,
-        request_plugins: ['plugin-a'],
-        task_plugin_key: type === 61 ? 'test-provider' : undefined,
       }),
       settings: JSON.stringify({
         cpr: type === 65 ? { profile: 'test' } : undefined,
@@ -96,7 +94,6 @@ test.each([1, 58, 61, 65])(
     for (const payload of [update, copy.channel]) {
       expect(JSON.parse(payload.setting ?? '')).toMatchObject({
         ...filters,
-        request_plugins: ['plugin-a'],
       })
       const other = JSON.parse(payload.settings ?? '')
       expect(other).not.toHaveProperty('ua_keywords')

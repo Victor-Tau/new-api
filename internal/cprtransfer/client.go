@@ -37,7 +37,7 @@ type Pending struct {
 	next   index
 }
 
-// Finish runs after the reply plugin and the ordinary response and accounting
+// Finish runs after the response and accounting
 // handlers. No reader or request context escapes into the candidate index.
 func (p *Pending) Finish(success bool, output float64) {
 	p.failed = !success

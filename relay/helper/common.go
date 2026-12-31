@@ -117,7 +117,7 @@ func StartStreamKeepAlive(c *gin.Context, interval time.Duration) func() {
 	return writer.stop
 }
 
-// keepAliveWriter 返回 c.Writer 链上的请求保活，包括被其他 writer（如请求插件的回复检查）包裹的情况。
+// keepAliveWriter 返回 c.Writer 链上的请求保活，包括被其他 writer包裹的情况。
 func keepAliveWriter(c *gin.Context) *streamKeepAliveWriter {
 	var writer http.ResponseWriter = c.Writer
 	for writer != nil {

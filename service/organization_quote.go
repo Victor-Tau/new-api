@@ -32,10 +32,8 @@ func PrepareOrganizationBilling(c *gin.Context, info *relaycommon.RelayInfo, inp
 			return organizationBillingError(lang, err, 0)
 		}
 	}
-	task := info.RelayFormat == types.RelayFormatTask
-	if task != price.TaskUsageBilling || task && !price.SupportsTask(c.GetString("expected_task_plugin_key")) ||
-		info.RelayFormat == types.RelayFormatOpenAIRealtime &&
-			(price.BillingMode == "per_call" || price.ExprString != "" && billingexpr.UsesFixedPricing(price.ExprString)) {
+	if price.TaskUsageBilling || info.RelayFormat == types.RelayFormatOpenAIRealtime &&
+		(price.BillingMode == "per_call" || price.ExprString != "" && billingexpr.UsesFixedPricing(price.ExprString)) {
 		return organizationBillingError(lang, model.ErrContractPrice, 0)
 	}
 	input.ServiceTierOverride = price.ServiceTierOverride

@@ -149,7 +149,6 @@ func TestInferencePresetSettingsAndDatabaseRoundTrip(t *testing.T) {
 				require.ErrorAs(t, ch.ValidateSettings(), &filterErr)
 				assert.False(t, ch.AllowsRequest("sse", ""))
 				ch.Setting = common.GetPointer(`{"ua_filter_mode":"allowlist","ua_keywords":"agent"}`)
-				// Create and copy read plugin bindings before validating settings.
 				_ = ch.GetSetting()
 				require.Error(t, ch.ValidateSettings())
 				assert.False(t, ch.AllowsRequest("sync", "agent"))

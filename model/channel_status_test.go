@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -8,7 +9,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -129,8 +129,7 @@ func writeAfterNextChannelRead(t *testing.T, channelID int, write func(stored *C
 // kept. It writes its own columns only, so a stale read never puts back the
 // key, counters, models or channel_info another writer stored.
 func TestChannelOtherInfoWritesKeepConcurrentChanges(t *testing.T) {
-	useScheduledChannelDatabase(t)
-	common.MemoryCacheEnabled = false
+	setupChannelStatusTest(t)
 
 	t.Run("a status change and a balance query of another request", func(t *testing.T) {
 		channel := Channel{Name: "status-race", Key: "original-key", Status: common.ChannelStatusEnabled, Models: "original-model", Group: "default", UsedQuota: 100}
@@ -178,7 +177,7 @@ func TestChannelOtherInfoWritesKeepConcurrentChanges(t *testing.T) {
 		})
 		amount := 3.5
 		detail, err := UpdateChannelBalanceDetail(channel.Id, func(*ChannelBalanceDetail) (*ChannelBalanceDetail, *float64) {
-			return &ChannelBalanceDetail{BalanceResult: jsplugin.BalanceResult{Amount: &amount, Currency: "USD"}}, &amount
+			return &ChannelBalanceDetail{Amount: &amount, Currency: "USD"}, &amount
 		})
 		require.NoError(t, err)
 		require.NotNil(t, detail)
@@ -261,4 +260,66 @@ func TestAutoDisableKeepsManualDisable(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestUpdateChannelLocked(t *testing.T) {
+	truncateTables(t)
+	originalMemoryCache := common.MemoryCacheEnabled
+	common.MemoryCacheEnabled = true
+	t.Cleanup(func() { common.MemoryCacheEnabled = originalMemoryCache; InitChannelCache() })
+	channel := Channel{Id: 950001, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, Name: "locked", Key: "first", Models: "m", Group: "default"}
+	require.NoError(t, channel.Insert())
+	InitChannelCache()
+
+	stored, err := UpdateChannelLocked(channel.Id, func(stored *Channel) error {
+		assert.Equal(t, "first", stored.Key)
+		stored.Key = "second"
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "second", stored.Key)
+	cached, err := CacheGetChannel(channel.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "second", cached.Key, "the cache publishes the new key at once")
+
+	failure := errors.New("update failed")
+	_, err = UpdateChannelLocked(channel.Id, func(stored *Channel) error {
+		stored.Key = "lost"
+		return failure
+	})
+	assert.ErrorIs(t, err, failure)
+
+	_, err = UpdateChannelLocked(channel.Id, func(stored *Channel) error {
+		assert.Equal(t, "second", stored.Key, "the failed update rolled back")
+		// A second connection cannot write until the first commits.
+		assertRowLocked(t, DB, func(tx *gorm.DB) error {
+			return tx.Model(&Channel{}).Where("id = ?", stored.Id).Update("key", "edited").Error
+		})
+		stored.Key = "third"
+		return nil
+	})
+	require.NoError(t, err)
+	current, err := GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, "third", current.Key)
+
+	require.NoError(t, DB.Model(&Channel{}).Where("id = ?", channel.Id).Updates(map[string]any{
+		"key": "edited", "channel_info": ChannelInfo{MultiKeyPollingIndex: 3},
+	}).Error)
+	_, err = UpdateChannelLocked(channel.Id, func(stored *Channel) error {
+		stored.Status = common.ChannelStatusAutoDisabled
+		return nil
+	})
+	require.NoError(t, err)
+	current, err = GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	assert.Equal(t, common.ChannelStatusAutoDisabled, current.Status)
+	assert.Equal(t, 3, current.ChannelInfo.MultiKeyPollingIndex, "only the changed columns are written")
+	assert.Equal(t, "edited", current.Key)
+	var enabled []bool
+	require.NoError(t, DB.Model(&Ability{}).Where("channel_id = ?", channel.Id).Pluck("enabled", &enabled).Error)
+	assert.Equal(t, []bool{false}, enabled, "a new status reaches the abilities")
+
+	_, err = UpdateChannelLocked(999999, func(*Channel) error { return nil })
+	assert.Error(t, err)
 }

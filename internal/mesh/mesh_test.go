@@ -78,11 +78,7 @@ func TestMeshBodyLimit(t *testing.T) {
 			raw = 128
 		}
 		assert.EqualValues(t, raw<<20+2*RelayHeaderLimit, BodyLimit("/relay/execute"))
-		for _, path := range []string{"/relay/task/plan"} {
-			assert.Greater(t, BodyLimit(path), int64(raw<<20)*16/9)
-			assert.Less(t, BodyLimit(path), int64(raw<<20)*2)
-		}
-		for _, path := range []string{"/relay/plan", "/configuration/apply", "/relay/plugin/read"} {
+		for _, path := range []string{"/relay/plan", "/configuration/apply", "/relay/task/plan"} {
 			assert.EqualValues(t, 32<<20, BodyLimit(path))
 		}
 	}

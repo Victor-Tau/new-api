@@ -1,11 +1,9 @@
 package common
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -13,7 +11,6 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/modelmapping"
-	"github.com/QuantumNous/new-api/pkg/requestpatch"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
@@ -143,9 +140,8 @@ type RelayInfo struct {
 	ChatToGeminiStreamState any
 	ReceivedResponseCount   int
 	FinalPreConsumedQuota   int // 最终预消耗的配额
-	// ForcePreConsume 为 true 时禁用 BillingSession 的信任额度旁路，
-	// 强制预扣全额。用于异步任务（视频/音乐生成等），因为请求返回后任务仍在运行，
-	// 必须在提交前锁定全额。
+	// ForcePreConsume 用于共享 Relay。原站在签发执行许可前锁定全额，
+	// 即使钱包余额达到信任额度也不跳过预扣。
 	ForcePreConsume bool
 	// Billing 是计费会话，封装了预扣费/结算/退款的统一生命周期。
 	// 初始免费组可为 nil；若 auto 重试切换到付费组，会在发送前创建。
@@ -190,24 +186,12 @@ type RelayInfo struct {
 	RuntimeHeadersOverride                map[string]any
 	UseRuntimeHeadersOverride             bool
 	ParamOverrideAudit                    []string
-	// RequestPluginSteps is the audit of the request plugin runs, every
-	// stage and attempt in order.
-	RequestPluginSteps []RequestPluginStep
-	// RequestPluginHeaders are the header.patch effects of the current
-	// attempt's outbound stage; ApplyHeaderOverride applies them last.
-	RequestPluginHeaders []requestpatch.Effect
-	// RequestPluginRecord is the public record of the request plugin changes:
-	// the request's ingress, then the current attempt's stages.
-	RequestPluginRecord []RequestPluginRecord
-	// requestPluginIngressRecord counts the ingress entries of
-	// RequestPluginRecord, which every attempt keeps.
-	requestPluginIngressRecord int
 
 	PriceData hosttypes.PriceData
 
 	// QuotaClamp is set (non-nil) when a quota conversion saturated at the
 	// supported single-request bound (or NaN fallback) while computing this request's charge.
-	// It is surfaced onto the consume/task log's admin_info for auditing.
+	// It is surfaced onto the consumption log's admin_info for auditing.
 	QuotaClamp *common.QuotaClamp
 
 	// TieredBillingSnapshot captures tiered billing rules at pre-consume time.
@@ -273,7 +257,17 @@ type RelayInfo struct {
 	*RerankerInfo
 	*ResponsesUsageInfo
 	*ChannelMeta
-	*TaskRelayInfo
+}
+
+// ExecutionGroup follows the group selected for this specific channel attempt.
+func (info *RelayInfo) ExecutionGroup(c *gin.Context) string {
+	if group := common.GetContextKeyString(c, constant.ContextKeyAutoGroup); group != "" {
+		return group
+	}
+	if group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup); group != "" {
+		return group
+	}
+	return info.UsingGroup
 }
 
 // UpdateImageCount replaces the billable quantity without changing the frozen
@@ -396,17 +390,10 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.SendResponseCount = 0
 	info.ClaudeToChatStreamState = nil
 	info.ChatToGeminiStreamState = nil
-	info.RequestPluginHeaders = nil
-	info.RequestPluginRecord = info.RequestPluginRecord[:min(info.requestPluginIngressRecord, len(info.RequestPluginRecord))]
 	channelType := common.GetContextKeyInt(c, constant.ContextKeyChannelType)
 	paramOverride := common.GetContextKeyStringMap(c, constant.ContextKeyChannelParamOverride)
 	headerOverride := common.GetContextKeyStringMap(c, constant.ContextKeyChannelHeaderOverride)
 	apiType, _ := common.ChannelType2APIType(channelType)
-	pinnedProvider, _ := common.GetContextKey(c, constant.ContextKeyProviderPlugin)
-	providerPlugin := pinnedProvider != nil && channelType == constant.ChannelTypeTaskPlugin
-	if providerPlugin {
-		apiType = constant.APITypeProviderPlugin
-	}
 	channelMeta := &ChannelMeta{
 		ChannelType:          channelType,
 		ChannelId:            common.GetContextKeyInt(c, constant.ContextKeyChannelId),
@@ -442,7 +429,7 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 		channelMeta.ChannelOtherSettings = channelOtherSettings
 	}
 
-	if (constant.SupportsProtectedCPRRoute(channelType) || providerPlugin) &&
+	if constant.SupportsProtectedCPRRoute(channelType) &&
 		!channelMeta.ChannelSetting.PassThroughBodyEnabled &&
 		c.Request != nil && c.Request.URL != nil {
 		route, matched := channelMeta.ChannelOtherSettings.AdvancedCustom.MatchPathForModel(common.NormalizeRelayPath(c.Request.URL.Path), info.OriginModelName)
@@ -451,7 +438,7 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 		}
 	}
 
-	if streamSupportedChannels[channelMeta.ChannelType] || providerPlugin {
+	if streamSupportedChannels[channelMeta.ChannelType] {
 		channelMeta.SupportStreamOptions = true
 	}
 
@@ -916,12 +903,8 @@ func GenRelayInfo(c *gin.Context, relayFormat types.RelayFormat, request dto.Req
 	case types.RelayFormatDeepSeekTools:
 		info = genBaseRelayInfo(c, request)
 		info.RelayFormat = types.RelayFormatDeepSeekTools
-	case types.RelayFormatTask:
-		info = genBaseRelayInfo(c, nil)
-		info.TaskRelayInfo = &TaskRelayInfo{}
 	case types.RelayFormatMjProxy:
 		info = genBaseRelayInfo(c, nil)
-		info.TaskRelayInfo = &TaskRelayInfo{}
 	default:
 		err = errors.New("invalid relay format")
 	}
@@ -1202,137 +1185,6 @@ func (info *RelayInfo) SetFirstResponseTime() {
 
 func (info *RelayInfo) HasSendResponse() bool {
 	return info.FirstResponseTime.After(info.StartTime)
-}
-
-type OriginTaskRef struct {
-	TaskID         string
-	UpstreamTaskID string
-	Action         string
-	Status         string
-	Data           []byte
-}
-
-type TaskRelayInfo struct {
-	Action       string
-	OriginTaskID string
-	// PublicTaskID 是提交时预生成的 task_xxxx 格式公开 ID，
-	// 供 DoResponse 在返回给客户端时使用（避免暴露上游真实 ID）。
-	PublicTaskID string
-
-	ConsumeQuota bool
-
-	// OriginTasks are plugin-declared public-task dependencies resolved by the
-	// host. Driver hooks receive these as ctx.originTasks; presenters do not.
-	OriginTasks []OriginTaskRef
-
-	// LockedChannel holds the full channel object when the request is bound to
-	// a specific channel (e.g., remix on origin task's channel). Stored as any
-	// to avoid an import cycle with model; callers type-assert to *model.Channel.
-	LockedChannel any
-}
-
-type TaskSubmitReq struct {
-	Prompt         string         `json:"prompt"`
-	Model          string         `json:"model,omitempty"`
-	Mode           string         `json:"mode,omitempty"`
-	Image          string         `json:"image,omitempty"`
-	Images         []string       `json:"images,omitempty"`
-	Size           string         `json:"size,omitempty"`
-	Duration       int            `json:"duration,omitempty"`
-	Seconds        string         `json:"seconds,omitempty"`
-	InputReference string         `json:"input_reference,omitempty"`
-	Metadata       map[string]any `json:"metadata,omitempty"`
-}
-
-func (t *TaskSubmitReq) GetPrompt() string {
-	return t.Prompt
-}
-
-func (t *TaskSubmitReq) HasImage() bool {
-	return len(t.Images) > 0
-}
-
-func (t *TaskSubmitReq) UnmarshalJSON(data []byte) error {
-	type Alias TaskSubmitReq
-	aux := &struct {
-		Metadata json.RawMessage `json:"metadata,omitempty"`
-		Duration json.RawMessage `json:"duration,omitempty"`
-		*Alias
-	}{
-		Alias: (*Alias)(t),
-	}
-
-	if err := common.Unmarshal(data, &aux); err != nil {
-		return err
-	}
-
-	if len(aux.Duration) > 0 {
-		var durationInt int
-		if err := common.Unmarshal(aux.Duration, &durationInt); err == nil {
-			t.Duration = durationInt
-		} else {
-			var durationStr string
-			if err := common.Unmarshal(aux.Duration, &durationStr); err == nil && durationStr != "" {
-				if v, err := strconv.Atoi(durationStr); err == nil {
-					t.Duration = v
-				}
-			}
-		}
-	}
-
-	if len(aux.Metadata) > 0 {
-		var metadataStr string
-		if err := common.Unmarshal(aux.Metadata, &metadataStr); err == nil && metadataStr != "" {
-			var metadataObj map[string]any
-			if err := common.Unmarshal([]byte(metadataStr), &metadataObj); err == nil {
-				t.Metadata = metadataObj
-				return nil
-			}
-		}
-
-		var metadataObj map[string]any
-		if err := common.Unmarshal(aux.Metadata, &metadataObj); err == nil {
-			t.Metadata = metadataObj
-		}
-	}
-
-	return nil
-}
-func (t *TaskSubmitReq) UnmarshalMetadata(v any) error {
-	metadata := t.Metadata
-	if metadata != nil {
-		metadataBytes, err := common.Marshal(metadata)
-		if err != nil {
-			return fmt.Errorf("marshal metadata failed: %w", err)
-		}
-		err = common.Unmarshal(metadataBytes, v)
-		if err != nil {
-			return fmt.Errorf("unmarshal metadata to target failed: %w", err)
-		}
-	}
-	return nil
-}
-
-type TaskInfo struct {
-	UsageInvalid     bool            `json:"-"`
-	Code             int             `json:"code"`
-	TaskID           string          `json:"task_id"`
-	Status           string          `json:"status"`
-	Reason           string          `json:"reason,omitempty"`
-	Url              string          `json:"url,omitempty"`
-	RemoteUrl        string          `json:"remote_url,omitempty"`
-	Progress         string          `json:"progress,omitempty"`
-	CompletionTokens int             `json:"completion_tokens,omitempty"` // 用于按倍率计费
-	TotalTokens      int             `json:"total_tokens,omitempty"`      // 用于按倍率计费
-	UsageFacts       map[string]any  `json:"usage_facts,omitempty"`
-	PluginState      json.RawMessage `json:"plugin_state,omitempty"`
-}
-
-func FailTaskInfo(reason string) *TaskInfo {
-	return &TaskInfo{
-		Status: "FAILURE",
-		Reason: reason,
-	}
 }
 
 // DeleteJSONMember removes every copy of the member at path. A client body

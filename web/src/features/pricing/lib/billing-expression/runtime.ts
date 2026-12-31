@@ -456,20 +456,6 @@ class BillingRuntime {
         }
         return { value: this.headers.get(name) ?? '' }
       }
-      case 'u': {
-        const name = this.string(args[0])
-        if (!this.context.usage) {
-          throw new BillingExpressionError({
-            code: 'missing_context',
-            detail: 'task usage',
-            position: node.start,
-          })
-        }
-        const value = Object.hasOwn(this.context.usage, name)
-          ? this.context.usage[name]
-          : null
-        return { value }
-      }
       case 'has': {
         const source = this.evaluate(args[0]).value
         const substring = this.string(args[1])

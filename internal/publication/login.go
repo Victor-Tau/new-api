@@ -1,160 +1,114 @@
 package publication
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
-	"slices"
+	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/pkg/jsplugin"
 )
 
-// A login-backed provider has an approved origin and a relay-only storage
-// secret before the first browser authorization. No traffic can use that
-// channel until at least one credential is available.
-var ErrLoginRequired = errors.New("provider login required")
-
-func loginInventory(row *model.Channel, secret credential) ([]string, error) {
-	if row.Type != constant.ChannelTypeTaskPlugin || secret.Type != row.Type || len(secret.LoginSecret) < 32 || secret.Plugin == "" ||
-		secret.Plugin != row.GetSetting().TaskPluginKey || secret.BaseURL != row.GetBaseURL() || secret.Key != "" || len(secret.Keys) != 0 {
-		return nil, errInvalid
+// Keep the v1.1.1 Codex file name and associated data. Existing accounts
+// used slot zero and an empty extension key. No other slot can be opened.
+func codexCredentialSlot(row *model.Channel, seed string) (string, cipher.AEAD, error) {
+	dir := os.Getenv("RELAY_STATE_DIR")
+	if row.Type != constant.ChannelTypeCodex || dir == "" || domain.Current() != domain.Relay {
+		return "", nil, errInvalid
 	}
-	path, aead, err := credentialSlot(row, -1, secret.LoginSecret)
+	binding := fmt.Sprintf("new-api/plugin-credential/v1/%d/0//%s", row.Id, row.GetBaseURL())
+	key, err := hkdf.Key(sha256.New, []byte(seed), nil, binding, 32)
 	if err != nil {
-		return nil, err
+		return "", nil, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return "", nil, err
+	}
+	aead, err := cipher.NewGCMWithRandomNonce(block)
+	return filepath.Join(dir, "plugin-"+checksum(key)+".bin"), aead, err
+}
+
+var rotateCredential sync.Mutex
+
+// Codex credentials are single JSON objects. Preserve the account binding
+// while storing a rotated access and refresh token on the execution node.
+func codexAccount(line string) string {
+	var c struct {
+		Account string `json:"account_id"`
+		Token   string `json:"access_token"`
+	}
+	if common.UnmarshalJsonStr(line, &c) != nil || strings.TrimSpace(c.Token) == "" {
+		return ""
+	}
+	return strings.TrimSpace(c.Account)
+}
+
+func loadCodexCredential(row *model.Channel, seed string) (string, error) {
+	account := codexAccount(seed)
+	if account == "" {
+		return "", errInvalid
+	}
+	path, aead, err := codexCredentialSlot(row, seed)
+	if err != nil {
+		return "", err
 	}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return seed, nil
 	}
-	if err != nil || len(data) > 16<<20 {
-		return nil, errInvalid
+	if err != nil || len(data) > 1<<20 {
+		return "", errInvalid
 	}
 	plain, err := aead.Open(nil, nil, data, nil)
-	var lines []string
-	if err != nil || common.Unmarshal(plain, &lines) != nil {
-		return nil, errInvalid
+	if err != nil || codexAccount(string(plain)) != account {
+		return "", errInvalid
 	}
-	for _, line := range lines {
-		value, ok := jsplugin.ParseCredential(line)
-		if !ok || value.Plugin != secret.Plugin {
-			return nil, errInvalid
-		}
-	}
-	return lines, nil
+	return string(plain), nil
 }
 
-func saveLoginInventory(row *model.Channel, secret credential, lines []string) error {
-	path, aead, err := credentialSlot(row, -1, secret.LoginSecret)
+func RelayCodexChannel(id int) (*model.Channel, error) {
+	if domain.Current() != domain.Relay {
+		return nil, errInvalid
+	}
+	s, err := Current()
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range s.Channels {
+		if c.ID == id && c.Type == constant.ChannelTypeCodex {
+			return ResolveChannel(c)
+		}
+	}
+	return nil, errInvalid
+}
+
+func StoreCodexCredential(previous *model.Channel, next string) error {
+	rotateCredential.Lock()
+	defer rotateCredential.Unlock()
+	row, err := RelayCodexChannel(previous.Id)
+	if err != nil || row.Key != previous.Key || row.GetBaseURL() != previous.GetBaseURL() || codexAccount(next) != codexAccount(row.Key) {
+		return model.ErrChannelKeyChanged
+	}
+	var secret credential
+	if common.DecodeStrictJSON(strings.NewReader(os.Getenv(fmt.Sprintf("RELAY_UPSTREAM_CHANNEL_%d", row.Id))), &secret) != nil {
+		return errInvalid
+	}
+	if len(secret.Keys) == 1 {
+		secret.Key = secret.Keys[0]
+	}
+	path, aead, err := codexCredentialSlot(row, secret.Key)
 	if err != nil {
 		return err
 	}
-	plain, err := common.Marshal(lines)
-	if err != nil || len(plain) > 15<<20 {
-		return errInvalid
-	}
-	return persistPrivateFile(path, aead.Seal(nil, nil, plain, nil))
-}
-
-func loginRoute(id int, variant string) (*model.Channel, credential, error) {
-	var secret credential
-	s, err := Current()
-	if domain.Current() != domain.Relay || err != nil {
-		return nil, secret, errInvalid
-	}
-	for _, route := range s.Channels {
-		if route.ID != id || route.ExecutionDigest() != variant || route.Type != constant.ChannelTypeTaskPlugin {
-			continue
-		}
-		row := route.relayChannel()
-		if common.DecodeStrictJSON(strings.NewReader(os.Getenv(fmt.Sprintf("RELAY_UPSTREAM_CHANNEL_%d", id))), &secret) != nil {
-			return nil, secret, errInvalid
-		}
-		lines, err := loginInventory(row, secret)
-		if err != nil {
-			return nil, secret, err
-		}
-		row.Keys = lines
-		row.Key = strings.Join(lines, "\n")
-		row.ChannelInfo.IsMultiKey = len(lines) > 1 || row.ChannelInfo.MultiKeyMode != ""
-		row.ChannelInfo.MultiKeySize = len(lines)
-		return row, secret, nil
-	}
-	return nil, secret, errInvalid
-}
-
-func RelayLoginChannel(id int, variant string) (*model.Channel, error) {
-	row, _, err := loginRoute(id, variant)
-	return row, err
-}
-
-// StoreLogin only accepts a provider-issued credential after the platform
-// has consumed the original, session-bound authorization flow.
-func StoreLogin(id int, variant string, index *int, add bool, value jsplugin.Credential) (int, error) {
-	rotateCredential.Lock()
-	defer rotateCredential.Unlock()
-	row, secret, err := loginRoute(id, variant)
-	if err != nil || value.Plugin != secret.Plugin {
-		return 0, errInvalid
-	}
-	pos := 0
-	if index != nil {
-		if *index < 0 || *index >= len(row.Keys) || add {
-			return 0, errInvalid
-		}
-		pos = *index
-	} else if add || row.ChannelInfo.IsMultiKey {
-		pos = len(row.Keys)
-	}
-	if value.AccountID != "" {
-		s, err := Current()
-		if err != nil {
-			return 0, err
-		}
-		for _, candidate := range s.Channels {
-			if candidate.Type != row.Type {
-				continue
-			}
-			draft := candidate.relayChannel()
-			if draft.GetSetting().TaskPluginKey != value.Plugin {
-				continue
-			}
-			other, err := ResolveChannel(candidate)
-			if errors.Is(err, ErrLoginRequired) {
-				other, err = RelayLoginChannel(candidate.ID, candidate.ExecutionDigest())
-			}
-			if err != nil {
-				return 0, err
-			}
-			for slot, line := range other.Keys {
-				before, ok := jsplugin.ParseCredential(line)
-				if !ok {
-					continue
-				}
-				if candidate.ID == id && slot == pos {
-					if index != nil && before.AccountID != "" && before.AccountID != value.AccountID {
-						return 0, errInvalid
-					}
-				} else if before.AccountID == value.AccountID {
-					return 0, errInvalid
-				}
-			}
-		}
-	}
-	line, err := value.Line()
-	if err != nil {
-		return 0, err
-	}
-	lines := slices.Clone(row.Keys)
-	if pos == len(lines) {
-		lines = append(lines, line)
-	} else {
-		lines[pos] = line
-	}
-	return pos, saveLoginInventory(row, secret, lines)
+	return persistPrivateFile(path, aead.Seal(nil, nil, []byte(next), nil))
 }

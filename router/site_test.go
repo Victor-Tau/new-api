@@ -63,12 +63,7 @@ func TestSiteDispatch(t *testing.T) {
 	engine.GET("/api/user/:id", echo)
 	engine.GET("/api/user/self", echo)
 	engine.GET("/api/unknown", echo)
-	SetWebRouter(engine, WebAssets{IndexPage: []byte("console")}, func(c *gin.Context) {
-		if c.Request.URL.Path == "/custom" {
-			echo(c)
-			c.Abort()
-		}
-	})
+	SetWebRouter(engine, WebAssets{IndexPage: []byte("console")})
 	handler := DispatchSite(engine)
 	request := func(method, path string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, nil)
@@ -93,7 +88,7 @@ func TestSiteDispatch(t *testing.T) {
 			assert.Equal(t, http.StatusNotFound, request("GET", site+path).Code, site+path)
 		}
 	}
-	for _, path := range []string{"/", "/v1/models", "/unknown/", "/retail/retail/", "/retail/retail/v1/models", "/retail/platform/", "/retail/api/setup", "/retail/api/unknown", "/retail/api/missing", "/retail/assets/missing.js", "/retail/invalid", "/platform/v1/models", "/平台/", "/acme/v1/responses/compact", "/acme/custom", "/platform/custom", "/retail/api/user/2", "/retail/v1/models/"} {
+	for _, path := range []string{"/", "/v1/models", "/unknown/", "/retail/retail/", "/retail/retail/v1/models", "/retail/platform/", "/retail/api/setup", "/retail/api/unknown", "/retail/api/missing", "/platform/task-plugins", "/platform/request-processing", "/retail/assets/missing.js", "/retail/invalid", "/platform/v1/models", "/平台/", "/acme/v1/responses/compact", "/acme/custom", "/platform/custom", "/retail/api/user/2", "/retail/v1/models/"} {
 		rec := request("GET", path)
 		assert.Equal(t, http.StatusNotFound, rec.Code, path)
 		assert.NotContains(t, rec.Body.String(), "console", path)
@@ -120,7 +115,7 @@ func TestSiteDispatch(t *testing.T) {
 	assert.Equal(t, "retail /api/user/login /api/user/login", request("POST", "/retail/api/user/login").Body.String())
 	assert.Equal(t, 200, request("GET", "/platform/api/setup").Code)
 	assert.Equal(t, 200, request("GET", "/platform/api/user/2").Code)
-	assert.Equal(t, 200, request("GET", "/retail/custom").Code)
+	assert.Equal(t, 404, request("GET", "/retail/custom").Code)
 }
 
 func TestRetailLoginWalletSubscriptionAndInvoice(t *testing.T) {
@@ -276,7 +271,7 @@ func TestSiteIndexUsesVerifiedPrefix(t *testing.T) {
 	}
 	_, err := siteIndex(index, &model.Site{ID: 3, PathKey: []byte(`</script>`)})
 	require.Error(t, err)
-	assert.True(t, isConsolePage(&model.Site{Kind: model.SitePlatform}, "/oauth/plugin/test/callback"))
+	assert.False(t, isConsolePage(&model.Site{Kind: model.SitePlatform}, "/oauth/plugin/test/callback"))
 	assert.False(t, isConsolePage(&model.Site{Kind: model.SiteRetail}, "/oauth/plugin/test/callback"))
 }
 

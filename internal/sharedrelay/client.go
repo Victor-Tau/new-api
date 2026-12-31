@@ -53,10 +53,6 @@ func Execute(ctx context.Context, e Execution, send func([]byte)) (*Receipt, err
 }
 
 func ExecuteResponse(ctx context.Context, e Execution, send func(int, string, []byte)) (*Receipt, error) {
-	return ExecuteWithAudit(ctx, e, send, nil)
-}
-
-func ExecuteWithAudit(ctx context.Context, e Execution, send func(int, string, []byte), audit func(*PluginAudit)) (*Receipt, error) {
 	raw, err := encodeHeader(e)
 	if err != nil {
 		return nil, ErrNotSent
@@ -76,7 +72,7 @@ func ExecuteWithAudit(ctx context.Context, e Execution, send func(int, string, [
 	if resp.StatusCode != http.StatusOK {
 		return nil, errInvalid
 	}
-	return readFrames(resp.Body, e.Reference, send, audit)
+	return readFrames(resp.Body, e.Reference, send)
 }
 
 func Lookup(ctx context.Context, ref Reference) (*Receipt, error) {

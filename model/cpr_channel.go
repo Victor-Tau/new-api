@@ -23,15 +23,13 @@ var ErrCPRCapability = errors.New("Enable the selected transport features in Rus
 func (channel *Channel) effectiveCPRSettings() (dto.ChannelOtherSettings, error) {
 	var params dto.ChannelSettings
 	var other dto.ChannelOtherSettings
-	if channel.Type != constant.ChannelTypeCPR ||
+	if channel.HasRetiredBindings() || channel.Type != constant.ChannelTypeCPR ||
 		(channel.Setting != nil && *channel.Setting != "" && common.UnmarshalJsonStr(*channel.Setting, &params) != nil) ||
 		common.UnmarshalJsonStr(channel.OtherSettings, &other) != nil || other.CPR.Validate() != nil ||
 		params.TLSInsecureSkipVerify || common.TLSInsecureSkipVerify || params.Proxy != "" ||
 		(params.HTTPProtocol != "" && params.HTTPProtocol != dto.HTTPProtocolAuto) ||
 		params.HTTP2ConnectionShards < 0 || params.HTTP2ConnectionShards > 1 ||
 		(params.ResponsesWebSocketRequired && !params.ResponsesWebSocketEnabled) ||
-		params.TaskPluginKey != "" || len(params.TaskExtendPluginKeys) > 0 ||
-		len(other.PluginConfig) != 0 || len(other.PluginRoutes) != 0 ||
 		other.ValidateToolLossPolicy() != nil || other.ForceServiceTier.Validate() != nil {
 		return dto.ChannelOtherSettings{}, ErrCPRChannelSettings
 	}

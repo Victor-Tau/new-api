@@ -43,7 +43,7 @@ describe('CodeBlockEditor', () => {
   test('does not add a second vertical inset to the line-number gutter for multiline source', () => {
     const { getByRole } = render(
       <CodeBlockEditor
-        ariaLabel='Plugin source'
+        ariaLabel='Script source'
         autoFocus={false}
         language='javascript'
         onChange={() => undefined}
@@ -51,7 +51,7 @@ describe('CodeBlockEditor', () => {
       />
     )
 
-    const editor = getByRole('textbox', { name: 'Plugin source' })
+    const editor = getByRole('textbox', { name: 'Script source' })
     const gutters = editor.querySelector('.cm-gutters')
 
     // CodeMirror already offsets each gutter line by the content padding.

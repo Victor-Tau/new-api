@@ -8,7 +8,6 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
-	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -36,39 +35,6 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 
 	var usage realtimeUsageTracker
 
-	// The request plugins answer the client and cancel upstream responses
-	// from either reader, so each socket takes one writer at a time.
-	var clientWriteMu, targetWriteMu sync.Mutex
-	writeClient := func(message []byte) error {
-		clientWriteMu.Lock()
-		defer clientWriteMu.Unlock()
-		return helper.WssString(c, clientConn, string(message))
-	}
-	writeTarget := func(message []byte) error {
-		targetWriteMu.Lock()
-		defer targetWriteMu.Unlock()
-		return helper.WssString(c, targetConn, string(message))
-	}
-	plugins := requestplugin.NewRealtime(c, info, func(message []byte) {
-		if err := writeClient(message); err != nil {
-			select {
-			case errChan <- fmt.Errorf("error writing to client: %v", err):
-			default:
-			}
-		}
-	}, func(message []byte) {
-		if err := writeTarget(message); err != nil {
-			select {
-			case errChan <- fmt.Errorf("error writing to target: %v", err):
-			default:
-			}
-		}
-	})
-	if plugins != nil {
-		// The consume log reads what the plugins did once the session ends.
-		defer plugins.Close(info)
-	}
-
 	gopool.Go(func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -95,20 +61,6 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 					errChan <- fmt.Errorf("error unmarshalling message: %v", err)
 					return
 				}
-				if plugins != nil {
-					patched, dropped := plugins.ClientEvent(realtimeEvent.Type, message)
-					if dropped {
-						continue
-					}
-					if patched != nil {
-						message, realtimeEvent = patched, &dto.RealtimeEvent{}
-						if err = common.Unmarshal(message, realtimeEvent); err != nil {
-							errChan <- fmt.Errorf("error unmarshalling message: %v", err)
-							return
-						}
-					}
-				}
-
 				if realtimeEvent.Type == dto.RealtimeEventTypeSessionUpdate {
 					if realtimeEvent.Session != nil {
 						if realtimeEvent.Session.Tools != nil {
@@ -131,7 +83,7 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 				}
 				usage.record(textToken, audioToken, true)
 
-				err = writeTarget(message)
+				err = helper.WssString(c, targetConn, string(message))
 				if err != nil {
 					errChan <- fmt.Errorf("error writing to target: %v", err)
 					return
@@ -173,8 +125,6 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 				}
 
 				blocked := service.ObserveRiskError(c, 0, message)
-				// quota is what a response.done was charged.
-				quota := 0
 				if realtimeEvent.Type == dto.RealtimeEventTypeResponseDone {
 					var realtimeUsage *dto.RealtimeUsage
 					if realtimeEvent.Response != nil {
@@ -189,7 +139,7 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 						info.IsFirstRequest = false
 						usage.record(textToken, audioToken, true)
 					}
-					quota, err = usage.chargeResponse(c, info, realtimeUsage, realtimeEvent.EventId)
+					_, err = usage.chargeResponse(c, info, realtimeUsage, realtimeEvent.EventId)
 					if err != nil {
 						errChan <- fmt.Errorf("error consume usage: %w", err)
 						return
@@ -212,13 +162,7 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 				}
 
 				message = service.RiskClientPayload(c, message)
-				if plugins != nil {
-					var responseUsage *dto.RealtimeUsage
-					if realtimeEvent.Response != nil {
-						responseUsage = realtimeEvent.Response.Usage
-					}
-					plugins.ServerEvent(realtimeEvent.Type, message, responseUsage, quota)
-				} else if err = writeClient(message); err != nil {
+				if err = helper.WssString(c, clientConn, string(message)); err != nil {
 					errChan <- fmt.Errorf("error writing to client: %v", err)
 					return
 				}

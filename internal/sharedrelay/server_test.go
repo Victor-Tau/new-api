@@ -148,7 +148,7 @@ func TestPlanBoundToSiteAndExactBodyAndExecuteOnceAfterRestart(t *testing.T) {
 	retry := f.invoke(executePath, exec)
 	require.Equal(t, http.StatusOK, retry.Code)
 	var got frame
-	got.Receipt, err = readFrames(retry.Body, exec.Reference, func(_ int, _ string, b []byte) { got.Data = append(got.Data, b...) }, nil)
+	got.Receipt, err = readFrames(retry.Body, exec.Reference, func(_ int, _ string, b []byte) { got.Data = append(got.Data, b...) })
 	require.NoError(t, err)
 	require.NotNil(t, got.Receipt)
 	require.Equal(t, Completed, got.Receipt.Status)
@@ -189,6 +189,9 @@ func TestExecutionRechecksPolicyAndLocalCredentialScope(t *testing.T) {
 		{"expired", func(f *fixture) { f.s.now = func() time.Time { return time.Now().Add(31 * time.Second) } }},
 		{"destination", func(f *fixture) { f.snapshot.Channels[0].BaseURL = "https://example.invalid" }},
 		{"key", func(f *fixture) { f.snapshot.Channels[0].CredentialRef = "CHANNEL_9" }},
+		{"retired credential", func(f *fixture) {
+			f.t.Setenv("RELAY_UPSTREAM_CHANNEL_8", fmt.Sprintf(`{"base_url":%q,"key":%q}`, f.snapshot.Channels[0].BaseURL, `{"type":"plugin_credential"}`))
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t, false, reply)
@@ -198,7 +201,7 @@ func TestExecutionRechecksPolicyAndLocalCredentialScope(t *testing.T) {
 			require.Equal(t, http.StatusOK, w.Code)
 			var got frame
 			var err error
-			got.Receipt, err = readFrames(w.Body, e.Reference, nil, nil)
+			got.Receipt, err = readFrames(w.Body, e.Reference, nil)
 			require.NoError(t, err)
 			require.NotNil(t, got.Receipt)
 			assert.Equal(t, Declined, got.Receipt.Status)
@@ -221,7 +224,7 @@ func TestEmergencyDisableOverridesPlansAndRollback(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("[8,9]"), 0600))
 	var got frame
 	var err error
-	got.Receipt, err = readFrames(f.invoke(executePath, e).Body, e.Reference, nil, nil)
+	got.Receipt, err = readFrames(f.invoke(executePath, e).Body, e.Reference, nil)
 	require.NoError(t, err)
 	require.NotNil(t, got.Receipt)
 	assert.Equal(t, Declined, got.Receipt.Status)
@@ -252,7 +255,7 @@ func TestStreamNeedsTerminalAndUnambiguousUsage(t *testing.T) {
 			w := f.invoke(executePath, e)
 			require.Equal(t, http.StatusOK, w.Code)
 			var data bytes.Buffer
-			last, err := readFrames(w.Body, e.Reference, func(_ int, _ string, b []byte) { data.Write(b) }, nil)
+			last, err := readFrames(w.Body, e.Reference, func(_ int, _ string, b []byte) { data.Write(b) })
 			require.NoError(t, err)
 			assert.Contains(t, data.String(), "part")
 			require.NotNil(t, last)
@@ -319,7 +322,7 @@ func TestPendingSyncCountsAgainstConcurrencyAndFailureReleasesSlot(t *testing.T)
 	}
 }
 
-func TestIdleSocketDoesNotBlockHTTPAndActiveTurnSharesTaskCapacity(t *testing.T) {
+func TestIdleSocketDoesNotBlockHTTPAndActiveTurnSharesCapacity(t *testing.T) {
 	f := setup(t, false, reply)
 	g := relaychannel.SocketGrant{SiteID: 3, ChannelID: 8, Model: "public", Version: 4, Realtime: true}
 	socket := &socketSession{server: f.s, peer: f.peer, grant: g}
@@ -338,57 +341,70 @@ func TestIdleSocketDoesNotBlockHTTPAndActiveTurnSharesTaskCapacity(t *testing.T)
 	}
 	_, err := socket.check(g.Model, true)
 	require.NoError(t, err)
-	read := map[string]any{"Tasks": []map[string]any{{"SiteID": 3, "ChannelID": 8}}}
-	for _, path := range []string{"/relay/task/poll", "/relay/task/content"} {
-		assert.Equal(t, 429, f.invoke(path, read).Code)
+	checkHTTP := func(want int) {
+		p := Plan{Candidate: f.candidate, PlanID: uuid.NewString(), ExpiresAt: now + 30}
+		p.AttemptID = uuid.NewString()
+		_, status := f.s.admission.apply("reserve", p, now, 0)
+		require.Equal(t, 200, status)
+		_, status = f.s.admission.apply("execute", p, now, now+60)
+		require.Equal(t, want, status)
+		if status == 200 {
+			f.s.release(p.Domain, p.SiteID)
+		}
 	}
+	checkHTTP(429)
 	socket.finish(false)
 	socket.finish(false)
-	// The read can now pass admission, but lacks a matching task receipt.
-	assert.Equal(t, 403, f.invoke("/relay/task/poll", read).Code)
+	checkHTTP(200)
 	_, err = socket.check(g.Model, true)
 	require.NoError(t, err)
-	assert.Equal(t, 429, f.invoke("/relay/task/poll", read).Code)
+	checkHTTP(429)
 	socket.finish(true)
 	f.snapshot.ExpiresAt = now
 	_, err = socket.check(g.Model, true)
 	require.ErrorIs(t, err, errInvalid)
 }
 
-func TestTaskDispatchConsumesVersionedPermitAndRecoversOnlyEvidence(t *testing.T) {
+func TestRetiredEndpointsAndChannelsCannotDispatch(t *testing.T) {
 	f := setup(t, false, reply)
-	p := Plan{Candidate: f.candidate, PlanID: uuid.NewString(), ExpiresAt: f.s.now().Unix() + 30}
-	p.Protocol = "relay_task"
-	task := &preparedTask{permit: p, binding: taskBinding{SiteID: p.SiteID, ChannelID: p.ChannelID, TaskID: "public-id"}}
-	ref := Reference{Domain: p.Domain, SiteID: p.SiteID, RequestID: p.RequestID, AttemptID: p.AttemptID, PlanID: p.PlanID, SettlementID: uuid.NewString()}
-	_, status := f.s.admission.apply("task_plan", p, f.s.now().Unix(), 0)
-	require.Equal(t, 200, status)
-	_, _, err := f.s.beginTask(task, ref, p.PolicyVersion+1)
-	require.ErrorIs(t, err, errInvalid)
-	_, status = f.s.admission.apply("execute", p, f.s.now().Unix(), f.s.now().Unix()+60)
-	require.Equal(t, 409, status)
-	e, run, err := f.s.beginTask(task, ref, p.PolicyVersion)
+	for _, action := range []string{"plan", "execute", "poll", "content", "receipt"} {
+		assert.Equal(t, http.StatusNotFound, f.invoke("/relay/task/"+action, struct{}{}).Code)
+	}
+	f.candidate.Protocol = "openai"
+	for _, kind := range []int{36, 50, 52, 54, 55, 61} {
+		f.snapshot.Channels[0].Type = kind
+		assert.Error(t, ValidateRoute(f.snapshot.Channels[0]))
+		assert.Equal(t, http.StatusForbidden, f.invoke(planPath, f.candidate).Code)
+	}
+	assert.Zero(t, f.calls.Load())
+}
+
+func TestRetiredTaskReceiptIsPreservedForReconciliation(t *testing.T) {
+	f := setup(t, false, reply)
+	e := f.authorize(t)
+	path := f.s.journal.path(f.peer, e.AttemptID)
+	// Match the complete HTTP identity. The old binding alone must prevent
+	// a replay or acknowledgement through a live protocol.
+	header, err := common.Marshal(e)
 	require.NoError(t, err)
-	require.True(t, run)
-	pending, err := f.s.journal.load(p.Domain, p.AttemptID)
+	receipt := Receipt{Reference: e.Reference, EventID: uuid.NewString(), Status: Unknown}
+	raw, err := common.Marshal(map[string]any{
+		"fingerprint": Digest(header, []byte(Digest(e.Body))),
+		"deadline":    e.Deadline,
+		"result":      receipt,
+		"task":        map[string]string{"UpstreamTaskID": "prior-id"},
+		"acked":       true,
+	})
 	require.NoError(t, err)
-	require.NotNil(t, pending)
-	require.True(t, pending.Pending)
-	_, _, err = f.s.beginTask(task, ref, p.PolicyVersion)
-	require.ErrorIs(t, err, errInvalid)
-	e.Task.UpstreamTaskID = "upstream-id"
-	e.Result.Status, e.Result.Usage, e.Pending = Completed, &Usage{PerCall: true}, false
-	require.NoError(t, f.s.finish(e))
-	f.s.release(p.Domain, p.SiteID)
-	f.s.admission = newAdmission()
-	assert.Equal(t, 409, f.s.reserveTask(attemptKey{p.Domain, p.AttemptID}, task))
-	_, _, err = f.s.beginTask(task, ref, p.PolicyVersion)
-	require.ErrorIs(t, err, errInvalid)
-	stored, err := f.s.lookup(p.Domain, ref)
+	require.NoError(t, os.WriteFile(path, raw, 0600))
+	assert.Equal(t, http.StatusNotFound, f.invoke(receiptPath, e.Reference).Code)
+	assert.Equal(t, http.StatusConflict, f.invoke(ackPath, receipt).Code)
+	assert.Equal(t, http.StatusConflict, f.invoke(executePath, e).Code)
+	require.NoError(t, f.s.journal.prune(time.Now().Add(48*time.Hour)))
+	after, err := os.ReadFile(path)
 	require.NoError(t, err)
-	require.NotNil(t, stored.Task)
-	assert.Equal(t, "upstream-id", stored.Task.UpstreamTaskID)
-	assert.Equal(t, e.Result.EventID, stored.Result.EventID)
+	assert.Equal(t, raw, after)
+	assert.Zero(t, f.calls.Load())
 }
 
 func TestBinaryExecuteWireKeepsNineMiBIntact(t *testing.T) {
@@ -483,7 +499,7 @@ func TestTruncatedOrOversizedRelayFrameNeverSuppliesAReceipt(t *testing.T) {
 		{128, 255, 255, 255},
 		{127, 255, 255, 255},
 	} {
-		receipt, err := readFrames(bytes.NewReader(data), ref, func(int, string, []byte) { t.Fatal("unexpected frame") }, nil)
+		receipt, err := readFrames(bytes.NewReader(data), ref, func(int, string, []byte) { t.Fatal("unexpected frame") })
 		require.Error(t, err)
 		require.Nil(t, receipt)
 	}

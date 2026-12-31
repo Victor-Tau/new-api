@@ -64,14 +64,11 @@ import { truncateText } from '@/lib/utils'
 import { getCodexUsage, updateChannelBalance } from '../api'
 import {
   CHANNEL_STATUS_CONFIG,
-  CHANNEL_TYPE_TASK_PLUGIN,
+  CHANNEL_TYPE_CPR,
+  MODEL_FETCHABLE_TYPES,
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
 } from '../constants'
-import {
-  useChannelBalanceQueryable,
-  useChannelModelFetchable,
-} from '../hooks/use-task-plugin-option'
 import {
   formatRelativeTime,
   formatResponseTime,
@@ -90,15 +87,11 @@ import {
   isTagAggregateRow,
   type TagRow,
 } from '../lib'
-import {
-  formatChannelBalanceSummary,
-  getChannelBalanceUsedPercent,
-} from '../lib/channel-balance'
+import { formatChannelBalanceSummary } from '../lib/channel-balance'
 import { parseUpstreamUpdateMeta } from '../lib/upstream-update-utils'
 import type { Channel } from '../types'
 import { ChannelBalanceDetails } from './channel-balance-details'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
-import { TaskPluginChannelBadge } from './channel-type-badge'
 import { useChannels } from './channels-provider'
 import { DataTableRowActions } from './data-table-row-actions'
 import { DataTableTagRowActions } from './data-table-tag-row-actions'
@@ -132,7 +125,7 @@ function parseIonetMeta(otherInfo: string | null | undefined): null | {
  */
 function UpstreamUpdateTags({ channel }: { channel: Channel }) {
   const { upstream, setCurrentRow } = useChannels()
-  const modelFetchable = useChannelModelFetchable(channel)
+  const modelFetchable = MODEL_FETCHABLE_TYPES.has(channel.type)
   if (!modelFetchable) {
     return null
   }
@@ -356,9 +349,8 @@ export function BalanceCell({ channel }: { channel: Channel }) {
   const isTagRow = isTagAggregateRow(channel)
   const balance = channel.balance || 0
   const usedQuota = channel.used_quota || 0
-  const balanceQueryable = useChannelBalanceQueryable(channel)
+  const balanceQueryable = channel.type !== CHANNEL_TYPE_CPR
   const detail = channel.balance_detail
-  const usedPercent = getChannelBalanceUsedPercent(detail?.windows)
   const ownCurrency =
     detail?.amount != null &&
     Boolean(detail.currency?.trim()) &&
@@ -417,13 +409,7 @@ export function BalanceCell({ channel }: { channel: Channel }) {
   if (!balanceQueryable) {
     remainingFull = '-'
     remainingDisplay = '-'
-  } else if (
-    detail?.unlimited ||
-    ownCurrency ||
-    (detail?.amount == null && usedPercent !== null)
-  ) {
-    // The upstream's own currency, an unlimited balance or its limits
-    // replace the USD amount when the upstream reports them.
+  } else if (ownCurrency) {
     remainingFull = formatChannelBalanceSummary(detail, balance, {
       ...balanceFormatOptions,
       locale,
@@ -552,12 +538,6 @@ export function BalanceCell({ channel }: { channel: Channel }) {
     remainingBadgeVariant = 'info'
   } else if (isUpdating || !balanceQueryable) {
     remainingBadgeVariant = 'neutral'
-  } else if (detail?.unlimited) {
-    remainingBadgeVariant = 'success'
-  } else if (detail?.amount == null && usedPercent !== null) {
-    remainingBadgeVariant = 'success'
-    if (usedPercent >= 70) remainingBadgeVariant = 'warning'
-    if (usedPercent >= 90) remainingBadgeVariant = 'danger'
   }
   const balanceClickable = !isInferenceChannel && balanceQueryable
   const remainingBadge = (
@@ -910,34 +890,26 @@ export function useChannelsColumns(
                   </Tooltip>
                 </TooltipProvider>
               )}
-              {type === CHANNEL_TYPE_TASK_PLUGIN ? (
-                <TaskPluginChannelBadge
-                  pluginKey={
-                    parseChannelSettings(channel.setting)?.task_plugin_key
-                  }
-                />
-              ) : (
-                <TooltipProvider delay={300}>
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <div className='max-w-full min-w-0 overflow-hidden' />
-                      }
-                    >
-                      <ProviderBadge
-                        iconKey={`${iconName}.Color`}
-                        iconSize={18}
-                        label={typeName}
-                        colorText={false}
-                        copyable={false}
-                        showDot={false}
-                        className='max-w-full min-w-0 overflow-hidden'
-                      />
-                    </TooltipTrigger>
-                    <TooltipContent side='top'>{typeName}</TooltipContent>
-                  </Tooltip>
-                </TooltipProvider>
-              )}
+              <TooltipProvider delay={300}>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <div className='max-w-full min-w-0 overflow-hidden' />
+                    }
+                  >
+                    <ProviderBadge
+                      iconKey={`${iconName}.Color`}
+                      iconSize={18}
+                      label={typeName}
+                      colorText={false}
+                      copyable={false}
+                      showDot={false}
+                      className='max-w-full min-w-0 overflow-hidden'
+                    />
+                  </TooltipTrigger>
+                  <TooltipContent side='top'>{typeName}</TooltipContent>
+                </Tooltip>
+              </TooltipProvider>
               {isIonet && (
                 <TooltipProvider delay={100}>
                   <Tooltip>

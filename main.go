@@ -13,7 +13,6 @@ import (
 	"github.com/QuantumNous/new-api/internal/siteapp"
 	"github.com/QuantumNous/new-api/internal/update"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/router"
 	webassets "github.com/QuantumNous/new-api/web"
 )
@@ -29,8 +28,6 @@ func main() {
 		case "--docker-worker":
 			update.Managed = true
 			os.Args = append(os.Args[:1], os.Args[2:]...)
-		case "plugin":
-			os.Exit(jsplugin.RunCLI(os.Args[2:], os.Stdout, os.Stderr))
 		case "--relay-engine":
 			fmt.Println(engine.Version())
 			return
@@ -38,7 +35,7 @@ func main() {
 			fmt.Println(common.Version)
 			return
 		case "--help", "-help":
-			fmt.Println("new-api <platform|retail|enterprise|relay|domain-init OWNER|plugin> [options]")
+			fmt.Println("new-api <platform|retail|enterprise|relay|domain-init OWNER> [options]")
 			return
 		case "domain-init":
 			if len(os.Args) != 3 {

@@ -10,7 +10,7 @@ import (
 
 const NetworkErrorMessage = "Network connection failed or server not responding"
 
-// Some SDKs, plugin errors and stored failure reasons have already formatted
+// Some SDKs and stored failure reasons have already formatted
 // the error. Recognize socket, DNS, Redis redirect and net/http diagnostics
 // before returning any portion of them (including request URLs and secrets).
 var networkDiagnostic = regexp.MustCompile(`(?i)\b(?:dial|read|write|accept|connect|proxyconnect) (?:tcp[46]?|udp[46]?|unix(?:gram|packet)?)\b` +

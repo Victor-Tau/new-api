@@ -1,7 +1,6 @@
 package service
 
 import (
-	"context"
 	"fmt"
 	"math"
 	"net/http"
@@ -231,45 +230,6 @@ func TestPostConsumeQuotaRejectsSubscriptionOverrun(t *testing.T) {
 	assert.Equal(t, int64(90), getSubscriptionUsed(t, sub.Id))
 	assert.Zero(t, info.SubscriptionPostDelta)
 	assert.Equal(t, tokenRemain, getTokenRemainQuota(t, tokenID))
-}
-
-func TestRecalculateTaskQuota_SubscriptionOverrunCapsPlan(t *testing.T) {
-	setupSubscriptionSettleTables(t)
-	ctx := context.Background()
-
-	const (
-		userID      = 904
-		tokenID     = 904
-		channelID   = 904
-		preConsumed = 50
-		actualQuota = 200
-		tokenRemain = 500
-	)
-
-	seedUser(t, userID, 0)
-	seedToken(t, tokenID, userID, "sk-sub-task-overrun", tokenRemain)
-	seedChannel(t, channelID)
-	sub := seedSubscriptionPlanAndInstance(t, userID, 1000, 950, false, time.Hour)
-	seedChargedAccounting(t, userID, channelID, tokenID, preConsumed, 1)
-
-	task := makeTask(userID, channelID, preConsumed, tokenID, BillingSourceSubscription, sub.Id)
-	require.NoError(t, model.DB.Create(task).Error)
-
-	RecalculateTaskQuota(ctx, task, actualQuota, common.NewMessage("subscription overrun settle"))
-
-	assert.Equal(t, int64(1000), getSubscriptionUsed(t, sub.Id))
-	assert.Equal(t, actualQuota, task.Quota)
-	assert.Equal(t, actualQuota, getTaskQuota(t, task.ID))
-	assert.Equal(t, tokenRemain-(actualQuota-preConsumed), getTokenRemainQuota(t, tokenID))
-	usedQuota, requestCount := getUserUsageAccounting(t, userID)
-	assert.Equal(t, actualQuota, usedQuota)
-	assert.Equal(t, 1, requestCount)
-	assert.Equal(t, int64(actualQuota), getChannelUsedQuota(t, channelID))
-
-	log := getLastLog(t)
-	require.NotNil(t, log)
-	assert.Equal(t, model.LogTypeConsume, log.Type)
-	assert.Equal(t, actualQuota-preConsumed, log.Quota)
 }
 
 func TestWalletProbeRechecksStaleIngressQuota(t *testing.T) {

@@ -260,7 +260,6 @@ describe('local billing expression evaluation', () => {
         body: fixture.body ?? {},
         headers: fixture.headers as Record<string, string> | undefined,
       },
-      usage: fixture.usage,
     })
     expect(result.status).toBe('success')
     if (result.status !== 'success') return

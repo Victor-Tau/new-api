@@ -2,19 +2,16 @@ package model
 
 import (
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/pkg/jsplugin"
 )
 
 // channelBalanceDetailKey is the other_info member of the last balance query.
 const channelBalanceDetailKey = "balance_detail"
 
-// ChannelBalanceDetail is the last balance query of a channel, kept in
-// other_info: the result in its own currency, the last failure, and for a
-// multi-key plugin channel the result of each key by its 0-based index.
+// ChannelBalanceDetail is the last known balance for a native channel.
 type ChannelBalanceDetail struct {
-	jsplugin.BalanceResult
-	Error string                          `json:"error,omitempty"`
-	Keys  map[string]ChannelBalanceDetail `json:"keys,omitempty"`
+	Amount   *float64 `json:"amount"`
+	Currency string   `json:"currency"`
+	Error    string   `json:"error,omitempty"`
 }
 
 // GetBalanceDetail returns the channel's last balance query, nil before the
@@ -49,9 +46,6 @@ func UpdateChannelBalanceDetail(channelID int, update func(stored *ChannelBalanc
 		detail, balance = update(channel.GetBalanceDetail())
 		if detail == nil {
 			return nil, nil
-		}
-		if detail.Windows == nil {
-			detail.Windows = []jsplugin.BalanceWindow{}
 		}
 		info := channel.GetOtherInfo()
 		info[channelBalanceDetailKey] = detail

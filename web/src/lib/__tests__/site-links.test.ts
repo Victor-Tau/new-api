@@ -96,7 +96,7 @@ describe('site-scoped browser links', () => {
     )
   })
 
-  it('keeps protected redirects and signed media on their originating organization', async () => {
+  it('keeps protected redirects on their originating organization', async () => {
     const root = '/%E4%BC%81%E4%B8%9A1/'
     window.__NEW_API_SITE__ = {
       id: 3,
@@ -120,25 +120,6 @@ describe('site-scoped browser links', () => {
     ).toBe('/dashboard?tab=usage#today')
     expect(sanitizeAuthRedirect(origin + '/retail/wallet', origin)).toBeNull()
     expect(sanitizeAuthRedirect('/platform/channels', origin)).toBeNull()
-    const { parseTaskArtifactsResponse } =
-      await import('@/features/usage-logs/lib/task-artifacts')
-    const signed =
-      'v1/tasks/task-id/artifacts/file/content?access=' + 'a'.repeat(43)
-    const read = (prefix: string) =>
-      parseTaskArtifactsResponse({
-        success: true,
-        data: {
-          artifacts: [
-            {
-              key: 'file',
-              type: 'file',
-              content_url: origin + prefix + signed,
-            },
-          ],
-        },
-      })
-    expect(read(root).artifacts[0].content_url).toBe(origin + root + signed)
-    expect(() => read('/other/')).toThrow()
   })
 
   it('shows the external retail path when an administrator configures callbacks on platform', async () => {

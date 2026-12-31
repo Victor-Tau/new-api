@@ -4,11 +4,13 @@
 
 企业复用渠道时，在平台首页的「模型组」中分别填写对外模型和渠道 ID，再通过「定价矩阵」给企业发布合同。空渠道名单没有可用路由。选路仍受渠道状态、协议、模型、请求类型和 UA 限制。修改模型映射或上游配置后，须核对[锁价合同](../architecture/enterprise-multi-tenancy.md)是否覆盖新的计价变体。
 
+升级时，先按[升级清单](../deployment/deployment.md#从-v111-升级)核对已有渠道和授权。类型 36、50、52、54、55、61 已停用。普通 New API 渠道仍使用类型 60。含旧绑定的配置不能用于路由，需重新核对模型、上游地址和凭据，再发布配置。
+
 渠道的附加参数以 JSON 保存在两个字段中，可通过管理接口写入。
 
 | 字段 | 对应结构 | 内容 |
 | --- | --- | --- |
-| `setting` | `ChannelSettings` | 请求处理、代理和插件绑定 |
+| `setting` | `ChannelSettings` | 请求处理、代理和请求过滤 |
 | `settings` | `ChannelOtherSettings` | 各上游的专用参数和字段过滤 |
 
 两个结构都定义在 [`relaykit/dto/channel_settings.go`](../../relaykit/dto/channel_settings.go)。
@@ -37,9 +39,6 @@
 | `http2_connection_shards` | 整数 | HTTP/2 连接分片数，范围 1–8，省略或填 0 时使用 1。使用 `http1` 时保存大于 1 的值会被拒绝 |
 | `tls_insecure_skip_verify` | 布尔 | 仅对该渠道跳过上游证书校验 |
 | `no_charge_empty_failure` | 布尔 | 上游没有发送任何事件就结束流时，不收取费用 |
-| `task_plugin_key` | 字符串 | 任务插件渠道绑定的插件 |
-| `task_extend_plugin_keys` | 字符串数组 | New API 类型渠道扩展的任务插件 |
-| `request_plugins` | 字符串数组 | 按执行顺序绑定的请求插件实例 |
 | `request_types` | 字符串数组 | 允许的请求类型，可选 `sync`、`sse`、`websocket`。缺省或空数组允许渠道支持的所有类型 |
 | `ua_filter_mode` | 字符串 | `allowlist` 为白名单，`denylist` 为黑名单。缺省或空字符串关闭过滤 |
 | `ua_keywords` | 字符串数组 | 开启过滤时提供 1 至 64 个关键词，关闭时省略或传空数组 |
@@ -57,16 +56,16 @@
 ```
 
 - 请求类型与 UA 规则须同时满足。每行一个关键词，去掉首尾空白后长度为 1 至 128 个字符，不能含控制字符。按字面子串匹配，忽略大小写。缺少 UA 或 UA 为空时，白名单拒绝，黑名单放行。关闭 UA 过滤并保存会清除关键词。UA 由客户端填写，仅适合分流。
-- 以客户端发来的请求为准。Chat、Responses、Claude 等接口按 `stream: true` 判断，音频按 `stream_format: "sse"` 判断，Gemini 生成按 `:streamGenerateContent` 或 `alt=sse` 判断。单独设置 `Accept: text/event-stream` 无效。非流式的 HTTP 请求（含异步任务提交）归入同步类型。重复或大小写不规范的流式标记无法匹配限定类型的渠道。
+- 以客户端发来的请求为准。Chat、Responses、Claude 等接口按 `stream: true` 判断，音频按 `stream_format: "sse"` 判断，Gemini 生成按 `:streamGenerateContent` 或 `alt=sse` 判断。单独设置 `Accept: text/event-stream` 无效。非流式的 HTTP 请求归入同步类型。重复或大小写不规范的流式标记无法匹配限定类型的渠道。
 - Realtime 和 Responses WebSocket 使用 WebSocket 类型。每轮 Responses 请求都会用握手 UA 重新检查当前渠道规则。选中该类型仍需渠道支持对应协议，Responses WebSocket 还需开启原有开关。专属传输仅由类型 65 的 CPR 设置控制。
-- 新请求先过滤再按优先级和权重选路。可重试时仅使用合格渠道。模型已配置但无可选渠道时，普通中转返回 503，指定的渠道不符合规则时返回 403。客户端直接向上游查询的 Codex 模型目录和插件资源按同步请求筛选。管理端测试、后台健康检查和已有任务的结果查询沿用原流程。
+- 新请求先过滤再按优先级和权重选路。可重试时仅使用合格渠道。模型已配置但无可选渠道时，普通中转返回 503，指定的渠道不符合规则时返回 403。Codex 模型目录请求按同步类型筛选。管理端测试、后台健康检查和已有 Midjourney 任务的结果查询沿用原流程。
 - 配置沿用现有 `setting` 字段和敏感设置权限。直接调用管理 API 更新时需保留其他设置。旧版本无法执行这些规则，回退前请先停用依赖过滤的渠道。
 
 ### 风险审计
 
 超级管理员在平台管理菜单中打开「风险审计」（`/platform/risk-audit`）。系统默认没有规则。先添加仅记录规则，确认命中条件后再启用封禁。可从 `cyber-policy` 示例创建规则，渠道和 HTTP 状态留空表示不限。封禁时长按分钟填写，默认示例为 1440 分钟，0 表示永久。最多 100 条规则。
 
-- 错误码忽略大小写，按完整值匹配。可限定触发渠道和改写前的 400–599 状态码。中继读取标准 HTTP 错误对象、OpenAI 兼容同步响应、SSE 错误事件和 Responses WebSocket 错误事件中的 `error.code`、`response.error.code` 或错误事件的 `code`，缺少时兼容错误类型。不匹配提示词、模型输出或错误描述。流内业务错误可能没有独立 HTTP 错误状态，建议只填错误码。自定义任务插件和后台轮询的专用错误格式不在解析范围内。
+- 错误码忽略大小写，按完整值匹配。可限定触发渠道和改写前的 400–599 状态码。中继读取标准 HTTP 错误对象、OpenAI 兼容同步响应、SSE 错误事件和 Responses WebSocket 错误事件中的 `error.code`、`response.error.code` 或错误事件的 `code`，缺少时兼容错误类型。不匹配提示词、模型输出或错误描述。流内业务错误可能没有独立 HTTP 错误状态，建议只填错误码。
 - 按页面顺序执行最先命中的已启用规则。首次调整前默认封禁优先，同一动作按创建顺序排列。拖动左侧手柄或使用上下箭头调整，点击「保存顺序」生效，之后新规则追加到末尾。若仅记录规则排在封禁规则前且同时匹配，只记录事件。
 - 每条规则可填写最多 512 个字符的单行用户提示。系统返回匹配的上游错误时替换提示，后续被封禁的请求沿用触发封禁时的文案。留空使用默认提示。不要填写内部地址、凭据等敏感信息。
 - 仅记录沿用原重试策略。封禁会停止当前请求的自动重试，同一 New API 用户的该入站会话在其他渠道也会被拦截，返回 `403 session_blocked`。已发出的并发请求不会撤回。无有效 ID 时只记缺失事件并停止重试，不会扩大到用户或令牌。该用户存在有效封禁时，冲突或格式错误的会话头返回 400。
@@ -98,7 +97,6 @@
 | `upstream_model_update_check_enabled` | 定期检测上游模型变化 |
 | `upstream_model_update_auto_sync_enabled` | 自动同步检测到的变化 |
 | `advanced_custom` | 高级自定义渠道的路由配置 |
-| `plugin_config`、`plugin_routes` | 任务插件渠道的插件参数和路由开关 |
 
 其余键是特定上游的专用参数，含义见结构体注释。
 

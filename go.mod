@@ -31,7 +31,6 @@ require (
 	github.com/jfreymuth/oggvorbis v1.0.5
 	github.com/jinzhu/copier v0.4.0
 	github.com/klauspost/compress v1.20.2
-	github.com/ledongthuc/pdf v0.0.0-20261020125853-5e46805f718e
 	github.com/mewkiz/flac v1.0.13
 	github.com/nicksnyder/go-i18n/v2 v2.6.1
 	github.com/pkg/errors v0.9.1
@@ -75,7 +74,6 @@ require (
 require (
 	github.com/Azure/go-ntlmssp v0.1.1
 	github.com/alicebob/miniredis/v2 v2.38.0
-	github.com/openai/openai-go v1.12.0
 )
 
 require (
@@ -142,14 +140,10 @@ require (
 
 require (
 	github.com/MoeForge/moego v0.1.0-alpha.5
-	github.com/MoeForge/moejs v0.1.0
-	github.com/QuantumNous/new-api/pluginkit v0.0.0
 	github.com/QuantumNous/new-api/relaykit v0.3.8
 	github.com/QuantumNous/new-api/tokenkit v0.0.0
 	golang.org/x/mod v0.43.0
 )
-
-replace github.com/QuantumNous/new-api/pluginkit => ./pluginkit
 
 replace github.com/QuantumNous/new-api/relaykit => ./relaykit
 

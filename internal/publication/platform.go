@@ -1,6 +1,7 @@
 package publication
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -80,17 +81,9 @@ func draft(tx *gorm.DB) ([]Snapshot, error) {
 		groups[i].Models = slices.DeleteFunc(groups[i].Models, func(name string) bool { return !enabledModels[name] })
 		groups[i].ChannelIDs = slices.DeleteFunc(groups[i].ChannelIDs, func(id int) bool { return !supported[id] })
 	}
-	plugins, err := readPlugins(tx)
-	if err != nil {
-		return nil, err
-	}
-	policy, err := plugins.compile()
-	if err != nil {
-		return nil, err
-	}
 	var result []Snapshot
 	for _, target := range subscribers {
-		s := Snapshot{Target: target, Plugins: plugins.project(target, policy)}
+		s := Snapshot{Target: target}
 		if target != domain.Relay {
 			s.Catalog = catalog
 			s.Groups = groups
@@ -101,7 +94,6 @@ func draft(tx *gorm.DB) ([]Snapshot, error) {
 		}
 		for _, row := range rows {
 			c := projectChannel(row, target)
-			projectReadMatches(row, &c, policy.Generation())
 			s.Channels = append(s.Channels, c)
 		}
 		result = append(result, s)
@@ -136,7 +128,7 @@ func preview(tx *gorm.DB, rollback int64) (Preview, error) {
 			}
 			var s Snapshot
 			var e envelope
-			if common.Unmarshal(row.Body, &e) != nil || checksum(e.Payload) != row.Checksum || common.Unmarshal(e.Payload, &s) != nil || s.Target != target || s.Version != rollback {
+			if common.Unmarshal(row.Body, &e) != nil || checksum(e.Payload) != row.Checksum || common.DecodeStrictJSON(bytes.NewReader(e.Payload), &s) != nil || s.validate(target) != nil || s.Target != target || s.Version != rollback {
 				return p, errInvalid
 			}
 			s.Version, s.ExpiresAt = 0, 0
@@ -158,12 +150,6 @@ func Inspect(db *gorm.DB, rollback int64) (p Preview, err error) {
 		// Bind approval to the complete draft but never display configured
 		// proxy credentials, headers or provider configuration in a preview.
 		for _, snapshot := range p.Draft {
-			for i := range snapshot.Plugins.Overrides {
-				snapshot.Plugins.Overrides[i].Source = ""
-			}
-			for i := range snapshot.Plugins.Instances {
-				snapshot.Plugins.Instances[i].Config = nil
-			}
 			for i := range snapshot.Channels {
 				snapshot.Channels[i].Execution = nil
 			}
@@ -215,6 +201,13 @@ func Publish(db *gorm.DB, actor int, requestID string, input Approval) (PolicyRe
 }
 
 func deliver(ctx context.Context, d PolicyDelivery) int {
+	// Never forward a queued release from an incompatible installation.
+	var e envelope
+	var s Snapshot
+	if common.DecodeStrictJSON(bytes.NewReader(d.Body), &e) != nil || e.Checksum != d.Checksum || checksum(e.Payload) != d.Checksum ||
+		common.DecodeStrictJSON(bytes.NewReader(e.Payload), &s) != nil || s.Version != d.Version || s.Target != d.Target {
+		return http.StatusConflict
+	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	resp, err := mesh.Do(ctx, d.Target, "/configuration/apply", d.Body)

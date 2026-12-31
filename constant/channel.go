@@ -33,7 +33,6 @@ const (
 	ChannelTypeAws            = 33
 	ChannelTypeCohere         = 34
 	ChannelTypeMiniMax        = 35
-	ChannelTypeSunoAPI        = 36
 	ChannelTypeDify           = 37
 	ChannelTypeJina           = 38
 	ChannelCloudflare         = 39
@@ -47,18 +46,13 @@ const (
 	ChannelTypeXinference     = 47
 	ChannelTypeXai            = 48
 	ChannelTypeCoze           = 49
-	ChannelTypeKling          = 50
 	ChannelTypeJimeng         = 51
-	ChannelTypeVidu           = 52
 	ChannelTypeSubmodel       = 53
-	ChannelTypeDoubaoVideo    = 54
-	ChannelTypeSora           = 55
 	ChannelTypeReplicate      = 56
 	ChannelTypeCodex          = 57
 	ChannelTypeAdvancedCustom = 58
 	ChannelTypeSub2API        = 59
 	ChannelTypeNewAPI         = 60
-	ChannelTypeTaskPlugin     = 61
 	ChannelTypeVLLM           = 62
 	ChannelTypeSGLang         = 63
 	ChannelTypeOpenCode       = 64
@@ -120,12 +114,12 @@ var ChannelBaseURLs = []string{
 	"",                                          //47
 	"https://api.x.ai",                          //48
 	"https://api.coze.cn",                       //49
-	"https://api.klingai.com",                   //50
+	"",                                          //50
 	"https://visual.volcengineapi.com",          //51
-	"https://api.vidu.cn",                       //52
+	"",                                          //52
 	"https://llm.submodel.ai",                   //53
-	"https://ark.cn-beijing.volces.com",         //54
-	"https://api.openai.com",                    //55
+	"",                                          //54
+	"",                                          //55
 	"https://api.replicate.com",                 //56
 	"https://chatgpt.com",                       //57
 	"",                                          //58
@@ -178,7 +172,6 @@ var ChannelTypeNames = map[int]string{
 	ChannelTypeAws:            "AWS",
 	ChannelTypeCohere:         "Cohere",
 	ChannelTypeMiniMax:        "MiniMax",
-	ChannelTypeSunoAPI:        "SunoAPI",
 	ChannelTypeDify:           "Dify",
 	ChannelTypeJina:           "Jina",
 	ChannelCloudflare:         "Cloudflare",
@@ -192,18 +185,13 @@ var ChannelTypeNames = map[int]string{
 	ChannelTypeXinference:     "Xinference",
 	ChannelTypeXai:            "xAI",
 	ChannelTypeCoze:           "Coze",
-	ChannelTypeKling:          "Kling",
 	ChannelTypeJimeng:         "Jimeng",
-	ChannelTypeVidu:           "Vidu",
 	ChannelTypeSubmodel:       "Submodel",
-	ChannelTypeDoubaoVideo:    "Doubao",
-	ChannelTypeSora:           "Sora",
 	ChannelTypeReplicate:      "Replicate",
 	ChannelTypeCodex:          "ChatGPT Subscription (Codex)",
 	ChannelTypeAdvancedCustom: "Advanced Custom",
 	ChannelTypeSub2API:        "Sub2API",
 	ChannelTypeNewAPI:         "New API",
-	ChannelTypeTaskPlugin:     "Task Plugin",
 	ChannelTypeVLLM:           "vLLM",
 	ChannelTypeSGLang:         "SGLang",
 	ChannelTypeOpenCode:       "OpenCode",
@@ -253,4 +241,15 @@ func IsAdvancedCustomChannel(channelType int) bool {
 	default:
 		return false
 	}
+}
+
+// IsRetiredChannelType reserves the persisted identifiers of removed adaptors.
+// Never reuse these numbers or send their credentials to the fallback adaptor.
+// Note: .agents/notes/implemented/architecture/2026-12-31-remove-plugins.md
+func IsRetiredChannelType(kind int) bool {
+	switch kind {
+	case 36, 50, 52, 54, 55, 61:
+		return true
+	}
+	return false
 }

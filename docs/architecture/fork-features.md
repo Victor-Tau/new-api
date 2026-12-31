@@ -10,7 +10,7 @@
 
 | 特性 | 说明 | 主要代码 |
 | --- | --- | --- |
-| [站点与账号](./enterprise-multi-tenancy.md) | 管理入口固定为 `/platform/`，个人站默认为 `/retail/`。企业开户时分配专属路径，登录、激活、模型 Key 和任务均检查站点 | `router/site.go`、`model/site_binding.go`、`web/src/lib/site.ts` |
+| [站点与账号](./enterprise-multi-tenancy.md) | 管理入口固定为 `/platform/`，个人站默认为 `/retail/`。企业开户时分配专属路径，登录、激活、模型 Key 和账单均检查站点 | `router/site.go`、`model/site_binding.go`、`web/src/lib/site.ts` |
 | 管理命令与请求日志 | 管理操作由所属站点执行。平台按授权合并个人站和企业站的[请求日志](../deployment/deployment.md#请求日志)，保留操作审计 | `internal/management/`、`controller/platform_logs.go` |
 | 企业管理 | 平台创建或更换企业管理员并设置初始密码。企业管理员首次登录须改密，可在所属企业管理成员、分配模型组和消费上限 | `router/organization.go`、`model/organization.go`、`model/organization_members.go`、`web/src/features/enterprise/` |
 | 合同与报价 | 对外模型清单与渠道白名单共同限定路由。按企业预览并发布浮动价或锁定价版本，支持组倍率和单模型例外 | `model/model_group_routes.go`、`model/organization_contract.go`、`model/contract_price.go` |
@@ -43,6 +43,7 @@
 | 特性 | 说明 | 主要代码 |
 | --- | --- | --- |
 | 配置发布与共享执行 | 平台向两站和模型服务发布版本化配置。客户站负责授权和计费，内网模型服务按渠道编号读取[本地凭据](../deployment/environment-variables.md#渠道和回执)，连接上游并返回响应和用量 | `internal/publication/`、`internal/sharedrelay/`、`internal/mesh/` |
+| 中转范围 | 已移除任务和请求插件。个人站保留原生 Midjourney，旧任务只供核账。合并上游时保留[已停用的渠道编号](../guides/channel-settings.md)和旧回执，避免重启旧任务 | `constant/channel.go`、`model/task.go`、`internal/sharedrelay/journal.go` |
 | 入站会话与风险审计 | 记录客户端会话标识，按上游结构化错误码记录或封禁同一用户的会话 | `common/inbound_session.go`、`service/risk_audit.go`、`model/risk_audit.go`、`web/src/features/risk-audit/` |
 | 远程 Rust 网关管理 | 超级管理员用预配置的 SSH 别名维护类型 65 的独立传输服务 | `internal/cprgateway/`、`cpr-transfer/`、`web/src/features/cpr-gateways/` |
 | Rust 文本计数 | [TokenKit](../../tokenkit/README.md#rust-分词) 加速 GPT 与 o 系列分词以及其他模型的文本估算，保留纯 Go 回退 | `tokenkit/rust/`、`tokenkit/count_rust.go` |

@@ -96,7 +96,6 @@ jobs:
             go.sum
             relaykit/go.sum
             tokenkit/go.sum
-            pluginkit/go.sum
       - name: Test the root module with PostgreSQL
         run: |
           mkdir -p web/dist
@@ -115,9 +114,6 @@ jobs:
           TEST_POSTGRES_VERSION: '9.6'
         run: |
           bash scripts/with-test-postgres.sh go test -v -count=1 -run '^(TestPostgresConfiguration|TestOptionUniquenessUsesCurrentSchema|TestMigrationSchemaStability|TestRiskAudit.*|TestInboundSessionLogVisibilityAndRequestSearch|TestChannelTagPagination|TestDashboardShutdownDuringPeriodicSave|TestLogExportDatabaseMatrix)$' ./model ./router ./controller
-      - name: Check the standalone plugin module
-        if: always() && !cancelled() && matrix.suite == 'other'
-        run: cd pluginkit && go build ./... && go test ./...
   contracts:
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -142,22 +138,18 @@ jobs:
           for tree in "$old" "$PWD"; do
             (cd "$tree" && CPR_ADMISSION_LOAD=1 go test -run '^TestCPRHTTPAdmissionLoad$' -count=1 -v ./internal/cprtransfer)
           done
-      - name: Compare channel selection and request plugins with v0.5.3
+      - name: Compare channel selection with v0.5.3
         shell: taskset -c 0,1 bash scripts/with-test-postgres.sh bash --noprofile --norc -eo pipefail {0}
         run: |
           old=$(mktemp -d)
           git archive v0.5.3 | tar -x -C "$old"
           mkdir -p "$old/web/dist"
           touch "$old/web/dist/index.html"
-          # Use identical benchmark bodies and load the built-ins in both processes.
           channels=model/channel_constraint_test.go
-          plugins=relay/requestplugin/requestplugin_test.go
           sed -n '/^func BenchmarkGetRandomSatisfiedChannel(/,/^}$/p' "$channels" >> "$old/$channels"
-          sed -i '/^import (/a\    _ "github.com/QuantumNous/new-api/plugins"' "$old/$plugins"
-          sed -n '/^func BenchmarkIngressLargeInlinePNG(/,/^}$/p; /^func BenchmarkGeminiNonStreamReplyOff(/,/^}$/p' "$plugins" >> "$old/$plugins"
           for tree in "$old" "$PWD"; do
             echo "Measuring $tree"
-            (cd "$tree" && go test -p 1 -run '^$' -bench '^(BenchmarkGetRandomSatisfiedChannel|BenchmarkIngressLargeInlinePNG|BenchmarkGeminiNonStreamReplyOff)$' -benchmem -benchtime=300ms -count=3 ./model ./relay/requestplugin)
+            (cd "$tree" && go test -p 1 -run '^$' -bench '^(BenchmarkGetRandomSatisfiedChannel)$' -benchmem -benchtime=300ms -count=3 ./model)
           done
       - name: Verify published policies with the v0.5.0 Docker updater
         run: |
@@ -202,7 +194,7 @@ jobs:
           for suite in CPR65 RequestFilters; do
             grep -F -- "--- PASS: TestInferencePresetSettingsAndDatabaseRoundTrip/postgres/$suite " "$RUNNER_TEMP/db.log"
           done
-          suites='TestCPRChannelManagement|TestChannelRequestFilterManagement|TestRouteTaskPluginEndpointUsesSelectedChannel|TestListCodexModelsReturnsOnlyAuthorizedChannelModels|TestPluginReadDatabaseMatrix'
+          suites='TestCPRChannelManagement|TestChannelRequestFilterManagement|TestListCodexModelsReturnsOnlyAuthorizedChannelModels'
           go test -count=1 -p 1 -v -run "^($suites)$" ./middleware ./controller | tee "$RUNNER_TEMP/routes.log"
           for suite in ${suites//|/ }; do
             grep -F -- "--- PASS: $suite " "$RUNNER_TEMP/routes.log"
@@ -264,7 +256,7 @@ jobs:
           go build -tags cpr_gateway -o "$RUNNER_TEMP/new-api-check" .
           export CPR_TEST_PERFORMANCE=1
           getconf CLK_TCK
-          go test -count=1 -v -p 1 -run 'TestRiskAudit|TestInboundSession|TestCPR|TestChannelRequest|TestChannelReaderResponses|TestJSONModelRoutingUsesReadersForDiskBodies|TestApplyChannelPinPreservesOriginTasksAndRetryMode|TestSelectResponsesWSChannel|TestRestoreConnectionContext|TestFilterCandidateIDs|TestChannelSatisfiesFilters|TestReplyChecksThroughTheRelay|TestReplyStops|TestReplyFailures|TestReplayableBodiesOverOneStorageKeepOwnCursors|TestRequestPluginsYieldToTheChannel|TestStreamScannerHandler|TestStreamWriteDeadlineUnblocksStalledClient|TestStreamWriteBudget|TestResponsesWebSocket|TestResponsesWSRequestRunner|TestSGLangChannelProtocols|TestApplyUpstreamBodyMetadata|TestStreamCancelBeforeHeaders|TestChatBusyRetryRefundsReservation|TestOaiResponsesStreamHandler|TestResponsesCancelDuringUpload|TestRelayLogKeepsAttempt|TestUpstreamGetBody|TestResponsesStreamOutcomesPreserveAccounting' ./common ./middleware ./model ./relay ./relay/channel ./relay/channel/openai ./relay/channel/advancedcustom ./relay/helper ./relay/requestplugin ./controller ./router
+          go test -count=1 -v -p 1 -run 'TestRiskAudit|TestInboundSession|TestCPR|TestChannelRequest|TestChannelReaderResponses|TestJSONModelRoutingUsesReadersForDiskBodies|TestRemovedRoutesDoNotReachRelay|TestNativeImageRoutesUseOrdinaryPricing|TestSelectResponsesWSChannel|TestRestoreConnectionContext|TestFilterCandidateIDs|TestChannelSatisfiesFilters|TestReplayableBodiesOverOneStorageKeepOwnCursors|TestStreamScannerHandler|TestStreamWriteDeadlineUnblocksStalledClient|TestStreamWriteBudget|TestResponsesWebSocket|TestResponsesWSRequestRunner|TestSGLangChannelProtocols|TestApplyUpstreamBodyMetadata|TestStreamCancelBeforeHeaders|TestChatBusyRetryRefundsReservation|TestOaiResponsesStreamHandler|TestResponsesCancelDuringUpload|TestRelayLogKeepsAttempt|TestUpstreamGetBody|TestResponsesStreamOutcomesPreserveAccounting' ./common ./middleware ./model ./relay ./relay/channel ./relay/channel/openai ./relay/channel/advancedcustom ./relay/helper ./controller ./router
   race:
     runs-on: ubuntu-latest
     steps:

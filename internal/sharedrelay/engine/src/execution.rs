@@ -52,7 +52,8 @@ impl Gateway {
     {
         let Start { plan, mut record } = start;
         if let Some(old) = read(path)? {
-            if old["fingerprint"] != record["fingerprint"]
+            if !old["task"].is_null()
+                || old["fingerprint"] != record["fingerprint"]
                 || !same_reference(&old["result"], &record["result"])
                 || (old["pending"] == true
                     && old["deadline"].as_i64().ok_or(409i32)?.saturating_add(60) >= now)
@@ -62,12 +63,7 @@ impl Gateway {
             return Ok(json!({"record":old}));
         }
         let deadline = record["deadline"].as_i64().ok_or(400i32)?;
-        let op = if record["task"].is_null() {
-            "execute"
-        } else {
-            "task"
-        };
-        let accepted = match self.apply(op, plan.clone(), now, deadline) {
+        let accepted = match self.apply("execute", plan.clone(), now, deadline) {
             Ok(authorized) => {
                 record["pending"] = true.into();
                 record["result"]["status"] = "unknown".into();
@@ -87,23 +83,6 @@ impl Gateway {
     }
 }
 
-// A successful task can add its upstream ID, never change its account,
-// driver or site. Other results must retain the entire pending binding.
-fn same_task(old: &Value, record: &Value) -> bool {
-    let task = &record["task"];
-    if task.is_null() || record["result"]["status"] != "completed" {
-        return old["task"] == *task;
-    }
-    if task["UpstreamTaskID"].as_str().is_none_or(str::is_empty)
-        || old["task"]["UpstreamTaskID"] != ""
-    {
-        return false;
-    }
-    let mut binding = task.clone();
-    binding["UpstreamTaskID"] = "".into();
-    old["task"] == binding
-}
-
 // Keep pending evidence intact on an invalid result.
 pub fn finish(path: &Path, record: Value) -> Result<Value, i32> {
     let old = read(path)?.ok_or(409i32)?;
@@ -114,7 +93,7 @@ pub fn finish(path: &Path, record: Value) -> Result<Value, i32> {
         || old["deadline"] != record["deadline"]
         || !same_reference(&old["result"], receipt)
         || old["result"]["event_id"] != receipt["event_id"]
-        || !same_task(&old, &record)
+        || !old["task"].is_null()
         || !matches!(
             receipt["status"].as_str(),
             Some("completed" | "declined" | "unknown")
@@ -197,17 +176,5 @@ mod tests {
         assert_eq!(prefix(&[], 300).unwrap(), [0, 0, 1, 44]);
         assert!(prefix(&[], 0).is_err());
         assert!(prefix(&[], (32 << 20) + 1).is_err());
-    }
-
-    #[test]
-    fn completed_task_cannot_change_provider_binding() {
-        let pending = json!({"task":{"SiteID":1, "KeyDigest":"a", "UpstreamTaskID":""}});
-        let mut result = pending.clone();
-        result["result"] = json!({"status":"completed"});
-        assert!(!same_task(&pending, &result));
-        result["task"]["UpstreamTaskID"] = "task-1".into();
-        assert!(same_task(&pending, &result));
-        result["task"]["KeyDigest"] = "b".into();
-        assert!(!same_task(&pending, &result));
     }
 }

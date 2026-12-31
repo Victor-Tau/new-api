@@ -83,8 +83,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { sitePath } from '@/lib/site'
 
 import { updateChannel } from '../../api'
-import { CHANNEL_TYPE_CPR, CHANNEL_TYPE_TASK_PLUGIN } from '../../constants'
-import { useTaskPluginOption } from '../../hooks/use-task-plugin-option'
+import { CHANNEL_TYPE_CPR } from '../../constants'
 import {
   channelsQueryKeys,
   CPR_DEFAULT_ROUTES,
@@ -93,7 +92,6 @@ import {
   handleTestChannel,
   parseAdvancedCustomConfig,
   parseChannelOtherSettings,
-  parseChannelSettings,
 } from '../../lib'
 import type {
   Channel,
@@ -210,8 +208,6 @@ function getLatestChannelTestCachePatch(
   return latest?.patch
 }
 
-// `path` is the client path an endpoint is tested on; a plugin channel offers
-// only the endpoints its plugin's routes serve.
 const endpointTypeOptions: Array<{
   value: string
   label: string
@@ -418,18 +414,11 @@ function ChannelTestDialogContent({
     pageIndex: 0,
     pageSize: 30,
   })
-  const plugin = useTaskPluginOption(
-    currentRow.type === CHANNEL_TYPE_TASK_PLUGIN
-      ? parseChannelSettings(currentRow.setting)?.task_plugin_key
-      : undefined
-  )
   const isCPR = currentRow.type === CHANNEL_TYPE_CPR
   const relayPaths = useMemo(
     () =>
-      isCPR
-        ? cprTestPaths(currentRow.settings, currentRow.models)
-        : plugin?.relayPaths,
-    [currentRow.models, currentRow.settings, isCPR, plugin?.relayPaths]
+      isCPR ? cprTestPaths(currentRow.settings, currentRow.models) : undefined,
+    [currentRow.models, currentRow.settings, isCPR]
   )
   const endpointSelectItems = useMemo(
     () =>

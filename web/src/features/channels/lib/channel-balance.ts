@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import i18next from 'i18next'
 
 import {
   formatCurrencyFromUSD,
@@ -25,7 +24,7 @@ import {
 } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
 
-import type { ChannelBalanceResult, ChannelBalanceWindow } from '../types'
+import type { ChannelBalanceDetail } from '../types'
 
 /**
  * A balance amount in the currency the upstream reports it in. A USD amount
@@ -57,35 +56,13 @@ export function formatChannelBalanceAmount(
   }
 }
 
-/** How full the fullest window is, in percent; null without a limit. */
-export function getChannelBalanceUsedPercent(
-  windows: ChannelBalanceWindow[] | null | undefined
-): number | null {
-  let percent: number | null = null
-  for (const window of windows ?? []) {
-    if (!(window.limit > 0)) continue
-    const used = Math.round((window.used / window.limit) * 100)
-    percent = Math.max(percent ?? 0, used)
-  }
-  return percent
-}
-
-/**
- * The short form of a balance: unlimited, the amount in its own currency, or
- * how full its fullest window is. Without a result it is the USD balance.
- */
 export function formatChannelBalanceSummary(
-  result: ChannelBalanceResult | null | undefined,
+  result: ChannelBalanceDetail | null | undefined,
   usdBalance: number,
   options: CurrencyFormatOptions = {}
 ): string {
-  if (result?.unlimited) return i18next.t('Unlimited')
   if (result?.amount != null) {
     return formatChannelBalanceAmount(result.amount, result.currency, options)
-  }
-  const percent = getChannelBalanceUsedPercent(result?.windows)
-  if (result && percent !== null) {
-    return i18next.t('{{percent}}% used', { percent })
   }
   return formatCurrencyFromUSD(usdBalance, options)
 }

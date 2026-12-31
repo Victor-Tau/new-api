@@ -48,10 +48,6 @@ import {
   useSystemOptions,
 } from '@/features/system-settings/hooks/use-system-options'
 import type { UpdateOptionRequest } from '@/features/system-settings/types'
-import {
-  SEGMENTED_SWITCH_CLASS,
-  SEGMENTED_SWITCH_ITEM_CLASS,
-} from '@/features/task-plugins/components/plugin-kind-switch'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatCompactNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -255,13 +251,13 @@ export function ModelSquareOrderDialog(props: ModelSquareOrderDialogProps) {
             }}
             aria-label={t('Sort method')}
             spacing={1}
-            className={SEGMENTED_SWITCH_CLASS}
+            className='bg-muted h-8 max-w-full shrink-0 overflow-x-auto rounded-lg p-[3px]'
           >
             {modes.map((item) => (
               <ToggleGroupItem
                 key={item.value}
                 value={item.value}
-                className={SEGMENTED_SWITCH_ITEM_CLASS}
+                className='text-muted-foreground hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground dark:aria-pressed:bg-input/40 h-full gap-1.5 rounded-md px-2.5 hover:bg-transparent aria-pressed:shadow-sm'
               >
                 {item.label}
               </ToggleGroupItem>

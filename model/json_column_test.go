@@ -118,7 +118,7 @@ func TestJSONColumnDatabaseRoundTrip(t *testing.T) {
 			"name":         "legacy",
 			"info":         `{"is_multi_key":true,"multi_key_size":2,"multi_key_status_list":{"0":1,"1":0},"multi_key_polling_index":0,"multi_key_mode":""}`,
 			"properties":   `{"input":"\u003cp\u003e图片\u003c/p\u003e"}`,
-			"private_data": `{"upstream_task_id":"upstream-1","plugin_state":` + payload + `}`,
+			"private_data": `{"upstream_task_id":"upstream-1","billing_context":{"origin_model_name":"historical"}}`,
 			"payload":      payload,
 			"other":        logData,
 		}).Error)
@@ -129,7 +129,7 @@ func TestJSONColumnDatabaseRoundTrip(t *testing.T) {
 			Name:        "current",
 			Info:        ChannelInfo{IsMultiKey: true, MultiKeySize: 2, MultiKeyStatusList: map[int]int{0: 1, 1: 0}},
 			Properties:  Properties{Input: "<p>图片</p>"},
-			PrivateData: TaskPrivateData{UpstreamTaskID: "upstream-1", PluginState: json.RawMessage(payload)},
+			PrivateData: TaskPrivateData{UpstreamTaskID: "upstream-1", BillingContext: &TaskBillingContext{OriginModelName: "historical"}},
 			Payload:     JSONValue(payload),
 			Other:       string(other),
 		}
@@ -141,7 +141,8 @@ func TestJSONColumnDatabaseRoundTrip(t *testing.T) {
 				assert.Equal(t, current.Info, got.Info)
 				assert.Equal(t, current.Properties, got.Properties)
 				assert.Equal(t, "upstream-1", got.PrivateData.UpstreamTaskID)
-				assert.JSONEq(t, payload, string(got.PrivateData.PluginState))
+				require.NotNil(t, got.PrivateData.BillingContext)
+				assert.Equal(t, "historical", got.PrivateData.BillingContext.OriginModelName)
 				assert.Equal(t, logData, got.Other)
 				var decoded struct {
 					ID      json.Number `json:"id"`

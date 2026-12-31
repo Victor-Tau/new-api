@@ -23,8 +23,6 @@ import {
   ArrowLeft,
   ArrowRightLeft,
   PanelLeftOpen,
-  AlertCircle,
-  Puzzle,
   ChevronDown,
   ClipboardPaste,
   Loader2,
@@ -112,9 +110,6 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
-import { PluginIcon } from '@/features/task-plugins/components/plugin-icon'
-import type { PluginIconInput } from '@/features/task-plugins/lib/plugin-icon'
-import { fromRequestPluginConfigDraft } from '@/features/task-plugins/lib/request-plugins'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { useHiddenClickUnlock } from '@/hooks/use-hidden-click-unlock'
 import {
@@ -127,7 +122,6 @@ import {
   type ChannelConnectionInfo,
 } from '@/lib/channel-connection-info'
 import { handleServerError } from '@/lib/handle-server-error'
-import { resolveLocalizedText } from '@/lib/localized-text'
 import { ROLE } from '@/lib/roles'
 import {
   requireServerSuccess,
@@ -144,7 +138,6 @@ import {
   getChannelDefaultBaseURLs,
   getGroups,
   getPrefillGroups,
-  getTaskPluginOptions,
   refreshCodexCredential,
 } from '../../api'
 import {
@@ -152,10 +145,9 @@ import {
   CLAUDE_FIELD_PASSTHROUGH_TYPES,
   CHANNEL_STATUS_LABELS,
   CHANNEL_TYPE_CPR,
-  CHANNEL_TYPE_NEW_API,
   CHANNEL_TYPE_OLLAMA,
   CHANNEL_TYPE_OPTIONS,
-  CHANNEL_TYPE_TASK_PLUGIN,
+  RETIRED_CHANNEL_TYPES,
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
   CHANNEL_TYPE_WARNINGS,
@@ -210,22 +202,12 @@ import {
   type ChannelConfigurationSection,
   type ChannelProviderTarget,
 } from '../../lib/channel-configuration'
-import {
-  getChannelPluginExtensions,
-  supportsChannelPluginExtensions,
-  supportsNewAPIUpstream,
-} from '../../lib/channel-plugin-extensions'
 import { getChannelTypeConfig } from '../../lib/channel-type-config'
 import {
   collectInvalidStatusCodeEntries,
   collectNewDisallowedStatusCodeRedirects,
 } from '../../lib/status-code-risk-guard'
-import {
-  assessBaseUrlTrust,
-  nextTaskPluginBaseUrl,
-} from '../../lib/task-plugin-base-url'
 import type { Channel } from '../../types'
-import { ChannelPluginExtensions } from '../channel-plugin-extensions'
 import { ChannelQuickOptions } from '../channel-quick-options'
 import { ChannelRequestFilters } from '../channel-request-filters'
 import { ChannelTypeLogo } from '../channel-type-badge'
@@ -241,7 +223,6 @@ import {
   PassthroughWarningDialog,
   type PassthroughKind,
 } from '../dialogs/passthrough-warning-dialog'
-import { PluginLoginDialog } from '../dialogs/plugin-login-dialog'
 import { StatusCodeRiskDialog } from '../dialogs/status-code-risk-dialog'
 import {
   ModelMappingBatchDialog,
@@ -253,7 +234,6 @@ import {
   type ModelMappingDraftRequest,
 } from '../model-mapping-editor'
 import { ModelRedirectPanel } from '../model-redirect-panel'
-import { PluginChannelRoutes } from '../plugin-channel-routes'
 import { ResponsesWebSocketSetting } from '../responses-websocket-setting'
 import { ServiceTierSetting } from '../service-tier-setting'
 import { UpstreamModelSelection } from '../upstream-model-selection'
@@ -261,11 +241,8 @@ import {
   ChannelConfiguration,
   ChannelConfigurationStatusIndicator,
 } from './channel-configuration'
-import { ChannelPluginConfigFields } from './channel-plugin-config-fields'
 import { ChannelProviderPicker } from './channel-provider-picker'
-import { ChannelRequestPluginsField } from './channel-request-plugins-field'
 import { CPRChannelSettings } from './cpr-settings'
-import { PluginCredentialPanel } from './plugin-credential-panel'
 import {
   ChannelApiAccessSection,
   ChannelAuthSection,
@@ -381,13 +358,9 @@ const SENSITIVE_FORM_FIELDS = [
   'allow_speed',
   'claude_beta_query',
   'ollama_openai_chat',
-  'disable_task_polling_sleep',
   'upstream_model_update_check_enabled',
   'upstream_model_update_auto_sync_enabled',
   'upstream_model_update_ignored_models',
-  'plugin_config',
-  'plugin_routes',
-  'plugin_config_draft',
 ] satisfies (keyof ChannelFormValues)[]
 
 function parseSettingsRecord(
@@ -526,7 +499,7 @@ export function ChannelMutateDrawer({
   onOpenChange,
   currentRow,
 }: ChannelMutateDrawerProps) {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const queryClient = useQueryClient()
   const { setOpen } = useChannels()
   const currentUser = useAuthStore((s) => s.auth.user)
@@ -539,11 +512,6 @@ export function ChannelMutateDrawer({
     currentUser,
     ADMIN_PERMISSION_RESOURCES.CHANNEL,
     ADMIN_PERMISSION_ACTIONS.OPERATE
-  )
-  const canBindTaskPlugin = hasPermission(
-    currentUser,
-    ADMIN_PERMISSION_RESOURCES.TASK_PLUGIN,
-    ADMIN_PERMISSION_ACTIONS.BIND
   )
   const canRevealChannelKey =
     !splitPlatform && currentUser?.role === ROLE.SUPER_ADMIN
@@ -570,21 +538,12 @@ export function ChannelMutateDrawer({
     ((action: MissingModelsAction) => void) | null
   >(null)
   const channelFormRef = useRef<HTMLFormElement>(null)
-  const [modelConfiguration, setModelConfiguration] = useState<{
-    pluginKey?: string
-  } | null>(null)
+  const [modelConfiguration, setModelConfiguration] = useState(false)
   const [paramOverrideEditorOpen, setParamOverrideEditorOpen] = useState(false)
   const [advancedCustomEditorOpen, setAdvancedCustomEditorOpen] =
     useState(false)
   const [clipboardConnectionInfo, setClipboardConnectionInfo] =
     useState<ChannelConnectionInfo | null>(null)
-  // Outlives the drawer: "Save and log in" closes it, then logs in.
-  const [loginRequest, setLoginRequest] = useState<{
-    channelId: number
-    keyIndex: number | null
-    add?: boolean
-    plugin: PluginIconInput
-  } | null>(null)
 
   const isEditing = Boolean(currentRow)
   const requestedSide = isEditing ? 'left' : 'right'
@@ -735,8 +694,6 @@ export function ChannelMutateDrawer({
     : defaultBaseURLs?.[currentType] || t(FIELD_PLACEHOLDERS.BASE_URL)
   const currentStatus = formValues.status
   const currentBaseUrl = formValues.base_url
-  const currentTaskPluginKey = formValues.task_plugin_key
-  const currentTaskExtendPluginKeys = formValues.task_extend_plugin_keys
   const currentKey = formValues.key
   const currentModels = formValues.models
   const currentModelMapping = formValues.model_mapping
@@ -907,78 +864,15 @@ export function ChannelMutateDrawer({
         ?.label || `#${currentType}`,
     [currentType]
   )
-  const taskPluginOptionsQuery = useQuery({
-    queryKey: ['task-plugin-options'],
-    queryFn: async () => requireServerSuccess(await getTaskPluginOptions()),
-    enabled: open && canBindTaskPlugin,
-    meta: { errorToast: false },
-  })
-  const canHavePluginExtensions = supportsChannelPluginExtensions(currentType)
-  const pluginExtensions = useMemo(() => {
-    if (!canBindTaskPlugin || !taskPluginOptionsQuery.isSuccess) return []
-    return getChannelPluginExtensions(
-      currentType,
-      taskPluginOptionsQuery.data,
-      currentTaskExtendPluginKeys
-    )
-  }, [
-    canBindTaskPlugin,
-    currentType,
-    currentTaskExtendPluginKeys,
-    taskPluginOptionsQuery.isSuccess,
-    taskPluginOptionsQuery.data,
-  ])
-  const boundTaskPlugin =
-    currentType === CHANNEL_TYPE_TASK_PLUGIN
-      ? taskPluginOptionsQuery.data?.find(
-          (item) => item.key === currentTaskPluginKey
-        )
-      : undefined
-  const providerLabel =
-    boundTaskPlugin?.name ||
-    (currentType === CHANNEL_TYPE_TASK_PLUGIN && currentTaskPluginKey) ||
-    t(currentTypeLabel)
-  // Credentials of a plugin with its own login come from that login, so a
-  // credential panel replaces the key input.
-  const pluginLogin = boundTaskPlugin?.login === true
-  // Login acts on the saved channel, so a plugin picked in this edit waits
-  // for the save.
-  const loginChannelId =
-    isEditing &&
-    !form.formState.dirtyFields.type &&
-    !form.formState.dirtyFields.task_plugin_key
-      ? channelId
-      : null
-  const pluginConfigSchema =
-    boundTaskPlugin?.channelConfig &&
-    Object.keys(boundTaskPlugin.channelConfig.properties ?? {}).length > 0
-      ? boundTaskPlugin.channelConfig
-      : undefined
-  const pluginKeyHint = resolveLocalizedText(
-    boundTaskPlugin?.keyHint,
-    i18n.language
-  )
-  const responsesWebsocketSupported =
-    currentType === CHANNEL_TYPE_TASK_PLUGIN
-      ? boundTaskPlugin?.responsesWebsocket === true
-      : undefined
-  // Batch mode makes one channel per key line, and a login plugin has none.
-  const keyAddModeOptions =
-    pluginLogin || splitPlatform
-      ? addModeOptions.filter((option) => option.value !== 'batch')
-      : addModeOptions
+  const providerLabel = t(currentTypeLabel)
+  const keyAddModeOptions = splitPlatform
+    ? addModeOptions.filter((option) => option.value !== 'batch')
+    : addModeOptions
 
   const selectProvider = useCallback(
     (target: ChannelProviderTarget) => {
       if (!canEditSensitive) return
-      if (
-        (target.kind === 'builtin' &&
-          providerTarget?.kind === 'builtin' &&
-          target.type === providerTarget.type) ||
-        (target.kind === 'plugin' &&
-          providerTarget?.kind === 'plugin' &&
-          target.key === providerTarget.key)
-      ) {
+      if (target.type === providerTarget?.type) {
         setChoosingProvider(false)
         return
       }
@@ -1006,101 +900,31 @@ export function ChannelMutateDrawer({
         form.setValue('http2_connection_shards', 1)
         form.clearErrors(['header_override', 'proxy', 'advanced_custom'])
       }
-      if (target.kind === 'plugin') {
-        if (!canBindTaskPlugin) return
-        const plugin = taskPluginOptionsQuery.data?.find(
-          (item) => item.key === target.key
-        )
-        if (!plugin) return
-        const previousKey = form.getValues('task_plugin_key')
-        const previousPlugin = taskPluginOptionsQuery.data?.find(
-          (item) => item.key === previousKey
-        )
-        form.setValue('type', CHANNEL_TYPE_TASK_PLUGIN, { shouldDirty: true })
-        form.setValue('task_plugin_key', plugin.key, { shouldDirty: true })
-        // Settings belong to the plugin that declared them.
-        if (previousKey !== plugin.key) {
-          form.setValue('plugin_config', {}, { shouldDirty: true })
-          form.setValue('plugin_routes', {}, { shouldDirty: true })
-          form.setValue('plugin_config_draft', null, { shouldDirty: true })
-        }
-        if (!plugin.provider) {
-          form.setValue('service_tier_scope', 'off', { shouldDirty: true })
-          form.clearErrors(['service_tier_models', 'service_tier_value'])
-        }
-        if (!plugin.responsesWebsocket) {
-          form.setValue('responses_websocket_enabled', false, {
-            shouldDirty: true,
-          })
-          form.setValue('responses_websocket_required', false, {
-            shouldDirty: true,
-          })
-        }
-        if (plugin.login && form.getValues('multi_key_mode') === 'batch') {
-          form.setValue('multi_key_mode', 'single', { shouldDirty: true })
-        }
-        if (!isEditing && !providerTarget && !form.getValues('name').trim()) {
-          form.setValue('name', plugin.name)
-        }
-        if (plugin.models.length) {
-          form.setValue('models', formatModelsArray(plugin.models), {
-            shouldDirty: true,
-          })
-        }
-        const baseUrl = nextTaskPluginBaseUrl(
-          form.getValues('base_url'),
-          previousPlugin?.baseUrl,
-          plugin.baseUrl
-        )
-        if (baseUrl !== null) {
-          form.setValue('base_url', baseUrl, {
-            shouldDirty: true,
-            shouldValidate: true,
-          })
-        }
-      } else {
-        if (
-          !Number.isSafeInteger(target.type) ||
-          target.type <= 0 ||
-          target.type === CHANNEL_TYPE_TASK_PLUGIN
-        ) {
-          return
-        }
-        form.setValue('type', target.type, { shouldDirty: true })
-        if (!isEditing && !providerTarget && !form.getValues('name').trim()) {
-          const label = CHANNEL_TYPE_OPTIONS.find(
-            (option) => option.value === target.type
-          )?.label
-          form.setValue('name', label ? t(label) : `#${target.type}`)
-        }
+      if (
+        !Number.isSafeInteger(target.type) ||
+        target.type <= 0 ||
+        RETIRED_CHANNEL_TYPES.has(target.type)
+      ) {
+        return
       }
+      form.setValue('type', target.type, { shouldDirty: true })
+      if (!isEditing && !providerTarget && !form.getValues('name').trim()) {
+        const label = CHANNEL_TYPE_OPTIONS.find(
+          (option) => option.value === target.type
+        )?.label
+        form.setValue('name', label ? t(label) : `#${target.type}`)
+      }
+
       setProviderTarget(target)
       setChoosingProvider(false)
     },
-    [
-      canBindTaskPlugin,
-      canEditSensitive,
-      providerTarget,
-      isEditing,
-      form,
-      t,
-      taskPluginOptionsQuery.data,
-    ]
+    [canEditSensitive, providerTarget, isEditing, form, t]
   )
-  // The plugin author proposes the destination host once a default is
-  // prefilled, so the admin is told when the key would travel over plain HTTP
-  // or to a private network before the channel is saved.
-  const taskPluginBaseUrlTrust =
-    currentType === CHANNEL_TYPE_TASK_PLUGIN
-      ? assessBaseUrlTrust(currentBaseUrl)
-      : null
-
   const formErrors = form.formState.errors
   const configuration = getChannelConfigurationState(
     formValues,
     formErrors,
-    isEditing || pluginLogin,
-    boundTaskPlugin
+    isEditing
   )
 
   // Extract redirect models from model_mapping (target values)
@@ -1201,11 +1025,7 @@ export function ChannelMutateDrawer({
 
   // Show the same final target in the picker and in the tier settings.
   const modelOptions = useMemo(() => {
-    const allModels = new Set([
-      ...allModelsList,
-      ...currentModelsArray,
-      ...pluginExtensions.flatMap((plugin) => plugin.models),
-    ])
+    const allModels = new Set([...allModelsList, ...currentModelsArray])
     return [...allModels].map((model) => {
       const target = resolveUpstreamModel(model, redirects)
       return {
@@ -1217,7 +1037,7 @@ export function ChannelMutateDrawer({
             : undefined,
       }
     })
-  }, [allModelsList, currentModelsArray, pluginExtensions, redirects, t])
+  }, [allModelsList, currentModelsArray, redirects, t])
 
   const upstreamUpdateMeta = useMemo(() => {
     const settings = parseSettingsRecord(currentSettings)
@@ -1246,7 +1066,7 @@ export function ChannelMutateDrawer({
   // Load channel data into form when editing
   useEffect(() => {
     if (!open) {
-      setModelConfiguration(null)
+      setModelConfiguration(false)
       form.reset(CHANNEL_FORM_DEFAULT_VALUES)
       loadedForm.current = null
       setRedirectSyncModels(false)
@@ -1274,14 +1094,10 @@ export function ChannelMutateDrawer({
         channelId: channelData.data.id,
         snapshot: JSON.stringify(form.getValues()),
       }
-      setProviderTarget(
-        defaults.type === CHANNEL_TYPE_TASK_PLUGIN
-          ? { kind: 'plugin', key: defaults.task_plugin_key || '' }
-          : { kind: 'builtin', type: defaults.type }
-      )
+      setProviderTarget({ kind: 'builtin', type: defaults.type })
       if (isNewChannel) {
         setRedirectSyncModels(false)
-        setModelConfiguration(null)
+        setModelConfiguration(false)
         setChoosingProvider(false)
         setConfigurationSection('connection')
         setPendingErrorFocus(null)
@@ -1426,15 +1242,12 @@ export function ChannelMutateDrawer({
   const canDiscoverModels =
     (!splitPlatform || isEditing) &&
     (previewModels ? canEditSensitive : canOperateChannel)
-  // A plugin channel lists models when its plugin has relay routes. A plugin
-  // that logs in has no credential before the channel is saved.
   const modelFetchable = isCPR
     ? advancedCustomStats.valid &&
       hasValidAdvancedCustomModelListRoute(
         parseAdvancedCustomConfig(currentAdvancedCustom)
       )
-    : MODEL_FETCHABLE_TYPES.has(currentType) ||
-      (boundTaskPlugin?.provider === true && (isEditing || !pluginLogin))
+    : MODEL_FETCHABLE_TYPES.has(currentType)
   const previewKey =
     isEditing && (!isCPR || !currentKey?.trim()) ? undefined : currentKey
   const previewRequest = useMemo<ChannelModelDiscoveryRequest>(
@@ -1446,10 +1259,6 @@ export function ChannelMutateDrawer({
         channel_id:
           isEditing && !previewKey ? channelId || undefined : undefined,
         cpr_profile: currentCPRProfile,
-        task_plugin_key:
-          currentType === CHANNEL_TYPE_TASK_PLUGIN
-            ? currentTaskPluginKey
-            : undefined,
         base_url: isCPR
           ? (currentBaseUrl ?? '').trim().replace(/\/+$/, '')
           : currentBaseUrl || '',
@@ -1463,7 +1272,6 @@ export function ChannelMutateDrawer({
       previewKey,
       isEditing,
       channelId,
-      currentTaskPluginKey,
       currentBaseUrl,
       currentAdvancedCustom,
       currentCPRProfile,
@@ -1592,46 +1400,6 @@ export function ChannelMutateDrawer({
       form.setValue('models', selected.join(','))
     },
     [form]
-  )
-
-  const taskPluginExtensionOptions = useMemo(
-    () =>
-      (taskPluginOptionsQuery.data ?? [])
-        .filter(supportsNewAPIUpstream)
-        .map((plugin) => ({
-          value: plugin.key,
-          label: plugin.name,
-          hint: plugin.key,
-          icon: <PluginIcon plugin={plugin} size={16} />,
-        })),
-    [taskPluginOptionsQuery.data]
-  )
-
-  // Binding an upstream plugin publishes its models like the type-61 prefill;
-  // unbinding removes the models that no remaining bound plugin declares.
-  const handleTaskExtendPluginKeysChange = useCallback(
-    (keys: string[]) => {
-      const plugins = taskPluginOptionsQuery.data ?? []
-      const declaredBy = (bound: readonly string[]) =>
-        new Set(
-          plugins
-            .filter((plugin) => bound.includes(plugin.key))
-            .flatMap((plugin) => plugin.models)
-        )
-      const previous = form.getValues('task_extend_plugin_keys') ?? []
-      const added = declaredBy(keys.filter((key) => !previous.includes(key)))
-      const kept = declaredBy(keys)
-      const dropped = declaredBy(previous.filter((key) => !keys.includes(key)))
-      const models = parseModelsString(form.getValues('models') || '').filter(
-        (model) => kept.has(model) || !dropped.has(model)
-      )
-      for (const model of added) {
-        if (!models.includes(model)) models.push(model)
-      }
-      form.setValue('task_extend_plugin_keys', keys, { shouldDirty: true })
-      form.setValue('models', models.join(','), { shouldDirty: true })
-    },
-    [form, taskPluginOptionsQuery.data]
   )
 
   const raiseMappingDraft = useCallback(
@@ -1889,7 +1657,7 @@ export function ChannelMutateDrawer({
       }
 
       // Validate key is required when creating
-      if (!splitPlatform && !isEditing && !pluginLogin && !data.key?.trim()) {
+      if (!splitPlatform && !isEditing && !data.key?.trim()) {
         form.setError('key', {
           type: 'manual',
           message: ERROR_MESSAGES.REQUIRED_KEY,
@@ -1912,26 +1680,6 @@ export function ChannelMutateDrawer({
           )
           return
         }
-      }
-
-      // Edited plugin settings are saved as values; untouched ones stay as
-      // they were saved.
-      if (
-        data.type === CHANNEL_TYPE_TASK_PLUGIN &&
-        pluginConfigSchema &&
-        data.plugin_config_draft
-      ) {
-        const parsed = fromRequestPluginConfigDraft(
-          pluginConfigSchema,
-          data.plugin_config_draft
-        )
-        if (Object.keys(parsed.errors).length > 0) {
-          setConfigurationSection('connection')
-          setPendingErrorFocus('plugin_config')
-          toast.error(t('Please fix the highlighted fields before saving'))
-          return
-        }
-        data.plugin_config = parsed.config
       }
 
       // Validate status_code_mapping entries
@@ -2020,30 +1768,16 @@ export function ChannelMutateDrawer({
         }
       }
 
-      // A login plugin never takes a typed key, even one left over from
-      // another provider.
-      const loginPlugin =
-        !splitPlatform && pluginLogin ? boundTaskPlugin : undefined
-      if (loginPlugin || splitPlatform) data.key = ''
+      if (splitPlatform) data.key = ''
 
       try {
-        const result = await channelMutation.mutateAsync(data)
-        if (!isEditing && loginPlugin && result.channelId) {
-          setLoginRequest({
-            channelId: result.channelId,
-            keyIndex: null,
-            plugin: loginPlugin,
-          })
-        }
+        await channelMutation.mutateAsync(data)
       } catch {
         // The mutation reports the server error; keep the draft open for correction.
       }
     },
     [
       isEditing,
-      pluginLogin,
-      boundTaskPlugin,
-      pluginConfigSchema,
       providerTarget,
       canEditSensitive,
       sensitiveLocked,
@@ -2227,32 +1961,6 @@ export function ChannelMutateDrawer({
             <FormLabel>{t('Thinking to Content')}</FormLabel>
             <FormDescription>
               {t('Convert reasoning_content to <think> tag in content')}
-            </FormDescription>
-          </div>
-          <FormControl>
-            <Switch
-              disabled={sensitiveLocked}
-              checked={field.value}
-              onCheckedChange={field.onChange}
-            />
-          </FormControl>
-        </FormItem>
-      )}
-    />
-  )
-
-  const taskPollingFields = (
-    <FormField
-      control={form.control}
-      name='disable_task_polling_sleep'
-      render={({ field }) => (
-        <FormItem className='flex items-center justify-between px-4 py-3'>
-          <div className='space-y-0.5'>
-            <FormLabel>{t('Skip async task polling delay')}</FormLabel>
-            <FormDescription>
-              {t(
-                'Do not wait one second between polling async tasks for this channel'
-              )}
             </FormDescription>
           </div>
           <FormControl>
@@ -2683,7 +2391,7 @@ export function ChannelMutateDrawer({
               <FormControl>
                 <Input
                   placeholder={t(
-                    'e.g., gpt-4.1-nano,regex:^claude-.*$,regex:^sora-.*$'
+                    'e.g., gpt-4.1-nano,regex:^claude-.*$,regex:^deepseek-.*$'
                   )}
                   {...field}
                 />
@@ -3090,42 +2798,10 @@ export function ChannelMutateDrawer({
                   )}
                 />
               </FormControl>
-              <p className='text-muted-foreground text-sm'>
-                {t(
-                  'Rules for all channels are set on the Request processing page'
-                )}
-              </p>
               <FormMessage />
             </FormItem>
           )}
         />
-
-        {canBindTaskPlugin && (
-          <FormField
-            control={form.control}
-            name='request_plugins'
-            render={({ field }) => (
-              <FormItem className='space-y-3 border-t pt-4'>
-                <div className='space-y-1'>
-                  <FormLabel>{t('Request processing plugins')}</FormLabel>
-                  <FormDescription>
-                    {t(
-                      "Instances for all requests or for this channel's groups also apply."
-                    )}
-                  </FormDescription>
-                </div>
-                <FormControl>
-                  <ChannelRequestPluginsField
-                    value={field.value ?? []}
-                    onChange={field.onChange}
-                    disabled={sensitiveLocked || isSubmitting}
-                  />
-                </FormControl>
-                <FormMessage />
-              </FormItem>
-            )}
-          />
-        )}
 
         {!isCPR && (
           <FormField
@@ -3221,11 +2897,7 @@ export function ChannelMutateDrawer({
     </RequestCard>
   )
 
-  // A plugin channel without relay routes relays no client fields.
-  const fieldPassthroughSupported =
-    FIELD_PASSTHROUGH_TYPES.has(currentType) &&
-    (currentType !== CHANNEL_TYPE_TASK_PLUGIN ||
-      boundTaskPlugin?.provider === true)
+  const fieldPassthroughSupported = FIELD_PASSTHROUGH_TYPES.has(currentType)
   const fieldPassthroughFields = fieldPassthroughSupported && (
     <RequestCard
       title={t('Field passthrough controls')}
@@ -3458,38 +3130,6 @@ export function ChannelMutateDrawer({
       <ChannelModelsSection>
         <div className='space-y-5'>
           <div className='border-border/60 bg-muted/10 rounded-lg border p-4'>
-            {currentType === CHANNEL_TYPE_NEW_API &&
-              canBindTaskPlugin &&
-              taskPluginOptionsQuery.isSuccess &&
-              !showProviderPicker && (
-                <FormField
-                  control={form.control}
-                  name='task_extend_plugin_keys'
-                  render={({ field }) => (
-                    <FormItem className='mb-4'>
-                      <FormLabel>{t('Upstream task plugins')}</FormLabel>
-                      <FormControl>
-                        <MultiSelect
-                          options={taskPluginExtensionOptions}
-                          selected={field.value ?? []}
-                          onChange={handleTaskExtendPluginKeysChange}
-                          placeholder={t(
-                            'Select the task plugins installed on the upstream gateway'
-                          )}
-                          maxVisibleChips={8}
-                          disabled={!canEditSensitive}
-                        />
-                      </FormControl>
-                      <FormDescription>
-                        {t(
-                          'This channel serves the models of every selected plugin. The upstream New API gateway must have the same plugins installed.'
-                        )}
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              )}
             <FormField
               control={form.control}
               name='models'
@@ -3510,13 +3150,8 @@ export function ChannelMutateDrawer({
                       type='button'
                       variant='outline'
                       size='sm'
-                      onClick={() => setModelConfiguration({})}
-                      disabled={
-                        currentModelsArray.length === 0 &&
-                        !pluginExtensions.some(
-                          (plugin) => plugin.models.length > 0
-                        )
-                      }
+                      onClick={() => setModelConfiguration(true)}
+                      disabled={currentModelsArray.length === 0}
                     >
                       <Settings className='mr-2 h-4 w-4' aria-hidden='true' />
                       {t('Configure Models')}
@@ -3555,34 +3190,6 @@ export function ChannelMutateDrawer({
                         : t('Set up model redirects')}
                     </Button>
                   </div>
-                  {canBindTaskPlugin &&
-                    canHavePluginExtensions &&
-                    !showProviderPicker && (
-                      <>
-                        {taskPluginOptionsQuery.isLoading && (
-                          <LoadingState
-                            inline
-                            message={t('Loading plugins...')}
-                          />
-                        )}
-                        {taskPluginOptionsQuery.isError && (
-                          <ErrorState
-                            className='min-h-0 p-3'
-                            title={t('Failed to load plugins')}
-                            onRetry={() => {
-                              void taskPluginOptionsQuery.refetch()
-                            }}
-                          />
-                        )}
-                        <ChannelPluginExtensions
-                          plugins={pluginExtensions}
-                          selected={currentModelsArray}
-                          onConfigure={(pluginKey) =>
-                            setModelConfiguration({ pluginKey })
-                          }
-                        />
-                      </>
-                    )}
                   {modelMappingGuardrail.exposedTargetModels.length > 0 && (
                     <Alert className='border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-50'>
                       <AlertDescription className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
@@ -4193,35 +3800,6 @@ export function ChannelMutateDrawer({
               />
             )}
 
-            {/* SunoAPI (type 36) */}
-            {currentType === 36 && (
-              <FormField
-                control={form.control}
-                name='base_url'
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel required>
-                      {t('API Base URL (Important: Not Chat API)')}
-                    </FormLabel>
-                    <FormControl>
-                      <Input
-                        placeholder={t(
-                          'e.g., https://api.example.com (path before /suno)'
-                        )}
-                        {...field}
-                      />
-                    </FormControl>
-                    <FormDescription>
-                      {t(
-                        'Enter the path before /suno, usually just the domain'
-                      )}
-                    </FormDescription>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            )}
-
             {/* Cloudflare Workers AI (type 39) */}
             {currentType === 39 && (
               <FormField
@@ -4551,7 +4129,7 @@ export function ChannelMutateDrawer({
             )}
 
             {/* General base_url for other types */}
-            {![3, 8, 22, 36, 45].includes(currentType) && (
+            {![3, 8, 22, 45].includes(currentType) && (
               <FormField
                 control={form.control}
                 name='base_url'
@@ -4560,7 +4138,6 @@ export function ChannelMutateDrawer({
                     <FormLabel
                       required={
                         isCPR ||
-                        currentType === CHANNEL_TYPE_TASK_PLUGIN ||
                         currentType === CHANNEL_TYPE_VLLM ||
                         currentType === CHANNEL_TYPE_SGLANG
                       }
@@ -4577,71 +4154,14 @@ export function ChannelMutateDrawer({
                         )}
                       </FormDescription>
                     )}
-                    {!isCPR && currentType !== CHANNEL_TYPE_TASK_PLUGIN && (
+                    {!isCPR && (
                       <FormDescription>
                         {t(
                           'Custom API base URL. For official channels, New API has built-in addresses. Only fill this for third-party proxy sites or special endpoints. Do not add /v1 or trailing slash.'
                         )}
                       </FormDescription>
                     )}
-                    {currentType === CHANNEL_TYPE_TASK_PLUGIN &&
-                      !boundTaskPlugin?.baseUrl && (
-                        <FormDescription>
-                          {t(
-                            'Required. The upstream address this plugin sends requests to.'
-                          )}
-                        </FormDescription>
-                      )}
-                    {currentType === CHANNEL_TYPE_TASK_PLUGIN &&
-                      boundTaskPlugin?.baseUrl && (
-                        <FormDescription className='flex flex-wrap items-center gap-x-1'>
-                          <span>{t('Plugin default')}:</span>
-                          <span className='font-mono break-all'>
-                            {boundTaskPlugin.baseUrl}
-                          </span>
-                          {(field.value ?? '').trim().replace(/\/+$/, '') !==
-                            boundTaskPlugin.baseUrl && (
-                            <Button
-                              type='button'
-                              variant='link'
-                              size='xs'
-                              className='h-auto p-0'
-                              onClick={() =>
-                                form.setValue(
-                                  'base_url',
-                                  boundTaskPlugin.baseUrl ?? '',
-                                  {
-                                    shouldDirty: true,
-                                    shouldValidate: true,
-                                  }
-                                )
-                              }
-                            >
-                              {t('Use default')}
-                            </Button>
-                          )}
-                        </FormDescription>
-                      )}
                     <FormMessage />
-                    {(taskPluginBaseUrlTrust?.plainHttp ||
-                      taskPluginBaseUrlTrust?.privateHost) && (
-                      <Alert>
-                        <AlertCircle />
-                        <AlertDescription>
-                          {taskPluginBaseUrlTrust?.plainHttp &&
-                            t(
-                              'This base URL uses plain HTTP, so the channel key is sent unencrypted.'
-                            )}
-                          {taskPluginBaseUrlTrust?.plainHttp &&
-                            taskPluginBaseUrlTrust?.privateHost &&
-                            ' '}
-                          {taskPluginBaseUrlTrust?.privateHost &&
-                            t(
-                              'This base URL points at a private or local network host. Make sure it is an upstream you control.'
-                            )}
-                        </AlertDescription>
-                      </Alert>
-                    )}
                   </FormItem>
                 )}
               />
@@ -4755,23 +4275,7 @@ export function ChannelMutateDrawer({
                 />
               )}
 
-              {(!splitPlatform || isEditing) && pluginLogin && (
-                <PluginCredentialPanel
-                  channelId={loginChannelId}
-                  multiKey={isMultiKeyChannel}
-                  disabled={!canEditSensitive}
-                  onLogin={(keyIndex, add) => {
-                    if (loginChannelId === null || !boundTaskPlugin) return
-                    setLoginRequest({
-                      channelId: loginChannelId,
-                      keyIndex,
-                      add,
-                      plugin: boundTaskPlugin,
-                    })
-                  }}
-                />
-              )}
-              {!splitPlatform && !pluginLogin && (
+              {!splitPlatform && (
                 <FormField
                   control={form.control}
                   name='key'
@@ -4779,13 +4283,6 @@ export function ChannelMutateDrawer({
                     let keyPlaceholder = t(getKeyPromptForType(currentType))
                     if (isEditing) {
                       keyPlaceholder = t('Leave empty to keep existing key')
-                    } else if (pluginKeyHint && isBatchMode) {
-                      keyPlaceholder = t(
-                        'Enter one key per line, format: {{format}}',
-                        { format: pluginKeyHint }
-                      )
-                    } else if (pluginKeyHint) {
-                      keyPlaceholder = pluginKeyHint
                     } else if (
                       currentType === 33 &&
                       awsKeyType === 'api_key' &&
@@ -4850,14 +4347,6 @@ export function ChannelMutateDrawer({
                         <FormDescription>
                           <span className='flex flex-col gap-2'>
                             <span>{keyDescription}</span>
-                            {pluginKeyHint && (
-                              <span>
-                                {t('Key format')}:{' '}
-                                <span className='font-mono break-all'>
-                                  {pluginKeyHint}
-                                </span>
-                              </span>
-                            )}
                             {!isEditing && isBatchMode && (
                               <Button
                                 type='button'
@@ -4975,61 +4464,58 @@ export function ChannelMutateDrawer({
                 </div>
               )}
 
-              {!splitPlatform &&
-                isEditing &&
-                isMultiKeyChannel &&
-                !pluginLogin && (
-                  <FormField
-                    control={form.control}
-                    name='key_mode'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Key Update Mode')}</FormLabel>
-                        <Select
-                          disabled={sensitiveLocked}
-                          items={[
-                            {
-                              value: 'append',
-                              label: t('Append to existing keys'),
-                            },
-                            {
-                              value: 'replace',
-                              label: t('Replace all existing keys'),
-                            },
-                          ]}
-                          onValueChange={field.onChange}
-                          value={field.value}
-                        >
-                          <FormControl>
-                            <SelectTrigger>
-                              <SelectValue />
-                            </SelectTrigger>
-                          </FormControl>
-                          <SelectContent alignItemWithTrigger={false}>
-                            <SelectGroup>
-                              <SelectItem value='append'>
-                                {t('Append to existing keys')}
-                              </SelectItem>
-                              <SelectItem value='replace'>
-                                {t('Replace all existing keys')}
-                              </SelectItem>
-                            </SelectGroup>
-                          </SelectContent>
-                        </Select>
-                        <FormDescription>
-                          {field.value === 'replace'
-                            ? t(
-                                'Replace mode: Will completely replace all existing keys'
-                              )
-                            : t(
-                                'Append mode: New keys will be added to the end of the existing key list'
-                              )}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                )}
+              {!splitPlatform && isEditing && isMultiKeyChannel && (
+                <FormField
+                  control={form.control}
+                  name='key_mode'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('Key Update Mode')}</FormLabel>
+                      <Select
+                        disabled={sensitiveLocked}
+                        items={[
+                          {
+                            value: 'append',
+                            label: t('Append to existing keys'),
+                          },
+                          {
+                            value: 'replace',
+                            label: t('Replace all existing keys'),
+                          },
+                        ]}
+                        onValueChange={field.onChange}
+                        value={field.value}
+                      >
+                        <FormControl>
+                          <SelectTrigger>
+                            <SelectValue />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent alignItemWithTrigger={false}>
+                          <SelectGroup>
+                            <SelectItem value='append'>
+                              {t('Append to existing keys')}
+                            </SelectItem>
+                            <SelectItem value='replace'>
+                              {t('Replace all existing keys')}
+                            </SelectItem>
+                          </SelectGroup>
+                        </SelectContent>
+                      </Select>
+                      <FormDescription>
+                        {field.value === 'replace'
+                          ? t(
+                              'Replace mode: Will completely replace all existing keys'
+                            )
+                          : t(
+                              'Append mode: New keys will be added to the end of the existing key list'
+                            )}
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              )}
 
               {(isMultiKeyChannel ||
                 (!isEditing && multiKeyMode === 'multi_to_single')) && (
@@ -5091,31 +4577,6 @@ export function ChannelMutateDrawer({
             </ChannelAuthSection>
           </fieldset>
         </div>
-
-        {pluginConfigSchema && currentTaskPluginKey && (
-          <div
-            role='group'
-            aria-label={t('Plugin settings')}
-            className='space-y-3'
-          >
-            <SubHeading
-              title={t('Plugin settings')}
-              icon={<Puzzle />}
-              iconTone='info'
-            />
-            <fieldset
-              disabled={sensitiveLocked}
-              className='min-w-0 disabled:opacity-60'
-            >
-              <ChannelPluginConfigFields
-                pluginKey={currentTaskPluginKey}
-                schema={pluginConfigSchema}
-                models={currentModelsArray}
-                disabled={sensitiveLocked || isSubmitting}
-              />
-            </fieldset>
-          </div>
-        )}
       </ChannelApiAccessSection>
     </div>
   )
@@ -5123,8 +4584,6 @@ export function ChannelMutateDrawer({
   let submitLabel = t('Create Channel')
   if (isEditing) {
     submitLabel = t('Update Channel')
-  } else if (pluginLogin) {
-    submitLabel = t('Save and log in')
   }
 
   let formContent: ReactNode
@@ -5169,7 +4628,6 @@ export function ChannelMutateDrawer({
             <ChannelQuickOptions
               channelType={currentType}
               modelFetchable={modelFetchable}
-              responsesWebsocket={responsesWebsocketSupported}
               sensitiveLocked={sensitiveLocked}
               disabled={isSubmitting}
               confirmEnablePassthrough={confirmEnablePassthrough}
@@ -5178,12 +4636,6 @@ export function ChannelMutateDrawer({
         }
         routing={
           <>
-            {boundTaskPlugin?.relayRoutes?.length ? (
-              <PluginChannelRoutes
-                routes={boundTaskPlugin.relayRoutes}
-                disabled={sensitiveLocked || isSubmitting}
-              />
-            ) : null}
             {redirectPanelActive ? redirectPanelNotice : modelMappingFields}
             {routingFields}
           </>
@@ -5205,7 +4657,6 @@ export function ChannelMutateDrawer({
                 />
                 <ResponsesWebSocketSetting
                   channelType={currentType}
-                  supported={responsesWebsocketSupported}
                   disabled={sensitiveLocked || isSubmitting}
                 />
                 {formatFields}
@@ -5216,19 +4667,16 @@ export function ChannelMutateDrawer({
                 {systemPromptOverrideFields}
               </fieldset>
             </RequestCard>
-            {(currentType !== CHANNEL_TYPE_TASK_PLUGIN ||
-              boundTaskPlugin?.provider === true) && (
-              <RequestCard
-                title={t('Force service tier')}
-                icon={<Gauge className='size-4' />}
-                status={configuration.blocks.serviceTier}
-              >
-                <ServiceTierSetting
-                  models={upstreamModels}
-                  disabled={sensitiveLocked || isSubmitting}
-                />
-              </RequestCard>
-            )}
+            <RequestCard
+              title={t('Force service tier')}
+              icon={<Gauge className='size-4' />}
+              status={configuration.blocks.serviceTier}
+            >
+              <ServiceTierSetting
+                models={upstreamModels}
+                disabled={sensitiveLocked || isSubmitting}
+              />
+            </RequestCard>
             {fieldPassthroughFields}
           </>
         }
@@ -5251,7 +4699,6 @@ export function ChannelMutateDrawer({
                 disabled={sensitiveLocked}
                 className='space-y-4 disabled:opacity-60'
               >
-                {taskPollingFields}
                 {!isCPR && (
                   <>
                     {proxyFields}
@@ -5279,7 +4726,7 @@ export function ChannelMutateDrawer({
       "Update channel configuration and click save when you're done."
     )
   } else if (showProviderPicker) {
-    description = t('Choose a provider or plugin to configure your channel.')
+    description = t('Choose a provider to configure your channel.')
   }
 
   return (
@@ -5333,11 +4780,7 @@ export function ChannelMutateDrawer({
                           </span>
                         </>
                       ) : (
-                        <ChannelTypeLogo
-                          type={currentType}
-                          plugin={boundTaskPlugin}
-                          size={18}
-                        />
+                        <ChannelTypeLogo type={currentType} size={18} />
                       )}
                       <span className='min-w-0 truncate'>{providerLabel}</span>
                       {!showProviderPicker && (
@@ -5397,7 +4840,6 @@ export function ChannelMutateDrawer({
                       layout='inline'
                       channelType={currentType}
                       modelFetchable={modelFetchable}
-                      responsesWebsocket={responsesWebsocketSupported}
                       sensitiveLocked={sensitiveLocked}
                       disabled={isSubmitting}
                       className='sm:justify-end'
@@ -5411,15 +4853,8 @@ export function ChannelMutateDrawer({
           {showProviderPicker && (
             <ChannelProviderPicker
               isCreating={!isEditing}
-              plugins={taskPluginOptionsQuery.data ?? []}
               currentProvider={providerTarget}
-              canBindPlugin={canBindTaskPlugin}
-              loading={taskPluginOptionsQuery.isLoading}
-              failed={taskPluginOptionsQuery.isError}
               disabled={isSubmitting || !canEditSensitive}
-              onRetry={() => {
-                void taskPluginOptionsQuery.refetch()
-              }}
               onSelect={selectProvider}
             />
           )}
@@ -5554,10 +4989,8 @@ export function ChannelMutateDrawer({
         <ConfigureModelsDialog
           open
           models={currentModelsArray}
-          plugins={pluginExtensions}
-          initialPluginKey={modelConfiguration.pluginKey}
           onOpenChange={(nextOpen) => {
-            if (!nextOpen) setModelConfiguration(null)
+            if (!nextOpen) setModelConfiguration(false)
           }}
           onApply={handleModelsChange}
           onRedirect={(model) => requestMappingDraft(model, '')}
@@ -5647,28 +5080,6 @@ export function ChannelMutateDrawer({
         }}
         handleConfirm={() => handlePassthroughWarningAction(true)}
       />
-
-      {loginRequest && (
-        <PluginLoginDialog
-          open
-          onOpenChange={(nextOpen) => {
-            if (!nextOpen) setLoginRequest(null)
-          }}
-          channelId={loginRequest.channelId}
-          keyIndex={loginRequest.keyIndex}
-          add={loginRequest.add}
-          plugin={loginRequest.plugin}
-          onDone={() => {
-            // A login can enable the channel, so the list refreshes too.
-            void queryClient.invalidateQueries({
-              queryKey: channelsQueryKeys.detail(loginRequest.channelId),
-            })
-            void queryClient.invalidateQueries({
-              queryKey: channelsQueryKeys.lists(),
-            })
-          }}
-        />
-      )}
     </>
   )
 }

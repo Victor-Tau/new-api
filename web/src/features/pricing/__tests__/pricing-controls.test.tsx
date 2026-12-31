@@ -135,52 +135,6 @@ describe('pricing controls', () => {
       matches: ['token'],
     },
     {
-      name: 'task usage retaining its separate category',
-      pricing: {
-        billing_mode: 'tiered_expr',
-        billing_expr: 'tier("base", u("seconds") * 0.4)',
-        billing_usage_schema: { seconds: { type: 'number', unit: 'second' } },
-      },
-      matches: ['task'],
-    },
-    {
-      name: 'a plugin model whose ordinary requests pay a token ratio',
-      pricing: {
-        billing_usage_schema: { seconds: { type: 'number', unit: 'second' } },
-        ordinary_pricing: true,
-        billing_plugin_variants: [
-          {
-            plugin_key: 'alpha',
-            plugin_name: 'Alpha',
-            billing_mode: 'tiered_expr',
-            billing_expr: '',
-            billing_usage_schema: {
-              seconds: { type: 'number', unit: 'second' },
-            },
-          },
-        ],
-      },
-      matches: ['token'],
-    },
-    {
-      name: 'a plugin model without ordinary requests retaining the task category',
-      pricing: {
-        billing_usage_schema: { seconds: { type: 'number', unit: 'second' } },
-        billing_plugin_variants: [
-          {
-            plugin_key: 'alpha',
-            plugin_name: 'Alpha',
-            billing_mode: 'tiered_expr',
-            billing_expr: '',
-            billing_usage_schema: {
-              seconds: { type: 'number', unit: 'second' },
-            },
-          },
-        ],
-      },
-      matches: ['task'],
-    },
-    {
       name: 'unparseable dynamic pricing retaining its legacy category',
       pricing: {
         quota_type: 1,
@@ -207,7 +161,6 @@ describe('pricing controls', () => {
       for (const [quotaType, label] of [
         ['token', 'Token-based'],
         ['request', 'Per Request'],
-        ['task', 'Task billing'],
       ]) {
         const included = matches.includes(quotaType)
         expect(filterByQuotaType(models, quotaType)).toEqual(
@@ -252,11 +205,11 @@ describe('pricing controls', () => {
       {
         ...base,
         id: 3,
-        model_name: 'task-model',
+        model_name: 'image-model',
         vendor_name: 'Vendor B',
-        tags: 'Video',
-        supported_endpoint_types: ['openai-video'],
-        billing_usage_schema: { seconds: { type: 'number', unit: 'second' } },
+        tags: 'Image',
+        supported_endpoint_types: ['image-generation'],
+        quota_type: 1,
       },
     ]
     const sidebarProps = {
@@ -282,10 +235,7 @@ describe('pricing controls', () => {
       screen.getByRole('button', { name: /^Token-based\s*1$/ })
     ).toBeVisible()
     expect(
-      screen.getByRole('button', { name: /^Per Request\s*1$/ })
-    ).toBeVisible()
-    expect(
-      screen.getByRole('button', { name: /^Task billing\s*1$/ })
+      screen.getByRole('button', { name: /^Per Request\s*2$/ })
     ).toBeVisible()
 
     rerender(<PricingSidebar {...sidebarProps} models={[models[1]]} />)
@@ -298,9 +248,6 @@ describe('pricing controls', () => {
     expect(screen.getByRole('button', { name: /^Chat\s*0$/ })).toBeVisible()
     expect(
       screen.getByRole('button', { name: /^Token-based\s*0$/ })
-    ).toBeVisible()
-    expect(
-      screen.getByRole('button', { name: /^Task billing\s*0$/ })
     ).toBeVisible()
   })
 

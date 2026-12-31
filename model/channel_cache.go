@@ -34,7 +34,6 @@ func InitChannelCache() {
 	defer channelCacheReloadLock.Unlock()
 	if !common.MemoryCacheEnabled {
 		InvalidatePricingCache()
-		rebuildTaskAliasView()
 		return
 	}
 	newChannelId2channel := make(map[int]*Channel)
@@ -69,7 +68,7 @@ func InitChannelCache() {
 	}
 	enabledChannels := make([]*Channel, 0, len(channels))
 	for _, channel := range channels {
-		if channel.Status == common.ChannelStatusEnabled {
+		if channel.Status == common.ChannelStatusEnabled && !channel.HasRetiredBindings() {
 			enabledChannels = append(enabledChannels, channel)
 		}
 	}
@@ -122,7 +121,6 @@ func InitChannelCache() {
 	// loadPricingAdvancedCustomConfigs. channelSyncLock MUST be released before
 	// invalidating the pricing cache, otherwise the reversed order deadlocks.
 	InvalidatePricingCache()
-	rebuildTaskAliasView()
 	common.SysLog(common.LogText("channels synced from database"))
 }
 
@@ -418,4 +416,24 @@ func CacheUpdateChannel(channel *Channel) {
 	// updatePricingLock while holding channelSyncLock would be an AB-BA deadlock.
 	channelSyncLock.Unlock()
 	InvalidatePricingCache()
+}
+
+// CacheUpdateChannelKey publishes a new key for a cached channel. The cached
+// channel is replaced by a copy, so a request holding the previous one keeps
+// reading a consistent key.
+func CacheUpdateChannelKey(id int, key string) {
+	if !common.MemoryCacheEnabled {
+		return
+	}
+	channelSyncLock.Lock()
+	defer channelSyncLock.Unlock()
+	cached, ok := channelsIDM[id]
+	if !ok {
+		return
+	}
+	updated := *cached
+	updated.Key = key
+	updated.Keys = nil
+	updated.Keys = updated.GetKeys()
+	channelsIDM[id] = &updated
 }

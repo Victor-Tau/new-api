@@ -12,7 +12,6 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
@@ -65,24 +64,6 @@ func selectionConstraints(c *gin.Context) *dto.ChannelConstraints {
 func ChannelAllowsClientRequest(c *gin.Context, ch *model.Channel) bool {
 	client := ClientRequestFilter(c)
 	return ch.AllowsRequest(client.RequestType, client.UserAgent)
-}
-
-func AppendTaskPluginIdentityFilter(c *gin.Context, pluginKey string) {
-	if c == nil {
-		return
-	}
-	channelTypes, pluginKeys := pinnedTaskPluginIdentities(c, pluginKey)
-	filter := dto.ChannelFilter{
-		Kind:                   dto.FilterTaskPluginIdentity,
-		TaskPluginKey:          pluginKey,
-		TaskPluginChannelTypes: channelTypes,
-		TaskPluginKeys:         pluginKeys,
-	}
-	if c.Request != nil && c.Request.URL != nil {
-		// An ordinary request may run on a plugin channel whose relay routes serve its path.
-		filter.RequestPath = common.NormalizeRelayPath(c.Request.URL.Path)
-	}
-	GetChannelConstraints(c).AddFilter(filter)
 }
 
 type RetryParam struct {
@@ -245,7 +226,6 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			return candidate, autoGroup, nil
 		}
 		if websocketRequired {
-			// Endpoint routing may try again with the plugin's canonical model.
 			common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex, startGroupIndex)
 			return nil, param.TokenGroup, model.ErrResponsesWebSocketRequired
 		}
@@ -264,74 +244,6 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 	return channel, param.TokenGroup, nil
 }
 
-func pinnedTaskPluginIdentities(c *gin.Context, expected string) ([]int, []string) {
-	if c == nil || expected == "" {
-		return nil, nil
-	}
-	// A shared host endpoint and a native route several plugins declare both
-	// admit a channel of any candidate.
-	var generation *jsplugin.RoutingGeneration
-	var candidates []*jsplugin.LoadedPlugin
-	if value, exists := c.Get(jsplugin.ContextKeyPinnedEndpoint); exists {
-		if pinned, ok := value.(jsplugin.PinnedEndpoint); ok && len(pinned.Candidates) > 1 {
-			generation = pinned.Generation
-			for _, candidate := range pinned.Candidates {
-				candidates = append(candidates, candidate.Plugin)
-			}
-		}
-	} else if value, exists := c.Get(jsplugin.ContextKeyPinnedRoute); exists {
-		if pinned, ok := value.(jsplugin.PinnedRoute); ok && len(pinned.Candidates) > 1 {
-			generation = pinned.Generation
-			for _, candidate := range pinned.Candidates {
-				candidates = append(candidates, candidate.Plugin)
-			}
-		}
-	}
-	if generation != nil {
-		expectedFound := false
-		channelTypes := make([]int, 0, len(candidates))
-		pluginKeys := make([]string, 0, len(candidates))
-		seen := make(map[int]struct{}, len(candidates))
-		for _, candidate := range candidates {
-			if candidate == nil {
-				continue
-			}
-			if candidate.Meta.Key == expected {
-				expectedFound = true
-			}
-			pluginKeys = append(pluginKeys, candidate.Meta.Key)
-			for _, channelType := range candidate.Meta.ChannelTypes {
-				if _, duplicate := seen[channelType]; duplicate {
-					continue
-				}
-				seen[channelType] = struct{}{}
-				channelTypes = append(channelTypes, channelType)
-			}
-		}
-		if expectedFound {
-			return channelTypes, pluginKeys
-		}
-	}
-	value, exists := c.Get(jsplugin.ContextKeyPinnedPlugin)
-	pinned, ok := value.(jsplugin.PinnedPlugin)
-	if !exists || !ok || pinned.Generation == nil || pinned.Plugin == nil || pinned.Plugin.Meta.Key != expected {
-		return nil, nil
-	}
-	channelTypes := make([]int, 0, len(pinned.Plugin.Meta.ChannelTypes))
-	for _, channelType := range pinned.Plugin.Meta.ChannelTypes {
-		if channelType == 0 || channelType == constant.ChannelTypeTaskPlugin {
-			continue
-		}
-		channelTypes = append(channelTypes, channelType)
-	}
-	return channelTypes, []string{expected}
-}
-
-// ChannelSelectError explains why SelectChannelForRequest found no channel.
-// Callers render it for their transport: the HTTP distributor localizes
-// MessageID with its own helpers and the Responses WebSocket relay wraps it in
-// a NewAPIError. Message is set instead of MessageID when the text is a fixed
-// error code that clients match on.
 type ChannelSelectError struct {
 	StatusCode int
 	Code       types.ErrorCode
@@ -339,9 +251,8 @@ type ChannelSelectError struct {
 	Params     map[string]any
 	Message    string
 	// FilterKind and Channel identify a candidate rejected by request filters.
-	FilterKind dto.ChannelFilterKind
-	Channel    *model.Channel
-	// NoAvailableChannel lets the distributor log any plugins claiming the model.
+	FilterKind         dto.ChannelFilterKind
+	Channel            *model.Channel
 	NoAvailableChannel bool
 }
 

@@ -47,13 +47,13 @@ func (a *admission) apply(op string, p Plan, now, deadline int64) (Plan, int) {
 	}
 	old, ok := a.plans[key]
 	switch op {
-	case "expire", "midjourney", "execute", "task":
+	case "expire", "midjourney", "execute":
 	default:
 		return Plan{}, 400
 	case "release":
 		drop(a.running)
 		return Plan{}, 204
-	case "socket", "recheck", "task_read":
+	case "socket", "recheck":
 		if p.ChannelID <= 0 || p.PolicyVersion <= 0 || p.PolicyVersion != deadline || p.ExpiresAt <= now {
 			return Plan{}, 403
 		}
@@ -65,12 +65,9 @@ func (a *admission) apply(op string, p Plan, now, deadline int64) (Plan, int) {
 			a.running[all]++
 		}
 		return p, 200
-	case "reserve", "task_plan":
-		if (op == "task_plan") != (p.Protocol == "relay_task") {
-			return Plan{}, 403
-		}
+	case "reserve":
 		if ok {
-			if op != "reserve" || old.Candidate != p.Candidate || old.ExpiresAt <= now {
+			if old.Candidate != p.Candidate || old.ExpiresAt <= now {
 				return Plan{}, 409
 			}
 			return old, 200
@@ -87,12 +84,6 @@ func (a *admission) apply(op string, p Plan, now, deadline int64) (Plan, int) {
 		return Plan{}, 409
 	}
 	busy := old.ExpiresAt <= now || a.running[site] >= 32 || a.running[all] >= 128
-	if op != "expire" && (op == "task") != (old.Protocol == "relay_task") {
-		return Plan{}, 409
-	}
-	if op == "task" && (old.Candidate != p.Candidate || p.PolicyVersion <= 0) {
-		return Plan{}, 409
-	}
 	if op == "midjourney" && (old.Candidate != p.Candidate || busy) {
 		return Plan{}, 409
 	}
@@ -101,11 +92,7 @@ func (a *admission) apply(op string, p Plan, now, deadline int64) (Plan, int) {
 	if op == "expire" {
 		return Plan{}, 204
 	}
-	limit := MaxDuration
-	if op == "task" {
-		limit = taskDuration
-	}
-	if busy || op != "midjourney" && (deadline <= now || deadline > now+int64(limit/time.Second)) {
+	if busy || op == "execute" && (deadline <= now || deadline > now+int64(MaxDuration/time.Second)) {
 		return old, 429
 	}
 	a.running[site]++
@@ -170,11 +157,7 @@ func (s *server) begin(claim Plan, record *entry) (Plan, *entry, bool, error) {
 		return Plan{}, stored, false, nil
 	}
 
-	op := "execute"
-	if record.Task != nil {
-		op = "task"
-	}
-	p, status := s.admission.apply(op, claim, s.now().Unix(), record.Deadline)
+	p, status := s.admission.apply("execute", claim, s.now().Unix(), record.Deadline)
 	if status != http.StatusOK && status != http.StatusTooManyRequests {
 		return Plan{}, nil, false, errInvalid
 	}

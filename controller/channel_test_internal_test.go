@@ -114,7 +114,7 @@ func TestGetChannelDefaultBaseURLsUsesBuiltInDefaults(t *testing.T) {
 	assert.Equal(t, "https://api.openai.com", response.Data[constant.ChannelTypeOpenAI])
 	assert.NotContains(t, response.Data, constant.ChannelTypeAzure)
 	assert.NotContains(t, response.Data, constant.ChannelTypeNewAPI)
-	assert.NotContains(t, response.Data, constant.ChannelTypeTaskPlugin)
+	assert.NotContains(t, response.Data, 61)
 	assert.Equal(t, "https://opencode.ai/inference/openai", response.Data[constant.ChannelTypeOpenCode])
 }
 

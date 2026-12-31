@@ -2,10 +2,10 @@
 
 ## 准备
 
-1.0.0 使用[三个独立的 HTTPS 来源](../deployment/deployment.md#站点入口和健康检查)。下例中，`admin.example.com` 用于平台管理，`user.example.com` 用于个人站，`biz.example.com` 用于企业站，`acme` 为开户时分配的企业路径。共享模型服务只接受内网调用。客户端须同时选对域名、站点路径和该站签发的模型令牌。无前缀的模型接口返回 404。
+四个服务使用[三个独立的 HTTPS 来源](../deployment/deployment.md#站点入口和健康检查)。下例中，`admin.example.com` 用于平台管理，`user.example.com` 用于个人站，`biz.example.com` 用于企业站，`acme` 为开户时分配的企业路径。共享模型服务只接受内网调用。客户端须同时选对域名、站点路径和该站签发的模型令牌。无前缀的模型接口返回 404。
 
 1. 平台管理员从 `https://admin.example.com/platform/` 登记渠道类型、地址、模型和分组，配置价格。部署人员仅在模型服务上按渠道编号设置 [`RELAY_UPSTREAM_CHANNEL_<ID>`](../deployment/environment-variables.md#渠道和回执)，核对渠道类型和实际地址。使用 Compose 时，重建 `relay` 容器加载凭据。上游密钥不得发给客户端。
-2. 超级管理员在模型组页[确认发布](../deployment/environment-variables.md#本地构建和接入)，核对个人站、企业站和模型服务都已应用同一版本。使用交互登录插件时先完成授权，再测试渠道。配置有效期为 24 小时，须在到期前重新发布。
+2. 超级管理员在模型组页[确认发布](../deployment/environment-variables.md#本地构建和接入)，核对个人站、企业站和模型服务都已应用同一版本。配置有效期为 24 小时，须在到期前重新发布。
 3. 个人用户从 `https://user.example.com/retail/` 登录，确认个人余额或订阅有效，在 `/retail/keys` 创建令牌。
 4. 企业用户从 `https://biz.example.com/acme/` 登录，在「模型广场」查看获授权的组和生效价格，在「我的 API 密钥」中创建固定组或 Auto 令牌。企业账号的激活和授权步骤见[开户、管理与停用](../architecture/enterprise-multi-tenancy.md#3-开户管理与停用)。
 
@@ -29,7 +29,7 @@ curl --fail-with-body "${SITE_ROOT}/v1/models" \
 
 每次请求会收到 `X-Oneapi-Request-Id` 响应头。New API 新生成的值以 `newapi_` 开头，Responses WebSocket 的每一轮使用带轮次后缀的独立 ID。已有记录和上游返回的请求 ID 保持原样。
 
-原站负责预留和结算。若连接中断、响应不完整或任务提交结果不明，请保留请求 ID，在原站核查用量和任务状态。重新提交会生成新的请求，可能再次计费。
+原站负责预留和结算。若连接中断、响应不完整或 Midjourney 提交结果不明，请保留请求 ID，在原站核查用量和任务状态。重新提交会生成新的请求，可能再次计费。
 
 要按会话识别多轮调用，客户端可在 HTTP 请求或 WebSocket 握手中提供 `Session-Id`，也接受 `Session_id` 和 `X-Session-Id`。推荐使用连字符，避免中间代理丢弃含下划线的头。只使用不含个人信息的独立会话标识，禁止填写令牌、Cookie 或登录凭据。值区分大小写，最多 256 字节，不能含空白、逗号及不可打印字符。不同头的值如有冲突，系统不会任选一个入库。
 
@@ -55,10 +55,11 @@ curl --fail-with-body "${SITE_ROOT}/v1/models" \
 | 音频 | `POST /retail/v1/audio/speech`、`/retail/v1/audio/transcriptions`、`/retail/v1/audio/translations` |
 | 向量与重排序 | `POST /retail/v1/embeddings`、`POST /retail/v1/rerank` |
 | 内容审核 | `POST /retail/v1/moderations` |
-| 任务插件 | `POST /retail/v1/tasks/{pluginKey}`、`GET /retail/v1/tasks/{taskId}`、`GET /retail/v1/tasks/{taskId}/artifacts` |
-| Midjourney | `/retail/mj/submit/*`、`/retail/mj/task/{id}/fetch` |
+| Midjourney | 例如 `POST /retail/mj/submit/imagine` 提交绘图，`GET /retail/mj/task/{id}/fetch` 查询状态 |
 
-个人站插件还可以声明自己的路由，客户端请求同样要加个人站前缀。若 OpenAPI 文档中的路径从协议段或 `api` 开始，请把对应站点根地址设为服务器地址。请求和响应格式见 [模型接口](../openapi/relay.json)、[管理接口](../openapi/api.json)。
+若 OpenAPI 文档中的路径从协议段或 `api` 开始，请把对应站点根地址设为服务器地址。请求和响应格式见 [模型接口](../openapi/relay.json)、[管理接口](../openapi/api.json)。
+
+旧版通用异步任务的提交、轮询和产物下载已停止。升级前请保留请求和任务编号，按[升级清单](../deployment/deployment.md#从-v111-升级)核对在途任务与预留。个人站原生 Midjourney 沿用上表的独立接口。
 
 能否使用某个端点取决于渠道、上游模型和协议转换路径。文件、微调和 `POST /retail/v1/images/variations` 接口未实现。
 
@@ -71,7 +72,6 @@ curl --fail-with-body "${SITE_ROOT}/v1/models" \
 | 目录 | 模型列表、详情及 Codex 目录。只返回当前成员与令牌获授权的模型 |
 | 文本 | Chat Completions、Completions、Responses（不含 compact 和后台模式）、Anthropic Messages，支持相应的 SSE 和 Responses WebSocket |
 | 其他 | Realtime WebSocket、向量嵌入、音频语音合成、转写及翻译 |
-| 任务 | 通过 `POST /acme/v1/tasks/{pluginKey}` 提交受支持的任务。在同一企业路径查询结果和下载产物。自定义插件路径仅在个人站开放 |
 
 企业成员使用控制台登录会话查询 `GET /acme/api/organization/overview`、`GET /acme/api/organization/usage` 和 `GET /acme/api/organization/ledger`。后两者可在路径末尾加 `/export` 下载筛选后的 CSV。普通员工只能查看本人记录，企业管理员还可在 `GET /acme/api/organization/reconciliation` 按入账时间对账。时间筛选用 `start` 和 `end` 传 Unix 秒，含起点、不含终点。暂停服务后，授权管理员仍可核对已发生的费用。
 

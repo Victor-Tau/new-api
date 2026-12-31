@@ -23,27 +23,15 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import {
-  act,
-  cleanup,
-  render,
-  renderHook,
-  screen,
-  waitFor,
-} from '@testing-library/react'
+import { cleanup, render, renderHook, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { checkIsActive } from '@/components/layout/lib/url-utils'
-import { invalidateModelPricing } from '@/features/model-pricing/api'
 import {
   parseSidebarModulesAdmin,
   serializeSidebarModulesAdmin,
 } from '@/features/system-settings/maintenance/config'
-import {
-  MODEL_PRICING_ISSUES_QUERY_KEY,
-  type ModelPricingIssue,
-} from '@/features/system-settings/models/pricing-issues'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -234,15 +222,6 @@ it('legacy admin settings include both root tools and allow independent hiding',
 })
 
 describe('sidebar badges', () => {
-  function issue(modelName: string, pluginKey: string): ModelPricingIssue {
-    return {
-      model_name: modelName,
-      plugin_key: pluginKey,
-      plugin_name: pluginKey,
-      reason: 'unconfigured',
-    }
-  }
-
   /** Lists the sidebar entries of the current view that carry a badge. */
   function BadgedEntries() {
     const { navGroups } = useSidebarView()
@@ -262,13 +241,12 @@ describe('sidebar badges', () => {
   async function renderSidebar(
     path: string,
     role: number,
-    issues: () => ModelPricingIssue[],
     counts = { pending: 0, unconfirmed: 0 }
   ) {
-    const get = vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    const get = vi.spyOn(api, 'get').mockImplementation(async () => ({
       data: {
         success: true,
-        data: url === '/api/option/model_pricing/issues' ? issues() : counts,
+        data: counts,
       },
     }))
     const client = new QueryClient({
@@ -289,74 +267,12 @@ describe('sidebar badges', () => {
     return { client, get }
   }
 
-  function badgedEntries() {
-    return screen
-      .getByRole('list', { name: 'Badged entries' })
-      .querySelectorAll('li')
-  }
-
   it('shows separate counts for pending reviews and personal downloads', async () => {
-    await renderSidebar('/invoices', ROLE.ADMIN, () => [], {
+    await renderSidebar('/invoices', ROLE.ADMIN, {
       pending: 3,
       unconfirmed: 1,
     })
     expect(await screen.findByText('Invoices: 1')).toBeInTheDocument()
     expect(screen.getByText('Invoice management: 3')).toBeInTheDocument()
-  })
-
-  it('counts each task model once on the Model Pricing entry of the main sidebar', async () => {
-    await renderSidebar('/dashboard/overview', ROLE.SUPER_ADMIN, () => [
-      issue('kling-v3', 'kling'),
-      issue('shared-video', 'alpha'),
-      issue('shared-video', 'beta'),
-    ])
-
-    expect(await screen.findByText('Model Pricing: 2')).toBeInTheDocument()
-    expect(badgedEntries()).toHaveLength(1)
-  })
-
-  it('inside System Settings the billing menu no longer carries model pricing alerts', async () => {
-    await renderSidebar('/system-settings/site', ROLE.SUPER_ADMIN, () => [
-      issue('kling-v3', 'kling'),
-    ])
-
-    await screen.findByRole('list', { name: 'Badged entries' })
-    expect(badgedEntries()).toHaveLength(0)
-  })
-
-  it('follows plugin changes and saved prices without a page reload', async () => {
-    let issues = [issue('kling-v3', 'kling')]
-    const { client } = await renderSidebar(
-      '/dashboard/overview',
-      ROLE.SUPER_ADMIN,
-      () => issues
-    )
-    await screen.findByText('Model Pricing: 1')
-
-    // A plugin action refreshes the count it may have changed.
-    issues = [issue('kling-v3', 'kling'), issue('vidu-q3', 'vidu')]
-    await act(() =>
-      client.invalidateQueries({ queryKey: MODEL_PRICING_ISSUES_QUERY_KEY })
-    )
-    expect(await screen.findByText('Model Pricing: 2')).toBeInTheDocument()
-
-    // Every pricing save runs this invalidation.
-    issues = []
-    await act(() => invalidateModelPricing(client))
-    await waitFor(() => expect(badgedEntries()).toHaveLength(0))
-  })
-
-  it('never asks for the count below the super administrator role', async () => {
-    const { get } = await renderSidebar(
-      '/dashboard/overview',
-      ROLE.ADMIN,
-      () => [issue('kling-v3', 'kling')]
-    )
-
-    expect(
-      await screen.findByRole('list', { name: 'Badged entries' })
-    ).toBeInTheDocument()
-    expect(get).not.toHaveBeenCalledWith('/api/option/model_pricing/issues')
-    expect(badgedEntries()).toHaveLength(0)
   })
 })

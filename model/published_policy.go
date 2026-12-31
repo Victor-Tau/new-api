@@ -4,8 +4,7 @@ import (
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/pkg/jsplugin"
-	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -25,7 +24,7 @@ func PublishedOptions(db *gorm.DB, retail bool) ([]Option, error) {
 }
 
 // Validate pricing as one draft. A mode and its expression can change together.
-func ValidatePublishedOptions(options []Option, retail bool, generation *jsplugin.RoutingGeneration) error {
+func ValidatePublishedOptions(options []Option, retail bool) error {
 	values := make(map[string]map[string]any)
 	names := map[string]bool{}
 	seen := map[string]bool{}
@@ -48,19 +47,12 @@ func ValidatePublishedOptions(options []Option, retail bool, generation *jsplugi
 			return ErrOrganizationInput
 		}
 		for name := range entries {
-			if opt.Key == billing_setting.PluginBillingExprOption {
-				_, modelName, ok := billing_setting.SplitPluginBillingExprKey(name)
-				if !ok {
-					return ErrOrganizationInput
-				}
-				name = modelName
-			}
 			names[name] = true
 		}
 		values[opt.Key] = entries
 	}
 	for name := range names {
-		if err := validatePricingForGeneration(name, modelPricingValues(values, name), generation); err != nil {
+		if err := ValidateModelPricing(name, modelPricingValues(values, name)); err != nil {
 			return err
 		}
 	}
@@ -69,8 +61,8 @@ func ValidatePublishedOptions(options []Option, retail bool, generation *jsplugi
 
 // CompletePublishedOptions restores the built-in value when rolling back to
 // a release predating an override. It never inherits a newer local value.
-func CompletePublishedOptions(options []Option, retail bool, generation *jsplugin.RoutingGeneration) ([]Option, error) {
-	if err := ValidatePublishedOptions(options, retail, generation); err != nil {
+func CompletePublishedOptions(options []Option, retail bool) ([]Option, error) {
+	if err := ValidatePublishedOptions(options, retail); err != nil {
 		return nil, err
 	}
 	present := map[string]bool{}
@@ -112,8 +104,8 @@ func ApplyPublishedOptions(options []Option) error {
 
 // Replace only the platform-owned projection. Keep historical channel rows
 // disabled and preserve local usage counters, contracts and locked prices.
-func InstallPublishedPolicy(tx *gorm.DB, channels []Channel, groups []ModelGroupSpec, options []Option, retail bool, generation *jsplugin.RoutingGeneration, catalog *PermissionCatalog) error {
-	if err := ValidatePublishedOptions(options, retail, generation); err != nil {
+func InstallPublishedPolicy(tx *gorm.DB, channels []Channel, groups []ModelGroupSpec, options []Option, retail bool, catalog *PermissionCatalog) error {
+	if err := ValidatePublishedOptions(options, retail); err != nil {
 		return err
 	}
 	for _, opt := range options {
@@ -140,7 +132,7 @@ func InstallPublishedPolicy(tx *gorm.DB, channels []Channel, groups []ModelGroup
 	}
 	for i := range channels {
 		c := &channels[i]
-		if c.Id <= 0 || c.Key != "" || c.Status != common.ChannelStatusEnabled {
+		if c.HasRetiredBindings() || c.Id <= 0 || c.Key != "" || c.Status != common.ChannelStatusEnabled {
 			return ErrOrganizationInput
 		}
 		c.Name = "channel-" + strconv.Itoa(c.Id)
@@ -158,7 +150,7 @@ func InstallPublishedPolicy(tx *gorm.DB, channels []Channel, groups []ModelGroup
 		if catalog == nil {
 			return nil
 		}
-		return InstallRetailAbilities(tx, channels, groups, legacy, catalog, generation)
+		return InstallRetailAbilities(tx, channels, groups, legacy, catalog)
 	}
 	if catalog != nil {
 		// Freeze the old inherited coefficient in the owning contract. Locked
@@ -266,12 +258,17 @@ func SaveRouteDraft(id int, edit func(Channel) (Channel, error)) (*Channel, erro
 			if err := lockForUpdate(tx).First(&old, id).Error; err != nil {
 				return err
 			}
+			// Retired channel IDs still identify historical charges and grants.
+			// A replacement must be created with a new identity.
+			if constant.IsRetiredChannelType(old.Type) {
+				return ErrOrganizationInput
+			}
 		}
 		next, err := edit(old)
 		if err != nil {
 			return err
 		}
-		if next.Key != "" || id < 0 {
+		if next.HasRetiredBindings() || next.Key != "" || id < 0 {
 			return ErrOrganizationInput
 		}
 		// Only draft fields may be supplied. Never persist test statistics,

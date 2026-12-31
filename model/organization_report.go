@@ -1,11 +1,17 @@
 package model
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"math"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"gorm.io/gorm"
 )
 
@@ -287,8 +293,8 @@ func (s *OrganizationReportScope) Report(db *gorm.DB, ledger bool, f Organizatio
 		item := &result.Items[i]
 		if !ledger {
 			item.Net = item.Charged - item.Refunded
-			var price ContractPrice
-			if common.UnmarshalJsonStr(item.PriceSnapshot, &price) == nil && price.Validate() == nil && price.Model == item.Model {
+			var price organizationReportPrice
+			if common.UnmarshalJsonStr(item.PriceSnapshot, &price) == nil && price.validReportSnapshot(item.PriceSnapshot) && price.Model == item.Model {
 				item.PriceRevision, item.Ratio, item.RatioSource, item.BillingMode = price.Revision, &price.Ratio, price.RatioSource, price.BillingMode
 			}
 			var usage struct {
@@ -299,14 +305,8 @@ func (s *OrganizationReportScope) Report(db *gorm.DB, ledger bool, f Organizatio
 				// Never pass through a task map supplied by a provider. Only facts
 				// validated against the admitted schema are safe for reports.
 				usage.Task = nil
-				if item.PriceRevision != "" && price.TaskUsageBilling && len(usage.TaskFacts) == len(price.UsageFields) {
-					facts := make(map[string]any, len(usage.TaskFacts))
-					for i, field := range price.UsageFields {
-						facts[field.Name] = usage.TaskFacts[i]
-					}
-					if _, err := price.input(billingexpr.RequestInput{Usage: facts}); err == nil {
-						usage.Task = facts
-					}
+				if item.PriceRevision != "" && price.TaskUsageBilling {
+					usage.Task = price.historicalTaskFacts(usage.TaskFacts)
 				}
 				item.Usage = &usage.OrganizationReportUsage
 			}
@@ -398,4 +398,84 @@ func (s *OrganizationReportScope) Reconcile(db *gorm.DB, start, end int64) (*Org
 		r.OpeningReserved+r.ReservedDelta == r.ClosingReserved &&
 		(end > 0 || head.Balance == r.Closing && head.Reserved == r.ClosingReserved)
 	return &r, nil
+}
+
+// A historical provider ID could also appear on ordinary New API requests.
+// Keep it out of executable prices and public report fields.
+type organizationReportPrice struct {
+	ContractPrice
+	LegacyProvider string `json:"plugin_key"`
+}
+
+func (p organizationReportPrice) validReportSnapshot(raw string) bool {
+	retired := p.TaskUsageBilling || constant.IsRetiredChannelType(p.ChannelType)
+	if !retired && p.LegacyProvider == "" {
+		return p.Validate() == nil
+	}
+	if p.Schema != 1 || len(p.Revision) != 64 || !validPriceNumber(p.Ratio) {
+		return false
+	}
+	body := strings.Replace(raw, `"revision":"`+p.Revision+`"`, `"revision":""`, 1)
+	digest := sha256.Sum256([]byte(body))
+	if body == raw || hex.EncodeToString(digest[:]) != p.Revision {
+		return false
+	}
+	if retired {
+		// Never evaluate retired rules, even for display.
+		return true
+	}
+	if p.ChannelType != constant.ChannelTypeNewAPI || strings.TrimSpace(p.LegacyProvider) == "" {
+		return false
+	}
+	// After verifying the original bytes, validate the ordinary price on
+	// a private copy. Keep the original revision for the statement.
+	p.Revision = p.digest()
+	return p.Validate() == nil
+}
+
+func (p ContractPrice) historicalTaskFacts(values []any) map[string]any {
+	if len(values) != len(p.UsageFields) {
+		return nil
+	}
+	facts := make(map[string]any, len(values))
+	for i, field := range p.UsageFields {
+		value := values[i]
+		if field.Name == "" {
+			return nil
+		}
+		if _, exists := facts[field.Name]; exists {
+			return nil
+		}
+		switch {
+		case len(field.Enum) > 0:
+			text, ok := value.(string)
+			if !ok || !slices.Contains(field.Enum, text) {
+				return nil
+			}
+		case field.Type == "boolean":
+			if _, ok := value.(bool); !ok {
+				return nil
+			}
+		default:
+			n, ok := value.(float64)
+			if !ok || !validPriceNumber(n) || n > float64(common.MaxQuota) {
+				return nil
+			}
+			switch field.Unit {
+			case "second":
+				if n > 3600 {
+					return nil
+				}
+			case "credit", "token":
+			case "count":
+				if n > dto.MaxImageN || math.Trunc(n) != n {
+					return nil
+				}
+			default:
+				return nil
+			}
+		}
+		facts[field.Name] = value
+	}
+	return facts
 }

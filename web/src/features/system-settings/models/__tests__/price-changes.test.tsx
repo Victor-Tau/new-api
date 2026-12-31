@@ -24,12 +24,10 @@ import { useForm } from 'react-hook-form'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
-import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { SettingsPageProvider } from '../../components/settings-page-context'
 import { ModelRatioForm } from '../model-ratio-form'
-import type { ModelPricingIssue } from '../pricing-issues'
 
 let client: QueryClient | undefined
 
@@ -53,7 +51,6 @@ const saved = {
   AudioCompletionRatio: '{}',
   BillingMode: '{}',
   BillingExpr: '{}',
-  PluginBillingExpr: '{}',
   ExposeRatioEnabled: false,
 }
 
@@ -88,13 +85,8 @@ function PriceChangesFixture(props: {
   )
 }
 
-async function renderForm(
-  fixture: { draft?: Partial<typeof saved>; issues?: ModelPricingIssue[] } = {}
-) {
+async function renderForm(fixture: { draft?: Partial<typeof saved> } = {}) {
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/option/model_pricing/issues') {
-      return { data: { success: true, data: fixture.issues ?? [] } }
-    }
     if (url === '/api/option/model_pricing') {
       return {
         data: {
@@ -108,11 +100,6 @@ async function renderForm(
   vi.spyOn(api, 'post').mockResolvedValue({
     data: { success: true, data: { effective: {} } },
   })
-  if (fixture.issues) {
-    useAuthStore
-      .getState()
-      .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
-  }
   const onSave = vi.fn(async (_values: typeof saved) => undefined)
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const queryClient = client
@@ -171,26 +158,6 @@ it('restores the saved price into the draft when a pending deletion is undone', 
   expect(within(row).queryByText('Pending deletion')).not.toBeInTheDocument()
   expect(within(row).getByRole('button', { name: 'Open menu' })).toBeVisible()
   expect(saveButton()).toBeDisabled()
-})
-
-it('offers only the edit action for a model without a saved price', async () => {
-  await renderForm({
-    issues: [
-      {
-        model_name: 'kling-v3',
-        plugin_key: 'kling',
-        plugin_name: 'Kling',
-        reason: 'unconfigured',
-      },
-    ],
-  })
-
-  const row = await screen.findByRole('row', { name: /kling-v3/ })
-
-  expect(within(row).getByRole('button', { name: 'Edit' })).toBeVisible()
-  expect(
-    within(row).queryByRole('button', { name: 'Open menu' })
-  ).not.toBeInTheDocument()
 })
 
 it('shows each changed price of a modified model as a complete old → new line', async () => {

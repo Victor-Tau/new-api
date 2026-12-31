@@ -1,41 +1,17 @@
 package model
 
 import (
-	"bytes"
-	"context"
 	"database/sql/driver"
 	"encoding/json"
 	"strings"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
-	"github.com/QuantumNous/new-api/pkg/jsplugin"
-	commonRelay "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/types"
-	"gorm.io/gorm"
 )
 
 type TaskStatus string
-
-func (t TaskStatus) ToVideoStatus() string {
-	var status string
-	switch t {
-	case TaskStatusNotStart, TaskStatusQueued, TaskStatusSubmitted:
-		status = dto.VideoStatusQueued
-	case TaskStatusInProgress:
-		status = dto.VideoStatusInProgress
-	case TaskStatusSuccess:
-		status = dto.VideoStatusCompleted
-	case TaskStatusFailure:
-		status = dto.VideoStatusFailed
-	default:
-		status = dto.VideoStatusUnknown // Default fallback
-	}
-	return status
-}
 
 const (
 	TaskStatusNotStart   TaskStatus = "NOT_START"
@@ -47,10 +23,8 @@ const (
 	TaskStatusUnknown               = "UNKNOWN"
 )
 
-// TaskRefundLegacyCutoff separates tasks created before timeout refunds were
-// introduced. Those legacy tasks are failed without an automatic refund.
-const TaskRefundLegacyCutoff int64 = 1771718400 // 2026-02-22 00:00:00 UTC
-
+// Task is a read-only record of legacy submissions and held charges.
+// Midjourney uses its own table and settlement path.
 type Task struct {
 	SiteBinding
 	OrganizationChargeID string                `json:"-" gorm:"size:128;not null;default:''"`
@@ -75,15 +49,6 @@ type Task struct {
 	// 禁止返回给用户，内部可能包含key等隐私信息
 	PrivateData TaskPrivateData `json:"-" gorm:"column:private_data;type:json"`
 	Data        json.RawMessage `json:"data" gorm:"type:json"`
-}
-
-func (t *Task) SetData(data any) {
-	b, _ := common.Marshal(data)
-	t.Data = json.RawMessage(b)
-}
-
-func (t *Task) GetData(v any) error {
-	return common.Unmarshal(t.Data, &v)
 }
 
 type Properties struct {
@@ -122,76 +87,22 @@ type TaskPrivateData struct {
 	// Execution records safe, immutable request provenance. It lives next to
 	// other private task state so public task DTOs cannot expose it by accident.
 	Execution *TaskExecutionSnapshot `json:"execution,omitempty"`
-	// 计费上下文：用于异步退款/差额结算（轮询阶段读取）
+	// Original amounts and funding references are retained for reconciliation.
 	BillingSource  string              `json:"billing_source,omitempty"`  // "wallet" 或 "subscription"
 	SubscriptionId int                 `json:"subscription_id,omitempty"` // 订阅 ID，用于订阅退款
 	TokenId        int                 `json:"token_id,omitempty"`        // 令牌 ID，用于令牌额度退款
-	BillingContext *TaskBillingContext `json:"billing_context,omitempty"` // 计费参数快照（用于轮询阶段重新计算）
-	// ResponsesBackground records that the openai_responses create request
-	// asked for background:true. Every task is durable and survives client
-	// disconnect regardless; this only echoes the protocol-level request
-	// attribute back on retrieval snapshots.
-	ResponsesBackground bool `json:"responses_background,omitempty"`
-	// PluginState is plugin-owned cross-round data. Unlike Task.Data it is
-	// only replaced when a hook explicitly returns state.
-	PluginState json.RawMessage `json:"plugin_state,omitempty"`
-	// PollFailures counts consecutive unrecognized or transient poll outcomes.
-	PollFailures int `json:"poll_failures,omitempty"`
+	BillingContext *TaskBillingContext `json:"billing_context,omitempty"` // 提交时的计费参数
 	// ResultDiscarded marks an immediate result delivered inline by openai_image
 	// or a route with retainResult: false. Retrieval treats the task as missing.
 	ResultDiscarded bool `json:"result_discarded,omitempty"`
-	// CredentialAccount is the account of the plugin credential that
-	// submitted the task, which polls the task and fetches its content.
-	CredentialAccount string `json:"credential_account,omitempty"`
-	// RequestPlugins is set when a request plugin instance may report the
-	// task: the task reports once, at its final state.
-	RequestPlugins *TaskRequestPlugins `json:"request_plugins,omitempty"`
-}
-
-// TaskRequestPlugins is what the report of a task needs from its
-// submission. The request id and path are in Execution; the model, group,
-// user, channel and token are on the task.
-type TaskRequestPlugins struct {
-	// Instances are the ids of the report instances that matched.
-	Instances   []string `json:"instances"`
-	Format      string   `json:"format"`
-	ChannelType int      `json:"channel_type,omitempty"`
-	Attempt     int      `json:"attempt,omitempty"`
-	Username    string   `json:"username,omitempty"`
-	TokenName   string   `json:"token_name,omitempty"`
-	// StartedAt is when the submission started, in Unix milliseconds.
-	StartedAt int64 `json:"started_at"`
-	// Request is the client body as a report shows it, inline media
-	// replaced by references; null when it is not JSON or too large.
-	Request json.RawMessage           `json:"request,omitempty"`
-	Media   []jsplugin.TransformMedia `json:"media,omitempty"`
-	// Record is the submission's public record.
-	Record []commonRelay.RequestPluginRecord `json:"record,omitempty"`
 }
 
 type TaskExecutionSnapshot struct {
-	RequestID   string              `json:"request_id,omitempty"`
-	RequestPath string              `json:"request_path,omitempty"`
-	TaskPlugin  *TaskPluginSnapshot `json:"task_plugin,omitempty"`
+	RequestID   string `json:"request_id,omitempty"`
+	RequestPath string `json:"request_path,omitempty"`
 }
 
-// TaskPluginSnapshot contains credential-free identity only. Plugin source,
-// request/response payloads, and channel secrets must never be added here.
-type TaskPluginSnapshot struct {
-	Key        string                    `json:"key"`
-	Name       string                    `json:"name"`
-	Version    string                    `json:"version"`
-	Author     *TaskPluginAuthorSnapshot `json:"author,omitempty"`
-	APIVersion int                       `json:"api_version"`
-	Generation uint64                    `json:"generation"`
-}
-
-type TaskPluginAuthorSnapshot struct {
-	Name string `json:"name"`
-	URL  string `json:"url,omitempty"`
-}
-
-// TaskBillingContext 记录任务提交时的计费参数，以便轮询阶段可以重新计算额度。
+// TaskBillingContext retains the original price for manual reconciliation.
 type TaskBillingContext struct {
 	RetailBaseQuota *float64                     `json:"retail_base_quota,omitempty"`
 	Retail          *types.RetailQuote           `json:"retail,omitempty"`
@@ -202,36 +113,6 @@ type TaskBillingContext struct {
 	OriginModelName string                       `json:"origin_model_name,omitempty"` // 模型名称，必须为OriginModelName
 	PerCallBilling  bool                         `json:"per_call_billing,omitempty"`  // 按次计费：跳过轮询阶段的差额结算
 	TieredSnapshot  *billingexpr.BillingSnapshot `json:"tiered_snapshot,omitempty"`
-}
-
-// ResultRetrievable reports whether retrieval surfaces (native query routes,
-// protocol retrieve endpoints, artifact projection) may serve this task.
-func (t *Task) ResultRetrievable() bool {
-	return !t.PrivateData.ResultDiscarded
-}
-
-// GetUpstreamTaskID 获取上游真实 task ID（用于与 provider 通信）
-// 旧数据没有 UpstreamTaskID 时，TaskID 本身就是上游 ID
-func (t *Task) GetUpstreamTaskID() string {
-	if t.PrivateData.UpstreamTaskID != "" {
-		return t.PrivateData.UpstreamTaskID
-	}
-	return t.TaskID
-}
-
-// GetResultURL 获取任务结果 URL（视频地址等）
-// 新数据存在 PrivateData.ResultURL 中；旧数据回退到 FailReason（历史兼容）
-func (t *Task) GetResultURL() string {
-	if t.PrivateData.ResultURL != "" {
-		if t.Status == TaskStatusFailure && common.PublicErrorText(t.PrivateData.ResultURL) != t.PrivateData.ResultURL {
-			return ""
-		}
-		return t.PrivateData.ResultURL
-	}
-	if t.HasLegacyResultURL() {
-		return t.FailReason
-	}
-	return ""
 }
 
 func (t *Task) HasLegacyResultURL() bool {
@@ -258,12 +139,6 @@ func (t *Task) PublicData() json.RawMessage {
 	return t.Data
 }
 
-// GenerateTaskID 生成对外暴露的 task_xxxx 格式 ID
-func GenerateTaskID() string {
-	key, _ := common.GenerateRandomCharsKey(32)
-	return "task_" + key
-}
-
 func (p *TaskPrivateData) Scan(val any) error {
 	bytesValue := jsonScanBytes(val)
 	if len(bytesValue) == 0 {
@@ -273,24 +148,11 @@ func (p *TaskPrivateData) Scan(val any) error {
 }
 
 func (p TaskPrivateData) Value() (driver.Value, error) {
-	if p.ResultDiscarded {
-		// A plugin can return the inline image itself as the result URL.
-		// The submit presenter and report still have the in-memory result.
-		p.ResultURL = ""
-	}
-	if p.Key == "" && p.UpstreamTaskID == "" && p.ResultURL == "" &&
-		p.Execution == nil && p.BillingSource == "" && p.SubscriptionId == 0 &&
-		p.TokenId == 0 && p.BillingContext == nil &&
-		!p.ResponsesBackground && len(p.PluginState) == 0 && p.PollFailures == 0 &&
-		!p.ResultDiscarded && p.RequestPlugins == nil {
+	if p == (TaskPrivateData{}) {
 		return nil, nil
 	}
-	// 同 Properties.Value:string 避免 PG simple protocol 的 bytea 编码。
 	b, err := common.Marshal(p)
-	if err != nil {
-		return nil, err
-	}
-	return string(b), nil
+	return string(b), err
 }
 
 // SyncTaskQueryParams 用于包含所有搜索条件的结构体，可以根据需求添加更多字段
@@ -304,53 +166,6 @@ type SyncTaskQueryParams struct {
 	StartTimestamp int64
 	EndTimestamp   int64
 	UserIDs        []int
-}
-
-func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) *Task {
-	properties := Properties{}
-	privateData := TaskPrivateData{}
-	if relayInfo != nil && relayInfo.ChannelMeta != nil {
-		// A New API channel may rotate between several gateway tokens, so the
-		// task keeps the key that submitted it and polls with the same identity.
-		if relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeGemini ||
-			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeVertexAi ||
-			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeNewAPI {
-			privateData.Key = relayInfo.ChannelMeta.ApiKey
-		}
-		if relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeTaskPlugin {
-			if credential, ok := jsplugin.ParseCredential(relayInfo.ChannelMeta.ApiKey); ok {
-				privateData.CredentialAccount = credential.AccountID
-			}
-		}
-		if relayInfo.UpstreamModelName != "" {
-			properties.UpstreamModelName = relayInfo.UpstreamModelName
-		}
-		if relayInfo.OriginModelName != "" {
-			properties.OriginModelName = relayInfo.OriginModelName
-		}
-	}
-
-	// 使用预生成的公开 ID（如果有），否则新生成
-	taskID := ""
-	if relayInfo.TaskRelayInfo != nil && relayInfo.TaskRelayInfo.PublicTaskID != "" {
-		taskID = relayInfo.TaskRelayInfo.PublicTaskID
-	} else {
-		taskID = GenerateTaskID()
-	}
-
-	t := &Task{
-		TaskID:      taskID,
-		UserId:      relayInfo.UserId,
-		Group:       relayInfo.UsingGroup,
-		SubmitTime:  time.Now().Unix(),
-		Status:      TaskStatusNotStart,
-		Progress:    "0%",
-		ChannelId:   relayInfo.ChannelId,
-		Platform:    platform,
-		Properties:  properties,
-		PrivateData: privateData,
-	}
-	return t
 }
 
 func TaskGetAllUserTask(userId int, startIdx int, num int, queryParams SyncTaskQueryParams) []*Task {
@@ -381,9 +196,8 @@ func TaskGetAllUserTask(userId int, startIdx int, num int, queryParams SyncTaskQ
 	}
 
 	// 获取数据
-	// Task lists never render the persisted upstream snapshot; the dashboard
-	// loads media through the artifacts endpoint instead.
-	err = query.Omit("channel_id", "data").Order("id desc").Limit(num).Offset(startIdx).Find(&tasks).Error
+	// Public history omits provider payloads, credentials and execution details.
+	err = query.Omit("channel_id", "data", "private_data").Order("id desc").Limit(num).Offset(startIdx).Find(&tasks).Error
 	if err != nil {
 		return nil
 	}
@@ -434,231 +248,6 @@ func TaskGetAllTasks(startIdx int, num int, queryParams SyncTaskQueryParams) []*
 	}
 
 	return tasks
-}
-
-// unfinishedTasks keeps tasks whose status is neither FAILURE nor SUCCESS.
-// It writes the condition as the ranges around the two terminal statuses
-// (FAILURE sorts before SUCCESS), so the database reads only unfinished rows
-// from the status index instead of scanning every finished task.
-func unfinishedTasks(tx *gorm.DB) *gorm.DB {
-	return tx.Where("status < ? OR (status > ? AND status < ?) OR status > ?",
-		TaskStatusFailure, TaskStatusFailure, TaskStatusSuccess, TaskStatusSuccess)
-}
-
-func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
-	var tasks []*Task
-	err := DB.Scopes(unfinishedTasks).
-		Where("submit_time < ?", cutoffUnix).
-		Order("submit_time").
-		Limit(limit).
-		Find(&tasks).Error
-	if err != nil {
-		return nil
-	}
-	return tasks
-}
-
-func GetAllUnFinishSyncTasks(limit int) []*Task {
-	var tasks []*Task
-	var err error
-	// Upstream progress can reach 100% before the task enters a terminal state.
-	err = DB.Scopes(unfinishedTasks).Limit(limit).Order("id").Find(&tasks).Error
-	if err != nil {
-		return nil
-	}
-	return tasks
-}
-
-// HasUnfinishedSyncTasks reports whether at least one async (Suno/video) task is
-// still in progress. It is a cheap existence check (LIMIT 1) used to decide
-// whether the async_task_poll system task needs to run; when no task is pending
-// the scheduler skips creating a row entirely.
-func HasUnfinishedSyncTasks() bool {
-	var id int64
-	err := DB.Model(&Task{}).
-		Scopes(unfinishedTasks).
-		Limit(1).
-		Pluck("id", &id).Error
-	return err == nil && id != 0
-}
-
-func GetByOnlyTaskId(taskId string) (*Task, bool, error) {
-	if taskId == "" {
-		return nil, false, nil
-	}
-	var task *Task
-	var err error
-	err = DB.Where("organization_id = 0 AND member_id = 0 AND task_id = ?", taskId).First(&task).Error
-	exist, err := RecordExist(err)
-	if err != nil {
-		return nil, false, err
-	}
-	return task, exist, err
-}
-
-// GetUniqueByOnlyTaskId resolves a public task identifier only when exactly one
-// row owns it. Historical task identifiers were not globally unique, so
-// capability-based reads must fail closed instead of selecting an arbitrary
-// tenant's row.
-func GetUniqueByOnlyTaskId(taskId string) (*Task, bool, error) {
-	if taskId == "" {
-		return nil, false, nil
-	}
-	var tasks []*Task
-	if err := DB.Where("organization_id = 0 AND member_id = 0 AND task_id = ?", taskId).Order("id").Limit(2).Find(&tasks).Error; err != nil {
-		return nil, false, err
-	}
-	if len(tasks) != 1 {
-		return nil, false, nil
-	}
-	return tasks[0], true, nil
-}
-
-func GetByTaskId(userId int, taskId string) (*Task, bool, error) {
-	if taskId == "" {
-		return nil, false, nil
-	}
-	var task *Task
-	var err error
-	err = DB.Where("organization_id = 0 AND member_id = 0 AND user_id = ? AND task_id = ?", userId, taskId).
-		First(&task).Error
-	exist, err := RecordExist(err)
-	if err != nil {
-		return nil, false, err
-	}
-	return task, exist, err
-}
-
-func GetByTaskIdsForPlatforms(userID int, platforms []constant.TaskPlatform, taskIDs []string) ([]*Task, error) {
-	if len(platforms) == 0 || len(taskIDs) == 0 {
-		return nil, nil
-	}
-	var tasks []*Task
-	err := DB.
-		Where("organization_id = 0 AND member_id = 0 AND user_id = ? AND platform IN ? AND task_id IN ?", userID, platforms, taskIDs).
-		Find(&tasks).Error
-	if err != nil {
-		return nil, err
-	}
-	return tasks, nil
-}
-
-// GetTaskForProtocolObservation reloads one public task through the ownership
-// boundary used by long-lived plugin protocol observers. A missing task,
-// foreign user, and wrong plugin platform are deliberately indistinguishable.
-func GetTaskForProtocolObservation(ctx context.Context, userID int, platform constant.TaskPlatform, taskID string) (*Task, bool, error) {
-	if taskID == "" {
-		return nil, false, nil
-	}
-	var task Task
-	err := DB.WithContext(ctx).
-		Where("organization_id = 0 AND member_id = 0 AND user_id = ? AND platform = ? AND task_id = ?", userID, platform, taskID).
-		First(&task).Error
-	exists, err := RecordExist(err)
-	if err != nil || !exists {
-		return nil, exists, err
-	}
-	return &task, true, nil
-}
-
-func (Task *Task) Insert() error {
-	return Task.InsertWithContext(context.Background())
-}
-
-// InsertWithContext creates the row. omitColumns are left out of the INSERT
-// (for example "data" when the submit route discards the upstream snapshot)
-// while the in-memory task keeps its values for presentation.
-func (Task *Task) InsertWithContext(ctx context.Context, omitColumns ...string) error {
-	tx := DB.WithContext(ctx)
-	if len(omitColumns) > 0 {
-		tx = tx.Omit(omitColumns...)
-	}
-	return tx.Create(Task).Error
-}
-
-type taskSnapshot struct {
-	Status       TaskStatus
-	Progress     string
-	StartTime    int64
-	FinishTime   int64
-	FailReason   string
-	ResultURL    string
-	Data         json.RawMessage
-	PluginState  json.RawMessage
-	PollFailures int
-}
-
-func (s taskSnapshot) Equal(other taskSnapshot) bool {
-	return s.Status == other.Status &&
-		s.Progress == other.Progress &&
-		s.StartTime == other.StartTime &&
-		s.FinishTime == other.FinishTime &&
-		s.FailReason == other.FailReason &&
-		s.ResultURL == other.ResultURL &&
-		bytes.Equal(s.Data, other.Data) &&
-		bytes.Equal(s.PluginState, other.PluginState) &&
-		s.PollFailures == other.PollFailures
-}
-
-func (t *Task) Snapshot() taskSnapshot {
-	return taskSnapshot{
-		Status:       t.Status,
-		Progress:     t.Progress,
-		StartTime:    t.StartTime,
-		FinishTime:   t.FinishTime,
-		FailReason:   t.FailReason,
-		ResultURL:    t.PrivateData.ResultURL,
-		Data:         t.Data,
-		PluginState:  t.PrivateData.PluginState,
-		PollFailures: t.PrivateData.PollFailures,
-	}
-}
-
-func (Task *Task) Update() error {
-	var err error
-	err = DB.Save(Task).Error
-	return err
-}
-
-func (t *Task) UpdateQuota() error {
-	return DB.Model(t).Update("quota", t.Quota).Error
-}
-
-// UpdateWithStatus performs a conditional UPDATE guarded by fromStatus (CAS).
-// Returns (true, nil) if this caller won the update, (false, nil) if
-// another process already moved the task out of fromStatus.
-//
-// Uses Model().Select("*").Updates() instead of Save() because GORM's Save
-// falls back to INSERT ON CONFLICT when the WHERE-guarded UPDATE matches
-// zero rows, which silently bypasses the CAS guard.
-func (t *Task) UpdateWithStatus(fromStatus TaskStatus) (bool, error) {
-	if t.OrganizationID != 0 && (t.Status == TaskStatusSuccess || t.Status == TaskStatusFailure) {
-		return false, ErrOrganizationOperation
-	}
-	result := DB.Model(t).Where("site_id = ? AND organization_id = ? AND member_id = ? AND status = ?", t.SiteID, t.OrganizationID, t.MemberID, fromStatus).Select("*").Updates(t)
-	if result.Error != nil {
-		return false, result.Error
-	}
-	return result.RowsAffected > 0, nil
-}
-
-// TaskBulkUpdateByID performs an unconditional bulk UPDATE by primary key IDs.
-// WARNING: This function has NO CAS (Compare-And-Swap) guard — it will overwrite
-// any concurrent status changes. DO NOT use in billing/quota lifecycle flows
-// (e.g., timeout, success, failure transitions that trigger refunds or settlements).
-// For status transitions that involve billing, use Task.UpdateWithStatus() instead.
-func TaskBulkUpdateByID(ids []int64, params map[string]any) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	return DB.Model(&Task{}).
-		Where("organization_id = 0 AND member_id = 0 AND id in (?)", ids).
-		Updates(params).Error
-}
-
-type TaskQuotaUsage struct {
-	Mode  string  `json:"mode"`
-	Count float64 `json:"count"`
 }
 
 // TaskCountAllTasks returns total tasks that match the given query params (admin usage)
@@ -720,72 +309,4 @@ func TaskCountAllUserTask(userId int, queryParams SyncTaskQueryParams) int64 {
 	}
 	_ = query.Count(&total).Error
 	return total
-}
-func (t *Task) ToOpenAIVideo() *dto.OpenAIVideo {
-	openAIVideo := dto.NewOpenAIVideo()
-	openAIVideo.ID = t.TaskID
-	openAIVideo.Status = t.Status.ToVideoStatus()
-	openAIVideo.Model = t.Properties.OriginModelName
-	openAIVideo.SetProgressStr(t.Progress)
-	openAIVideo.CreatedAt = t.CreatedAt
-	if t.Status == TaskStatusSuccess {
-		if t.FinishTime != 0 {
-			openAIVideo.CompletedAt = t.FinishTime
-		} else {
-			openAIVideo.CompletedAt = t.UpdatedAt
-		}
-	}
-	return openAIVideo
-}
-
-// GetSiteTask checks the same persisted owner for an API request and for
-// a previously issued artifact capability. A capability replaces the bearer
-// header only. It never replaces the active membership or credential.
-func GetSiteTask(ctx context.Context, userID, tokenID int, taskID string, capability bool) (*Task, bool, error) {
-	site := RequestSite(ctx)
-	if site == nil || site.ID <= 0 || site.Status != "active" || taskID == "" || !capability && userID <= 0 {
-		return nil, false, nil
-	}
-	db := DB.WithContext(ctx)
-	q := db.Where("site_id = ? AND task_id = ?", site.ID, taskID)
-	if !capability {
-		q = q.Where("user_id = ?", userID)
-	}
-	switch site.Kind {
-	case SiteOrganization:
-		if site.OrganizationID == nil || *site.OrganizationID <= 0 {
-			return nil, false, nil
-		}
-		q = q.Where("organization_id = ? AND member_id > 0", *site.OrganizationID)
-	case SiteRetail:
-		q = q.Where("organization_id = 0 AND member_id = 0")
-	default:
-		return nil, false, nil
-	}
-	var tasks []*Task
-	if err := q.Limit(2).Find(&tasks).Error; err != nil {
-		return nil, false, err
-	}
-	if len(tasks) != 1 || tasks[0].TaskID != taskID || tasks[0].SiteBinding.Check(ctx, tasks[0].UserId) != nil {
-		return nil, false, nil
-	}
-	task := tasks[0]
-	if site.Kind == SiteOrganization {
-		keyID := task.PrivateData.TokenId
-		if keyID <= 0 || !capability && tokenID != keyID {
-			return nil, false, nil
-		}
-		var count int64
-		err := db.Table("tokens AS k").
-			Joins("JOIN organizations o ON o.id = k.organization_id").
-			Joins("JOIN sites s ON s.id = k.site_id AND s.organization_id = o.id").
-			Where("k.id = ? AND k.site_id = ? AND k.organization_id = ? AND k.member_id = ? AND k.user_id = ?",
-				keyID, site.ID, task.OrganizationID, task.MemberID, task.UserId).
-			Where("o.status = ? AND s.status = ? AND k.status = ? AND k.deleted_at IS NULL", "active", "active", common.TokenStatusEnabled).
-			Where("k.expired_time = -1 OR k.expired_time > ?", common.GetTimestamp()).Count(&count).Error
-		if err != nil || count != 1 {
-			return nil, false, err
-		}
-	}
-	return task, true, nil
 }

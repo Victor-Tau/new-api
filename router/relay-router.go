@@ -1,16 +1,17 @@
 package router
 
 import (
-	"strings"
+	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/controller"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
-
 	"github.com/gin-gonic/gin"
 )
 
@@ -73,7 +74,7 @@ func SetRelayRouter(router *gin.Engine) {
 		playgroundRouter.POST("/chat/completions", controller.Playground)
 	}
 	relayV1Router := router.Group("/v1")
-	relayV1Router.Use(middleware.RouteTag("relay"))
+	relayV1Router.Use(middleware.RouteTag("relay"), rejectUnsupportedModelAction)
 	relayV1Router.Use(middleware.SystemPerformanceCheck())
 	if common.RelayMaxInFlight > 0 {
 		relayV1Router.Use(middleware.ChatAdmission())
@@ -85,6 +86,9 @@ func SetRelayRouter(router *gin.Engine) {
 		relayV1Router.GET("/responses", controller.ResponsesWebSocket)
 	}
 	relayV1Router.Use(middleware.ModelRequestRateLimit())
+	relayV1Router.POST("/responses", middleware.RequireHTTPResponsesChannel(), requireSynchronousOrganizationResponse, middleware.Distribute(), func(c *gin.Context) {
+		controller.Relay(c, types.RelayFormatOpenAIResponses)
+	})
 	{
 		// WebSocket 路由（统一到 Relay）
 		wsRouter := relayV1Router.Group("")
@@ -134,9 +138,8 @@ func SetRelayRouter(router *gin.Engine) {
 			controller.Relay(c, types.RelayFormatDeepSeekTools)
 		})
 
-		// image related routes. /images/generations and /images/edits are
-		// host protocol endpoints (openai_image) registered by
-		// SetTaskPluginProtocolRouter; unclaimed models fall back to Relay.
+		httpRouter.POST("/images/generations", func(c *gin.Context) { controller.Relay(c, types.RelayFormatOpenAIImage) })
+		httpRouter.POST("/images/edits", func(c *gin.Context) { controller.Relay(c, types.RelayFormatOpenAIImage) })
 		httpRouter.POST("/edits", func(c *gin.Context) {
 			controller.Relay(c, types.RelayFormatOpenAIImage)
 		})
@@ -201,23 +204,7 @@ func SetRelayRouter(router *gin.Engine) {
 	//relayMjRouter.Use()
 
 	relayGeminiRouter := router.Group("/v1beta")
-	// :countTokens is not implemented. Answer it like an unregistered route
-	// before auth/channel selection instead of silently relaying it as
-	// generateContent (#7283).
-	relayGeminiRouter.Use(func(c *gin.Context) {
-		if strings.HasSuffix(c.Request.URL.Path, ":countTokens") {
-			controller.RelayNotFound(c)
-			c.Abort()
-		}
-	})
-	// Veo's :predictLongRunning goes to the plugin route that declares it (the
-	// google plugin's POST /v1beta/models/:model) before this group's auth,
-	// rate limit and channel selection; without one it stays with the relay.
-	relayGeminiRouter.Use(func(c *gin.Context) {
-		if strings.HasSuffix(c.Request.URL.Path, ":predictLongRunning") {
-			defaultPluginDispatcher.dispatch(c)
-		}
-	})
+	relayGeminiRouter.Use(rejectUnsupportedModelAction)
 	relayGeminiRouter.Use(middleware.RouteTag("relay"))
 	relayGeminiRouter.Use(middleware.SystemPerformanceCheck())
 	relayGeminiRouter.Use(middleware.TokenAuth())
@@ -252,4 +239,25 @@ func registerMjRouterGroup(relayMjRouter *gin.RouterGroup) {
 		relayMjRouter.POST("/insight-face/swap", controller.RelayMidjourney)
 		relayMjRouter.POST("/submit/upload-discord-images", controller.RelayMidjourney)
 	}
+}
+
+func requireSynchronousOrganizationResponse(c *gin.Context) {
+	if site := model.RequestSite(c.Request.Context()); site != nil && site.Kind == model.SiteOrganization {
+		var flags struct {
+			Background bool `json:"background"`
+		}
+		err := common.UnmarshalBodyReusableNoCopy(c, &flags)
+		if err != nil || flags.Background {
+			status := http.StatusBadRequest
+			if common.IsRequestBodyTooLargeError(err) {
+				status = http.StatusRequestEntityTooLarge
+			}
+			c.AbortWithStatusJSON(status, gin.H{"error": gin.H{
+				"message": i18n.T(c, i18n.MsgRelayRequestRejected),
+				"type":    "invalid_request_error", "code": types.ErrorCodeInvalidRequest,
+			}})
+			return
+		}
+	}
+	c.Next()
 }

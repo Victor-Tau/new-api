@@ -44,7 +44,6 @@ func RunRelay() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	sharedrelay.ServeTaskMedia = controller.ServeRelayTaskMedia
 	publication.ValidateRoute = sharedrelay.ValidateRoute
 	mux := http.NewServeMux()
 	controller.RegisterChannelOperations(mux)

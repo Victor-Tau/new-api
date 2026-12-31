@@ -13,7 +13,6 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
-	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pkg/modelmapping"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -34,14 +33,14 @@ var ErrContractPrice = errors.New("contract price unavailable")
 // channel variant and unit conversions, including explicit zero coefficients.
 // No credentials or full channel settings may be encoded in this structure.
 type ContractPrice struct {
-	Schema                int                  `json:"schema"`
-	Revision              string               `json:"revision"`
-	Model                 string               `json:"model"`
-	BillingModel          string               `json:"billing_model"`
-	ChannelID             int                  `json:"channel_id"`
-	ChannelType           int                  `json:"channel_type"`
-	Variant               string               `json:"variant"`
-	PluginKey             string               `json:"plugin_key,omitempty"`
+	Schema       int    `json:"schema"`
+	Revision     string `json:"revision"`
+	Model        string `json:"model"`
+	BillingModel string `json:"billing_model"`
+	ChannelID    int    `json:"channel_id"`
+	ChannelType  int    `json:"channel_type"`
+	Variant      string `json:"variant"`
+	// Kept for digest compatibility and historical statements. Never executable.
 	TaskUsageBilling      bool                 `json:"task_usage_billing"`
 	Ratio                 float64              `json:"ratio"`
 	RatioSource           string               `json:"ratio_source"`
@@ -80,7 +79,6 @@ type ContractUsageField struct {
 }
 
 type contractPricing struct {
-	generation       *jsplugin.RoutingGeneration
 	db               *gorm.DB
 	values           map[string]map[string]any
 	channels         map[int]Channel
@@ -154,7 +152,7 @@ func (p *contractPricing) quote(group ModelGroup, terms ContractGroup, override 
 		}
 		p.channels[ch.Id] = ch
 	}
-	if ch.Type != route.ChannelType || !slices.Contains(ch.GetModels(), route.Model) {
+	if ch.HasRetiredBindings() || ch.Type != route.ChannelType || !slices.Contains(ch.GetModels(), route.Model) {
 		return ContractPrice{}, ErrContractPrice
 	}
 	price.Variant = contractChannelVariant(ch)
@@ -184,7 +182,7 @@ func (p *contractPricing) quote(group ModelGroup, terms ContractGroup, override 
 			price.ServiceTierOverride = &value
 		}
 	}
-	if err := p.fillPricing(&price, ch, mapped); err != nil {
+	if err := p.fillPricing(&price); err != nil {
 		return ContractPrice{}, err
 	}
 	tools := p.tools(price.BillingModel)
@@ -218,7 +216,7 @@ func (p *contractPricing) billingName(model string) string {
 	return model
 }
 
-func (p *contractPricing) fillPricing(price *ContractPrice, ch Channel, mapped string) error {
+func (p *contractPricing) fillPricing(price *ContractPrice) error {
 	name := p.billingName(price.Model)
 	price.BillingModel = name
 	effective := effectiveModelPricing(p.values, name)
@@ -229,17 +227,9 @@ func (p *contractPricing) fillPricing(price *ContractPrice, ch Channel, mapped s
 	if mode == billing_setting.BillingModeTieredExpr {
 		price.ExprString, _ = effective["billing_setting.billing_expr"].(string)
 	}
-	if ch.Type == constant.ChannelTypeTaskPlugin || ch.Type == constant.ChannelTypeNewAPI {
-		if err := p.providerPricing(price, ch, mapped); err != nil {
-			return err
-		}
-	}
 	if price.ExprString != "" || mode == billing_setting.BillingModeTieredExpr {
 		price.BillingMode = billing_setting.BillingModeTieredExpr
 		price.ExprVersion = billingexpr.ExprVersion(price.ExprString)
-		if price.TaskUsageBilling {
-			price.PreConsumeMultiplier = 1
-		}
 		return nil
 	}
 	if v, ok := effective["ModelPrice"]; ok {
@@ -279,74 +269,6 @@ func (p *contractPricing) fillPricing(price *ContractPrice, ch Channel, mapped s
 	return nil
 }
 
-// Resolve a single provider variant before publishing a price. A channel that
-// could execute several different billing providers has no unambiguous quote.
-func (p *contractPricing) providerPricing(price *ContractPrice, channel Channel, mapped string) error {
-	var config dto.ChannelSettings
-	if channel.Setting != nil && *channel.Setting != "" && common.UnmarshalJsonStr(*channel.Setting, &config) != nil {
-		return ErrContractPrice
-	}
-	generation := p.generation
-	if generation == nil {
-		generation = jsplugin.DefaultRegistry.Generation()
-	}
-	overrides := p.values[billing_setting.PluginBillingExprOption]
-	for _, key := range config.TaskPluginBindings() {
-		plugin, ok := generation.Get(key)
-		if !ok {
-			return ErrContractPrice
-		}
-		if !slices.Contains(plugin.Meta.Models, price.Model) && !slices.Contains(plugin.Meta.Models, mapped) {
-			continue
-		}
-		if price.PluginKey != "" {
-			return ErrContractPrice
-		}
-		price.PluginKey = key
-		raw, overridden := overrides[billing_setting.PluginBillingExprKey(key, price.Model)]
-		if !overridden {
-			raw, overridden = overrides[billing_setting.PluginBillingExprKey(key, mapped)]
-		}
-		if overridden {
-			price.ExprString, _ = raw.(string)
-			if price.ExprString == "" {
-				return ErrContractPrice
-			}
-		} else if price.ExprString == "" && mapped != price.Model {
-			fallback := effectiveModelPricing(p.values, mapped)
-			if fallback["billing_setting.billing_mode"] == billing_setting.BillingModeTieredExpr {
-				price.ExprString, _ = fallback["billing_setting.billing_expr"].(string)
-				if price.ExprString == "" {
-					return ErrContractPrice
-				}
-				price.BillingModel = mapped
-			}
-		}
-		if price.ExprString == "" {
-			continue
-		}
-		if !billing_setting.TaskPriceExpr(price.ExprString, overridden, plugin.Meta.RelaysModel(price.Model)) {
-			if overridden || !plugin.Meta.RelaysModel(price.Model) {
-				return ErrContractPrice
-			}
-			continue
-		}
-		schema, _ := plugin.Meta.UsageForModels(mapped, price.Model)
-		if !billing_setting.TaskExprCompatible(price.ExprString, schema) {
-			return ErrContractPrice
-		}
-		price.TaskUsageBilling = true
-		for _, name := range slices.Sorted(maps.Keys(schema)) {
-			field := schema[name]
-			price.UsageFields = append(price.UsageFields, ContractUsageField{Name: name, Unit: field.Unit, Type: field.Type, Enum: slices.Clone(field.Enum)})
-		}
-	}
-	if channel.Type == constant.ChannelTypeTaskPlugin && price.PluginKey == "" {
-		return ErrContractPrice
-	}
-	return nil
-}
-
 // Do not persist the endpoint or channel settings. Reconfiguring them may
 // change the executing provider or its request rules, unlike rotating a key.
 func contractChannelVariant(channel Channel) string {
@@ -366,7 +288,7 @@ func ChannelVariantDigest(channel Channel) string {
 }
 
 func (p ContractPrice) MatchesChannel(channel Channel) bool {
-	return p.ChannelID == channel.Id && p.ChannelType == channel.Type && p.Variant != "" && p.Variant == contractChannelVariant(channel)
+	return !channel.HasRetiredBindings() && p.ChannelID == channel.Id && p.ChannelType == channel.Type && p.Variant != "" && p.Variant == contractChannelVariant(channel)
 }
 
 func (p ContractPrice) digest() string {
@@ -384,7 +306,7 @@ func validPriceNumber(v float64) bool {
 }
 
 func (p ContractPrice) Validate() error {
-	if p.Schema != 1 || p.Variant == "" || p.Model == "" || p.BillingModel == "" || p.ChannelID <= 0 || p.ChannelType <= 0 ||
+	if len(p.UsageFields) != 0 || p.Schema != 1 || p.Variant == "" || p.Model == "" || p.BillingModel == "" || p.ChannelID <= 0 || p.ChannelType <= 0 || constant.IsRetiredChannelType(p.ChannelType) || p.TaskUsageBilling ||
 		p.Revision == "" || p.Revision != p.digest() || p.QuotaPerUnit <= 0 || p.PreConsumeMultiplier <= 0 ||
 		!slices.Contains([]string{"group", "contract", "model"}, p.RatioSource) {
 		return ErrContractPrice
@@ -414,15 +336,8 @@ func (p ContractPrice) Validate() error {
 		if _, err := billingexpr.CompileFromCache(p.ExprString); err != nil {
 			return ErrContractPrice
 		}
-		if p.TaskUsageBilling {
-			if p.PluginKey == "" || billingexpr.UsesFixedPricing(p.ExprString) || billingexpr.UsesChatQuantities(p.ExprString) {
-				return ErrContractPrice
-			}
-		} else if billingexpr.UsedVars(p.ExprString)["u"] {
-			return ErrContractPrice
-		}
 	case "per_call", billing_setting.BillingModeRatio:
-		if p.TaskUsageBilling || p.ExprString != "" || p.ExprVersion != 0 {
+		if p.ExprString != "" || p.ExprVersion != 0 {
 			return ErrContractPrice
 		}
 	default:
@@ -441,44 +356,6 @@ func (p ContractPrice) input(input billingexpr.RequestInput) (billingexpr.Reques
 	if p.ServiceTierOverride != nil {
 		input.ServiceTierOverride = p.ServiceTierOverride
 	}
-	if p.TaskUsageBilling {
-		if len(input.Usage) != len(p.UsageFields) {
-			return input, ErrContractPrice
-		}
-		for _, field := range p.UsageFields {
-			value, ok := input.Usage[field.Name]
-			if !ok {
-				return input, ErrContractPrice
-			}
-			if len(field.Enum) > 0 {
-				name, ok := value.(string)
-				if !ok || !slices.Contains(field.Enum, name) {
-					return input, ErrContractPrice
-				}
-				continue
-			}
-			if field.Type == "boolean" {
-				if _, ok := value.(bool); !ok {
-					return input, ErrContractPrice
-				}
-				continue
-			}
-			limit := common.MaxQuota
-			switch field.Unit {
-			case "second":
-				limit = relaycommon.MaxTaskDurationSeconds
-			case "count":
-				limit = dto.MaxImageN
-			case "credit", "token":
-			default:
-				return input, ErrContractPrice
-			}
-			n, ok := value.(float64)
-			if !ok || !validPriceNumber(n) || n > float64(limit) || field.Unit == "count" && math.Trunc(n) != n {
-				return input, ErrContractPrice
-			}
-		}
-	}
 	return input, nil
 }
 
@@ -486,7 +363,7 @@ func (p ContractPrice) snapshot() *billingexpr.BillingSnapshot {
 	return &billingexpr.BillingSnapshot{
 		BillingMode: p.BillingMode, ModelName: p.BillingModel, ExprString: p.ExprString, ExprVersion: p.ExprVersion,
 		ExprHash: billingexpr.ExprHashString(p.ExprString), PreConsumeMultiplier: p.PreConsumeMultiplier,
-		QuotaPerUnit: p.QuotaPerUnit, GroupRatio: p.Ratio, TaskUsageBilling: p.TaskUsageBilling,
+		QuotaPerUnit: p.QuotaPerUnit, GroupRatio: p.Ratio,
 	}
 }
 
@@ -523,9 +400,6 @@ func (p ContractPrice) Estimate(promptTokens int, input billingexpr.RequestInput
 	case billing_setting.BillingModeTieredExpr:
 		snap := p.snapshot()
 		snap.EstimatedPromptTokens = promptTokens
-		if p.TaskUsageBilling {
-			snap.UsageFacts = maps.Clone(input.Usage)
-		}
 		if err := snap.EstimateRequest(input, p.Ratio); err != nil {
 			return types.PriceData{}, nil, err
 		}

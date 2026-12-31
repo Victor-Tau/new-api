@@ -33,7 +33,8 @@ export const CHANNEL_TYPE_SUB2API = 59
 
 export const CHANNEL_TYPE_NEW_API = 60
 
-export const CHANNEL_TYPE_TASK_PLUGIN = 61
+// Reserved IDs are not available through the custom channel picker.
+export const RETIRED_CHANNEL_TYPES = new Set([36, 50, 52, 54, 55, 61])
 
 export const CHANNEL_TYPE_VLLM = 62
 
@@ -76,7 +77,6 @@ export const CHANNEL_TYPES = {
   33: 'AWS',
   34: 'Cohere',
   35: 'MiniMax',
-  36: 'SunoAPI',
   37: 'Dify',
   38: 'Jina',
   39: 'Cloudflare',
@@ -90,18 +90,13 @@ export const CHANNEL_TYPES = {
   47: 'Xinference',
   48: 'xAI',
   49: 'Coze',
-  50: 'Kling',
   51: 'Jimeng',
-  52: 'Vidu',
   53: 'Submodel',
-  54: 'Doubao',
-  55: 'Sora',
   56: 'Replicate',
   57: 'ChatGPT Subscription (Codex)',
   58: 'Advanced Custom',
   59: 'Sub2API',
   60: 'New API',
-  61: 'Task Plugin',
   62: 'vLLM',
   63: 'SGLang',
   64: 'OpenCode',
@@ -148,7 +143,6 @@ export const CHANNEL_PROVIDER_PRESENTATION: Partial<
   33: { descriptionKey: 'Access models through Amazon Bedrock' },
   34: { descriptionKey: 'Connect to Cohere model services' },
   35: { descriptionKey: 'Connect to MiniMax model services' },
-  36: { descriptionKey: 'Generate music and lyrics through SunoAPI' },
   37: { descriptionKey: 'Connect to Dify applications and workflows' },
   38: { descriptionKey: 'Connect to Jina embedding and reranking services' },
   39: { descriptionKey: 'Access models through Cloudflare Workers AI' },
@@ -162,17 +156,10 @@ export const CHANNEL_PROVIDER_PRESENTATION: Partial<
   47: { descriptionKey: 'Connect to self-hosted models served by Xinference' },
   48: { descriptionKey: 'Connect to xAI Grok model services' },
   49: { descriptionKey: 'Connect to Coze bots' },
-  50: { descriptionKey: 'Connect to Kling video generation services' },
   51: {
     descriptionKey: 'Connect to Jimeng image and video generation services',
   },
-  52: { descriptionKey: 'Connect to Vidu video generation services' },
   53: { descriptionKey: 'Connect to Submodel model services' },
-  54: {
-    descriptionKey:
-      'Connect to Doubao Seedance video and Seedream image generation through Volcengine Ark',
-  },
-  55: { descriptionKey: 'Connect to OpenAI Sora video generation services' },
   56: { descriptionKey: 'Access hosted model predictions through Replicate' },
   57: { descriptionKey: 'Access Codex using ChatGPT subscription credentials' },
   58: {
@@ -184,22 +171,21 @@ export const CHANNEL_PROVIDER_PRESENTATION: Partial<
   },
   59: { descriptionKey: 'Connect to model services through a Sub2API gateway' },
   60: {
-    descriptionKey:
-      'Connect to New API model services with support for multiple task plugins',
+    descriptionKey: 'Connect to New API model services',
   },
   62: { descriptionKey: 'Connect to self-hosted models served by vLLM' },
   63: { descriptionKey: 'Connect to self-hosted models served by SGLang' },
   64: { descriptionKey: 'Connect to OpenCode model inference services' },
   65: { descriptionKey: 'Connect to Codex Proxy RS over a private network' },
 } satisfies Record<
-  Exclude<keyof typeof CHANNEL_TYPES, 0 | typeof CHANNEL_TYPE_TASK_PLUGIN>,
+  Exclude<keyof typeof CHANNEL_TYPES, 0>,
   ChannelProviderPresentation
 >
 
 const CHANNEL_TYPE_DISPLAY_ORDER: number[] = [
-  1, 14, 24, 33, 43, 3, 41, 17, 45, 25, 26, 23, 48, 60, 58, 59, 61, 42, 34, 20,
-  65, 64, 4, 62, 40, 27, 15, 46, 18, 31, 35, 49, 19, 47, 37, 38, 39, 11, 8, 57,
-  22, 21, 44, 2, 5, 36, 50, 51, 52, 53, 54, 55, 56,
+  1, 14, 24, 33, 43, 3, 41, 17, 45, 25, 26, 23, 48, 60, 58, 59, 42, 34, 20, 65,
+  64, 4, 62, 40, 27, 15, 46, 18, 31, 35, 49, 19, 47, 37, 38, 39, 11, 8, 57, 22,
+  21, 44, 2, 5, 51, 53, 56,
 ]
 
 export const CHANNEL_TYPE_OPTIONS: { value: number; label: string }[] = (() => {
@@ -220,17 +206,6 @@ export const CHANNEL_TYPE_OPTIONS: { value: number; label: string }[] = (() => {
   }
   return ordered
 })()
-
-export function channelTypeOptionsForTaskPluginBind(
-  canBindTaskPlugin: boolean
-): { value: number; label: string }[] {
-  if (canBindTaskPlugin) {
-    return CHANNEL_TYPE_OPTIONS
-  }
-  return CHANNEL_TYPE_OPTIONS.filter(
-    (option) => option.value !== CHANNEL_TYPE_TASK_PLUGIN
-  )
-}
 
 // ============================================================================
 // Channel Status (label values are i18n keys; use t(config.label) in components)
@@ -541,8 +516,6 @@ export const MODEL_FETCHABLE_TYPES = new Set([
   CHANNEL_TYPE_OPENCODE,
 ])
 
-// A plugin channel relays the formats its plugin's routes serve, so it takes
-// every field control, as an Advanced Custom channel does.
 export const FIELD_PASSTHROUGH_TYPES = new Set([
   1,
   14,
@@ -551,7 +524,6 @@ export const FIELD_PASSTHROUGH_TYPES = new Set([
   CHANNEL_TYPE_CPR,
   59,
   CHANNEL_TYPE_NEW_API,
-  CHANNEL_TYPE_TASK_PLUGIN,
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
 ])
@@ -563,7 +535,6 @@ export const OPENAI_FIELD_PASSTHROUGH_TYPES = new Set([
   CHANNEL_TYPE_CPR,
   59,
   CHANNEL_TYPE_NEW_API,
-  CHANNEL_TYPE_TASK_PLUGIN,
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
 ])
@@ -573,7 +544,6 @@ export const CLAUDE_FIELD_PASSTHROUGH_TYPES = new Set([
   58,
   59,
   CHANNEL_TYPE_NEW_API,
-  CHANNEL_TYPE_TASK_PLUGIN,
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
 ])
@@ -584,7 +554,6 @@ export const TYPE_TO_KEY_PROMPT: Record<number, string> = {
   22: 'Format: APIKey-AppId, e.g., fastgpt-0sp2gtvfdgyi4k30jwlgwf1i-64f335d84283f05518e9e041',
   23: 'Format: TokenHub API Key, or legacy AppId|SecretId|SecretKey',
   33: 'Format: Ak|Sk|Region',
-  50: 'Format: AccessKey|SecretKey (or just ApiKey if upstream is New API)',
   51: 'Format: Access Key ID|Secret Access Key',
   57: 'Paste Codex OAuth JSON credential (access_token / refresh_token / account_id)',
   59: 'Enter API key for this channel',

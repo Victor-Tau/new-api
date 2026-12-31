@@ -184,95 +184,91 @@ describe('searchable single selection', () => {
   })
 })
 
-const pluginOptions = [
+const providerOptions = [
   {
     value: 'alpha',
-    label: 'Alpha plugin',
-    icon: <img src='/api/plugin/task/alpha/icon' alt='' />,
+    label: 'Alpha provider',
+    icon: <img src='/test-assets/alpha.svg' alt='' />,
   },
   {
     value: 'beta',
-    label: 'Beta plugin',
-    icon: <img src='/api/plugin/task/beta/icon' alt='' />,
+    label: 'Beta provider',
+    icon: <img src='/test-assets/beta.svg' alt='' />,
   },
 ]
 
-function PluginSelectionFixture() {
+function ProviderSelectionFixture() {
   const [value, setValue] = useState<string | null>('alpha')
   return (
     <Combobox
-      options={pluginOptions}
+      options={providerOptions}
       value={value}
       onValueChange={setValue}
       showSelectedIcon
-      aria-label='Task plugin'
+      aria-label='Provider'
     />
   )
 }
 
 describe('selected option icons', () => {
-  it('shows the selected plugin logo and updates it when choosing another plugin', async () => {
-    render(<PluginSelectionFixture />)
+  it('shows the selected provider logo and updates it when choosing another provider', async () => {
+    render(<ProviderSelectionFixture />)
     const user = userEvent.setup()
-    const input = screen.getByRole('combobox', { name: 'Task plugin' })
+    const input = screen.getByRole('combobox', { name: 'Provider' })
     expect(screen.getByAltText('')).toHaveAttribute(
       'src',
-      '/api/plugin/task/alpha/icon'
+      '/test-assets/alpha.svg'
     )
     await user.click(input)
-    const nextOption = screen.getByRole('option', { name: 'Beta plugin' })
+    const nextOption = screen.getByRole('option', { name: 'Beta provider' })
     expect(nextOption.querySelector('img')).toHaveAttribute(
       'src',
-      '/api/plugin/task/beta/icon'
+      '/test-assets/beta.svg'
     )
     await user.click(nextOption)
-    await waitFor(() => expect(input).toHaveValue('Beta plugin'))
+    await waitFor(() => expect(input).toHaveValue('Beta provider'))
     expect(screen.getByAltText('')).toHaveAttribute(
       'src',
-      '/api/plugin/task/beta/icon'
+      '/test-assets/beta.svg'
     )
   })
 
   it('removes the logo when the selection is cleared or no longer has an icon', () => {
     const view = render(
       <Combobox
-        options={pluginOptions}
+        options={providerOptions}
         value='alpha'
         showSelectedIcon
-        aria-label='Task plugin'
+        aria-label='Provider'
       />
     )
     expect(screen.getByAltText('')).toBeInTheDocument()
     view.rerender(
       <Combobox
-        options={pluginOptions}
+        options={providerOptions}
         value={null}
         showSelectedIcon
-        aria-label='Task plugin'
+        aria-label='Provider'
       />
     )
     expect(screen.queryByAltText('')).not.toBeInTheDocument()
     view.rerender(
       <Combobox
-        options={[{ value: 'alpha', label: 'Alpha plugin' }]}
+        options={[{ value: 'alpha', label: 'Alpha provider' }]}
         value='alpha'
         showSelectedIcon
-        aria-label='Task plugin'
+        aria-label='Provider'
       />
     )
     expect(screen.queryByAltText('')).not.toBeInTheDocument()
-    expect(screen.getByRole('combobox', { name: 'Task plugin' })).toHaveValue(
-      'Alpha plugin'
+    expect(screen.getByRole('combobox', { name: 'Provider' })).toHaveValue(
+      'Alpha provider'
     )
   })
 
   it('preserves the existing text-only selected state unless icon display is requested', () => {
     render(
-      <Combobox
-        options={pluginOptions}
-        value='alpha'
-        aria-label='Task plugin'
-      />
+      <Combobox options={providerOptions} value='alpha' aria-label='Provider' />
     )
     expect(screen.queryByAltText('')).not.toBeInTheDocument()
   })

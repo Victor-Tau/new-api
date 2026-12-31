@@ -256,14 +256,6 @@ test('quick options show only applicable shortcuts when the provider changes', a
     quick.queryByRole('switch', { name: 'Require WebSocket' })
   ).not.toBeInTheDocument()
   expect(quick.getByRole('switch', { name: 'Pass Through Body' })).toBeChecked()
-
-  await user.click(screen.getByRole('button', { name: 'Change provider' }))
-  await user.click(screen.getByRole('option', { name: /Video A/ }))
-  quick = within(screen.getByRole('group', { name: 'Quick options' }))
-  expect(quick.getAllByRole('switch')).toHaveLength(1)
-  expect(
-    quick.getByRole('switch', { name: 'Auto-disable channel' })
-  ).toBeChecked()
 })
 
 test('on wide screens the quick options move into the header as a compact toggle strip and leave the form', async () => {

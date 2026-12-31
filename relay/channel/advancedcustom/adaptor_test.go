@@ -1327,21 +1327,16 @@ func mustAdvancedCustomRawMessage(t *testing.T, value any) []byte {
 	return raw
 }
 
-func TestCPRTransportRejectsUnverifiedAndOverriddenDestinations(t *testing.T) {
+func TestCPRTransportRejectsUnverifiedDestinations(t *testing.T) {
 	const target = "https://fixture.invalid/v1/chat/completions"
-	for _, kind := range []string{"native", "insecure", "different host", "different path"} {
+	for _, kind := range []string{"native", "insecure"} {
 		t.Run(kind, func(t *testing.T) {
 			info := advancedCustomRelayInfo(&dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
 				IncomingPath: "/v1/chat/completions", UpstreamPath: target, CPRTransport: true,
 			}}})
 			a := &Adaptor{}
-			switch kind {
-			case "insecure":
+			if kind == "insecure" {
 				info.ChannelSetting.TLSInsecureSkipVerify = true
-			case "different host":
-				a.UseUpstreamURL("https://other.invalid/v1/chat/completions")
-			case "different path":
-				a.UseUpstreamPath("/v1/responses")
 			}
 			result, err := a.GetRequestURL(info)
 			if kind == "native" {

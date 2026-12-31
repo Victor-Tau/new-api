@@ -22,21 +22,6 @@
       "name": "图片生成/OpenAI兼容格式"
     },
     {
-      "name": "图片生成/Qwen千问"
-    },
-    {
-      "name": "视频生成"
-    },
-    {
-      "name": "视频生成/Sora兼容格式"
-    },
-    {
-      "name": "视频生成/Kling格式"
-    },
-    {
-      "name": "视频生成/即梦格式"
-    },
-    {
       "name": "Claude格式(Messages)"
     },
     {
@@ -327,111 +312,32 @@
     },
     "/v1/images/generations": {
       "post": {
-        "summary": "生成图像(qwen-image)",
-        "deprecated": false,
-        "description": " 百炼qwen-image系列图片生成",
+        "summary": "生成图像",
         "operationId": "createImage",
         "tags": [
-          "图片生成/Qwen千问"
+          "图片生成/OpenAI兼容格式"
         ],
-        "parameters": [],
+        "description": "使用已授权且支持该操作的原生图片渠道。可用的图片数量、尺寸和质量选项以所选模型为准。",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {
-                  "model": {
-                    "type": "string"
-                  },
-                  "input": {
-                    "type": "object",
-                    "properties": {
-                      "messages": {
-                        "type": "array",
-                        "items": {
-                          "type": "object",
-                          "properties": {
-                            "role": {
-                              "type": "string"
-                            },
-                            "content": {
-                              "type": "array",
-                              "items": {
-                                "type": "object",
-                                "properties": {
-                                  "text": {
-                                    "type": "string"
-                                  }
-                                }
-                              }
-                            }
-                          }
-                        }
-                      }
-                    },
-                    "required": [
-                      "messages"
-                    ]
-                  },
-                  "parameters": {
-                    "type": "object",
-                    "properties": {
-                      "negative_prompt": {
-                        "type": "string"
-                      },
-                      "prompt_extend": {
-                        "type": "boolean"
-                      },
-                      "watermark": {
-                        "type": "boolean"
-                      },
-                      "size": {
-                        "type": "string"
-                      }
-                    }
-                  }
-                },
-                "required": [
-                  "model",
-                  "input"
-                ]
-              },
-              "example": {
-                "model": "qwen-image-plus",
-                "input": {
-                  "messages": [
-                    {
-                      "role": "user",
-                      "content": [
-                        {
-                          "text": "一副典雅庄重的对联悬挂于厅堂之中，房间是个安静古典的中式布置，桌子上放着一些青花瓷，对联上左书“义本生知人机同道善思新”，右书“通云赋智乾坤启数高志远”， 横批“智启通义”，字体飘逸，在中间挂着一幅中国风的画作，内容是岳阳楼。"
-                        }
-                      ]
-                    }
-                  ]
-                },
-                "parameters": {
-                  "negative_prompt": "",
-                  "prompt_extend": true,
-                  "watermark": false,
-                  "size": "1328*1328"
-                }
+                "$ref": "#/components/schemas/ImageGenerationRequest"
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "成功生成图像",
+            "description": "成功",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ImageResponse"
                 }
               }
-            },
-            "headers": {}
+            }
           }
         },
         "security": [
@@ -443,827 +349,37 @@
     },
     "/v1/images/edits": {
       "post": {
-        "summary": "编辑图像(qwen-image-edit)",
-        "deprecated": false,
-        "description": " 百炼qwen-image系列图片生成",
-        "operationId": "createImage",
+        "summary": "编辑图像",
+        "operationId": "editImage",
         "tags": [
-          "图片生成/Qwen千问"
+          "图片生成/OpenAI兼容格式"
         ],
-        "parameters": [],
+        "description": "使用已授权且支持该操作的原生图片渠道。可用的图片数量、尺寸和质量选项以所选模型为准。",
         "requestBody": {
+          "required": true,
           "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ImageEditRequest"
+              }
+            },
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {
-                  "model": {
-                    "type": "string"
-                  },
-                  "input": {
-                    "type": "object",
-                    "properties": {
-                      "messages": {
-                        "type": "array",
-                        "items": {
-                          "type": "object",
-                          "properties": {
-                            "role": {
-                              "type": "string"
-                            },
-                            "content": {
-                              "type": "array",
-                              "items": {
-                                "type": "object",
-                                "properties": {
-                                  "image": {
-                                    "type": "string"
-                                  },
-                                  "text": {
-                                    "type": "string"
-                                  }
-                                }
-                              }
-                            }
-                          }
-                        }
-                      }
-                    },
-                    "required": [
-                      "messages"
-                    ]
-                  },
-                  "parameters": {
-                    "type": "object",
-                    "properties": {
-                      "n": {
-                        "type": "integer"
-                      },
-                      "negative_prompt": {
-                        "type": "string"
-                      },
-                      "prompt_extend": {
-                        "type": "boolean"
-                      },
-                      "watermark": {
-                        "type": "boolean"
-                      },
-                      "size": {
-                        "type": "string"
-                      }
-                    }
-                  }
-                },
-                "required": [
-                  "model",
-                  "input"
-                ]
-              },
-              "example": "{\n    \"model\": \"qwen-image-edit-plus\",\n    \"input\": {\n        \"messages\": [\n            {\n                \"role\": \"user\",\n                \"content\": [\n                    {\n                        \"image\": \"https://help-static-aliyun-doc.aliyuncs.com/file-manage-files/zh-CN/20250925/fpakfo/image36.webp\"\n                    },\n                    {\n                        \"text\": \"生成一张符合深度图的图像，遵循以下描述：一辆红色的破旧的自行车停在一条泥泞的小路上，背景是茂密的原始森林\"\n                    }\n                ]\n            }\n        ]\n    },\n    \"parameters\": {\n        \"n\": 2,\n        \"negative_prompt\": \" \",\n        \"prompt_extend\": true,\n        \"watermark\": false\n    }"
+                "$ref": "#/components/schemas/ImageEditJSONRequest"
+              }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "成功生成图像",
+            "description": "成功",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ImageResponse"
                 }
               }
-            },
-            "headers": {}
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
-      }
-    },
-    "/v1/videos": {
-      "post": {
-        "summary": "创建视频 ",
-        "deprecated": false,
-        "description": "OpenAI 兼容的视频生成接口。\n\n参考文档: https://platform.openai.com/docs/api-reference/videos/create\n",
-        "operationId": "createVideo",
-        "tags": [
-          "视频生成/Sora兼容格式"
-        ],
-        "parameters": [],
-        "requestBody": {
-          "content": {
-            "multipart/form-data": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "model": {
-                    "description": "模型名称",
-                    "example": "sora-2",
-                    "type": "string"
-                  },
-                  "prompt": {
-                    "description": "提示词",
-                    "example": "cute cat dance",
-                    "type": "string"
-                  },
-                  "seconds": {
-                    "description": "生成秒数",
-                    "example": "8",
-                    "type": "string"
-                  },
-                  "input_reference": {
-                    "format": "binary",
-                    "type": "string",
-                    "description": "参考图片文件",
-                    "example": ""
-                  }
-                }
-              },
-              "examples": {}
             }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "成功创建视频任务",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "id": {
-                      "type": "string",
-                      "description": "视频 ID"
-                    },
-                    "object": {
-                      "type": "string",
-                      "description": "对象类型"
-                    },
-                    "model": {
-                      "type": "string",
-                      "description": "使用的模型"
-                    },
-                    "status": {
-                      "type": "string",
-                      "description": "任务状态"
-                    },
-                    "progress": {
-                      "type": "integer",
-                      "description": "进度百分比"
-                    },
-                    "created_at": {
-                      "type": "integer",
-                      "description": "创建时间戳"
-                    },
-                    "seconds": {
-                      "type": "string",
-                      "description": "视频时长"
-                    },
-                    "completed_at": {
-                      "type": "integer",
-                      "description": "完成时间戳"
-                    },
-                    "expires_at": {
-                      "type": "integer",
-                      "description": "过期时间戳"
-                    },
-                    "size": {
-                      "type": "string",
-                      "description": "视频尺寸"
-                    },
-                    "error": {
-                      "$ref": "#/components/schemas/OpenAIVideoError"
-                    },
-                    "metadata": {
-                      "type": "object",
-                      "description": "额外元数据",
-                      "additionalProperties": true,
-                      "properties": {}
-                    }
-                  },
-                  "required": [
-                    "id",
-                    "object",
-                    "model",
-                    "status",
-                    "progress",
-                    "created_at",
-                    "seconds"
-                  ]
-                },
-                "example": {
-                  "id": "sora-2-123456",
-                  "object": "video",
-                  "model": "sora-2",
-                  "status": "queued",
-                  "progress": 0,
-                  "created_at": 1764347090922,
-                  "seconds": "8"
-                }
-              }
-            },
-            "headers": {}
-          },
-          "400": {
-            "description": "请求参数错误",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "headers": {}
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
-      }
-    },
-    "/v1/videos/{task_id}": {
-      "get": {
-        "summary": "获取视频任务状态 ",
-        "deprecated": false,
-        "description": "OpenAI 兼容的视频任务状态查询接口。\n\n返回视频任务的详细状态信息。\n",
-        "operationId": "getVideo",
-        "tags": [
-          "视频生成/Sora兼容格式"
-        ],
-        "parameters": [
-          {
-            "name": "task_id",
-            "in": "path",
-            "description": "视频任务 ID",
-            "required": true,
-            "example": "sora-2-123456",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "成功获取视频任务状态",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "id": {
-                      "type": "string"
-                    },
-                    "object": {
-                      "type": "string"
-                    },
-                    "model": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "string"
-                    },
-                    "progress": {
-                      "type": "integer"
-                    },
-                    "created_at": {
-                      "type": "integer"
-                    },
-                    "seconds": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "id",
-                    "object",
-                    "model",
-                    "status",
-                    "progress",
-                    "created_at",
-                    "seconds"
-                  ]
-                },
-                "example": {
-                  "id": "sora-2-123456",
-                  "object": "video",
-                  "model": "sora-2",
-                  "status": "queued",
-                  "progress": 0,
-                  "created_at": 1764347090922,
-                  "seconds": "8"
-                }
-              }
-            },
-            "headers": {}
-          },
-          "404": {
-            "description": "任务不存在",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "headers": {}
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
-      }
-    },
-    "/v1/videos/{task_id}/content": {
-      "get": {
-        "summary": "获取视频内容",
-        "deprecated": false,
-        "description": "获取已完成视频任务的视频文件内容。\n\n此接口会代理返回视频文件流。\n",
-        "operationId": "getVideoContent",
-        "tags": [
-          "视频生成/Sora兼容格式"
-        ],
-        "parameters": [
-          {
-            "name": "task_id",
-            "in": "path",
-            "description": "视频任务 ID",
-            "required": true,
-            "example": "video-abc123",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "成功获取视频内容",
-            "content": {
-              "video/mp4": {
-                "schema": {
-                  "type": "string",
-                  "format": "binary"
-                }
-              }
-            },
-            "headers": {}
-          },
-          "404": {
-            "description": "视频不存在或未完成",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "headers": {}
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
-      }
-    },
-    "/kling/v1/videos/text2video": {
-      "post": {
-        "summary": "Kling 文生视频",
-        "deprecated": false,
-        "description": "使用 Kling 模型从文本描述生成视频。\n\n支持的模型：kling-v1, kling-v1-5 等\n",
-        "operationId": "createKlingText2Video",
-        "tags": [
-          "视频生成/Kling格式"
-        ],
-        "parameters": [],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/VideoRequest"
-              },
-              "example": {
-                "model": "kling-v1",
-                "prompt": "宇航员站起身走了",
-                "duration": 5,
-                "width": 1280,
-                "height": 720,
-                "fps": 30
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "成功创建视频生成任务",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VideoResponse"
-                }
-              }
-            },
-            "headers": {}
-          },
-          "400": {
-            "description": "请求参数错误",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "headers": {}
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
-      }
-    },
-    "/kling/v1/videos/text2video/{task_id}": {
-      "get": {
-        "summary": "获取 Kling 文生视频任务状态",
-        "deprecated": false,
-        "description": "查询 Kling 文生视频任务的状态和结果。",
-        "operationId": "getKlingText2Video",
-        "tags": [
-          "视频生成/Kling格式"
-        ],
-        "parameters": [
-          {
-            "name": "task_id",
-            "in": "path",
-            "description": "任务 ID",
-            "required": true,
-            "example": "task-abc123",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "成功获取任务状态",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VideoTaskResponse"
-                }
-              }
-            },
-            "headers": {}
-          },
-          "404": {
-            "description": "任务不存在",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "headers": {}
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
-      }
-    },
-    "/kling/v1/videos/image2video": {
-      "post": {
-        "summary": "Kling 图生视频",
-        "deprecated": false,
-        "description": "使用 Kling 模型从图片生成视频。\n\n支持通过 image 参数传入图片 URL 或 Base64 编码的图片数据。\n",
-        "operationId": "createKlingImage2Video",
-        "tags": [
-          "视频生成/Kling格式"
-        ],
-        "parameters": [],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/VideoRequest"
-              },
-              "example": {
-                "model": "kling-v1",
-                "prompt": "人物转身走开",
-                "image": "https://example.com/image.jpg",
-                "duration": 5,
-                "width": 1280,
-                "height": 720
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "成功创建视频生成任务",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VideoResponse"
-                }
-              }
-            },
-            "headers": {}
-          },
-          "400": {
-            "description": "请求参数错误",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "headers": {}
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
-      }
-    },
-    "/kling/v1/videos/image2video/{task_id}": {
-      "get": {
-        "summary": "获取 Kling 图生视频任务状态",
-        "deprecated": false,
-        "description": "查询 Kling 图生视频任务的状态和结果。",
-        "operationId": "getKlingImage2Video",
-        "tags": [
-          "视频生成/Kling格式"
-        ],
-        "parameters": [
-          {
-            "name": "task_id",
-            "in": "path",
-            "description": "任务 ID",
-            "required": true,
-            "example": "task-abc123",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "成功获取任务状态",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VideoTaskResponse"
-                }
-              }
-            },
-            "headers": {}
-          },
-          "404": {
-            "description": "任务不存在",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "headers": {}
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
-      }
-    },
-    "/jimeng/": {
-      "post": {
-        "summary": "即梦视频生成",
-        "deprecated": false,
-        "description": "即梦官方 API 格式的视频生成接口。\n\n支持通过 Action 参数指定操作类型：\n- `CVSync2AsyncSubmitTask`: 提交视频生成任务\n- `CVSync2AsyncGetResult`: 获取任务结果\n\n需要在查询参数中指定 Action 和 Version。\n",
-        "operationId": "createJimengVideo",
-        "tags": [
-          "视频生成/即梦格式"
-        ],
-        "parameters": [
-          {
-            "name": "Action",
-            "in": "query",
-            "description": "API 操作类型",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "enum": [
-                "CVSync2AsyncSubmitTask",
-                "CVSync2AsyncGetResult"
-              ]
-            }
-          },
-          {
-            "name": "Version",
-            "in": "query",
-            "description": "API 版本",
-            "required": true,
-            "example": "2022-08-31",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "description": "即梦官方 API 请求格式",
-                "properties": {
-                  "req_key": {
-                    "type": "string",
-                    "description": "请求类型标识"
-                  },
-                  "prompt": {
-                    "type": "string",
-                    "description": "文本描述"
-                  },
-                  "binary_data_base64": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    },
-                    "description": "Base64 编码的图片数据"
-                  }
-                }
-              },
-              "example": {
-                "req_key": "jimeng_video_generation",
-                "prompt": "一只猫在弹钢琴"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "成功处理请求",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "code": {
-                      "type": "integer",
-                      "description": "响应码"
-                    },
-                    "message": {
-                      "type": "string",
-                      "description": "响应消息"
-                    },
-                    "data": {
-                      "type": "object",
-                      "description": "响应数据",
-                      "properties": {}
-                    }
-                  }
-                }
-              }
-            },
-            "headers": {}
-          },
-          "400": {
-            "description": "请求参数错误",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "headers": {}
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
-      }
-    },
-    "/v1/video/generations": {
-      "post": {
-        "summary": "创建视频生成任务",
-        "deprecated": false,
-        "description": "提交视频生成任务，支持文生视频和图生视频。\n\n返回任务 ID，可通过 GET 接口查询任务状态。\n",
-        "operationId": "createVideoGeneration",
-        "tags": [
-          "视频生成"
-        ],
-        "parameters": [],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/VideoRequest"
-              },
-              "example": {
-                "model": "kling-v1",
-                "prompt": "宇航员在月球上漫步",
-                "duration": 5,
-                "width": 1280,
-                "height": 720
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "成功创建视频生成任务",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VideoResponse"
-                }
-              }
-            },
-            "headers": {}
-          },
-          "400": {
-            "description": "请求参数错误",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "headers": {}
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
-      }
-    },
-    "/v1/video/generations/{task_id}": {
-      "get": {
-        "summary": "获取视频生成任务状态",
-        "deprecated": false,
-        "description": "查询视频生成任务的状态和结果。\n\n任务状态：\n- `queued`: 排队中\n- `in_progress`: 生成中\n- `completed`: 已完成\n- `failed`: 失败\n",
-        "operationId": "getVideoGeneration",
-        "tags": [
-          "视频生成"
-        ],
-        "parameters": [
-          {
-            "name": "task_id",
-            "in": "path",
-            "description": "任务 ID",
-            "required": true,
-            "example": "abcd1234efgh",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "成功获取任务状态",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VideoTaskResponse"
-                }
-              }
-            },
-            "headers": {}
-          },
-          "404": {
-            "description": "任务不存在",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "headers": {}
           }
         },
         "security": [
@@ -3645,6 +2761,7 @@
       "ImageGenerationRequest": {
         "type": "object",
         "required": [
+          "model",
           "prompt"
         ],
         "properties": {
@@ -3659,35 +2776,20 @@
           "n": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 10,
+            "maximum": 128,
             "default": 1
           },
           "size": {
             "type": "string",
-            "enum": [
-              "256x256",
-              "512x512",
-              "1024x1024",
-              "1792x1024",
-              "1024x1792"
-            ],
-            "default": "1024x1024"
+            "example": "1024x1024"
           },
           "quality": {
             "type": "string",
-            "enum": [
-              "standard",
-              "hd"
-            ],
-            "default": "standard"
+            "example": "standard"
           },
           "style": {
             "type": "string",
-            "enum": [
-              "vivid",
-              "natural"
-            ],
-            "default": "vivid"
+            "example": "vivid"
           },
           "response_format": {
             "type": "string",
@@ -3705,6 +2807,7 @@
       "ImageEditRequest": {
         "type": "object",
         "required": [
+          "model",
           "image",
           "prompt"
         ],
@@ -3724,7 +2827,46 @@
             "type": "string"
           },
           "n": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 128,
+            "default": 1
+          },
+          "size": {
+            "type": "string"
+          },
+          "response_format": {
+            "type": "string"
+          }
+        }
+      },
+      "ImageEditJSONRequest": {
+        "type": "object",
+        "required": [
+          "model",
+          "image",
+          "prompt"
+        ],
+        "properties": {
+          "image": {
+            "type": "string",
+            "format": "uri"
+          },
+          "mask": {
+            "type": "string",
+            "format": "uri"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "n": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 128,
+            "default": 1
           },
           "size": {
             "type": "string"
@@ -4162,261 +3304,6 @@
                 "type": "integer"
               }
             }
-          }
-        }
-      },
-      "VideoRequest": {
-        "type": "object",
-        "description": "视频生成请求",
-        "properties": {
-          "model": {
-            "type": "string",
-            "description": "模型/风格 ID",
-            "example": "kling-v1"
-          },
-          "prompt": {
-            "type": "string",
-            "description": "文本描述提示词",
-            "example": "宇航员站起身走了"
-          },
-          "image": {
-            "type": "string",
-            "description": "图片输入 (URL 或 Base64)",
-            "example": "https://example.com/image.jpg"
-          },
-          "duration": {
-            "type": "number",
-            "description": "视频时长（秒）",
-            "example": 5
-          },
-          "width": {
-            "type": "integer",
-            "description": "视频宽度",
-            "example": 1280
-          },
-          "height": {
-            "type": "integer",
-            "description": "视频高度",
-            "example": 720
-          },
-          "fps": {
-            "type": "integer",
-            "description": "视频帧率",
-            "example": 30
-          },
-          "seed": {
-            "type": "integer",
-            "description": "随机种子",
-            "example": 20231234
-          },
-          "n": {
-            "type": "integer",
-            "description": "生成视频数量",
-            "example": 1
-          },
-          "response_format": {
-            "type": "string",
-            "description": "响应格式",
-            "example": "url"
-          },
-          "user": {
-            "type": "string",
-            "description": "用户标识",
-            "example": "user-1234"
-          },
-          "metadata": {
-            "type": "object",
-            "description": "扩展参数 (如 negative_prompt, style, quality_level 等)",
-            "additionalProperties": true,
-            "properties": {}
-          }
-        }
-      },
-      "VideoResponse": {
-        "type": "object",
-        "description": "视频生成任务提交响应",
-        "properties": {
-          "task_id": {
-            "type": "string",
-            "description": "任务 ID",
-            "example": "abcd1234efgh"
-          },
-          "status": {
-            "type": "string",
-            "description": "任务状态",
-            "example": "queued"
-          }
-        }
-      },
-      "VideoTaskResponse": {
-        "type": "object",
-        "description": "视频任务状态查询响应",
-        "properties": {
-          "task_id": {
-            "type": "string",
-            "description": "任务 ID",
-            "example": "abcd1234efgh"
-          },
-          "status": {
-            "type": "string",
-            "description": "任务状态",
-            "enum": [
-              "queued",
-              "in_progress",
-              "completed",
-              "failed"
-            ],
-            "example": "completed"
-          },
-          "url": {
-            "type": "string",
-            "description": "视频资源 URL（成功时）",
-            "example": "https://example.com/video.mp4"
-          },
-          "format": {
-            "type": "string",
-            "description": "视频格式",
-            "example": "mp4"
-          },
-          "metadata": {
-            "$ref": "#/components/schemas/VideoTaskMetadata"
-          },
-          "error": {
-            "$ref": "#/components/schemas/VideoTaskError"
-          }
-        }
-      },
-      "VideoTaskMetadata": {
-        "type": "object",
-        "description": "视频任务元数据",
-        "properties": {
-          "duration": {
-            "type": "number",
-            "description": "实际生成的视频时长",
-            "example": 5
-          },
-          "fps": {
-            "type": "integer",
-            "description": "实际帧率",
-            "example": 30
-          },
-          "width": {
-            "type": "integer",
-            "description": "实际宽度",
-            "example": 1280
-          },
-          "height": {
-            "type": "integer",
-            "description": "实际高度",
-            "example": 720
-          },
-          "seed": {
-            "type": "integer",
-            "description": "使用的随机种子",
-            "example": 20231234
-          }
-        }
-      },
-      "VideoTaskError": {
-        "type": "object",
-        "description": "视频任务错误信息",
-        "properties": {
-          "code": {
-            "type": "integer",
-            "description": "错误码"
-          },
-          "message": {
-            "type": "string",
-            "description": "错误信息"
-          }
-        }
-      },
-      "OpenAIVideo": {
-        "type": "object",
-        "description": "OpenAI 兼容的视频对象",
-        "properties": {
-          "id": {
-            "type": "string",
-            "description": "视频 ID",
-            "example": "video-abc123"
-          },
-          "task_id": {
-            "type": "string",
-            "description": "任务 ID (兼容旧接口)",
-            "deprecated": true
-          },
-          "object": {
-            "type": "string",
-            "description": "对象类型",
-            "example": "video"
-          },
-          "model": {
-            "type": "string",
-            "description": "使用的模型",
-            "example": "sora"
-          },
-          "status": {
-            "type": "string",
-            "description": "任务状态",
-            "enum": [
-              "queued",
-              "in_progress",
-              "completed",
-              "failed"
-            ],
-            "example": "completed"
-          },
-          "progress": {
-            "type": "integer",
-            "description": "进度百分比",
-            "example": 100
-          },
-          "created_at": {
-            "type": "integer",
-            "description": "创建时间戳"
-          },
-          "completed_at": {
-            "type": "integer",
-            "description": "完成时间戳"
-          },
-          "expires_at": {
-            "type": "integer",
-            "description": "过期时间戳"
-          },
-          "seconds": {
-            "type": "string",
-            "description": "视频时长"
-          },
-          "size": {
-            "type": "string",
-            "description": "视频尺寸"
-          },
-          "remixed_from_video_id": {
-            "type": "string",
-            "description": "源视频 ID（如果是基于其他视频生成）"
-          },
-          "error": {
-            "$ref": "#/components/schemas/OpenAIVideoError"
-          },
-          "metadata": {
-            "type": "object",
-            "description": "额外元数据",
-            "additionalProperties": true,
-            "properties": {}
-          }
-        }
-      },
-      "OpenAIVideoError": {
-        "type": "object",
-        "description": "OpenAI 视频错误信息",
-        "properties": {
-          "message": {
-            "type": "string",
-            "description": "错误信息"
-          },
-          "code": {
-            "type": "string",
-            "description": "错误码"
           }
         }
       },

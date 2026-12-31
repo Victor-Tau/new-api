@@ -33,7 +33,6 @@ import {
   ListTodo,
   MessageSquare,
   Network,
-  PlugZap,
   Radio,
   Receipt,
   FileCheck,
@@ -45,7 +44,6 @@ import {
   User,
   Users,
   Wallet,
-  Workflow,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
@@ -195,18 +193,6 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
       title: t('Rust gateways'),
       url: '/cpr-gateways',
       icon: Network,
-      requiredRole: ROLE.SUPER_ADMIN,
-    },
-    {
-      title: t('Plugins'),
-      url: '/task-plugins',
-      icon: PlugZap,
-      requiredRole: ROLE.SUPER_ADMIN,
-    },
-    {
-      title: t('Request processing'),
-      url: '/request-processing',
-      icon: Workflow,
       requiredRole: ROLE.SUPER_ADMIN,
     },
   ]

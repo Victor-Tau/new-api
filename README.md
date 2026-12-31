@@ -92,7 +92,7 @@ See [fork features](./docs/architecture/fork-features.md) (中文) for the endpo
 | Routing | Model mappings, channel priorities and weights, retries, channel affinity, and multiple upstream keys |
 | Usage and costs | Quotas, subscriptions, usage logs, cache accounting, and expression-based pricing |
 | Access control | Users, groups, fine-grained permissions, API key restrictions, OAuth/OIDC, passkeys, two-factor authentication, and login session management |
-| Asynchronous tasks | Image, video, and other task APIs through [JavaScript plugins](./pluginkit/README.md) |
+| Asynchronous tasks | Native Midjourney submission and status checks on the personal site |
 | Web console | Channel, model, and user management, usage and audit logs, and a playground, in English and Simplified Chinese |
 
 Available features depend on the channel, upstream model, and conversion path. See the [endpoint list](./docs/guides/api-endpoints.md) (中文).
@@ -101,10 +101,12 @@ Available features depend on the channel, upstream model, and conversion path. S
 
 ## Quick start
 
-Version 1.0.0 requires a fresh installation. Keep existing databases and backups separate. Follow the [four-service installation guide](./docs/deployment/deployment.md#四服务-docker-安装) with a verified image, three HTTPS origins and a new directory outside the repository.
+**Upgrading from v1.1.1?** Follow the [upgrade checklist](./docs/deployment/deployment.md#从-v111-升级) before switching services. Plugin support has been removed. Reconcile outstanding jobs and receipts, review channel and model access, and publish a fresh configuration.
+
+For a new installation, follow the [four-service installation guide](./docs/deployment/deployment.md#四服务-docker-安装). Prepare three HTTPS origins and a new directory outside the repository. Set `NEW_API_IMAGE` to the verified image from the same release as the scripts.
 
 ```bash
-scripts/domain-stack init /srv/new-api-1 new-api:1.0.0 \
+scripts/domain-stack init /srv/new-api-1 "${NEW_API_IMAGE:?Set NEW_API_IMAGE to the verified image}" \
   https://admin.example.com https://user.example.com https://biz.example.com
 ```
 
@@ -142,10 +144,8 @@ The [Compose stack](./docker-compose.yml) uses separate PostgreSQL databases for
 ├── cpr-transfer/            Standalone Rust gateway for channel type 65
 ├── setting/ common/ constant/ dto/ types/ logger/ i18n/ oauth/
 │                            Settings, shared code, translations, sign-in providers
-├── pkg/                     Internal libraries (billing expressions, plugin registry, ...)
-├── relaykit/ tokenkit/ pluginkit/
-│                            Independent Go modules: protocols, token counting, plugin API
-├── plugins/tasks/           Built-in JavaScript task plugins
+├── pkg/                     Billing expressions, model mapping and metrics
+├── relaykit/ tokenkit/      Independent Go modules for protocols and token counting
 ├── web/                     React web console
 ├── electron/                Desktop wrapper
 ├── e2e/                     Cross-layer tests
@@ -175,7 +175,7 @@ Start with the [documentation index](./docs/README.md). Guides under `docs/` are
 | Architecture | [Overview](./docs/architecture/overview.md) · [Relay performance](./docs/architecture/relay-performance.md) · [Enterprise sites](./docs/architecture/enterprise-multi-tenancy.md) · [Fork features](./docs/architecture/fork-features.md) · [Authentication and sessions](./docs/architecture/authentication.md) |
 | Deployment | [Deployment](./docs/deployment/deployment.md) · [Environment variables](./docs/deployment/environment-variables.md) · [Local development and CI](./docs/deployment/local-development.md) · [BT Panel](./docs/deployment/bt-panel.md) |
 | Usage | [API endpoints](./docs/guides/api-endpoints.md) · [Channel settings](./docs/guides/channel-settings.md) · OpenAPI: [management](./docs/openapi/api.json), [relay](./docs/openapi/relay.json) |
-| Extensions | [Task plugins](./pluginkit/README.md) · [Task Plugin API v1](./pluginkit/v1.md) · [RelayKit](./relaykit/README.md) · [TokenKit](./tokenkit/README.md) · [Desktop app](./electron/README.md) |
+| Modules | [RelayKit](./relaykit/README.md) · [TokenKit](./tokenkit/README.md) · [Desktop app](./electron/README.md) |
 | Development | [AGENTS.md](./AGENTS.md) · [Documentation and decisions](./.agents/rules/documentation.md) · [Frontend conventions](./web/AGENTS.md) |
 
 Upstream resources:
@@ -193,13 +193,11 @@ Upstream resources:
 
 ## Screenshots
 
-Accounts, channels, plugin installation states, usage, prices, and costs shown below are simulated data. The marketplace displays the official plugin catalog. Click an image to view it at full size.
+Accounts, channels, usage, prices, and costs shown below are simulated. Click an image to view it at full size.
 
-| Usage dashboard | Plugin marketplace |
-| --- | --- |
-| [![Usage dashboard with simulated requests, costs, and performance metrics](docs/images/screenshots/dashboard.en.jpg)](docs/images/screenshots/dashboard.en.jpg) | [![Official plugin marketplace with simulated installation status](docs/images/screenshots/plugin-marketplace.en.jpg)](docs/images/screenshots/plugin-marketplace.en.jpg) |
-| **Model square** | **Usage logs** |
-| [![Model square with simulated model pricing and availability](docs/images/screenshots/models.en.jpg)](docs/images/screenshots/models.en.jpg) | [![Usage logs with simulated tokens, costs, and response times](docs/images/screenshots/usage-logs.en.jpg)](docs/images/screenshots/usage-logs.en.jpg) |
+| Usage dashboard | Model square | Usage logs |
+| --- | --- | --- |
+| [![Usage dashboard with simulated requests, costs, and performance metrics](docs/images/screenshots/dashboard.en.jpg)](docs/images/screenshots/dashboard.en.jpg) | [![Model square with simulated model pricing and availability](docs/images/screenshots/models.en.jpg)](docs/images/screenshots/models.en.jpg) | [![Usage logs with simulated tokens, costs, and response times](docs/images/screenshots/usage-logs.en.jpg)](docs/images/screenshots/usage-logs.en.jpg) |
 
 ---
 

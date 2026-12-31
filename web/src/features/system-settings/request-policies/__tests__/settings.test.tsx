@@ -94,10 +94,6 @@ async function renderPolicies(path: string) {
     }),
     createRoute({
       getParentRoute: () => authenticated,
-      path: '/request-processing',
-    }),
-    createRoute({
-      getParentRoute: () => authenticated,
       path: '/system-settings/operations/$section',
       beforeLoad: OperationsRoute.options.beforeLoad as PolicyBeforeLoad,
     }),
@@ -315,17 +311,18 @@ describe('request policy settings', () => {
   })
 
   it.each([
-    '/system-settings/security/sensitive-words',
-    '/system-settings/request-policies/filtering',
-  ])(
-    '%s opens request processing, where sensitive words live now',
-    async (path) => {
-      const router = await renderPolicies(path)
-      await waitFor(() =>
-        expect(router.state.location.pathname).toBe('/request-processing')
-      )
-    }
-  )
+    [
+      '/system-settings/security/sensitive-words',
+      '/system-settings/security/rate-limit',
+    ],
+    [
+      '/system-settings/request-policies/filtering',
+      '/system-settings/request-policies/routing',
+    ],
+  ])('%s falls back to the default settings section', async (path, target) => {
+    const router = await renderPolicies(path)
+    await waitFor(() => expect(router.state.location.pathname).toBe(target))
+  })
 
   it.each([
     ['/system-settings/models/channel-affinity', 'routing'],

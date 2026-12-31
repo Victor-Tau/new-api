@@ -76,7 +76,7 @@ func cprHealth(ctx context.Context, ch *model.Channel) map[string]any {
 
 func buildCPRModelPreviewChannel(req fetchModelsRequest) (*model.Channel, error) {
 	if req.Type != constant.ChannelTypeCPR || req.ChannelID < 0 || (req.ChannelID != 0 && strings.TrimSpace(req.Key) != "") ||
-		req.TaskPluginKey != "" || (req.Proxy != nil && *req.Proxy != "") ||
+		(req.Proxy != nil && *req.Proxy != "") ||
 		(req.HeaderOverride != nil && *req.HeaderOverride != "") {
 		return nil, common.NewMessage("Invalid CPR channel settings")
 	}

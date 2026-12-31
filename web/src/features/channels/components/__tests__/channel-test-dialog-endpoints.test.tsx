@@ -26,21 +26,11 @@ import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
-import type { TaskPluginOption } from '../../api'
 import { channelSchema, type Channel } from '../../types'
 import { ChannelsProvider, useChannels } from '../channels-provider'
 import { ChannelTestDialog } from '../dialogs/channel-test-dialog'
 
 const originalAuth = useAuthStore.getState().auth
-const pluginOptions: TaskPluginOption[] = [
-  {
-    key: 'relay-x',
-    name: 'Relay X',
-    models: ['model-a'],
-    provider: true,
-    relayPaths: ['/v1/responses', '/v1/messages'],
-  },
-]
 
 function OpenDialog(props: { channel: Channel }) {
   const { setCurrentRow } = useChannels()
@@ -74,9 +64,6 @@ beforeEach(() => {
     },
   })
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/task_plugin_options') {
-      return { data: { success: true, data: pluginOptions } }
-    }
     throw new Error(`Unexpected GET ${url}`)
   })
 })
@@ -97,25 +84,6 @@ async function endpointOptions() {
     .map((option) => option.textContent)
 }
 
-test('a plugin channel offers only the endpoints its plugin relays', async () => {
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <ChannelsProvider>
-        <OpenDialog channel={channel(61, '{"task_plugin_key":"relay-x"}')} />
-      </ChannelsProvider>
-    </QueryClientProvider>
-  )
-
-  await vi.waitFor(() =>
-    expect(api.get).toHaveBeenCalledWith('/api/task_plugin_options')
-  )
-  expect(await endpointOptions()).toEqual([
-    'Auto detect (default)',
-    'OpenAI Responses (/v1/responses)',
-    'Anthropic (/v1/messages)',
-  ])
-})
-
 test('a built-in channel offers every endpoint', async () => {
   render(
     <QueryClientProvider client={new QueryClient()}>
@@ -128,7 +96,6 @@ test('a built-in channel offers every endpoint', async () => {
   const options = await endpointOptions()
   expect(options).toHaveLength(9)
   expect(options).toContain('OpenAI (/v1/chat/completions)')
-  expect(api.get).not.toHaveBeenCalledWith('/api/task_plugin_options')
 })
 
 test('CPR checks capabilities without a model test and offers the three default relay paths', async () => {

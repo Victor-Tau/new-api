@@ -157,7 +157,6 @@ it('groups all six super administrator sections in order with direct links to pr
       '/models/metadata',
       '/dashboard/model-groups',
       '/billing/model-pricing',
-      '/request-processing',
     ])
   )
   expect(links[4]).toContain('/administrators')

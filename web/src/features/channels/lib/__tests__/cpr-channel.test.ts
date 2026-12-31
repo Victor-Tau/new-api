@@ -33,7 +33,6 @@ import {
   transformFormDataToCreatePayload,
   transformFormDataToUpdatePayload,
 } from '../channel-form'
-import { getChannelPluginExtensions } from '../channel-plugin-extensions'
 
 const draft = {
   ...CHANNEL_FORM_DEFAULT_VALUES,
@@ -69,16 +68,6 @@ describe('CPR channel', () => {
         private_ws: false,
       },
     })
-  })
-
-  test('CPR model suggestions exclude task extensions', () => {
-    const task = {
-      key: 'task-x',
-      name: 'Task',
-      channelTypes: [65],
-      models: ['video-x'],
-    }
-    expect(getChannelPluginExtensions(65, [task])).toEqual([])
   })
 
   test.each([

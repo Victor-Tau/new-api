@@ -1,13 +1,14 @@
 package model
 
 import (
+	"math"
+	"testing"
+	"time"
+
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"math"
-	"testing"
-	"time"
 )
 
 func TestExplicitModelGroupRouting(t *testing.T) {
@@ -295,7 +296,7 @@ func TestPermissionGroupsResolveBeforeUnionAndPreserveLegacyPricing(t *testing.T
 	cat, err := ReadPermissionCatalog(db)
 	require.NoError(t, err)
 	legacy := []Ability{{Group: "old", Model: "opus", ChannelId: 1, Enabled: true}}
-	require.NoError(t, InstallRetailAbilities(db, channels, groups, legacy, cat, nil))
+	require.NoError(t, InstallRetailAbilities(db, channels, groups, legacy, cat))
 	assert.False(t, isChannelEnabledForGroupModelDB("A", "fable", 1))
 	assert.True(t, isChannelEnabledForGroupModelDB("B", "fable", 2))
 	assert.True(t, isChannelEnabledForGroupModelDB("old", "opus", 1))
@@ -305,7 +306,7 @@ func TestPermissionGroupsResolveBeforeUnionAndPreserveLegacyPricing(t *testing.T
 	require.NoError(t, err)
 	require.Len(t, groups, 2)
 	assert.Empty(t, groups[1].Models)
-	require.NoError(t, InstallRetailAbilities(db, channels, groups, nil, cat, nil))
+	require.NoError(t, InstallRetailAbilities(db, channels, groups, nil, cat))
 	assert.False(t, isChannelEnabledForGroupModelDB("B", "fable", 2))
 }
 

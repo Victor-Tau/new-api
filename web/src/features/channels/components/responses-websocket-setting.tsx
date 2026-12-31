@@ -35,8 +35,6 @@ import { supportsResponsesWebSocket } from '../lib/responses-websocket'
 
 export function ResponsesWebSocketSetting(props: {
   channelType: number
-  /** Overrides the channel type rule, e.g. for a plugin that can serve it. */
-  supported?: boolean
   disabled?: boolean
 }) {
   const { t } = useTranslation()
@@ -45,7 +43,7 @@ export function ResponsesWebSocketSetting(props: {
     control: form.control,
     name: 'responses_websocket_enabled',
   })
-  if (!(props.supported ?? supportsResponsesWebSocket(props.channelType))) {
+  if (!supportsResponsesWebSocket(props.channelType)) {
     return null
   }
 

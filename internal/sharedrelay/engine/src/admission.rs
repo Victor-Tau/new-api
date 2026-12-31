@@ -86,11 +86,11 @@ impl Domain {
             self.running.release(site);
             return Err(204);
         }
-        // Socket turns and task reads have no pricing reservation to
+        // Socket turns have no pricing reservation to
         // consume. The host supplies the active publication in deadline
         // and the signed grant's version in the candidate. Rechecks on an
         // idle connection neither reserve nor consume an execution slot.
-        if matches!(op, "socket" | "recheck" | "task_read") {
+        if matches!(op, "socket" | "recheck") {
             if p.channel_id <= 0
                 || p.policy_version <= 0
                 || p.policy_version != deadline
@@ -107,12 +107,9 @@ impl Domain {
             return Ok(p);
         }
         let old = self.plans.get(&p.attempt_id);
-        if op == "reserve" || op == "task_plan" {
-            if (op == "task_plan") != (p.protocol == "relay_task") {
-                return Err(403);
-            }
+        if op == "reserve" {
             if let Some(old) = old {
-                return if op == "reserve" && old.expires_at > now && old.same_candidate(&p) {
+                return if old.expires_at > now && old.same_candidate(&p) {
                     Ok(old.clone())
                 } else {
                     Err(409)
@@ -134,13 +131,9 @@ impl Domain {
             return Err(409);
         }
         let busy = old.expires_at <= now || self.running.full(site, 32);
-        if op != "expire" && (op == "task") != (old.protocol == "relay_task") {
-            return Err(409);
-        }
         match op {
             "midjourney" if busy || !old.same_candidate(&p) => return Err(409),
-            "task" if !old.same_candidate(&p) || p.policy_version <= 0 => return Err(409),
-            "execute" | "expire" | "midjourney" | "task" => {}
+            "execute" | "expire" | "midjourney" => {}
             _ => return Err(400),
         }
         let old = self.plans.remove(&p.attempt_id).ok_or(409)?;
@@ -149,9 +142,7 @@ impl Domain {
             return Err(204);
         }
         // The host durably records a definitive decline even on overload.
-        let limit = if op == "task" { 600 } else { 300 };
-        if busy || (op != "midjourney" && (deadline <= now || deadline > now.saturating_add(limit)))
-        {
+        if busy || (op == "execute" && (deadline <= now || deadline > now.saturating_add(300))) {
             return Err(429);
         }
         self.running.add(site);
@@ -232,7 +223,7 @@ mod tests {
     }
 
     #[test]
-    fn socket_turns_and_task_reads_share_capacity_but_idle_checks_do_not() {
+    fn only_active_socket_turns_count_against_capacity() {
         let g = Gateway::default();
         let mut p = plan(9, 1);
         p.policy_version = 4;
@@ -243,27 +234,9 @@ mod tests {
             g.apply("socket", p.clone(), 100, 4).unwrap();
         }
         g.apply("recheck", p.clone(), 100, 4).unwrap();
-        assert_eq!(g.apply("task_read", p.clone(), 100, 4), Err(429));
+        assert_eq!(g.apply("socket", p.clone(), 100, 4), Err(429));
         assert_eq!(g.apply("release", p.clone(), 0, 0), Err(204));
-        g.apply("task_read", p.clone(), 100, 4).unwrap();
+        g.apply("socket", p.clone(), 100, 4).unwrap();
         assert_eq!(g.apply("socket", p, 100, 4), Err(429));
-    }
-
-    #[test]
-    fn task_consumes_one_bound_plan_and_keeps_its_own_deadline() {
-        let g = Gateway::default();
-        let mut p = plan(9, 1);
-        p.policy_version = 4;
-        p.protocol = "relay_task".into();
-        g.apply("task_plan", p.clone(), 100, 0).unwrap();
-        assert_eq!(g.apply("task_plan", p.clone(), 100, 0), Err(409));
-        assert_eq!(g.apply("execute", p.clone(), 100, 150), Err(409));
-        let mut stale = p.clone();
-        stale.policy_version += 1;
-        assert_eq!(g.apply("task", stale, 100, 700), Err(409));
-        g.apply("task", p.clone(), 100, 700).unwrap();
-        assert_eq!(g.apply("task", p.clone(), 100, 700), Err(409));
-        g.apply("task_plan", p.clone(), 100, 0).unwrap();
-        assert_eq!(g.apply("task", p, 100, 701), Err(429));
     }
 }

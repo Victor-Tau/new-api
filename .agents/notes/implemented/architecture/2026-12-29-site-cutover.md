@@ -32,7 +32,7 @@ Status: implemented
 
 ## Consequences
 
-企业管理页可以直接收藏，新增页面时须同时更新服务端页面清单、[宿主保留路径](../../../../pkg/jsplugin/host.go)和 [PluginKit 提供的保留首段](../../../../pluginkit/host.go)。独立的管理员、业务和测试页面使用 `/administrators`、`/billing` 和 `/demo`，防止与插件路由重叠。平台没有个人日志切换入口，个人记录仍在个人站查看。
+企业管理页可以直接收藏，新增页面时同步更新服务端页面清单。独立的管理员、业务和测试页面使用 `/administrators`、`/billing` 和 `/demo`。平台没有个人日志切换入口，个人记录仍在个人站查看。
 
 管理员首次打开平台时会多读一次更新状态。状态不可用时不能据公开配置或发布列表推断运行版本，下载操作须等状态恢复。
 
@@ -40,7 +40,7 @@ Status: implemented
 
 ## Verification
 
-[插件路由测试](../../../../router/plugin_router_test.go)的 TestNewAPIReservedKeysMatchHostRoutes 比对宿主与 PluginKit 的保留首段。TestPluginReadDeployments 验证自用模式下的模型发现，显式零价可见，缺少定价或令牌授权时不可见。
+[站点路径测试](../../../../router/site_test.go)检查页面清单及未知地址的拒绝。
 
 [平台更新测试](../../../../web/src/features/system-update/__tests__/platform-version.test.tsx)覆盖缺少版本的公开配置、过期配置、管理员状态读取失败和重试后的下载判断。
 

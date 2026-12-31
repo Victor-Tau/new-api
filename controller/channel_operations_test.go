@@ -151,5 +151,4 @@ func TestSharedChannelOperations(t *testing.T) {
 			}
 		})
 	}
-	t.Run("relay-plugin", func(t *testing.T) { checkRelayPluginRead(t, mux) })
 }

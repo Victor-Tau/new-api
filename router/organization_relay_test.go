@@ -16,12 +16,9 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/relay"
-	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
-	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
@@ -114,8 +111,6 @@ func newOrganizationRelay(t *testing.T, upstream string, auto bool, balance int6
 	})
 	registerOrganizationRoutes(engine.Group("/api"))
 	SetRelayRouter(engine)
-	SetTaskPluginProtocolRouter(engine)
-	SetTaskRouter(engine)
 	handler := DispatchSite(engine)
 	f.gateway = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.active.Add(1)
@@ -364,205 +359,6 @@ func TestOrganizationRelayWebSocketRevocation(t *testing.T) {
 	assert.Contains(t, []int64{http.StatusForbidden, http.StatusUnauthorized}, rejected.Get("status").Int())
 	assert.EqualValues(t, 2, sent.Load())
 	f.checkAccounting(t, 200, 2)
-}
-
-const organizationTaskPlugin = `
-export const meta = {
-    apiVersion:1, key:"org-task", name:"Organization Task", version:"1.0.0", author:{name:"Test"},
-    models:["X"], fetchMode:"per_task", usageSchema:{seconds:{type:"number", unit:"second"}}
-};
-export function buildSubmitRequest(ctx) {
-    return {url:ctx.baseUrl+"/submit",method:"POST",body:{seconds:ctx.requestBody.seconds},action:"text_to_video"};
-}
-export function parseSubmitResponse(ctx, resp) {return {taskId:resp.body.id, taskData:{accepted:true}};}
-export function extractUsage(ctx) {return {seconds:ctx.requestBody.seconds};}
-export function buildQueryRequest(ctx) {return {url:ctx.baseUrl+"/query/"+ctx.taskId,method:"GET"};}
-export function parseTaskResult(ctx, body) {return {taskId:body.id, status:body.status, progress:"100%"};}
-export function extractUsageOnComplete(ctx, result, body) {return {seconds:body.seconds};}
-export function listArtifacts() {return [{key:"movie", type:"video", mimeType:"video/mp4"}];}
-export function buildContentRequest(ctx) {return {url:ctx.baseUrl+"/bytes", method:"GET"};}
-`
-
-func newOrganizationTask(t *testing.T, terminal string) (*organizationRelayFixture, *model.Task) {
-	t.Helper()
-	upstream := newFakeUpstream(t)
-	registerRelayPlugin(t, organizationTaskPlugin)
-	f := newOrganizationRelay(t, upstream.URL, false, 600)
-	previous, timeout, limit := service.GetTaskAdaptorFunc, constant.TaskTimeoutMinutes, constant.TaskQueryLimit
-	service.GetTaskAdaptorFunc = func(platform constant.TaskPlatform) service.TaskPollingAdaptor {
-		return relay.GetTaskAdaptor(platform)
-	}
-	constant.TaskQueryLimit, constant.TaskTimeoutMinutes = 10, 0
-	fetch := system_setting.GetFetchSetting()
-	oldFetch := *fetch
-	host, err := url.Parse(upstream.URL)
-	require.NoError(t, err)
-	fetch.EnableSSRFProtection, fetch.AllowPrivateIp, fetch.AllowedPorts = true, true, []string{host.Port()}
-	t.Cleanup(func() {
-		service.GetTaskAdaptorFunc, constant.TaskTimeoutMinutes, constant.TaskQueryLimit = previous, timeout, limit
-		*fetch = oldFetch
-	})
-	upstream.respond = func(w http.ResponseWriter, _ int, req capturedRequest) {
-		w.Header().Set("Content-Type", "application/json")
-		switch req.URL {
-		case "/submit":
-			f.held(t, 200)
-			w.WriteHeader(http.StatusAccepted)
-			_, _ = io.WriteString(w, `{"id":"provider-id"}`)
-		case "/query/provider-id":
-			_, _ = fmt.Fprintf(w, `{"id":"provider-id","status":%q,"seconds":3}`, terminal)
-		case "/bytes":
-			w.Header().Set("Content-Type", "video/mp4")
-			_, _ = io.WriteString(w, "clip")
-		default:
-			t.Errorf("unexpected request %s", req.URL)
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}
-	db := model.DB
-	var channel model.Channel
-	require.NoError(t, db.Where("name = ?", "standard").Take(&channel).Error)
-	channel.Type, channel.Models = constant.ChannelTypeTaskPlugin, "X"
-	channel.SetSetting(dto.ChannelSettings{TaskPluginKey: "org-task"})
-	require.NoError(t, db.Save(&channel).Error)
-	require.NoError(t, db.Create(&model.Option{Key: "billing_setting.plugin_billing_expr", Value: `{"org-task::X":"tier(\"job\",u(\"seconds\") * 1)"}`}).Error)
-	const path = "/v1/tasks/org-task"
-	f.sendRequest(t, path, `{"model":"Y","seconds":2}`, http.StatusForbidden)
-	assert.Empty(t, upstream.captured())
-	// Admit one second before the first day of this month in the tenant's zone.
-	zone, err := time.LoadLocation("Asia/Shanghai")
-	require.NoError(t, err)
-	now := time.Now().In(zone)
-	monthEnd := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, zone).Add(-time.Second)
-	require.NoError(t, db.Model(&model.OrganizationContract{}).Where("organization_id = ?", f.org).Update("effective_at", monthEnd.Unix()-60).Error)
-	originalClock := db.Config.NowFunc
-	db.Config.NowFunc = func() time.Time { return monthEnd }
-	defer func() { db.Config.NowFunc = originalClock }()
-	reply := f.sendRequest(t, path, `{"model":"X","seconds":2}`, http.StatusOK)
-	id := gjson.Get(reply, "task_id").String()
-	require.NotEmpty(t, id)
-	assert.NotContains(t, reply, "provider-id")
-	var task model.Task
-	require.NoError(t, db.Where("task_id = ?", id).Take(&task).Error)
-	require.Equal(t, f.org, task.OrganizationID)
-	require.Equal(t, f.member, task.MemberID)
-	require.NotEmpty(t, task.OrganizationChargeID)
-	require.Equal(t, service.BillingSourceOrganization, task.PrivateData.BillingSource)
-	require.Equal(t, 200, task.Quota)
-	f.held(t, 200)
-	return f, &task
-}
-
-func TestOrganizationTaskOriginalPeriodAndPrice(t *testing.T) {
-	zone, err := time.LoadLocation("Asia/Shanghai")
-	require.NoError(t, err)
-	// The primary database clock crosses the month boundary after admission.
-	f, task := newOrganizationTask(t, "SUCCESS")
-	db := model.DB
-	charge, err := task.OrganizationCharge()
-	require.NoError(t, err)
-	first, err := time.ParseInLocation("2006-01", charge.Period, zone)
-	require.NoError(t, err)
-	next := first.AddDate(0, 1, 0)
-	originalClock := db.Config.NowFunc
-	db.Config.NowFunc = func() time.Time { return next }
-	t.Cleanup(func() { db.Config.NowFunc = originalClock })
-	require.NoError(t, db.Model(&model.OrganizationMember{}).Where("id = ?", task.MemberID).Update("status", model.MemberDisabled).Error)
-	require.NoError(t, db.Model(&model.Token{}).Where("id = ?", task.PrivateData.TokenId).Update("status", common.TokenStatusDisabled).Error)
-	require.NoError(t, db.Model(&model.OrganizationContract{}).Where("id = ?", charge.ContractID).Updates(map[string]any{"version": 2, "status": "expired"}).Error)
-	require.NoError(t, db.Model(&model.ModelGroup{}).Where("id = ?", charge.ModelGroupID).Update("base_ratio", 5).Error)
-	require.NoError(t, db.Model(&model.Option{}).Where(map[string]any{"key": "billing_setting.plugin_billing_expr"}).Update("value", "{}").Error)
-	require.Equal(t, 1, service.RunTaskPollingOnce(t.Context(), nil).UnfinishedTasks)
-	require.NoError(t, db.First(task, task.ID).Error)
-	require.Equal(t, model.TaskStatus(model.TaskStatusSuccess), task.Status)
-	require.Equal(t, 300, task.Quota)
-	won, err := service.FinishOrganizationTask(task, model.TaskStatusNotStart, &relaycommon.TaskInfo{
-		Status: "SUCCESS", UsageFacts: map[string]any{"seconds": 3.0},
-	})
-	require.NoError(t, err)
-	assert.False(t, won)
-	assert.False(t, service.RefundTaskQuota(t.Context(), task, "duplicate failure"))
-	assert.False(t, service.RecalculateTaskQuotaByTokens(t.Context(), task, 999))
-	f.checkAccounting(t, 300, 1)
-	var periods []model.MemberUsagePeriod
-	require.NoError(t, db.Find(&periods).Error)
-	require.Len(t, periods, 1)
-	assert.Equal(t, first.Format("2006-01"), periods[0].Period)
-	var key model.Token
-	require.NoError(t, db.First(&key, f.tokenID).Error)
-	assert.Equal(t, common.TokenStatusDisabled, key.Status)
-}
-
-func TestOrganizationTaskFailureAndBrokenSnapshot(t *testing.T) {
-	for _, tc := range []string{"failure", "timeout", "price", "facts"} {
-		t.Run(tc, func(t *testing.T) {
-			f, task := newOrganizationTask(t, "FAILURE")
-			db := model.DB
-			switch tc {
-			case "price":
-				require.NoError(t, db.Model(&model.OrganizationCharge{}).Where("charge_id = ?", task.OrganizationChargeID).Update("price_snapshot", "{}").Error)
-			case "facts":
-				task.PrivateData.BillingContext.TieredSnapshot.UsageFacts["seconds"] = 1.0
-				require.NoError(t, db.Save(task).Error)
-			case "timeout":
-				constant.TaskTimeoutMinutes = 1
-				require.NoError(t, db.Model(task).Update("submit_time", time.Now().Add(-time.Hour).Unix()).Error)
-			}
-			service.RunTaskPollingOnce(t.Context(), nil)
-			charge, err := task.OrganizationCharge()
-			require.NoError(t, err)
-			if tc == "failure" {
-				assert.Equal(t, model.ChargeReleased, charge.Status)
-				f.checkAccounting(t, 0, 0)
-			} else {
-				assert.Equal(t, model.ChargeReview, charge.Status)
-				f.held(t, 200)
-			}
-			assert.False(t, service.RecalculateTaskQuotaByTokens(t.Context(), task, 1000))
-		})
-	}
-}
-
-func TestOrganizationTaskArtifactAccess(t *testing.T) {
-	f, task := newOrganizationTask(t, "SUCCESS")
-	service.RunTaskPollingOnce(t.Context(), nil)
-	previousSecret, previousURL := common.CryptoSecret, system_setting.TaskPublicAddress
-	common.CryptoSecret, system_setting.TaskPublicAddress = "organization-artifact-test", f.gateway.URL
-	t.Cleanup(func() { common.CryptoSecret, system_setting.TaskPublicAddress = previousSecret, previousURL })
-	retail := model.SiteRetail
-	db := model.DB
-	require.NoError(t, db.Create(&model.Site{Kind: retail, SystemKey: &retail, PathKey: []byte(retail), Status: "active"}).Error)
-	read := func(path, key string, status int) string {
-		t.Helper()
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.gateway.URL+path, nil)
-		require.NoError(t, err)
-		if key != "" {
-			req.Header.Set("Authorization", "Bearer sk-"+key)
-		}
-		res, err := f.gateway.Client().Do(req)
-		require.NoError(t, err)
-		defer res.Body.Close()
-		body, err := io.ReadAll(res.Body)
-		require.NoError(t, err)
-		require.Equal(t, status, res.StatusCode, "%s", body)
-		return string(body)
-	}
-	path := "/acme/v1/tasks/" + task.TaskID
-	require.Equal(t, "SUCCESS", gjson.Get(read(path, "employeekey", 200), "status").String())
-	artifacts := read(path+"/artifacts", "employeekey", 200)
-	link, err := url.Parse(gjson.Get(artifacts, "artifacts.0.content_url").String())
-	require.NoError(t, err)
-	assert.Equal(t, f.gateway.URL, link.Scheme+"://"+link.Host)
-	require.Equal(t, path+"/artifacts/movie/content", link.Path)
-	require.NotEmpty(t, link.Query().Get("access"))
-	assert.Equal(t, "clip", read(link.RequestURI(), "", 200))
-	read(strings.Replace(link.RequestURI(), "/acme/", "/retail/", 1), "", 404)
-	require.NoError(t, db.Create(&model.Token{SiteID: task.SiteID, OrganizationID: f.org, MemberID: f.member, UserId: f.userID,
-		Key: "otherkey", Group: "standard", Status: common.TokenStatusEnabled, UnlimitedQuota: true, ExpiredTime: -1}).Error)
-	read(path, "otherkey", 404)
-	read(link.Path, "otherkey", 404)
-	require.NoError(t, db.Model(&model.OrganizationMember{}).Where("id = ?", f.member).Update("status", model.MemberDisabled).Error)
-	read(link.RequestURI(), "", 404)
 }
 
 func TestOrganizationRelayChineseSite(t *testing.T) {

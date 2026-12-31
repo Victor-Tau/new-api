@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -138,10 +137,7 @@ func TestUsageWritesDatabaseMatrix(t *testing.T) {
 					ChannelId: channel.Id, ModelName: "chat", Group: "VIP0", Quota: quota,
 					PromptTokens: 5, CompletionTokens: 3, Other: other,
 				})
-				value, _ := common.GetContextKey(c, constant.ContextKeyConsumeLog)
-				if params, ok := value.(*RecordConsumeLogParams); assert.True(t, ok) {
-					assert.Equal(t, quota, params.Quota)
-				}
+				assert.True(t, c.GetBool("request_logged"))
 			})
 		}
 		wg.Wait()

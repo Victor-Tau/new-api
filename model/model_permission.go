@@ -8,7 +8,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
-	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pkg/modelmapping"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"gorm.io/gorm"
@@ -52,7 +51,7 @@ func (cat *PermissionCatalog) EnabledChannelModels(channels []Channel) map[strin
 		disabledVendors[v.Id] = v.Status != 1
 	}
 	for _, ch := range channels {
-		if ch.Status != common.ChannelStatusEnabled {
+		if ch.HasRetiredBindings() || ch.Status != common.ChannelStatusEnabled {
 			continue
 		}
 		for _, name := range ch.GetModels() {
@@ -70,6 +69,9 @@ func (cat *PermissionCatalog) EnabledChannelModels(channels []Channel) map[strin
 func (cat *PermissionCatalog) VendorModels(channels []Channel) map[int][]string {
 	names := map[string]struct{}{}
 	for _, ch := range channels {
+		if ch.HasRetiredBindings() {
+			continue
+		}
 		for _, name := range ch.GetModels() {
 			names[name] = struct{}{}
 		}
@@ -245,12 +247,11 @@ func (cat *PermissionCatalog) Install(tx *gorm.DB) error {
 
 // Project separate (group, public model, channel) triples. A disabled or empty
 // group shadows any same-named legacy grant. Never invent a Cartesian product.
-func InstallRetailAbilities(tx *gorm.DB, channels []Channel, groups []ModelGroupSpec, legacy []Ability, cat *PermissionCatalog, generation *jsplugin.RoutingGeneration) error {
+func InstallRetailAbilities(tx *gorm.DB, channels []Channel, groups []ModelGroupSpec, legacy []Ability, cat *PermissionCatalog) error {
 	pricing, err := newContractPricing(tx)
 	if err != nil {
 		return err
 	}
-	pricing.generation = generation
 	if err := tx.Where("channel_id > 0").Delete(&Ability{}).Error; err != nil {
 		return err
 	}
@@ -268,7 +269,7 @@ func InstallRetailAbilities(tx *gorm.DB, channels []Channel, groups []ModelGroup
 			return
 		}
 		seen[key] = true
-		if ch.Status != common.ChannelStatusEnabled || !enabled[name] || !pricing.hasRetailPrice(ch, name) {
+		if ch.HasRetiredBindings() || ch.Status != common.ChannelStatusEnabled || !enabled[name] || !pricing.hasRetailPrice(ch, name) {
 			return
 		}
 		abilities = append(abilities, Ability{ChannelId: ch.Id, Group: code, Model: name, Priority: ch.Priority, Weight: uint(ch.GetWeight()), Enabled: true})
@@ -317,18 +318,18 @@ func (p *contractPricing) hasRetailPrice(ch Channel, name string) bool {
 	if err != nil {
 		return false
 	}
-	mapped, err := modelmapping.Resolve(mapping, name)
+	_, err = modelmapping.Resolve(mapping, name)
 	if err != nil {
 		return false
 	}
 	price := ContractPrice{Model: name}
-	if err := p.fillPricing(&price, ch, mapped); err != nil {
+	if err := p.fillPricing(&price); err != nil {
 		return false
 	}
 	switch price.BillingMode {
 	case billing_setting.BillingModeTieredExpr:
 		_, err := billingexpr.CompileFromCache(price.ExprString)
-		return err == nil && (price.TaskUsageBilling || !billingexpr.UsedVarsByHash(price.ExprString, billingexpr.ExprHashString(price.ExprString))["u"])
+		return err == nil
 	case "per_call":
 		return validPriceNumber(price.ModelPrice)
 	case billing_setting.BillingModeRatio:

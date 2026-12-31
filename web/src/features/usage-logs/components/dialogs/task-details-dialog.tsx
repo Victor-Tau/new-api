@@ -30,7 +30,6 @@ import { cn } from '@/lib/utils'
 import { taskActionMapper, taskStatusMapper } from '../../lib/mappers'
 import { resolveTaskDetailAccess } from '../../lib/task-details'
 import type { TaskLog } from '../../types'
-import { PluginAuthorLink } from '../plugin-author-link'
 
 function DetailRow(props: {
   label: React.ReactNode
@@ -85,8 +84,6 @@ interface TaskDetailsDialogProps {
 export function TaskDetailsDialog(props: TaskDetailsDialogProps) {
   const { t } = useTranslation()
   const access = resolveTaskDetailAccess(props.log, props.isAdmin, props.isRoot)
-  const plugin = access.plugin
-  const runtime = access.runtime
   const properties = props.log.properties
 
   return (
@@ -204,26 +201,6 @@ export function TaskDetailsDialog(props: TaskDetailsDialogProps) {
                 mono
               />
             ) : null}
-            {plugin ? (
-              <>
-                <DetailRow
-                  label={t('Task Plugin')}
-                  value={plugin.name || plugin.key}
-                />
-                <DetailRow label={t('Plugin key')} value={plugin.key} mono />
-                <DetailRow
-                  label={t('Version')}
-                  value={plugin.version || '-'}
-                  mono
-                />
-                {plugin.author ? (
-                  <DetailRow
-                    label={t('Plugin author')}
-                    value={<PluginAuthorLink author={plugin.author} showUrl />}
-                  />
-                ) : null}
-              </>
-            ) : null}
           </DetailSection>
         ) : null}
 
@@ -238,20 +215,6 @@ export function TaskDetailsDialog(props: TaskDetailsDialogProps) {
               />
             }
           >
-            {runtime ? (
-              <>
-                <DetailRow
-                  label={t('API Version')}
-                  value={String(runtime.api_version)}
-                  mono
-                />
-                <DetailRow
-                  label={t('Plugin Generation')}
-                  value={String(runtime.generation)}
-                  mono
-                />
-              </>
-            ) : null}
             {access.upstreamTaskId ? (
               <DetailRow
                 label={t('Upstream Task ID')}

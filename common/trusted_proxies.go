@@ -18,7 +18,7 @@ var defaultTrustedProxyCIDRs = []string{
 }
 
 // ResolveTrustedProxies parses TRUSTED_PROXIES without applying it to an
-// engine. The returned slice can be reused by the outer and plugin engines.
+// engine. The returned slice can be reused by the HTTP servers.
 func ResolveTrustedProxies(raw string) (trustedProxies []string, usedDefaults bool, err error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {

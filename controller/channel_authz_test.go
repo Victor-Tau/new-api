@@ -315,8 +315,8 @@ func TestChannelReaderResponses(t *testing.T) {
 	row := model.Channel{
 		Type: 1, Name: "routing-only", Models: "test-model", Group: "default",
 		Key: "short-key\nlong-private-credential", ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2},
-		Setting:       new(`{"proxy":"http://hidden-proxy","task_extend_plugin_keys":["image"],"pass_through_body_enabled":true,"system_prompt":"hidden-prompt","request_types":["sse"],"ua_filter_mode":"allowlist","ua_keywords":["hidden-agent"]}`),
-		OtherSettings: `{"plugin_config":{"key":"hidden-plugin"},"upstream_model_update_last_detected_models":["pending-model"]}`,
+		Setting:       new(`{"proxy":"http://hidden-proxy","pass_through_body_enabled":true,"system_prompt":"hidden-prompt","request_types":["sse"],"ua_filter_mode":"allowlist","ua_keywords":["hidden-agent"]}`),
+		OtherSettings: `{"upstream_model_update_last_detected_models":["pending-model"]}`,
 		ParamOverride: new(`{"k":"hidden-param"}`), HeaderOverride: new(`{"X-Key":"hidden-header"}`),
 	}
 	require.NoError(t, model.DB.Create(&row).Error)
@@ -345,7 +345,6 @@ func TestChannelReaderResponses(t *testing.T) {
 	}))
 	for user, role := range map[int]int{1: common.RoleRootUser, 43: common.RoleAdminUser} {
 		full := request(t, GetChannel, "/api/channel/"+id, "", user, role)
-		assert.Contains(t, full, "hidden-plugin")
 		assert.Contains(t, full, "hidden-header")
 		assert.Contains(t, full, "hidden-agent")
 		assert.Contains(t, full, "request_types")
@@ -376,7 +375,6 @@ func TestChannelReaderResponses(t *testing.T) {
 			assert.Contains(t, reply, "pending-model")
 			if tc.name != "upstream" {
 				assert.Contains(t, reply, "pass_through_body_enabled")
-				assert.Contains(t, reply, "task_extend_plugin_keys")
 				assert.Contains(t, reply, `"has_param_override":true`)
 			}
 		})
@@ -398,4 +396,30 @@ func TestChannelReaderResponses(t *testing.T) {
 	require.NoError(t, model.DB.First(&stored, row.Id).Error)
 	assert.Equal(t, "hidden-data", stored.OtherSettings)
 	assert.Equal(t, new("hidden-bad"), stored.Setting)
+}
+
+func postAddChannel(t *testing.T, userID, role int, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	context, _ := gin.CreateTestContext(recorder)
+	context.Set("id", userID)
+	context.Set("role", role)
+	context.Request = httptest.NewRequest(http.MethodPost, "/api/channel", strings.NewReader(body))
+	context.Request.Header.Set("Content-Type", "application/json")
+	AddChannel(context)
+	return recorder
+}
+
+func putUpdateChannel(t *testing.T, userID, role int, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	context, _ := gin.CreateTestContext(recorder)
+	context.Set("id", userID)
+	context.Set("role", role)
+	context.Request = httptest.NewRequest(http.MethodPut, "/api/channel", strings.NewReader(body))
+	context.Request.Header.Set("Content-Type", "application/json")
+	UpdateChannel(context)
+	return recorder
 }

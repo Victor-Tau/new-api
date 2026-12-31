@@ -36,7 +36,6 @@ import { CHANNEL_TYPE_SGLANG, CHANNEL_TYPE_VLLM } from '../../constants'
 import { channelSchema } from '../../types'
 import {
   originalAuth,
-  soraPlugin,
   deferredResponse,
   fixture,
 } from './channel-configuration-fixture'
@@ -215,16 +214,7 @@ test('editing opens the shared configuration and omits an unchanged key on updat
 })
 
 test('editing legacy channels retains the full provider list and saves the original type', async () => {
-  fixture.channel = { ...fixture.channel, type: 55 }
-  fixture.pluginOptions = [
-    soraPlugin,
-    {
-      key: 'doubao',
-      name: 'Doubao',
-      icon: 'text',
-      models: ['doubao-video'],
-    },
-  ]
+  fixture.channel = { ...fixture.channel, type: 16 }
   const put = vi
     .spyOn(api, 'put')
     .mockResolvedValue({ data: { success: true } })
@@ -232,13 +222,7 @@ test('editing legacy channels retains the full provider list and saves the origi
   render(<ConfigurationHarness currentRow={fixture.channel} />)
   await screen.findByDisplayValue('Existing channel')
   await user.click(screen.getByRole('button', { name: 'Change provider' }))
-  expect(
-    await screen.findByRole('option', { name: 'Sora Plugin sora' })
-  ).toBeVisible()
-  expect(
-    screen.getByRole('option', { name: 'Doubao Built-in #54' })
-  ).toBeVisible()
-  const legacy = screen.getByRole('option', { name: 'Sora Built-in #55' })
+  const legacy = screen.getByRole('option', { name: 'Zhipu Built-in #16' })
   expect(legacy).toHaveAttribute('aria-current', 'true')
   await user.click(legacy)
   expect(screen.getByText('custom-model')).toBeVisible()
@@ -252,68 +236,12 @@ test('editing legacy channels retains the full provider list and saves the origi
       '/api/channel/',
       expect.objectContaining({
         id: 42,
-        type: 55,
+        type: 16,
         name: 'Renamed legacy channel',
       }),
       expect.anything()
     )
   )
-  const payload = put.mock.calls[0]?.[1] as { setting: string }
-  expect(JSON.parse(payload.setting)).not.toHaveProperty('task_plugin_key')
-})
-
-test('opening and reselecting an existing plugin preserves its saved configuration', async () => {
-  fixture.channel = {
-    ...fixture.channel,
-    type: 61,
-    setting: '{"task_plugin_key":"video-a"}',
-    priority: 7,
-  }
-  const user = userEvent.setup()
-  render(<ConfigurationHarness currentRow={fixture.channel} />)
-  expect(await screen.findByDisplayValue('Existing channel')).toBeVisible()
-  expect(screen.getByDisplayValue('https://saved.example')).toBeVisible()
-  expect(screen.getByText('custom-model')).toBeVisible()
-  expect(screen.queryByLabelText('Task plugin *')).not.toBeInTheDocument()
-  const providerControl = screen.getByRole('button', {
-    name: 'Change provider',
-  })
-  await user.click(await within(providerControl).findByText('Video A'))
-  await user.click(await screen.findByRole('option', { name: /Video A/ }))
-  expect(screen.getByText('custom-model')).toBeVisible()
-  expect(screen.getByDisplayValue('https://saved.example')).toBeVisible()
-  await user.click(screen.getByRole('button', { name: 'Change provider' }))
-  await user.click(
-    screen.getByRole('button', { name: 'Back to configuration' })
-  )
-  expect(screen.getByText('custom-model')).toBeVisible()
-  await user.click(screen.getByRole('button', { name: 'Change provider' }))
-  await user.click(screen.getByRole('option', { name: /^Video B Plugin/ }))
-  expect(screen.getByDisplayValue('Existing channel')).toBeVisible()
-  expect(screen.getByDisplayValue('https://saved.example')).toBeVisible()
-  expect(screen.getByText('video-b-1')).toBeVisible()
-  await user.click(screen.getByRole('tab', { name: /Routing & Mapping/ }))
-  expect(screen.getByLabelText('Priority')).toHaveValue(7)
-})
-
-test('an unavailable plugin keeps its identifier and binding when other fields are updated', async () => {
-  fixture.channel = {
-    ...fixture.channel,
-    type: 61,
-    setting: '{"task_plugin_key":"removed-plugin"}',
-  }
-  const put = vi
-    .spyOn(api, 'put')
-    .mockResolvedValue({ data: { success: true } })
-  render(<ConfigurationHarness currentRow={fixture.channel} />)
-  expect(await screen.findByText('removed-plugin')).toBeVisible()
-  fireEvent.change(screen.getByLabelText('Name *'), {
-    target: { value: 'Updated name' },
-  })
-  await userEvent.click(screen.getByRole('button', { name: 'Update Channel' }))
-  await waitFor(() => expect(put).toHaveBeenCalled())
-  const payload = put.mock.calls[0]?.[1] as { setting: string }
-  expect(JSON.parse(payload.setting).task_plugin_key).toBe('removed-plugin')
 })
 
 test('a failed detail request blocks updating until retry loads the saved channel', async () => {

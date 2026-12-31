@@ -19,7 +19,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -205,9 +204,7 @@ func relaySharedRequest(c *gin.Context, info *relaycommon.RelayInfo) *types.NewA
 	var contentType string
 	var status int
 	delivered, streaming := false, info.IsStream
-	finishReply := requestplugin.Reply(c, info.RelayFormat, info)
-	defer finishReply()
-	receipt, err := sharedrelay.ExecuteWithAudit(drain, exec, func(code int, mime string, data []byte) {
+	receipt, err := sharedrelay.ExecuteResponse(drain, exec, func(code int, mime string, data []byte) {
 		if !delivered {
 			info.SetFirstResponseTime()
 			contentType, status = mime, code
@@ -234,7 +231,7 @@ func relaySharedRequest(c *gin.Context, info *relaycommon.RelayInfo) *types.NewA
 			c.Set("relay_response_write_failed", true)
 		}
 		c.Writer.Flush()
-	}, func(audit *sharedrelay.PluginAudit) { audit.AppendTo(info) })
+	})
 	if errors.Is(err, sharedrelay.ErrNotSent) {
 		declineSharedAttempt(a)
 		released = true
@@ -341,7 +338,6 @@ func RecoverSharedRelayReceipts(ctx context.Context) {
 	defer ticker.Stop()
 	for {
 		ReconcileSharedRelayReceipts(ctx)
-		reconcileTaskDispatches(ctx)
 		select {
 		case <-ctx.Done():
 			return
@@ -456,20 +452,4 @@ func recoverSharedReceipt(ctx context.Context, a model.SharedRelayAttempt) error
 		}
 	}
 	return sharedrelay.Ack(ctx, &r)
-}
-
-func reconcileTaskDispatches(ctx context.Context) {
-	var attempts []model.TaskDispatch
-	if err := model.DB.WithContext(ctx).Where("state IN ? AND next_check > 0 AND next_check <= ?", []string{"pending", "accepted"}, time.Now().Unix()).Order("next_check").Limit(50).Find(&attempts).Error; err != nil {
-		common.SysError(common.LogText("error settling billing: %s", err.Error()))
-		return
-	}
-	for _, attempt := range attempts {
-		if ctx.Err() != nil {
-			return
-		}
-		if err := sharedrelay.RecoverTaskDispatch(ctx, domain.Current(), attempt); err != nil {
-			model.DB.WithContext(ctx).Model(&attempt).Where("state = ?", attempt.State).Update("next_check", time.Now().Add(time.Minute).Unix())
-		}
-	}
 }

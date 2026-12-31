@@ -29,11 +29,7 @@ import { SettingsSwitchField } from '@/features/system-settings/components/setti
 import { ChannelHealthSource } from '@/features/system-settings/request-policies/related-policy-link'
 import { cn } from '@/lib/utils'
 
-import {
-  CHANNEL_TYPE_CPR,
-  CHANNEL_TYPE_TASK_PLUGIN,
-  MODEL_FETCHABLE_TYPES,
-} from '../constants'
+import { CHANNEL_TYPE_CPR, MODEL_FETCHABLE_TYPES } from '../constants'
 import type { ChannelFormValues } from '../lib/channel-form'
 import {
   getHeaderPassthroughState,
@@ -44,10 +40,7 @@ import type { PassthroughKind } from './dialogs/passthrough-warning-dialog'
 
 type ChannelQuickOptionsProps = {
   channelType: number
-  /** Overrides the channel type rule, e.g. for a plugin with relay routes. */
   modelFetchable?: boolean
-  /** Overrides the channel type rule, e.g. for a plugin that can serve it. */
-  responsesWebsocket?: boolean
   sensitiveLocked: boolean
   disabled: boolean
   /**
@@ -125,66 +118,64 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
     )
 
   const options: QuickOption[] = []
-  if (props.channelType !== CHANNEL_TYPE_TASK_PLUGIN) {
+  options.push({
+    key: 'passthrough',
+    label: t('Pass Through Body'),
+    description: t(
+      'Model mapping and forced service tiers still apply during body passthrough. Parameter overrides and format conversion are skipped.'
+    ),
+    checked: passthrough === true,
+    onCheckedChange: (value) => {
+      if (!value) {
+        setOption('pass_through_body_enabled', false)
+        return
+      }
+      void props.confirmEnablePassthrough('body').then((confirmed) => {
+        if (confirmed) setOption('pass_through_body_enabled', true)
+      })
+    },
+    disabled: sensitiveDisabled,
+  })
+  if (props.channelType !== CHANNEL_TYPE_CPR) {
     options.push({
-      key: 'passthrough',
-      label: t('Pass Through Body'),
-      description: t(
-        'Model mapping and forced service tiers still apply during body passthrough. Parameter overrides and format conversion are skipped.'
-      ),
-      checked: passthrough === true,
+      key: 'passthrough-headers',
+      label: t('Pass Through Request Headers'),
+      description:
+        headerPassthroughState === 'invalid'
+          ? t('Fix the Request Header Override JSON first')
+          : t(
+              'Enable when the upstream needs client information from Codex or Claude Code headers; may expose client information'
+            ),
+      checked: headerPassthroughState === 'enabled',
       onCheckedChange: (value) => {
         if (!value) {
-          setOption('pass_through_body_enabled', false)
+          applyHeaderPassthrough(false)
           return
         }
-        void props.confirmEnablePassthrough('body').then((confirmed) => {
-          if (confirmed) setOption('pass_through_body_enabled', true)
+        void props.confirmEnablePassthrough('headers').then((confirmed) => {
+          if (confirmed) applyHeaderPassthrough(true)
         })
       },
-      disabled: sensitiveDisabled,
-    })
-    if (props.channelType !== CHANNEL_TYPE_CPR) {
-      options.push({
-        key: 'passthrough-headers',
-        label: t('Pass Through Request Headers'),
-        description:
-          headerPassthroughState === 'invalid'
-            ? t('Fix the Request Header Override JSON first')
-            : t(
-                'Enable when the upstream needs client information from Codex or Claude Code headers; may expose client information'
-              ),
-        checked: headerPassthroughState === 'enabled',
-        onCheckedChange: (value) => {
-          if (!value) {
-            applyHeaderPassthrough(false)
-            return
-          }
-          void props.confirmEnablePassthrough('headers').then((confirmed) => {
-            if (confirmed) applyHeaderPassthrough(true)
-          })
-        },
-        disabled: sensitiveDisabled || headerPassthroughState === 'invalid',
-      })
-    }
-    options.push({
-      key: 'no-charge-empty-failure',
-      label: t("Don't charge failures without output"),
-      description: t(
-        'Users are not charged when the upstream returns nothing. If the upstream still bills, you pay.'
-      ),
-      checked: noChargeEmptyFailure === true,
-      warnWhenOn: true,
-      onCheckedChange: (value) => {
-        if (value) {
-          setNoChargeConfirmOpen(true)
-          return
-        }
-        setOption('no_charge_empty_failure', false)
-      },
-      disabled: sensitiveDisabled,
+      disabled: sensitiveDisabled || headerPassthroughState === 'invalid',
     })
   }
+  options.push({
+    key: 'no-charge-empty-failure',
+    label: t("Don't charge failures without output"),
+    description: t(
+      'Users are not charged when the upstream returns nothing. If the upstream still bills, you pay.'
+    ),
+    checked: noChargeEmptyFailure === true,
+    warnWhenOn: true,
+    onCheckedChange: (value) => {
+      if (value) {
+        setNoChargeConfirmOpen(true)
+        return
+      }
+      setOption('no_charge_empty_failure', false)
+    },
+    disabled: sensitiveDisabled,
+  })
 
   // Waiving these failures leaves the operator paying any upstream charge for
   // them, so switching it on needs the same acknowledgement as passthrough.
@@ -239,10 +230,7 @@ export function ChannelQuickOptions(props: ChannelQuickOptionsProps) {
       disabled: sensitiveDisabled,
     })
   }
-  if (
-    props.responsesWebsocket ??
-    supportsResponsesWebSocket(props.channelType)
-  ) {
+  if (supportsResponsesWebSocket(props.channelType)) {
     options.push({
       key: 'websocket',
       label: t('Responses WebSocket'),

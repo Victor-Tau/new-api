@@ -1,6 +1,10 @@
 package common
 
-import "github.com/QuantumNous/new-api/constant"
+import (
+	"strings"
+
+	"github.com/QuantumNous/new-api/constant"
+)
 
 func ChannelType2APIType(channelType int) (int, bool) {
 	apiType := -1
@@ -85,10 +89,8 @@ func ChannelType2APIType(channelType int) (int, bool) {
 		apiType = constant.APITypeOpenCode
 	}
 	if apiType == -1 {
-		// Task plugin channels are served by the task relay and must never
-		// fall back to the OpenAI adaptor. A plugin with relay routes gets
-		// APITypeProviderPlugin from the selected channel's context instead.
-		if channelType == constant.ChannelTypeTaskPlugin {
+
+		if constant.IsRetiredChannelType(channelType) {
 			return -1, false
 		}
 		return constant.APITypeOpenAI, false
@@ -101,11 +103,25 @@ func SupportsResponsesCompact(channelType, apiType int) bool {
 	case constant.APITypeOpenAI,
 		constant.APITypeCodex,
 		constant.APITypeAdvancedCustom,
-		constant.APITypeProviderPlugin,
 		constant.APITypeSub2API,
 		constant.APITypeNewAPI:
 		return true
 	default:
 		return false
 	}
+}
+
+// ContainsRetiredCredential prevents a stored account document from being
+// displayed or forwarded as an ordinary provider key during an upgrade.
+func ContainsRetiredCredential(key string) bool {
+	for line := range strings.SplitSeq(key, "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(line), "{") {
+			continue
+		}
+		var old struct{ Type string }
+		if UnmarshalJsonStr(line, &old) == nil && old.Type == "plugin_credential" {
+			return true
+		}
+	}
+	return false
 }

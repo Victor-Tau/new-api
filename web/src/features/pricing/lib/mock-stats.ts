@@ -102,7 +102,7 @@ const APP_TEMPLATES: Array<
   },
   {
     name: 'Lobe Chat',
-    description: 'Modern open-source chat UI with plugins',
+    description: 'Modern open-source chat UI',
     category: 'Chat',
     url: 'https://lobehub.com',
   },
@@ -229,7 +229,7 @@ const APP_TEMPLATES: Array<
 const PROFILE_BY_NAME = (name: string) => {
   const n = name.toLowerCase()
   if (/embed|rerank/.test(n)) return 'embedding'
-  if (/image|sora|veo|kling|pika|jimeng|dalle|imagen/.test(n)) return 'image'
+  if (/image|jimeng|dalle|imagen/.test(n)) return 'image'
   if (/whisper|tts|voice|audio/.test(n)) return 'audio'
   if (/o1|o3|o4|reasoning|thinking|deepseek-r/.test(n)) return 'reasoning'
   if (/flash|haiku|mini|small|nano|fast/.test(n)) return 'fast'
@@ -734,57 +734,18 @@ const IMAGE_PARAMS: SupportedParameter[] = [
   },
 ]
 
-const VIDEO_PARAMS: SupportedParameter[] = [
-  {
-    name: 'prompt',
-    type: 'string',
-    required: true,
-    descriptionKey: 'Text description of the desired video',
-  },
-  {
-    name: 'duration',
-    type: 'integer',
-    range: '1 ~ 60',
-    descriptionKey: 'Video length in seconds',
-  },
-  {
-    name: 'aspect_ratio',
-    type: 'enum',
-    enumValues: ['16:9', '9:16', '1:1'],
-    defaultValue: '16:9',
-    descriptionKey: 'Output aspect ratio',
-  },
-  {
-    name: 'fps',
-    type: 'integer',
-    range: '8 ~ 60',
-    defaultValue: 24,
-    descriptionKey: 'Frames per second',
-  },
-]
+type ApiCategory = 'reasoning' | 'embedding' | 'image' | 'chat'
 
-type ApiCategory = 'reasoning' | 'embedding' | 'image' | 'video' | 'chat'
-
-/**
- * Refine the broad PROFILE_BY_NAME bucket into an API-shape category. The
- * `image` bucket from `PROFILE_BY_NAME` lumps still-image and video models
- * together (because their performance profiles overlap); for the API tab we
- * need to distinguish them so the request-parameter table is accurate.
- */
 function apiCategoryOf(model: PricingModel): ApiCategory {
   const profile = PROFILE_BY_NAME(model.model_name)
   if (profile === 'embedding' || profile === 'reasoning') return profile
-  if (profile === 'image') {
-    return /sora|veo|kling|pika|video|wan-|hunyuanvideo/i.test(model.model_name)
-      ? 'video'
-      : 'image'
-  }
+  if (profile === 'image') return profile
   return 'chat'
 }
 
 /**
  * Build the list of request parameters that the model accepts. The list is
- * shaped per-modality so reasoning, embedding, image, video and chat models
+ * shaped per-modality so reasoning, embedding, image and chat models
  * each show their relevant parameter set.
  */
 export function buildSupportedParameters(
@@ -794,7 +755,6 @@ export function buildSupportedParameters(
   if (cat === 'reasoning') return REASONING_PARAMS
   if (cat === 'embedding') return EMBEDDING_PARAMS
   if (cat === 'image') return IMAGE_PARAMS
-  if (cat === 'video') return VIDEO_PARAMS
   return COMMON_CHAT_PARAMS
 }
 
@@ -811,7 +771,7 @@ export function buildRateLimits(model: PricingModel): RateLimit[] {
   const targets = groups.length > 0 ? groups : ['default']
   const cat = apiCategoryOf(model)
   const baseSeed = hashStringToSeed(`${model.model_name}:rl`)
-  const isHeavy = cat === 'image' || cat === 'video'
+  const isHeavy = cat === 'image'
   const isLight = cat === 'embedding'
   const baseRpm = isHeavy ? 60 : isLight ? 5_000 : 500
   const baseTpm = isHeavy ? 0 : isLight ? 1_000_000 : 200_000

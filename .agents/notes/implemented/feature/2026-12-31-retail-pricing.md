@@ -12,7 +12,7 @@ Status: implemented
 
 每组按公开模型、[模型供应商](../../../../model/model_permission.go)、全局的次序取第一个系数。消费先应用唯一零售组，再按顺序应用当前等级、已验证邮箱匹配和手动授予的折扣。个人排序只调整已取得资格的项目。等级和[邮箱标记](../../../../model/email_group.go)与权限分开保存。升级前已有的有效邮箱组标记继续使用。仅有邮箱地址无法证明域名已经验证。
 
-[请求报价](../../../../relay/helper/price.go)固定适用的零售组、各步倍率和额度单位。重试可以换渠道并根据插件重算用量，个人折扣顺序保持不变。模型目录按可见授权组与渠道绑定限制[插件专价](../../../../model/pricing.go)，切换用户时重新取价。中断后的[原站补投](../architecture/2026-12-30-shared-relay.md)只按保存的单价与可核对的用量重建账单。[任务账务](../../../../service/task_billing.go)保留提交快照和实扣，异步差额采用完成时的用量。日志分别记录基准美元、各步金额和实扣美元。退款记录正数，汇总时按日志类型减掉。旧任务缺少快照时不倒推基准。[企业合同](../architecture/2026-12-29-contract-pricing.md)使用合同快照及合同倍率。采购支出没有可靠来源，不计算利润。
+[请求报价](../../../../relay/helper/price.go)固定适用的零售组、各步倍率和额度单位。重试可以换渠道，个人折扣顺序保持不变。模型目录按可见授权组与渠道限制[可用报价](../../../../model/pricing.go)，切换用户时重新取价。中断后的[原站补投](../architecture/2026-12-30-shared-relay.md)只按保存的单价与可核对的用量重建账单。[原生任务](../../../../service/midjourney_relay.go)保留提交快照和实扣。日志分别记录基准美元、各步金额和实扣美元。退款记录正数，汇总时按日志类型减掉。旧任务缺少快照时不倒推基准。[企业合同](../architecture/2026-12-29-contract-pricing.md)使用合同快照及合同倍率。采购支出没有可靠来源，不计算利润。
 
 [充值优惠](../../../../controller/topup.go)独立读写原有档位和会员倍率。缺省叠加，关闭后取实付较低的一项。订单保留预定额度和付款金额。Creem 固定商品用[单次折扣码](https://docs.creem.io/api-reference/endpoint/create-discount-code)传递差额，创建失败即停止下单，避免按原价发起付款。
 
@@ -28,5 +28,5 @@ Status: implemented
 ## Verification
 
 - [PostgreSQL 迁移和报价用例](../../../../model/user_growth_test.go)用 TestRetailMigrationFreezesLegacyDefaultRoute 和 TestRetailPricingAndDiscountOrder 核对重复启动、显式零价、供应商优先级和 100 美元经两种顺序折至 7.60 美元。
-- [跨组重试](../../../../relay/helper/price_test.go)、[即时完成](../../../../controller/relay_task_plugin_test.go)及[异步结算](../../../../service/task_billing_test.go)核对钱包、预留、实扣和退款。[分域命令](../../../../controller/user_manage_test.go)检查平台权限、版本冲突及重载。[个人站数据库用例](../../../../model/domain_database_test.go)在重启后分别补写两次 Midjourney 消费与退款，独立日志库各保留一条等额记录。
+- [跨组重试](../../../../relay/helper/price_test.go)及[异步结算](../../../../service/task_billing_test.go)核对钱包、预留、实扣和退款。[分域命令](../../../../controller/user_manage_test.go)检查平台权限、版本冲突及重载。[个人站数据库用例](../../../../model/domain_database_test.go)在重启后分别补写两次 Midjourney 消费与退款，独立日志库各保留一条等额记录。
 - [支付用例](../../../../controller/topup_quota_limit_test.go)检查两类优惠同时命中、单独命中和均未命中。Creem 以模拟 HTTPS 传输核对下单，未向真实商户发起付款。[页面测试](../../../../web/src/features/system-settings/billing/__tests__/retail-pricing.test.tsx)覆盖组设置、排序、大学生资格和独立充值开关。

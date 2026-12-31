@@ -1,33 +1,20 @@
 package router
 
 import (
-	"github.com/QuantumNous/new-api/controller"
-	"github.com/QuantumNous/new-api/middleware"
+	"net/http"
+	"strings"
 
+	"github.com/QuantumNous/new-api/controller"
 	"github.com/gin-gonic/gin"
 )
 
-func SetVideoRouter(router *gin.Engine) {
-	videoSharedRouter := router.Group("/v1")
-	videoSharedRouter.Use(middleware.RouteTag("relay"))
-	videoSharedRouter.Use(middleware.TokenAuth())
-	videoSharedRouter.Use(middleware.SystemPerformanceCheck())
-	videoSharedRouter.POST(
-		"/video/generations",
-		middleware.PinTaskPluginEndpoint(),
-		middleware.TaskPluginEndpointOnly(middleware.ModelRequestRateLimit()),
-		middleware.PrepareTaskPluginEndpoint(),
-		middleware.Distribute(),
-		func(c *gin.Context) {
-			controller.RelayTaskPluginEndpoint(c, controller.RelayTask)
-		},
-	)
-
-	videoV1Router := router.Group("/v1")
-	videoV1Router.Use(middleware.RouteTag("relay"))
-	videoV1Router.Use(middleware.TokenAuth(), middleware.Distribute())
-	{
-		videoV1Router.GET("/video/generations/:task_id", controller.RelayTaskFetch)
-		videoV1Router.POST("/videos/:video_id/remix", controller.RelayTask)
+// The Gemini wildcard also matches long-running video jobs. Reject these
+// before authorization, channel selection and the generateContent fallback.
+func rejectUnsupportedModelAction(c *gin.Context) {
+	path := c.Request.URL.Path
+	if c.Request.Method == http.MethodPost && (strings.HasPrefix(path, "/v1/models/") || strings.HasPrefix(path, "/v1beta/models/")) &&
+		(strings.HasSuffix(path, ":countTokens") || strings.HasSuffix(path, ":predictLongRunning") || strings.HasSuffix(path, ":fetchPredictOperation")) {
+		controller.RelayNotFound(c)
+		c.Abort()
 	}
 }

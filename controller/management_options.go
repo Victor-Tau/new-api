@@ -28,7 +28,7 @@ func personalSetting(key string, explicit bool) bool {
 		"PayAddress", "PayMethods", "Price", "MinTopUp", "InvoiceMinimumCNY", "TopUpLink", "CustomCallbackAddress",
 		"QuotaRemindEnabled", "QuotaRemindThreshold", "DataExportEnabled", "DataExportInterval", "DataExportDefaultTime", "LogConsumeEnabled", "PreConsumedQuota",
 		"FileUploadPermission", "FileDownloadPermission", "ImageUploadPermission", "ImageDownloadPermission",
-		"About", "Notice", "HomePageContent", "Chats", "ExposeRatioEnabled", "TaskPublicAddress", "DrawingEnabled", "TaskEnabled":
+		"About", "Notice", "HomePageContent", "Chats", "ExposeRatioEnabled", "DrawingEnabled":
 		return true
 	case "general_setting.quota_display_type", "general_setting.custom_currency_symbol", "general_setting.custom_currency_exchange_rate", "PasswordLoginEnabled", "EmailProvider", "ResendKeyConfigured", "ResendFrom", "ResendApiKey", "QuotaPerUnit", "USDExchangeRate", "DisplayInCurrencyEnabled", "DisplayTokenStatEnabled":
 		return explicit

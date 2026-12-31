@@ -21,6 +21,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [部署指南](./deployment/deployment.md) | 四服务全新安装、站点代理、备份恢复和版本发布 |
+| [从 v1.1.1 升级](./deployment/deployment.md#从-v111-升级) | 核对失效渠道、模型授权、企业合同、在途任务和待确认回执 |
 | [本地开发与持续集成](./deployment/local-development.md) | 选择本机或 GitHub 远程测试、验证多库、发布与校验产物 |
 | [环境变量](./deployment/environment-variables.md) | 服务端配置、默认值和生效条件 |
 | [宝塔面板部署](./deployment/bt-panel.md) | 使用宝塔终端安装四服务，配置三个 HTTPS 站点 |
@@ -41,8 +42,6 @@ OpenAPI 描述文件：[管理接口](./openapi/api.json)、[模型接口](./ope
 
 | 文档 | 内容 |
 | --- | --- |
-| [pluginkit/README.md](../pluginkit/README.md) | 任务插件概览 |
-| [pluginkit/v1.md](../pluginkit/v1.md) | 插件 API v1 参考，配套 [JSON Schema](../pluginkit/v1.schema.json) 和 [TypeScript 声明](../pluginkit/v1.d.ts) |
 | [relaykit/README.md](../relaykit/README.md) | 协议 DTO 与转换模块 |
 | [cpr-transfer/README.md](../cpr-transfer/README.md) | 类型 65 独立网关运行、配置与资源限制 |
 | [tokenkit/README.md](../tokenkit/README.md) | Token 计数与估算模块 |
@@ -65,8 +64,6 @@ OpenAPI 描述文件：[管理接口](./openapi/api.json)、[模型接口](./ope
 
 截图中的账号、渠道、用量和费用均为模拟数据。
 
-| 数据看板 | 插件市场 |
-| --- | --- |
-| ![数据看板](./images/screenshots/dashboard.zh-CN.jpg) | ![插件市场](./images/screenshots/plugin-marketplace.zh-CN.jpg) |
-| **模型广场** | **使用日志** |
-| ![模型广场](./images/screenshots/models.zh-CN.jpg) | ![使用日志](./images/screenshots/usage-logs.zh-CN.jpg) |
+| 数据看板 | 模型广场 | 使用日志 |
+| --- | --- | --- |
+| ![数据看板](./images/screenshots/dashboard.zh-CN.jpg) | ![模型广场](./images/screenshots/models.zh-CN.jpg) | ![使用日志](./images/screenshots/usage-logs.zh-CN.jpg) |

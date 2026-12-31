@@ -199,12 +199,12 @@ func TestWebConsoleMessageResponse(t *testing.T) {
 // the lines that have one in common/log_text.zh-CN.json.
 func TestServerLogLanguage(t *testing.T) {
 	t.Cleanup(func() { common.SetLogLanguage("") })
-	const line = "channel #%d has %d unfinished tasks"
-	assert.Equal(t, "channel #7 has 2 unfinished tasks", common.LogText(line, 7, 2))
+	const line = "channel %d polling index: %d"
+	assert.Equal(t, "channel 7 polling index: 2", common.LogText(line, 7, 2))
 	common.SetLogLanguage("zh-CN")
-	assert.Equal(t, "渠道 #7 未完成的任务有: 2", common.LogText(line, 7, 2))
+	assert.Equal(t, "渠道 7 的多密钥轮询位置: 2", common.LogText(line, 7, 2))
 	assert.Equal(t, "a line without a Chinese text: x", common.LogText("a line without a Chinese text: %s", "x"))
-	assert.Equal(t, "任务进度轮询开始", common.LogText("task progress polling started"))
+	assert.Equal(t, "关停时等待计费任务超时", common.LogText("Timed out waiting for billing workers during shutdown"))
 	common.SetLogLanguage("en")
-	assert.Equal(t, "channel #7 has 2 unfinished tasks", common.LogText(line, 7, 2))
+	assert.Equal(t, "channel 7 polling index: 2", common.LogText(line, 7, 2))
 }

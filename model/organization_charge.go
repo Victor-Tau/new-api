@@ -109,7 +109,6 @@ func (OrganizationLedger) TableName() string { return "organization_ledger" }
 // charge for one segment, or the final total (including segments) for settle.
 // Refund and reversal name the original settlement or credit in Reference.
 type OrganizationOperation struct {
-	task           *taskTransition
 	OrganizationID int
 	OperationID    string
 	Kind           string
@@ -175,14 +174,8 @@ func (op OrganizationOperation) fingerprint() (string, error) {
 		}
 		fields = append(fields, a.SiteID, a.MemberID, a.UserID, a.TokenID, a.ContractID, a.ContractVersion, a.ModelGroupID, a.Model, a.ChannelID, a.Price.Revision)
 		if a.TaskID != "" || a.TaskSnapshot != "" {
-			if !validOperationID(a.TaskID) || len(a.TaskSnapshot) != 64 || !a.Price.TaskUsageBilling {
-				return "", ErrOrganizationOperation
-			}
-			fields = append(fields, a.TaskID, a.TaskSnapshot)
+			return "", ErrOrganizationOperation
 		}
-	}
-	if op.task != nil {
-		fields = append(fields, op.task.task.TaskID, op.task.task.Status)
 	}
 	b, err := common.Marshal(fields)
 	if err != nil {
@@ -598,11 +591,6 @@ func changeOrganizationCharge(tx *gorm.DB, op OrganizationOperation, wallet Orga
 		return err
 	}
 	c := &m.charge
-	if op.task != nil {
-		if err := op.task.persist(tx, c, op); err != nil {
-			return err
-		}
-	}
 	beforeHeld, beforeNet := c.Reserved, c.Charged-c.Refunded
 	if err := m.advance(tx, op, wallet); err != nil {
 		return err

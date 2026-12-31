@@ -1,7 +1,6 @@
 package model
 
 import (
-	"context"
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
@@ -699,26 +698,6 @@ func CleanupChannelPollingLocks() {
 	})
 }
 
-var pluginRefreshLocks sync.Map
-
-// WithPluginCredentialRefreshLock serializes refreshes without keeping a
-// database connection or a channel row locked during the network call.
-func WithPluginCredentialRefreshLock(ctx context.Context, channelID int, refresh func() error) error {
-	value, _ := pluginRefreshLocks.LoadOrStore(channelID, make(chan struct{}, 1))
-	lock := value.(chan struct{})
-	select {
-	case lock <- struct{}{}:
-	case <-ctx.Done():
-		return ErrPluginRefreshLockTimeout
-	}
-	defer func() { <-lock }()
-	return refresh()
-}
-
-// ErrPluginRefreshLockTimeout reports a credential refresh that waited for
-// another refresh of the channel longer than it may.
-var ErrPluginRefreshLockTimeout = errors.New("timed out waiting for another credential refresh of the channel")
-
 func handlerMultiKeyUpdate(channel *Channel, usingKey string, status int, reason string) {
 	keys := channel.GetKeys()
 	if len(keys) == 0 {
@@ -799,7 +778,7 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 
 	if common.MemoryCacheEnabled {
 		channelCache, _ := CacheGetChannel(channelId)
-		if channelCache == nil {
+		if channelCache == nil || status == common.ChannelStatusEnabled && channelCache.HasRetiredBindings() {
 			return false
 		}
 		// A request failure must not replace an admin's manual disable;
@@ -839,6 +818,9 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 	written, err := UpdateChannelOtherInfo(channelId, func(channel *Channel) (map[string]any, error) {
 		shouldUpdateAbilities = false
 		// Check the stored row too, since the cache may be stale.
+		if status == common.ChannelStatusEnabled && channel.HasRetiredBindings() {
+			return nil, nil
+		}
 		if status == common.ChannelStatusAutoDisabled && channel.Status == common.ChannelStatusManuallyDisabled {
 			return nil, nil
 		}
@@ -877,12 +859,25 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 }
 
 func EnableChannelByTag(tag string) error {
-	err := DB.Model(&Channel{}).Where("tag = ?", tag).Update("status", common.ChannelStatusEnabled).Error
-	if err != nil {
-		return err
-	}
-	err = UpdateAbilityStatusByTag(tag, true)
-	return err
+	return DB.Transaction(func(tx *gorm.DB) error {
+		var channels []Channel
+		if err := lockForUpdate(tx).Select("id", "type", "setting", "settings").Where("tag = ?", tag).Find(&channels).Error; err != nil {
+			return err
+		}
+		var ids []int
+		for _, ch := range channels {
+			if !ch.HasRetiredBindings() {
+				ids = append(ids, ch.Id)
+			}
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		if err := tx.Model(&Channel{}).Where("id IN ?", ids).Update("status", common.ChannelStatusEnabled).Error; err != nil {
+			return err
+		}
+		return tx.Model(&Ability{}).Where("channel_id IN ?", ids).Update("enabled", true).Error
+	})
 }
 
 func DisableChannelByTag(tag string) error {
@@ -1029,7 +1024,42 @@ func GetPaginatedChannelTags(query *gorm.DB, offset int, limit int) ([]*string, 
 	return tags, err
 }
 
+// HasRetiredBindings also covers native channels extended in an older release.
+// A stored extension may have enforced a required request check. Never silently
+// drop that check and resume upstream execution with the remaining settings.
+func (channel *Channel) HasRetiredBindings() bool {
+	if channel == nil || constant.IsRetiredChannelType(channel.Type) {
+		return true
+	}
+	return channel.Setting != nil && hasRetiredChannelFields(*channel.Setting) || hasRetiredChannelFields(channel.OtherSettings)
+}
+
+func hasRetiredChannelFields(raw string) bool {
+	if raw == "" || raw == "{}" || !strings.Contains(strings.ToLower(raw), "plugin") && !strings.Contains(raw, `\u`) {
+		return false
+	}
+	var values map[string]common.RawMessage
+	if common.UnmarshalJsonStr(raw, &values) != nil {
+		return true
+	}
+	for key, rawValue := range values {
+		switch strings.ToLower(key) {
+		case "task_plugin_key", "task_extend_plugin_keys", "request_plugins", "plugin_config", "plugin_routes":
+			switch strings.TrimSpace(string(rawValue)) {
+			case "null", `""`, "[]", "{}":
+			default:
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (channel *Channel) ValidateSettings() error {
+	if channel.HasRetiredBindings() {
+		return common.NewMessage("Invalid parameters")
+	}
+
 	if channel.Type == constant.ChannelTypeCPR {
 		p, err := channel.CPRProfile()
 		if err != nil {
@@ -1122,7 +1152,7 @@ func mayHaveRequestFilters(raw string) bool {
 // AllowsRequest reads just the routing fields. GetSetting may repair a bad
 // legacy setting in storage, which must never happen during candidate selection.
 func (channel *Channel) AllowsRequest(requestType, userAgent string) bool {
-	if channel == nil {
+	if channel.HasRetiredBindings() {
 		return false
 	}
 	if channel.Setting == nil || !mayHaveRequestFilters(*channel.Setting) {
@@ -1145,8 +1175,6 @@ func (channel *Channel) GetSetting() dto.ChannelSettings {
 	if channel.Setting != nil && *channel.Setting != "" {
 		err := common.Unmarshal([]byte(*channel.Setting), &setting)
 		if err != nil {
-			// Some management paths read plugin bindings before validating a
-			// submitted setting. Never erase malformed filters on that read.
 			if channel.Type == constant.ChannelTypeCPR || mayHaveRequestFilters(*channel.Setting) {
 				return dto.ChannelSettings{}
 			}
@@ -1328,4 +1356,73 @@ func CountChannelsGroupByType() (map[int64]int64, error) {
 		counts[r.Type] = r.Count
 	}
 	return counts, nil
+}
+
+// ErrChannelKeyChanged reports a channel key that changed while a locked
+// update waited, which only a write outside UpdateChannelLocked can do.
+var ErrChannelKeyChanged = errors.New("channel key changed during the credential update")
+
+// UpdateChannelLocked lets update change a channel's key while excluding other writers.
+// PostgreSQL holds the channel row lock across update. Do not wait on the
+// network, because every request of a multi-key channel waits on this lock.
+// update receives the stored channel and may change its Key, Status,
+// OtherInfo and ChannelInfo; the changed ones are written together. The
+// stored channel afterwards is returned, a new key is published to the
+// channel cache, and a new status to the channel's abilities.
+func UpdateChannelLocked(channelID int, update func(channel *Channel) error) (*Channel, error) {
+	var channel Channel
+	var keyChanged, statusChanged bool
+	// changes runs update on channel and returns the columns it changed.
+	changes := func() (map[string]any, error) {
+		key, status, otherInfo := channel.Key, channel.Status, channel.OtherInfo
+		info, err := common.Marshal(channel.ChannelInfo)
+		if err != nil {
+			return nil, err
+		}
+		if err := update(&channel); err != nil {
+			return nil, err
+		}
+		channel.Keys = nil
+		if channel.Status == common.ChannelStatusEnabled && channel.HasRetiredBindings() {
+			return nil, ErrOrganizationInput
+		}
+		updates := map[string]any{}
+		if channel.Key != key {
+			updates["key"], keyChanged = channel.Key, true
+		}
+		if channel.Status != status {
+			updates["status"], statusChanged = channel.Status, true
+		}
+		if channel.OtherInfo != otherInfo {
+			updates["other_info"] = channel.OtherInfo
+		}
+		if next, err := common.Marshal(channel.ChannelInfo); err != nil {
+			return nil, err
+		} else if string(next) != string(info) {
+			updates["channel_info"] = channel.ChannelInfo
+		}
+		return updates, nil
+	}
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockForUpdate(tx).Where("id = ?", channelID).First(&channel).Error; err != nil {
+			return err
+		}
+		updates, err := changes()
+		if err != nil || len(updates) == 0 {
+			return err
+		}
+		return tx.Model(&Channel{}).Where("id = ?", channelID).Updates(updates).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	if keyChanged {
+		CacheUpdateChannelKey(channelID, channel.Key)
+	}
+	if statusChanged {
+		if err := UpdateAbilityStatus(channelID, channel.Status == common.ChannelStatusEnabled); err != nil {
+			return nil, err
+		}
+	}
+	return &channel, nil
 }

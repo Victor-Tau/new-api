@@ -3,7 +3,6 @@ package channel
 import (
 	"context"
 	"crypto/tls"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -25,19 +24,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestNewTaskAPIRequestInheritsClientCancellation(t *testing.T) {
-	recorder := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(recorder)
-	requestContext, cancel := context.WithCancel(context.Background())
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(requestContext)
-
-	upstream, err := newTaskAPIRequest(c, "https://provider.example/tasks", nil)
-	require.NoError(t, err)
-	cancel()
-
-	require.ErrorIs(t, upstream.Context().Err(), context.Canceled)
-}
 
 func TestProcessHeaderOverride_ChannelTestSkipsPassthroughRules(t *testing.T) {
 	t.Parallel()
@@ -444,27 +430,16 @@ func TestCPRCancelDuringTLSHandshake(t *testing.T) {
 	assert.EqualValues(t, 1, calls.Load(), "only the new request can reach the origin")
 }
 
-type signingFixture struct {
+type cprRouteFixture struct {
 	responsesTestAdaptor
-	route  dto.AdvancedCustomRoute
-	signed *atomic.Int32
+	route dto.AdvancedCustomRoute
 }
 
-func (a signingFixture) CPRRoute() dto.AdvancedCustomRoute { return a.route }
-func (a signingFixture) SignUpstreamRequest(_ *gin.Context, _ *relaycommon.RelayInfo, _ string, _ *url.URL, h http.Header) error {
-	a.signed.Add(1)
-	if h.Get("Content-Encoding") != "zstd" {
-		return errors.New("unexpected content encoding")
-	}
-	h.Set("X-Fixture-Signature", "signed")
-	return nil
-}
-
-func TestCPRSigningAndTarget(t *testing.T) {
-	var calls, signed atomic.Int32
+func (a cprRouteFixture) CPRRoute() dto.AdvancedCustomRoute { return a.route }
+func TestCPRCompressionAndTarget(t *testing.T) {
+	var calls atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		assert.Equal(t, "signed", r.Header.Get("X-Fixture-Signature"))
 		assert.Equal(t, "zstd", r.Header.Get("Content-Encoding"))
 		n, err := io.Copy(io.Discard, r.Body)
 		assert.NoError(t, err)
@@ -479,7 +454,7 @@ func TestCPRSigningAndTarget(t *testing.T) {
 	client.Transport = server.Client().Transport
 	defer func() { client.CloseIdleConnections(); client.Transport = prev }()
 	target := server.URL + "/v1/responses"
-	fixture := signingFixture{responsesTestAdaptor: responsesTestAdaptor{target: target}, signed: &signed, route: dto.AdvancedCustomRoute{IncomingPath: " /v1/responses ", UpstreamPath: target, CPRTransport: true}}
+	fixture := cprRouteFixture{responsesTestAdaptor: responsesTestAdaptor{target: target}, route: dto.AdvancedCustomRoute{IncomingPath: " /v1/responses ", UpstreamPath: target, CPRTransport: true}}
 	for _, wrongHost := range []bool{true, false} {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/responses", nil)
@@ -497,7 +472,6 @@ func TestCPRSigningAndTarget(t *testing.T) {
 			conn, err := DoWssRequest(fixture, c, info, nil)
 			require.ErrorContains(t, err, "invalid CPR transport target")
 			assert.Nil(t, conn)
-			assert.Zero(t, signed.Load())
 			continue
 		}
 		require.NoError(t, err)
@@ -505,7 +479,6 @@ func TestCPRSigningAndTarget(t *testing.T) {
 		require.NoError(t, resp.Body.Close())
 		assert.Equal(t, 204, resp.StatusCode)
 	}
-	assert.EqualValues(t, 1, signed.Load())
 	assert.EqualValues(t, 1, calls.Load())
 }
 
@@ -538,7 +511,7 @@ func TestCPRFixedGeminiStreamTarget(t *testing.T) {
 			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
 				ChannelType: appconstant.ChannelTypeCPR, ChannelBaseUrl: origin, ChannelOtherSettings: dto.ChannelOtherSettings{CPR: opts},
 			}, RelayFormat: tc.format, IsStream: tc.isStream}
-			fixture := signingFixture{route: dto.AdvancedCustomRoute{IncomingPath: tc.path, UpstreamPath: origin + generate, Converter: tc.converter}}
+			fixture := cprRouteFixture{route: dto.AdvancedCustomRoute{IncomingPath: tc.path, UpstreamPath: origin + generate, Converter: tc.converter}}
 			target, err := url.Parse(tc.target)
 			require.NoError(t, err)
 			route, err := checkCPRTarget(fixture, info, target, target.Host, "https")

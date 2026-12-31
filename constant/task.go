@@ -3,8 +3,7 @@ package constant
 type TaskPlatform string
 
 const (
-	TaskPlatformSuno       TaskPlatform = "suno"
-	TaskPlatformMidjourney              = "mj"
+	TaskPlatformMidjourney = "mj"
 )
 
 const (
@@ -22,10 +21,6 @@ var legacyTaskActionAliases = map[string]string{
 	"referenceGenerate": TaskActionReferenceToVideo,
 	"remixGenerate":     TaskActionRemix,
 }
-
-// TaskPluginEnabled is the master switch for the whole task-plugin system.
-// When disabled, factory and override plugins both stop serving.
-var TaskPluginEnabled = true
 
 // NormalizeTaskAction maps persisted legacy action names to the canonical task
 // action vocabulary. Unknown platform-specific actions pass through unchanged.

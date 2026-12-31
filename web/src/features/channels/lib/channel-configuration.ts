@@ -18,10 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { FieldErrors, FieldPath } from 'react-hook-form'
 
-import type { TaskPluginOption } from '../api'
 import {
   CHANNEL_TYPE_OLLAMA,
-  CHANNEL_TYPE_TASK_PLUGIN,
   CLAUDE_FIELD_PASSTHROUGH_TYPES,
   MODEL_FETCHABLE_TYPES,
   OPENAI_FIELD_PASSTHROUGH_TYPES,
@@ -30,9 +28,7 @@ import { CHANNEL_TYPE_ADVANCED_CUSTOM } from './advanced-custom'
 import { channelFormSchema, type ChannelFormValues } from './channel-form'
 import { supportsResponsesWebSocket } from './responses-websocket'
 
-export type ChannelProviderTarget =
-  | { kind: 'builtin'; type: number }
-  | { kind: 'plugin'; key: string }
+export type ChannelProviderTarget = { kind: 'builtin'; type: number }
 
 export type ChannelConfigurationSection =
   | 'connection'
@@ -54,12 +50,7 @@ const CONFIGURATION_BLOCKS = {
   },
   overrideRules: {
     section: 'request',
-    fields: [
-      'status_code_mapping',
-      'param_override',
-      'request_plugins',
-      'header_override',
-    ],
+    fields: ['status_code_mapping', 'param_override', 'header_override'],
   },
   requestProcessing: {
     section: 'request',
@@ -105,7 +96,6 @@ const CONFIGURATION_BLOCKS = {
       'http_protocol',
       'http2_connection_shards',
       'tls_insecure_skip_verify',
-      'disable_task_polling_sleep',
     ],
   },
   upstreamModelDetection: {
@@ -151,24 +141,13 @@ function hasConfiguredJson(value: string | undefined): boolean {
   return true
 }
 
-/**
- * `keyOptional` is true when the form may save without a key: edits keep the
- * stored key, and login plugins get theirs from the login dialog. `plugin` is
- * the plugin a plugin channel is bound to; what it can serve decides which
- * settings apply.
- */
 export function getChannelConfigurationState(
   values: ChannelFormValues,
   errors: FieldErrors<ChannelFormValues>,
-  keyOptional: boolean,
-  plugin?: Pick<TaskPluginOption, 'provider' | 'responsesWebsocket'>
+  keyOptional: boolean
 ) {
-  const pluginChannel = values.type === CHANNEL_TYPE_TASK_PLUGIN
-  const relays = !pluginChannel || plugin?.provider === true
-  const openaiPassthrough =
-    relays && OPENAI_FIELD_PASSTHROUGH_TYPES.has(values.type)
-  const claudePassthrough =
-    relays && CLAUDE_FIELD_PASSTHROUGH_TYPES.has(values.type)
+  const openaiPassthrough = OPENAI_FIELD_PASSTHROUGH_TYPES.has(values.type)
+  const claudePassthrough = CLAUDE_FIELD_PASSTHROUGH_TYPES.has(values.type)
   const configured: Record<ChannelConfigurationBlock, boolean> = {
     modelMapping: hasConfiguredJson(values.model_mapping),
     routingStrategy: Boolean(
@@ -180,7 +159,6 @@ export function getChannelConfigurationState(
     overrideRules:
       hasConfiguredJson(values.status_code_mapping) ||
       hasConfiguredJson(values.param_override) ||
-      Boolean(values.request_plugins?.length) ||
       hasConfiguredJson(values.header_override),
     requestProcessing: Boolean(
       values.request_types?.length ||
@@ -189,17 +167,15 @@ export function getChannelConfigurationState(
       values.thinking_to_content ||
       (values.type !== CHANNEL_TYPE_ADVANCED_CUSTOM &&
         values.pass_through_body_enabled) ||
-      ((supportsResponsesWebSocket(values.type) ||
-        (pluginChannel && plugin?.responsesWebsocket === true)) &&
+      (supportsResponsesWebSocket(values.type) &&
         values.responses_websocket_enabled) ||
       (values.type === CHANNEL_TYPE_OLLAMA && values.ollama_openai_chat) ||
       values.system_prompt?.trim() ||
       values.system_prompt_override
     ),
     serviceTier:
-      relays &&
-      (values.service_tier_scope === 'all' ||
-        values.service_tier_scope === 'selected'),
+      values.service_tier_scope === 'all' ||
+      values.service_tier_scope === 'selected',
     fieldPassthrough: Boolean(
       ((openaiPassthrough || claudePassthrough) &&
         (values.allow_service_tier || values.allow_inference_geo)) ||
@@ -215,12 +191,10 @@ export function getChannelConfigurationState(
       values.proxy?.trim() ||
       (values.http_protocol && values.http_protocol !== 'auto') ||
       (values.http2_connection_shards ?? 1) > 1 ||
-      values.tls_insecure_skip_verify ||
-      values.disable_task_polling_sleep
+      values.tls_insecure_skip_verify
     ),
     upstreamModelDetection:
-      (MODEL_FETCHABLE_TYPES.has(values.type) ||
-        (pluginChannel && plugin?.provider === true)) &&
+      MODEL_FETCHABLE_TYPES.has(values.type) &&
       Boolean(
         values.upstream_model_update_check_enabled ||
         values.upstream_model_update_auto_sync_enabled ||

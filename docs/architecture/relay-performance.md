@@ -112,9 +112,9 @@ HTTP POST 在站点分发后的内部路径 `/v1/`、`/v1beta/` 和 `/pg/` 下�
 ## 连接稳定性与重试
 
 - 先用 `[RELAY]` 中的 `rejection` 检查准入、资源保护和选渠。若已发起上游请求，按 `attempts` 查看各次状态、建连、写入和首字节。类型 65 的交付与回退条件见[渠道设置](../guides/channel-settings.md#独立-cpr-渠道)。
-- 共享 Relay 每个站点最多同时执行 32 个请求，每个业务域最多 128 个。HTTP、WebSocket 建连与活动轮次、任务提交、轮询和产物读取共用名额。WebSocket 等待首轮提交或下一轮时释放名额。任务超载时先查原站派发记录和回执，再决定后续处理。
+- 共享 Relay 每个站点最多同时执行 32 个请求，每个业务域最多 128 个。HTTP、WebSocket 建连与活动轮次、个人站 Midjourney 提交共用名额。WebSocket 等待首轮提交或下一轮时释放名额。
 - 对流式请求同时核对 HTTP 状态、流结束原因和响应终态。分开排查客户端取消、上游失败、空闲超时与写入失败。根据最长无数据间隔核对客户端、代理和网关超时，参见[反向代理](../deployment/deployment.md#反向代理)。
-- 结果不明时，按请求 ID 在原站核对 [HTTP/SSE 尝试](../../model/shared_relay.go)或[异步任务派发](../../model/task_dispatch.go)。保留预留及未确认回执，避免直接重发、退款或清理回执目录。
+- 结果不明时，按请求 ID 在原站核对 [HTTP/SSE 尝试](../../model/shared_relay.go)或 [Midjourney 预留](../../model/midjourney.go)。保留预留及未确认回执，避免直接重发、退款或清理回执目录。旧版通用任务回执保留在原目录，按[升级清单](../deployment/deployment.md#从-v111-升级)人工核对。
 
 ## 如何定位线上等待
 
@@ -159,7 +159,7 @@ taskset -c 0,1 go test -p=1 -mod=readonly -vet=off -run '^$' \
 
 在有 `v1.1.1` 标签的 Linux amd64 完整检出中，切到要测的提交，准备仓库指定的 Go、Rust、C 编译器、GNU binutils 和四个可用逻辑核。运行 `RELAY_LOAD_CPUS=0-3 scripts/compare-shared-relay.sh`。脚本在临时目录编译 v1.1.1 和当前提交的两种 Rust 构建，按轮次更换先后顺序。当前提交需包含[负载用例](../../internal/sharedrelay/load_test.go)和[基线请求构造](../../scripts/testdata/relay-v1.1.1.go.txt)。
 
-每组单独启动 Relay 进程和 HTTPS 模拟上游。原站经双向 TLS 依次申请方案、执行、确认，核对 10 个 token、终态及实际调用次数。每次运行预热 1 个 8 KiB 请求，随后用 32 并发发 512 个 8 KiB 请求，或用 4 并发发 20 个 9 MiB 请求。每个进程 `GOMAXPROCS=4`，Relay 的 Go 堆软限制 `GOMEMLIMIT=768MiB`。所有进程共享指定四核。测试仅覆盖内部 HTTP 执行路径，未计入 WebSocket、异步任务、客户入口、数据库预留或账务处理。
+每组单独启动 Relay 进程和 HTTPS 模拟上游。原站经双向 TLS 依次申请方案、执行、确认，核对 10 个 token、终态及实际调用次数。每次运行预热 1 个 8 KiB 请求，随后用 32 并发发 512 个 8 KiB 请求，或用 4 并发发 20 个 9 MiB 请求。每个进程 `GOMAXPROCS=4`，Relay 的 Go 堆软限制 `GOMEMLIMIT=768MiB`。所有进程共享指定四核。测试仅覆盖内部 HTTP 执行路径，未计入 WebSocket、Midjourney、客户入口、数据库预留或账务处理。
 
 - 字节数是执行端收到的 Execute HTTP 实体长度，不含请求行、HTTP 头和 TLS 开销。
 - 首包计至站点收到第一段模型数据，总延迟计至确认回执。P99 使用最近秩法。大包每轮 20 个样本，P99 即该轮最大值。

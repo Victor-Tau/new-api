@@ -34,33 +34,13 @@ export const channelInfoSchema = z.object({
 
 export type ChannelInfo = z.infer<typeof channelInfoSchema>
 
-/** One limit of a balance, such as a usage window that resets. */
-const channelBalanceWindowSchema = z.object({
-  name: z.union([z.string(), z.record(z.string(), z.string())]),
-  used: z.number(),
-  limit: z.number(),
-  unit: z.string().nullish(),
-  /** Unix seconds. */
-  resetAt: z.number().nullish(),
-})
-
-const channelBalanceResultSchema = z.object({
-  /** In `currency`; null when the upstream reports only windows. */
+export const channelBalanceDetailSchema = z.object({
   amount: z.number().nullish(),
   currency: z.string().nullish(),
-  unlimited: z.boolean().nullish(),
-  windows: z.array(channelBalanceWindowSchema).nullish(),
   /** The last failed query, kept beside the last good result. */
   error: z.string().nullish(),
 })
 
-export const channelBalanceDetailSchema = channelBalanceResultSchema.extend({
-  /** The balance of each key of a multi-key channel, by key index. */
-  keys: z.record(z.string(), channelBalanceResultSchema).nullish(),
-})
-
-export type ChannelBalanceWindow = z.infer<typeof channelBalanceWindowSchema>
-export type ChannelBalanceResult = z.infer<typeof channelBalanceResultSchema>
 export type ChannelBalanceDetail = z.infer<typeof channelBalanceDetailSchema>
 
 export const channelSchema = z.object({
@@ -114,10 +94,6 @@ export const CHANNEL_REQUEST_TYPES = ['sync', 'sse', 'websocket'] as const
 export const CHANNEL_UA_FILTER_MODES = ['', 'allowlist', 'denylist'] as const
 
 export interface ChannelSettings {
-  task_plugin_key?: string
-  task_extend_plugin_keys?: string[]
-  /** Request processing instance ids, in the order they run. */
-  request_plugins?: string[]
   /** Empty or absent filters leave the channel unrestricted. */
   request_types?: (typeof CHANNEL_REQUEST_TYPES)[number][]
   ua_filter_mode?: (typeof CHANNEL_UA_FILTER_MODES)[number]
@@ -189,15 +165,12 @@ export interface ChannelOtherSettings {
   allow_speed?: boolean
   claude_beta_query?: boolean
   ollama_openai_chat?: boolean
-  disable_task_polling_sleep?: boolean
   upstream_model_update_check_enabled?: boolean
   upstream_model_update_auto_sync_enabled?: boolean
   upstream_model_update_ignored_models?: string[]
   upstream_model_update_last_check_time?: number
   upstream_model_update_last_detected_models?: string[]
   advanced_custom?: AdvancedCustomConfig
-  /** The values of the bound plugin's channel settings (type 61). */
-  plugin_config?: Record<string, unknown>
 }
 
 export interface AdvancedCustomConfig {

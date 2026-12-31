@@ -13,7 +13,6 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
-	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -78,9 +77,6 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		if storage != original {
 			defer storage.Close()
 		}
-		if newAPIError = requestplugin.PassThrough(c, info, storage); newAPIError != nil {
-			return newAPIError
-		}
 		if !strings.Contains(c.Request.Header.Get("Content-Type"), "multipart/form-data") {
 			counter, countsOwnMember := adaptor.(outboundImageCounter)
 			switch {
@@ -136,9 +132,6 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 
 		switch convertedRequest.(type) {
 		case *bytes.Buffer:
-			if newAPIError = requestplugin.PassThrough(c, info, nil); newAPIError != nil {
-				return newAPIError
-			}
 			requestBody = convertedRequest.(io.Reader)
 		default:
 			jsonData, err = common.Marshal(convertedRequest)
@@ -146,9 +139,6 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 				return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 			}
 
-			if jsonData, newAPIError = requestplugin.Outbound(c, info, jsonData); newAPIError != nil {
-				return newAPIError
-			}
 			// apply param override
 			if len(info.ParamOverride) > 0 {
 				jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
@@ -156,15 +146,12 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 					return newAPIErrorFromParamOverride(err)
 				}
 			}
-			if newAPIError = requestplugin.Egress(c, info, jsonData); newAPIError != nil {
-				return newAPIError
-			}
 
 		}
 	}
 	if jsonData != nil {
 		// This is a different trust boundary from ingress: channel overrides
-		// and request plugins can change the quantity actually submitted, in
+		// can change the quantity actually submitted, in
 		// n or in the member the adaptor sends it in.
 		err := common.Unmarshal(jsonData, &outbound)
 		if counter, ok := adaptor.(outboundImageCounter); ok && err == nil {

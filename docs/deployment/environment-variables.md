@@ -54,9 +54,7 @@ RELAY_UPSTREAM_CHANNEL_9='{"type":65,"base_url":"https://gateway.example.org","k
 
 `key` 与 `keys` 二选一。`disabled` 为从零开始的密钥下标。自定义渠道的额外目标须加入 `allowed_origins`。自建明文 HTTP 仅在明确指定 `allow_http:true` 后可用。生产上游优先使用 HTTPS。配置及凭据不匹配、版本过期、渠道被本地禁用时停止执行。
 
-支持交互登录的类型 61 插件可改用 `{"type":61,"base_url":"https://vendor.example.org","plugin":"插件键","login_secret":"独立的随机密钥"}`。密钥至少 32 字节，生产可用 `openssl rand -hex 32` 生成。发布后在平台编辑渠道并完成授权。模型服务在自己的持久目录加密保存登录及刷新结果。备份时保留配对的环境密钥。
-
-列表、授权、预留和结算均在原站。按域监控数据库连接、`shared_relay_attempts`、`task_dispatches`、企业预留余额、日志积压和回执目录空间。结果不明时按尝试号、原站流水和上游任务号核查。缺少用量或计价输入时不得直接退款或重发。真实回调、代理、额度峰值、故障和同批恢复须在目标环境验收。
+列表、授权、预留和结算均在原站。按域监控数据库连接、`shared_relay_attempts`、企业预留余额、日志积压和回执目录空间。结果不明时按尝试号、原站流水和上游任务号核查。缺少用量或计价输入时不得直接退款或重发。真实回调、代理、额度峰值、故障和同批恢复须在目标环境验收。
 
 ## 必须关注
 
@@ -193,40 +191,11 @@ RELAY_UPSTREAM_CHANNEL_9='{"type":65,"base_url":"https://gateway.example.org","k
 | `CRITICAL_RATE_LIMIT_ENABLE`（`true`） | `CRITICAL_RATE_LIMIT`（`20`） | `CRITICAL_RATE_LIMIT_DURATION`（`1200`） |
 | `SEARCH_RATE_LIMIT_ENABLE`（`true`） | `SEARCH_RATE_LIMIT`（`10`） | `SEARCH_RATE_LIMIT_DURATION`（`60`） |
 
-## 任务与插件
+## Midjourney
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `UPDATE_TASK` | `true` | 是否轮询异步任务 |
-| `TASK_TIMEOUT_MINUTES` | `4320` | 任务超时分钟数，超时后标记失败并退款，`0` 表示禁用 |
-| `TASK_POLL_MAX_FAILURES` | `20` | 连续轮询失败多少次后标记失败并退款 |
-| `TASK_QUERY_LIMIT` | `1000` | 每轮查询的未完成任务上限 |
-| `TASK_PRICE_PATCH` | 空 | 按次计费、不乘以时长等倍率的任务模型，逗号分隔 |
-| `TASK_PLUGIN_ENABLED` | `true` | 插件系统总开关的初始值，控制台中保存的设置优先 |
-| `PLUGIN_MEMORY_LIMIT_MB` | `512` | 每次插件调用可分配的内存，`0` 表示不限制 |
-| `PLUGIN_CONCURRENCY` | `0` | 单个插件的并发数，`0` 表示按 CPU 核数取 8–32 |
-| `PLUGIN_MAX_PARKED` | `0` | 单个插件可挂起的请求数，`0` 表示取 64 和并发数 4 倍中的较大值 |
-| `PLUGIN_IDLE_POOL_SIZE` | `0` | 空闲虚拟机池容量，`0` 表示与并发数相同 |
-| `TASK_PLUGIN_PROTOCOL_TIMEOUT_SECONDS` | `600` | 同步协议等待任务完成的最长时间 |
-| `TASK_PLUGIN_PROTOCOL_TICK_MILLISECONDS` | `2000` | 同步协议查询任务状态的间隔 |
-| `TASK_PLUGIN_PROTOCOL_TICK_JITTER_MILLISECONDS` | `500` | 上述间隔的随机抖动 |
-| `TASK_PLUGIN_PROTOCOL_HEARTBEAT_SECONDS` | `15` | 等待期间的心跳间隔 |
-
-### 任务产物
-
-以下设置在进程初始化时读取。直接运行网关时需在启动前设置进程环境变量。仓库的 Compose 配置通过 `env_file` 在容器启动前注入。匿名访问限制要求正整数，无效值回退到默认值。
-
-| 变量 | 默认值 | 说明 |
-| --- | --- | --- |
-| `TASK_ARTIFACT_INVALID_RATE_LIMIT_PER_MINUTE` | `60` | 每个 IP 每分钟允许的无效访问次数 |
-| `TASK_ARTIFACT_GLOBAL_CONCURRENCY` | `128` | 单进程匿名访问总并发上限 |
-| `TASK_ARTIFACT_IP_CONCURRENCY` | `64` | 同一 IP 的匿名访问并发上限 |
-| `TASK_ARTIFACT_OBJECT_CONCURRENCY` | `16` | 同一任务 ID 和产物键的匿名访问并发上限 |
-
-`TASK_ARTIFACT_STORE_MODE` 默认为 `upstream`。本版[产物存储](../../service/task_artifact_store.go)只支持上游代理，设置 `s3` 也会回退到 `upstream`。以下参数只做[配置校验](../../setting/system_setting/task_artifact_store.go)，无需提供凭据。
-
-- `TASK_ARTIFACT_STORE_S3_ENDPOINT`、`TASK_ARTIFACT_STORE_S3_BUCKET`、`TASK_ARTIFACT_STORE_S3_REGION`、`TASK_ARTIFACT_STORE_S3_PREFIX`、`TASK_ARTIFACT_STORE_S3_ACCESS_KEY` 和 `TASK_ARTIFACT_STORE_S3_SECRET_KEY` 默认为空。
-- `TASK_ARTIFACT_STORE_S3_PRESIGN_TTL` 默认 900 秒，允许 1 至 604800 秒。
+| `UPDATE_TASK` | `true` | 是否轮询 Midjourney 任务 |
 
 ## 渠道与元数据
 
@@ -282,6 +251,5 @@ RELAY_UPSTREAM_CHANNEL_9='{"type":65,"base_url":"https://gateway.example.org","k
 | `--version` | | 输出版本号后退出 |
 | `--help` | | 输出帮助后退出 |
 
-`new-api plugin` 子命令用于开发和检查任务插件，见 [pluginkit/v1.md](../../pluginkit/v1.md)。
 
 `TEST_RELAY_POOLS` 仅由隔离测试读取，默认 `8/8`。`TEST_RELAY_PARENT_PID` 由 Linux 双进程用例内部传递，部署时无需配置。详见[测试脚本](../../scripts/README.md)。

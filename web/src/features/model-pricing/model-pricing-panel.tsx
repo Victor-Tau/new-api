@@ -163,8 +163,6 @@ export function ModelPricingPanel(props: {
         embedded
         ref={editor}
         editData={editData}
-        usageSchema={entry.usage_schema}
-        pluginVariants={entry.plugin_variants}
         onDirtyChange={props.onDirtyChange}
         onSave={() => persist()}
         isSaving={save.isPending}
@@ -193,10 +191,6 @@ export function ModelPricingPanel(props: {
               className='space-y-3 border-b pb-3'
             >
               <h3 className='text-muted-foreground text-xs'>
-                {!effectivePricing.billing_usage_schema &&
-                entry.plugin_variants?.length ? (
-                  <>{t('Default price')} · </>
-                ) : null}
                 {t('Current Billing')}
               </h3>
               <div className='max-w-xs'>
@@ -211,7 +205,6 @@ export function ModelPricingPanel(props: {
                   modelName={effectivePricing.model_name}
                   compact
                   billingExpr={effectivePricing.billing_expr}
-                  usageSchema={effectivePricing.billing_usage_schema}
                 />
               ) : (
                 effectivePricing.quota_type === 0 &&

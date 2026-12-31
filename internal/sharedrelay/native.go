@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -17,7 +16,6 @@ import (
 	"github.com/QuantumNous/new-api/relay"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
-	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
@@ -27,11 +25,10 @@ import (
 // Request contains only the endpoint and protocol inputs. Neither authorization
 // headers nor the client's URL/host can select the upstream connection.
 type Request struct {
-	IngressGroup string      `json:"ingress_group,omitempty"`
-	Path         string      `json:"path"`
-	Header       http.Header `json:"header"`
-	Query        url.Values  `json:"query,omitempty"`
-	Group        string      `json:"group,omitempty"`
+	Path   string      `json:"path"`
+	Header http.Header `json:"header"`
+	Query  url.Values  `json:"query,omitempty"`
+	Group  string      `json:"group,omitempty"`
 }
 
 func protocolHeaders(header http.Header) http.Header {
@@ -76,8 +73,7 @@ func EncodeRequest(c *gin.Context, info *relaycommon.RelayInfo) ([]byte, []byte,
 	if err != nil {
 		return nil, nil, err
 	}
-	ingressGroup, group := requestplugin.AttemptGroups(c, info.UsingGroup)
-	req := Request{IngressGroup: ingressGroup, Path: common.NormalizeRelayPath(c.Request.URL.Path), Header: protocolHeaders(c.Request.Header), Query: protocolQuery(c.Request.URL.Query()), Group: group}
+	req := Request{Path: common.NormalizeRelayPath(c.Request.URL.Path), Header: protocolHeaders(c.Request.Header), Query: protocolQuery(c.Request.URL.Query()), Group: info.ExecutionGroup(c)}
 	if !protocolPath(req.Path, info.RelayFormat) {
 		return nil, nil, errInvalid
 	}
@@ -88,7 +84,7 @@ func EncodeRequest(c *gin.Context, info *relaycommon.RelayInfo) ([]byte, []byte,
 	return b, data, nil
 }
 
-var geminiPath = regexp.MustCompile(`^/v1(beta)?/models/[^/?#:\\]+:(generateContent|streamGenerateContent|embedContent|batchEmbedContents|predictLongRunning|predict)$`)
+var geminiPath = regexp.MustCompile(`^/v1(beta)?/models/[^/?#:\\]+:(generateContent|streamGenerateContent|embedContent|batchEmbedContents|predict)$`)
 var enginePath = regexp.MustCompile(`^/v1/engines/([^/?#:\\]+)/embeddings$`)
 
 func protocolPath(path string, format types.RelayFormat) bool {
@@ -226,30 +222,12 @@ func runNative(ctx context.Context, plan Plan, e Execution, channel *model.Chann
 	if err != nil || info.IsStream != plan.Stream || ctx.Err() != nil {
 		return Declined, nil, http.StatusBadRequest
 	}
-	requestplugin.ResumeAttempt(c, name, req.IngressGroup)
-	// Upstream stages finish before any reply can be exposed. Send their
-	// summary ahead of the first data frame so the site's reply checks
-	// append to it, including while processing a stream.
-	emitAudit := sync.OnceFunc(func() {
-		if audit := info.AttemptPluginAudit(); audit != nil {
-			send(frame{Audit: audit})
-		}
-	})
-	writer.send = func(f frame) {
-		emitAudit()
-		send(f)
-	}
-	defer emitAudit()
 	info.SetEstimatePromptTokens(e.Estimate)
 	info.AuthorizedImages = e.Images
 	info.ReportUsage = func(u *dto.Usage, audio bool) { usage = measure(info, u, audio) }
 	defer func() { info.FinishCPR(status == Completed, common.GetRelayTiming(c)) }()
 	if problem := relay.ExecuteAttempt(c, info); problem != nil {
 		code = problem.StatusCode
-		if writer.status == 0 && problem.GetErrorCode() == types.ErrorCodeRequestPluginFailed {
-			// A required pre-dispatch hook failed before an upstream write.
-			return Declined, nil, code
-		}
 		if writer.status == 0 && code >= 400 && code < 500 && code != http.StatusRequestTimeout {
 			return Declined, nil, code
 		}

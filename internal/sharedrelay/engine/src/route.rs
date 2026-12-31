@@ -32,7 +32,6 @@ fn gemini(path: &str) -> bool {
                 | "streamGenerateContent"
                 | "embedContent"
                 | "batchEmbedContents"
-                | "predictLongRunning"
                 | "predict"
         )
 }
@@ -92,6 +91,7 @@ mod tests {
         }
         assert!(!allows("gemini", "/v1/models/a/b:generateContent"));
         assert!(!allows("openai", "/v1/chat/completions?x=1"));
+        assert!(!allows("gemini", "/v1beta/models/x:predictLongRunning"));
     }
     #[test]
     fn binary_length_and_body_limit_are_checked_before_dispatch() {

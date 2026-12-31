@@ -27,12 +27,11 @@
 
 ## 后端
 
-- 遵循各模块的 go.mod。优先使用简明分支、标准库和 gofmt。根模块 JSON 编解码用 `common/json.go`，relaykit 用 `kitutil`，pluginkit 用自己的封装。业务代码只使用 encoding/json 的类型。
-- relaykit、tokenkit、pluginkit 独立于根模块和工作区。tokenkit 不依赖 relaykit，pluginkit 通过 `Configure` 接收配置。改动模块或公开接口后在模块目录验证 `GOWORK=off go build ./...`。
+- 遵循各模块的 go.mod。优先使用简明分支、标准库和 gofmt。根模块 JSON 编解码用 `common/json.go`，relaykit 用 `kitutil`。业务代码只使用 encoding/json 的类型。
+- relaykit、tokenkit 独立于根模块和工作区。tokenkit 不依赖 relaykit。改动模块或公开接口后在模块目录验证 `GOWORK=off go build ./...`。
 - 运行、开发、迁移、测试及 CI 的主库和日志库统一使用 PostgreSQL。测试使用隔离的 PostgreSQL 实例，禁止引入其他数据库方言或替代驱动。优先用 GORM，主键交给 ORM，行锁用 `lockForUpdate(tx)`，保留字引用用 `commonGroupCol`、`commonKeyCol`。避免用布尔列默认值代替业务规则。
 - 数据库变更须用真实 PostgreSQL 验证并记录版本、命令与结果。测试库用 `internal/testdb` 隔离。迁移需覆盖新库和上一发布版升级，重复启动并检查数据、索引、约束与独立日志库。涉及版本差异时验证最低支持版本。
 - CPR 专属传输只供类型 65 使用，其他渠道保留原有行为。新增渠道检查 StreamOptions。转发 DTO 可选标量用指针与 omitempty，区分缺省和显式零值。
-- 修改或审查任务插件及其宿主前通读 [API v1](pluginkit/v1.md)。同步 schema 和类型声明。数值计费描述写计费对象和单价，单位写在 unit，核对双语含义。
 - 在规划、修改或审查计费、价格、用量、倍率及其输入校验、预扣、结算、退款或消费日志前，完整阅读并遵守[计费规则](.agents/rules/billing.md)。涉及表达式再读[表达式规范](pkg/billingexpr/expr.md)。
 - 认证相关工作先查阅最新稳定版 [OWASP ASVS](https://owasp.org/www-project-application-security-verification-standard/) 和适用的[认证与会话指南](https://cheatsheetseries.owasp.org/)。服务端强制校验，保护凭据、会话及恢复路径，审计不记录秘密。覆盖失败、过期、重放及绕过场景，记录依据和验证缺口。
 - 测试以可观察行为为准，显式初始化状态，优先扩展现有用例。小改动最多新增一个测试文件。用 testify/require 做前置和致命断言，assert 检查其余结果。
@@ -45,6 +44,6 @@
 ## Changelog
 
 - 用户可见变更同步写入 [CHANGELOG.md](CHANGELOG.md) 的「未发布」，使用简体中文，升级操作和破坏性变更置顶。归档交给发布脚本。
-- 脚本放在 scripts/ 并登记到其 README，部署示例放在 deploy/。变更环境变量同步[环境变量文档](docs/deployment/environment-variables.md)和示例。未经请求不新增 docs/ 文件，禁止在 plugins/ 下添加文档。
+- 脚本放在 scripts/ 并登记到其 README，部署示例放在 deploy/。变更环境变量同步[环境变量文档](docs/deployment/environment-variables.md)和示例。未经请求不新增 docs/ 文件。
 - 移动或删除文件先核对引用、嵌入资源、构建与部署配置。保留 VERSION。不要提交日志、备份、草稿或生成物。
 - 不修改 Git 配置。提交前核对变更范围和验证记录。

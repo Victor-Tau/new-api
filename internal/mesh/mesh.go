@@ -31,7 +31,7 @@ import (
 )
 
 // Only the two small, length-prefixed headers count against the execution
-// envelope allowance. The task planning protocol has its own JSON limit.
+// envelope allowance.
 const RelayHeaderLimit = 1 << 20
 
 func RelayPayloadLimit() int64 {
@@ -46,18 +46,14 @@ func RelayPayloadLimit() int64 {
 }
 
 func BodyLimit(path string) int64 {
-	if path != "/relay/execute" && path != "/relay/task/plan" {
+	if path != "/relay/execute" {
 		return 32 << 20
 	}
 	raw := RelayPayloadLimit()
 	if raw == 0 {
 		return 0
 	}
-	if path == "/relay/execute" {
-		return raw + 2*RelayHeaderLimit
-	}
-	b64 := func(n int64) int64 { return (n + 2) / 3 * 4 }
-	return b64(b64(raw)+(1<<20)) + (1 << 20)
+	return raw + 2*RelayHeaderLimit
 }
 
 const lifetime = 30 * time.Second
@@ -75,7 +71,7 @@ func allowed(from, to, path string) bool {
 	case domain.Platform:
 		return site && (strings.HasPrefix(path, "/management/") || path == "/demo/request") ||
 			(site || to == domain.Relay) && path == "/configuration/apply" ||
-			to == domain.Relay && (path == "/configuration/channel" || path == "/configuration/plugin-login")
+			to == domain.Relay && path == "/configuration/channel"
 	case domain.Retail, domain.Enterprise:
 		return to == domain.Relay && strings.HasPrefix(path, "/relay/")
 	}

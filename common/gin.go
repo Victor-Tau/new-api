@@ -14,9 +14,8 @@ import (
 
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/pkg/errors"
-
 	"github.com/gin-gonic/gin"
+	"github.com/pkg/errors"
 	"golang.org/x/net/http/httpproxy"
 )
 
@@ -236,7 +235,7 @@ func isPresetUpstreamHost(address string) bool {
 // upstream the admin configured for the selected channel and the proxies its
 // requests may go through. Preset default base URLs are public and stay
 // readable. The origin actually requested only counts for a configured base
-// URL or an Advanced Custom or provider plugin channel, whose routes may
+// URL or an Advanced Custom channel, whose routes may
 // target absolute URLs; other adaptors build official endpoints themselves.
 func UpstreamAddresses(c *gin.Context) []string {
 	// A channel without its own proxy dials through the environment proxy.
@@ -247,8 +246,7 @@ func UpstreamAddresses(c *gin.Context) []string {
 	}
 	baseURL := strings.TrimSpace(GetContextKeyString(c, constant.ContextKeyChannelBaseUrl))
 	candidates = append(candidates, baseURL)
-	providerPlugin, _ := GetContextKey(c, constant.ContextKeyProviderPlugin)
-	if GetContextKeyInt(c, constant.ContextKeyChannelType) == constant.ChannelTypeAdvancedCustom || providerPlugin != nil || (baseURL != "" && !isPresetUpstreamHost(baseURL)) {
+	if GetContextKeyInt(c, constant.ContextKeyChannelType) == constant.ChannelTypeAdvancedCustom || (baseURL != "" && !isPresetUpstreamHost(baseURL)) {
 		candidates = append(candidates, GetContextKeyString(c, constant.ContextKeyUpstreamRequestOrigin))
 	}
 	addresses := make([]string, 0, len(candidates))

@@ -15,7 +15,6 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/relay"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/go-redis/redis/v8"
@@ -114,12 +113,15 @@ func TestStoredFailureHidesEndpointsInEveryRepresentation(t *testing.T) {
 	const private = "dial tcp [fd00::7]:16379: i/o timeout"
 	const public = "Network connection failed or server not responding"
 	task := &model.Task{Status: model.TaskStatusFailure, FailReason: private}
-	task.SetData(map[string]any{"error": map[string]any{"message": private}})
-	projected := relay.TaskModel2Dto(task)
-	assert.Equal(t, public, projected.FailReason)
-	assert.Empty(t, projected.ResultURL)
+	data, err := common.Marshal(map[string]any{"error": map[string]any{"message": private}})
+	require.NoError(t, err)
+	task.Data = data
 	task.PrivateData.ResultURL = private
-	assert.Empty(t, task.GetResultURL())
+	projected := historicalTaskDTO(task)
+	assert.Equal(t, public, projected.FailReason)
+	raw, err := common.Marshal(projected)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), private)
 	assert.JSONEq(t, `{"error":{"message":"Network connection failed or server not responding"}}`, string(projected.Data))
 	assert.Equal(t, private, task.FailReason)
 	encoded := ` {"balance_detail":{"keys":{"0":{"error":"dial tcp \u0031\u0030.0.0.1:6379: i/o timeout"}}},"base_url":"http://10.0.0.1:6379","id":9007199254740993}`

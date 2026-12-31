@@ -9,7 +9,7 @@
 | `api_type.go` | 上游适配器类型 `APIType*` |
 | `azure.go` | Azure 相关常量，如 `AzureNoRemoveDotTime`（控制删除 `.` 的截止时间） |
 | `cache_key.go` | 缓存键格式字符串及 Token 相关字段常量 |
-| `channel.go` | 渠道类型 `ChannelType*`、默认 Base URL、渠道名称和渠道能力判断 |
+| `channel.go` | 渠道类型 `ChannelType*`、已停用的类型编号、默认 Base URL、渠道名称和渠道能力判断 |
 | `context_key.go` | `ContextKey` 类型及请求上下文键 |
 | `endpoint_type.go` | 端点类型，转引自 `relaykit/types` |
 | `env.go` | 启动时由环境变量填充的全局变量 |
@@ -17,7 +17,7 @@
 | `midjourney.go` | Midjourney 错误码、动作常量及动作映射 |
 | `multi_key_mode.go` | 多密钥渠道的选取方式：随机或轮询 |
 | `setup.go` | 系统是否已完成初始化（`Setup`） |
-| `task.go` | 任务平台、动作常量、旧动作名转换和插件系统开关 |
+| `task.go` | Midjourney 平台标识、历史任务记录的动作名称转换 |
 | `waffo_pay_method.go` | Waffo 支付方式结构及默认列表 |
 
 ## 使用约定

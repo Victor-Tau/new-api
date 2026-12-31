@@ -127,34 +127,6 @@
     "tier": ""
   },
   {
-    "name": "task token scale and request rule",
-    "expression": "tier(\"base\", 0.2 + u(\"tokens\") * 10 / 1000000) * (header(\"tier\") == \"fast\" ? 2 : 1)",
-    "usage": {
-      "tokens": 500000
-    },
-    "headers": {
-      "tier": "fast"
-    },
-    "cost": 10.4,
-    "tier": "base",
-    "multipliers": [
-      2
-    ],
-    "matched": [
-      true
-    ]
-  },
-  {
-    "name": "task enum conditions",
-    "expression": "u(\"mode\") == \"pro\" ? tier(\"pro\", u(\"seconds\") * 0.8) : tier(\"std\", u(\"seconds\") * 0.4)",
-    "usage": {
-      "mode": "pro",
-      "seconds": 5
-    },
-    "cost": 4,
-    "tier": "pro"
-  },
-  {
     "name": "scientific rates and parentheses",
     "expression": "(tier(\"base\", (p * 2e-3 + c * 1E+1)))",
     "tokens": {

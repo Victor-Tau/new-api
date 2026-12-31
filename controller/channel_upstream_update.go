@@ -18,12 +18,10 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/pkg/modelmapping"
 	"github.com/QuantumNous/new-api/relay/channel/advancedcustom"
 	"github.com/QuantumNous/new-api/relay/channel/gemini"
 	"github.com/QuantumNous/new-api/relay/channel/ollama"
-	"github.com/QuantumNous/new-api/relay/channel/providerplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -31,7 +29,6 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting/reasoning"
-
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
 )
@@ -379,21 +376,14 @@ func sendFetchModelsRequest(ctx context.Context, method string, requestURL strin
 }
 
 func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
+	if channel == nil || channel.HasRetiredBindings() || common.ContainsRetiredCredential(channel.Key) {
+		return nil, errors.New("channel unavailable")
+	}
 	if domain.Current() == domain.Platform {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		res, err := requestChannelOperation(ctx, channel, channelOperation{Action: "models"})
 		return res.Models, err
-	}
-	if channel.Type == constant.ChannelTypeTaskPlugin {
-		plugin, ok := jsplugin.DefaultRegistry.Get(channel.GetSetting().TaskPluginKey)
-		if !ok {
-			return nil, fmt.Errorf("task plugin %q is not registered", channel.GetSetting().TaskPluginKey)
-		}
-		if _, ok := plugin.Meta.ModelListRoute(); ok {
-			return fetchProviderPluginUpstreamModelIDs(channel, plugin)
-		}
-		return normalizeModelNames(plugin.Meta.Models), nil
 	}
 	baseURL := constant.GetChannelBaseURL(channel.Type)
 	if channel.GetBaseURL() != "" {
@@ -528,61 +518,6 @@ func fetchAdvancedCustomUpstreamModelIDs(channel *model.Channel, baseURL string)
 	return parseOpenAIModelIDs(body)
 }
 
-// fetchProviderPluginUpstreamModelIDs lists the models of a channel through
-// its plugin's /v1/models relay route, as on an Advanced Custom channel. A
-// route with the plugin converter answers in the vendor's format and
-// convertResponse turns the reply into an OpenAI model list, chaining more
-// pages when the vendor pages it.
-func fetchProviderPluginUpstreamModelIDs(channel *model.Channel, plugin *jsplugin.LoadedPlugin) ([]string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	key, err := service.PluginModelListKey(ctx, channel, plugin)
-	if err != nil {
-		return nil, err
-	}
-	settings := channel.GetOtherSettings()
-	settings.AdvancedCustom = plugin.Meta.ChannelRelayConfig(plugin.ChannelConfigFor(settings.PluginConfig), settings.PluginRoutes)
-	info := &relaycommon.RelayInfo{
-		RelayFormat:    types.RelayFormatOpenAI,
-		RelayMode:      relayconstant.RelayModeUnknown,
-		RequestURLPath: dto.AdvancedCustomModelListPath,
-		ChannelMeta: &relaycommon.ChannelMeta{
-			ChannelType:          channel.Type,
-			ChannelId:            channel.Id,
-			ChannelIsMultiKey:    channel.ChannelInfo.IsMultiKey,
-			ChannelMultiKeyIndex: pluginKeyIndex(channel, key),
-			ChannelBaseUrl:       channel.GetBaseURL(),
-			ApiKey:               key,
-			ChannelSetting:       channel.GetSetting(),
-			ChannelOtherSettings: settings,
-		},
-	}
-	body, err := providerplugin.FetchModelList(ctx, plugin, info, providerplugin.ManagementClient{
-		Override: func(headers http.Header, apiKey string) error {
-			return applyFetchModelsHeaderOverrides(channel, apiKey, headers)
-		},
-		Send: func(request *http.Request) (*http.Response, error) {
-			return sendChannelRequest(channel, request)
-		},
-	})
-	if err != nil {
-		return nil, sanitizeFetchModelsError(err, key)
-	}
-	return parseOpenAIModelIDs(body)
-}
-
-// pluginKeyIndex is the index of the key line key among the channel's keys,
-// 0 when it is not one of them.
-func pluginKeyIndex(channel *model.Channel, key string) int {
-	for index, line := range channel.GetKeys() {
-		if line == key {
-			return index
-		}
-	}
-	return 0
-}
-
-// sendChannelRequest sends a channel management request through the
 // channel's proxy and TLS setting. The caller closes the response body.
 func sendChannelRequest(channel *model.Channel, request *http.Request) (*http.Response, error) {
 	setting := channel.GetSetting()

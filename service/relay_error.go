@@ -150,10 +150,8 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 		other.SetPublic("empty_failure", true)
 	}
 	AppendRelayLogAdminInfo(c, relayInfo, other)
-	appendRequestPluginRecord(relayInfo, other)
 	appendStreamStatus(relayInfo, other, upstreamURLs...)
 	AppendResponseModelLogInfo(relayInfo, other)
-	AppendTaskPluginContextAuditInfo(c, other)
 	startTime := common.GetContextKeyTime(c, constant.ContextKeyRequestStartTime)
 	if startTime.IsZero() {
 		startTime = time.Now()

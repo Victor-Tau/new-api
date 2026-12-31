@@ -253,7 +253,6 @@ func migrateDB() error {
 		&QuotaData{},
 		&BatchUpdateReceipt{},
 		&Task{},
-		&TaskPlugin{},
 		&Model{},
 		&Vendor{},
 		&PrefillGroup{},

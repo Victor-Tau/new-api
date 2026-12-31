@@ -407,9 +407,6 @@ func RecordUnmeteredRequest(c *gin.Context) {
 	if c.GetBool("request_logged") || c.GetInt("id") <= 0 || LOG_DB == nil {
 		return
 	}
-	if _, logged := c.Get(string(constant.ContextKeyConsumeLog)); logged && common.LogConsumeEnabled {
-		return
-	}
 	row := &Log{Type: LogTypeRequest, Ip: c.ClientIP(), CreatedAt: common.GetTimestamp(), RequestId: c.GetString(common.RequestIdKey), UserId: c.GetInt("id"),
 		Username: c.GetString("username"), TokenId: c.GetInt("token_id"), TokenName: c.GetString("token_name"),
 		ModelName: c.GetString(string(constant.ContextKeyOriginalModel)), ChannelId: c.GetInt("channel_id"),
@@ -447,9 +444,6 @@ type RecordConsumeLogParams struct {
 }
 
 func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams) {
-	// Request plugin report hooks read what the request settled, whether or
-	// not consume logs are kept.
-	common.SetContextKey(c, constant.ContextKeyConsumeLog, &params)
 	if !common.LogConsumeEnabled {
 		return
 	}

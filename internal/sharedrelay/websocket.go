@@ -24,7 +24,6 @@ import (
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
-	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -208,7 +207,6 @@ func (s *socketSession) prepare(ctx context.Context, name string, body []byte) (
 		adaptor.Init(info)
 		return c, adaptor, info, nil, nil
 	}
-	requestplugin.ResumeAttempt(c, name, s.grant.IngressGroup)
 	a, info, event, err := relay.PrepareSocketCreate(c, body, name)
 	return c, a, info, event, err
 }
