@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v1.1.1...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v1.2.0...main)
+
+## [v1.2.0](https://github.com/Victor-Tau/new-api/compare/v1.1.1...v1.2.0) - 2026-12-31
 
 - **升级时请暂停请求、保留回执目录、备份各站数据库和配置，同时更换四服务及客户静态包。** 内网执行协议已变更。请按[升级说明](./docs/deployment/deployment.md#在线升级)操作，重新发布配置，确认两站和 Relay 都收到新配置后再开放流量。
 - **移除全部插件及专用任务接口。** 旧版快照停止生效，专属渠道和带旧绑定的普通渠道将停用。原生 Midjourney 继续运行。请按[升级清单](./docs/deployment/deployment.md#从-v111-升级)检查请求过滤、模型授权、合同与价格，逐笔核对未完成任务及未确认回执。历史账务保留。
