@@ -4,7 +4,9 @@
 
 提交变更时请先写入「未发布」，发版前按[维护规则](./AGENTS.md#changelog)归档。
 
-## [未发布](https://github.com/Victor-Tau/new-api/compare/v1.4.0...main)
+## [未发布](https://github.com/Victor-Tau/new-api/compare/v1.5.0...main)
+
+## [v1.5.0](https://github.com/Victor-Tau/new-api/compare/v1.4.0...v1.5.0) - 2026-12-31
 
 - **[升级核对](./docs/deployment/deployment.md#在线升级)**　同步四服务及客户静态包，备份各服务状态目录和其中的隐藏文件。C 端测试 Demo 在新标签页打开完整个人站，沿用该站登录状态，请先确认当前账号。
 - 超级管理员可在渠道编辑页配置、轮换、撤销上游凭据，检查连通性，紧急禁用或恢复渠道。系统维护支持按服务保存并重启应用运行参数，启动失败可核对并恢复配置。
