@@ -33,7 +33,8 @@ const usersSearchSchema = z.object({
     .array(z.enum(['-1', '1', '2']))
     .optional()
     .catch([]),
-  group: z.array(z.string()).optional().catch([]),
+  permission: z.array(z.string()).optional().catch([]),
+  price: z.array(z.string()).optional().catch([]),
 })
 
 export const Route = createFileRoute('/_authenticated/users/')({

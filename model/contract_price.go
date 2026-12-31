@@ -142,6 +142,12 @@ func (p *contractPricing) quote(group ModelGroup, terms ContractGroup, override 
 			price.Ratio, price.RatioSource = *override.Ratio, "model"
 		}
 	}
+	return p.channelPrice(price, route)
+}
+
+// Use the same public billing name, mapping and forced service tier for
+// a simulated request as for a quote on the specified channel.
+func (p *contractPricing) channelPrice(price ContractPrice, route ModelGroupRoute) (ContractPrice, error) {
 	ch, ok := p.channels[route.ChannelID]
 	if !ok {
 		if err := p.db.Select("id", "type", "models", "setting", "settings", "model_mapping", "base_url", "published_variant").Where("id = ? AND status = ?", route.ChannelID, common.ChannelStatusEnabled).Take(&ch).Error; err != nil {

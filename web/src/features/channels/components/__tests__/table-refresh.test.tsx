@@ -96,7 +96,12 @@ async function renderChannelsPage(searchGate: () => Promise<void>) {
         },
       }
     }
-    return { data: { success: true, data: ['vip'] } }
+    return {
+      data: {
+        success: true,
+        data: [{ code: 'vip', name: 'VIP', channel_ids: [1] }],
+      },
+    }
   })
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },

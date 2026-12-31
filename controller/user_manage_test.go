@@ -1009,6 +1009,8 @@ func TestOwnedManagement(t *testing.T) {
 	assert.NotEqual(t, groups.Body.String(), roles.Body.String())
 	require.NotNil(t, customer.GetSetting().PermissionGroups)
 	assert.Empty(t, *customer.GetSetting().PermissionGroups)
+	require.NotNil(t, customer.GetSetting().PermissionPreferences)
+	assert.False(t, customer.GetSetting().PermissionPreferences.Closed)
 	input := gin.H{"Input": []byte(fmt.Sprintf(`{"id":%d,"username":"ordinary","group":%q,"permission_groups":[]}`, customer.Id, customer.Group))}
 	assert.Equal(t, http.StatusBadRequest, call("UpdateUser", authz.RetailAccounts, customer.Id, "missing-proof", admin, input).Code)
 	input["Verification"] = service.VerificationMethodTwoFA
@@ -1088,6 +1090,41 @@ func TestOwnedManagement(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, .1, quoted.Ratio)
 	require.Contains(t, call("SetOption", authz.RetailAccounts, 0, "retail-sale-stale", root, gin.H{"Input": priceInput}).Body.String(), `"success":false`)
+	batch := model.RetailChange{IDs: []int{account.Id, customer.Id}, Action: "price", Values: []string{"sale"}, Version: 1}
+	raw, err := common.Marshal(batch)
+	require.NoError(t, err)
+	payload := gin.H{"Input": raw, "Verification": service.VerificationMethodTwoFA}
+	assert.Equal(t, http.StatusBadRequest, call("ChangeAccess", authz.RetailAccounts, 8, "wrong-property", admin, payload).Code)
+	assert.Equal(t, http.StatusForbidden, call("ChangePricing", authz.RetailRead, 8, "wrong-grant", admin, payload).Code)
+	assert.Equal(t, http.StatusBadRequest, call("ChangePricing", authz.RetailBillingWrite, 8, "missing", admin, gin.H{"Input": raw}).Code)
+	for range 2 {
+		got := call("ChangePricing", authz.RetailBillingWrite, 8, "batch", admin, payload)
+		require.Contains(t, got.Body.String(), `"success":true`, got.Code)
+	}
+	assert.Contains(t, call("ChangePricing", authz.RetailBillingWrite, 8, "stale", admin, payload).Body.String(), `"success":false`)
+	require.NoError(t, model.LoadOptionsFromDatabase())
+	quote, err := model.RetailQuoteForUser(customer.Id, "opus")
+	require.NoError(t, err)
+	assert.Equal(t, .1, quote.Ratio)
+	require.NoError(t, db.First(&customer, customer.Id).Error)
+	require.True(t, customer.GetSetting().PermissionPreferences.Closed)
+	var matches []model.User
+	require.NoError(t, model.FilterRetailPrice(db, model.CurrentRetailPricing(), "sale").Find(&matches).Error)
+	require.Len(t, matches, 2)
+	require.NoError(t, model.FilterRetailPrice(db, model.CurrentRetailPricing(), "default").Find(&matches).Error)
+	assert.Empty(t, matches)
+	require.NoError(t, db.AutoMigrate(&model.Token{}))
+	keyRow := model.Token{UserId: 8, Name: "example-key", Key: "test-key-never-shown", UnlimitedQuota: true}
+	require.NoError(t, db.Create(&keyRow).Error)
+	keyList := call("AccessKeys", authz.RetailAccounts, 8, "key-list", admin, gin.H{"Params": gin.Params{{Key: "id", Value: "8"}}})
+	assert.Contains(t, keyList.Body.String(), "example-key")
+	assert.NotContains(t, keyList.Body.String(), keyRow.Key)
+	keyChange := model.RetailChange{Action: "key_disable", TokenID: keyRow.Id, IDs: []int{customer.Id}, Values: []string{}}
+	require.Error(t, keyChange.Save())
+	keyChange.IDs = []int{8}
+	require.NoError(t, keyChange.Save())
+	require.NoError(t, db.First(&keyRow, keyRow.Id).Error)
+	assert.Equal(t, common.TokenStatusDisabled, keyRow.Status)
 	topUpInput, err := common.Marshal(gin.H{"key": model.TopUpDiscountOption, "value": `{"stack":false,"options":[100],"ratios":{"VIP1":0.99},"discounts":{"100":0.9}}`})
 	require.NoError(t, err)
 	require.Contains(t, call("SetOption", authz.RetailAccounts, 0, "retail-promo", root, gin.H{"Input": topUpInput}).Body.String(), `"success":true`)

@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -121,4 +122,52 @@ func TestFreezeLegacyPermissionsOnce(t *testing.T) {
 	assert.False(t, access.Allows("svip"))
 	assert.Nil(t, users[1].GetSetting().LegacyPermissions)
 	assert.NotNil(t, users[1].GetSetting().PermissionGroups)
+}
+
+func TestRetailPermissionFiltersMatchAppliedAccess(t *testing.T) {
+	db := testdb.Open(t)
+	require.NoError(t, db.AutoMigrate(&model.User{}))
+	rows := []model.User{
+		{Username: "new", Setting: `{"permission_groups":[],"permission_preferences":{}}`},
+		{Username: "unreviewed", Setting: `{"permission_groups":[]}`},
+		{Username: "closed", Setting: `{"permission_groups":[],"permission_preferences":{"closed":true}}`},
+		{Username: "explicit", Setting: `{"permission_groups":["A"]}`},
+		{Username: "both", Setting: `{"permission_groups":["B"]}`},
+		{Username: "excluded", Setting: `{"permission_groups":["B"],"permission_preferences":{"excluded":["A"]}}`},
+		{Username: "restored", Setting: `{"permission_groups":[],"permission_preferences":{"closed":true,"inherited":["A"]}}`},
+	}
+	require.NoError(t, db.Omit("AffCode").Create(&rows).Error)
+	s := &publication.Snapshot{Catalog: &model.PermissionCatalog{}, Groups: []model.ModelGroupSpec{
+		{ModelGroup: model.ModelGroup{Code: "A", Name: "Auto A", Enabled: true}, GroupScope: model.GroupScope{RetailDefault: true}},
+		{ModelGroup: model.ModelGroup{Code: "B", Name: "B", Enabled: true}, GroupScope: model.GroupScope{Public: true}},
+	}}
+	legacy := model.User{Username: "frozen", AccountType: model.AccountPersonal, Setting: `{"legacy_permissions":{"groups":["auto","B"]},"permission_preferences":{"closed":true}}`}
+	require.NoError(t, db.Omit("AffCode").Create(&legacy).Error)
+	codes, err := LegacyRetailFilters(db, s)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"auto"}, codes)
+	assert.Equal(t, []string{"B"}, RetailAccessForUser(s, 0, "", rows[0].GetSetting()).Order)
+	for i, scenario := range []struct {
+		enabled, open bool
+		names         []string
+	}{
+		{true, true, []string{"new", "explicit", "both", "restored"}},
+		{true, false, []string{"explicit"}},
+		{false, true, []string{}},
+		{true, true, []string{"new", "explicit", "both", "restored"}},
+	} {
+		s.Groups[0].Enabled = scenario.enabled
+		s.Groups[0].RetailDefault = scenario.open
+		var names []string
+		require.NoError(t, FilterRetailPermission(db.Model(&model.User{}), s, "A").Pluck("username", &names).Error)
+		assert.ElementsMatch(t, scenario.names, names, i)
+		for _, user := range rows {
+			access := RetailAccessForUser(s, user.Id, user.Group, user.GetSetting())
+			assert.Equal(t, slices.Contains(scenario.names, user.Username), access.Allows("A"), user.Username)
+			if user.Username == "both" {
+				assert.Equal(t, []string{"B"}, access.Select([]string{"B"}))
+				assert.Contains(t, access.Models(map[string][]string{"A": {"shared", "a"}, "B": {"shared"}}), "shared")
+			}
+		}
+	}
 }

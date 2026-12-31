@@ -42,6 +42,11 @@ export const userSchema = z.object({
   request_count: z.number(),
   group: z.string(),
   permission_groups: z.array(z.string()).nullish(),
+  effective_groups: z.record(z.string(), z.string()).optional(),
+  review_permissions: z.boolean().optional(),
+  active_discounts: z.array(z.string()).optional(),
+  price_group: z.string().optional(),
+  model_count: z.number().optional(),
   growth_amount: z.number().optional(),
   aff_code: z.string().optional(),
   aff_count: z.number().optional(),
@@ -106,7 +111,8 @@ export interface GetUsersResponse {
 
 export interface SearchUsersParams {
   keyword?: string
-  group?: string
+  permission?: string
+  price?: string
   status?: string
   p?: number
   page_size?: number

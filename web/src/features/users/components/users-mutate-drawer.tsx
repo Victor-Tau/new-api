@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useQuery } from '@tanstack/react-query'
 import { Pencil } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
@@ -31,7 +30,6 @@ import {
   sideDrawerFormClassName,
   sideDrawerHeaderClassName,
 } from '@/components/drawer-layout'
-import { MultiSelect } from '@/components/multi-select'
 import { PasswordInput } from '@/components/password-input'
 import { PasswordStrength } from '@/components/password-strength'
 import { Button } from '@/components/ui/button'
@@ -70,7 +68,7 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { splitPlatform } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { createUser, updateUser, getUser, getGroups } from '../api'
+import { createUser, updateUser, getUser } from '../api'
 import { BINDING_FIELDS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
 import {
   userFormSchema,
@@ -81,6 +79,7 @@ import {
 } from '../lib'
 import type { User } from '../types'
 import { UserGrowthDialog } from './dialogs/user-growth-dialog'
+import { UserAccess } from './user-access'
 import { UserQuotaDialog } from './user-quota-dialog'
 import { useUsers } from './users-provider'
 
@@ -103,17 +102,6 @@ export function UsersMutateDrawer({
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [quotaDialogOpen, setQuotaDialogOpen] = useState(false)
   const [loadedUserId, setLoadedUserId] = useState<number>()
-  // Fetch groups
-  const { data: groupsData } = useQuery({
-    queryKey: ['groups', 'permissions'],
-    queryFn: async () => requireServerSuccess(await getGroups('permissions')),
-    enabled: open && isUpdate,
-    staleTime: 0,
-    gcTime: 0,
-  })
-
-  const groups = groupsData?.data || []
-
   const form = useForm<UserFormValues>({
     resolver: zodResolver(userFormSchema),
     defaultValues: USER_FORM_DEFAULT_VALUES,
@@ -171,10 +159,8 @@ export function UsersMutateDrawer({
     try {
       const payload = transformFormDataToPayload(data, currentRow?.id)
       let proofToken: string | undefined
-      if (!form.getFieldState('permission_groups').isDirty) {
-        delete payload.permission_groups
-      }
-      if (currentRow && (payload.password || payload.permission_groups)) {
+      delete payload.permission_groups
+      if (currentRow && payload.password) {
         const proof = await requestVerification({
           scope: 'admin.user.update',
           context: { user_id: currentRow.id },
@@ -342,40 +328,8 @@ export function UsersMutateDrawer({
               {/* Group & Quota Settings (Update only) */}
               {isUpdate && (
                 <SideDrawerSection>
-                  <h3 className='text-sm font-medium'>{t('Group & Quota')}</h3>
-
-                  <FormField
-                    control={form.control}
-                    name='permission_groups'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Model permission groups')}</FormLabel>
-                        <FormControl>
-                          <MultiSelect
-                            options={groups.map((group) => ({
-                              value: group,
-                              label: group,
-                            }))}
-                            onChange={field.onChange}
-                            selected={field.value ?? []}
-                            allowCreate={false}
-                            disabled={!growthLoaded || !groupsData}
-                            className='w-full'
-                            placeholder={t('Select model permission groups')}
-                          />
-                        </FormControl>
-                        {field.value === undefined && (
-                          <FormDescription>
-                            {t(
-                              'Legacy access remains until you assign groups.'
-                            )}
-                          </FormDescription>
-                        )}
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-
+                  {currentRow && <UserAccess users={[currentRow]} />}
+                  <h3 className='text-sm font-medium'>{t('Quota')}</h3>
                   <FormField
                     control={form.control}
                     name='quota_dollars'

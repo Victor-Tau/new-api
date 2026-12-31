@@ -12,19 +12,27 @@ Status: implemented
 
 [两站配置](../../../../internal/publication/platform.go)携带同一份模型资料、供应商和范围。个人站在应用配置的事务内，逐渠道检查基准报价，按组、模型和渠道建立可用记录。零价有效。用户与密钥选择的交集限定候选组，用户可见的模型按名称去重。[模型目录](../../../../model/pricing.go)按模型和组缓存渠道实际支持的端点与基准报价。模型列表只合并获授权组的结果，API 列表与详情进一步限定到密钥选中的组。单独填写模型资料中的端点不会增加可用协议。共享执行前再次核对具体模型、渠道和实际选中的组。企业站在[合同和成员授权](./2026-12-29-contract-pricing.md)内取交集，模型列表按供应商筛选，合并同名模型并保留各合同和渠道的报价明细。
 
-[个人站](../../../../service/retail_permission.go)首次启动冻结旧用户当时的可用组、自动顺序和默认组。旧渠道只保留与历史启用记录相交的模型。新组与旧组同名时停止沿用旧授权。新用户和明确清空授权的用户都从空集开始。访客只读取管理员标为公开的组。管理员更改授权需要验证操作身份。参考 [OWASP ASVS 5.0](https://asvs.owasp.org/) 与[授权指南](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html)的默认拒绝和逐请求校验要求。
+[个人站](../../../../service/retail_permission.go)首次启动冻结旧用户当时的可用组、自动顺序和默认组。旧渠道只保留与历史启用记录相交的模型。新组与旧组同名时停止沿用旧授权。新用户从已发布且启用的默认开放组开始。访客只读取管理员标为公开的组。管理员更改授权需要验证操作身份。参考 [OWASP ASVS 5.0](https://asvs.owasp.org/) 与[授权指南](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html)的默认拒绝和逐请求校验要求。
+
+个人站按生效配置合并单独授予和默认开放，再与密钥范围取交集。账号只保存[授权例外](../../../../model/retail_management.go)。单独排除会同时移除该组的单独授予，恢复继承则清除两项。明确清空关闭整个账号的默认继承，仍可按组恢复。升级时无法判断的旧空授权保持关闭，提示管理员核对。停用组只影响生效结果，恢复后沿用原例外。
+
+[渠道草稿](../../../../controller/channel_draft.go)保留已有旧分组供历史投影核对。新建和复制时用保留值 `*` 满足旧配置非空约束，不能用它创建权限组。渠道列表、配置页和[矩阵](../../../../web/src/features/enterprise/permission-matrix.tsx)读取同一份组内渠道编号。只有模型权限组可写此关系。平台侧的模型矩阵预览草稿，用户详情、目录和执行只读已生效版本。
 
 ## Alternatives considered
+
+- 把默认开放写成每个账号的单独授予会丢失来源，关闭时无法判断该保留哪些用户。逐请求计算使整站同时切换，不需要批量重写用户。
 
 - 根据厂商名称、模型前缀猜测或映射后的上游名称授权容易把别名纳入错误的组。已有资料未登记供应商时须先补录。
 - 用每把密钥的倍率表示成员等级会在切换渠道时改变实扣。[个人站报价](../feature/2026-12-31-retail-pricing.md)按用户和对外模型计算，重试继续使用原报价。
 
 ## Consequences
 
-升级后要先发布模型资料和权限组，再核对存量密钥。旧的默认组密钥在账号改为显式授权后需要重新选组。管理命令只在 `/api/group/?scope=permissions` 返回权限组选项。用户筛选和订阅升降级仍使用原分组列表。增删组、修改供应商或价格后，需等各站确认新配置。正在结算的请求保留原定价快照。模型列表缓存按身份隔离。新配置会增加站内投影和发布数据量。
+升级后要先发布模型资料和权限组，再核对存量密钥。旧的默认组密钥在账号改为显式授权后需要重新选组。用户筛选先按生效权限和唯一价目组限定结果，再分页。订阅升降级、VIP 和充值保留原有分组。增删组、修改供应商或价格后，需等各站确认新配置。正在结算的请求保留原定价快照。模型列表缓存按身份隔离。新配置会增加站内投影和发布数据量。
 
 ## Verification
 
 PostgreSQL 16.16 上运行 `go test -count=1 ./service ./model -run 'Test(RetailPermission|Freeze|PermissionGroups|OrganizationCandidates|ContractFloatingAndLocked)'`，覆盖名单、用户与密钥交集、重复迁移和合同。使用专用测试库执行 `TEST_DOMAIN_DATABASES=1 go test -count=1 ./router -run '^TestSharedRelaySiteCutover$'`，核对同一把多组密钥的目录、详情、调用、实扣和撤权后的上游次数。运行 `go test -count=1 ./controller -run '^TestRetailCatalogEndpointsFollowSelectedGroups$'`，核对同名模型的 Chat 与 Responses 分组、重复切换、去重和渠道停用。浏览器与客户端缓存无法主动收回已读到的目录，服务端对新请求重新授权。
 
 `TestOwnedManagement` 检查管理命令的授权与订阅组选项、二次验证和未发布组拒绝。双站切换测试还用公开组、只有 Opus 的用户、获得两组的用户及单组密钥比对目录和详情，并验证删除 Opus 报价后立即收窄。前端 `platform.test.tsx` 检查旧组迁入时的交集和空名单校验。
+
+ISS-109 至 ISS-112 用 [两站测试](../../../../router/shared_relay_test.go)核对默认开关、个人排除、恢复、单组密钥及共同模型实扣。用 [平台路由测试](../../../../router/site_test.go)检查站点前缀、渠道路径及访问限制。管理面板实际使用 `/api/channel/`，保留未知路径的错误响应。

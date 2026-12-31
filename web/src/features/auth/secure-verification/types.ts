@@ -44,6 +44,7 @@ export type SecurityProofScope =
   | 'account.delete'
   | 'admin.user.create'
   | 'admin.user.update'
+  | 'admin.user.access'
   | 'admin.user.referral'
   | 'admin.user.delete'
   | 'admin.user.manage'
@@ -107,6 +108,16 @@ export type VerificationOperation =
       context: { provider: string; email?: string; code?: string }
     }
   | { scope: 'account.binding.unbind'; context: { provider_id: number } }
+  | {
+      scope: 'admin.user.access'
+      context: {
+        ids: number[]
+        action: string
+        values: string[]
+        token_id?: number
+        version?: number
+      }
+    }
   | { scope: 'admin.user.create'; context: { role: number } }
   | {
       scope:

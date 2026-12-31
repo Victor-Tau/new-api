@@ -22,10 +22,12 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 
 import { SettingsCard } from '../components/settings-card'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { useUpdateOption } from '../hooks/use-update-option'
+import { RetailComparison } from './retail-comparison'
 import { RetailCustomers } from './retail-customers'
 import {
   moveRate,
@@ -44,16 +46,19 @@ export function RetailPricingSection(props: {
   const [initial] = useState(() => parsePolicy(props.raw))
   const [policy, setPolicy] = useState(initial)
   const [name, setName] = useState('')
+  const [selected, select] = useState('default')
   const mutation = useUpdateOption()
   if (!policy) return <p role='alert'>{t('Failed to load settings')}</p>
   const studentGroups = studentDiscountGroups(props.emailRules)
   const list = props.discounts ? 'discounts' : 'prices'
   const rates = policy[list]
+  const active = rates.find((r) => r.name === selected) ?? rates[0]
   const value = JSON.stringify(policy)
   const update = (next: Rate[]) => setPolicy({ ...policy, [list]: next })
   const nameUsed = rates.some((rate) => rate.name === name.trim())
   const add = () => {
     update([...rates, { name: name.trim(), global: 1 }])
+    select(name.trim())
     setName('')
   }
   const canRemove = (key: string) =>
@@ -90,7 +95,11 @@ export function RetailPricingSection(props: {
         }
       />
       <SettingsCard
-        title={props.discounts ? t('Discount groups') : t('Retail pricing')}
+        title={
+          props.discounts
+            ? t('Consumption discounts')
+            : t('Retail price groups')
+        }
         description={
           props.discounts
             ? t(
@@ -102,29 +111,49 @@ export function RetailPricingSection(props: {
         }
       >
         <div className='space-y-4'>
-          {rates.map((rate, index) => (
-            <RetailRates
-              key={rate.name}
-              rate={rate}
-              discounts={props.discounts}
-              onChange={(next) =>
-                update(rates.map((r, i) => (i === index ? next : r)))
-              }
-              onRemove={
-                canRemove(rate.name) ? () => remove(rate.name) : undefined
-              }
-              onMoveUp={
-                props.discounts && index > 0
-                  ? () => update(moveRate(rates, index, -1))
-                  : undefined
-              }
-              onMoveDown={
-                props.discounts && index < rates.length - 1
-                  ? () => update(moveRate(rates, index, 1))
-                  : undefined
-              }
-            />
-          ))}
+          {!props.discounts && (
+            <div className='grid gap-2'>
+              <Label htmlFor='retail-price-group'>{t('Price group')}</Label>
+              <NativeSelect
+                id='retail-price-group'
+                value={active.name}
+                onChange={(e) => select(e.target.value)}
+                className='w-full'
+              >
+                {rates.map((rate) => (
+                  <NativeSelectOption key={rate.name} value={rate.name}>
+                    {rate.name}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+          )}
+          {rates.map(
+            (rate, index) =>
+              (props.discounts || active === rate) && (
+                <RetailRates
+                  key={rate.name}
+                  rate={rate}
+                  discounts={props.discounts}
+                  onChange={(next) =>
+                    update(rates.map((r, i) => (i === index ? next : r)))
+                  }
+                  onRemove={
+                    canRemove(rate.name) ? () => remove(rate.name) : undefined
+                  }
+                  onMoveUp={
+                    props.discounts && index > 0
+                      ? () => update(moveRate(rates, index, -1))
+                      : undefined
+                  }
+                  onMoveDown={
+                    props.discounts && index < rates.length - 1
+                      ? () => update(moveRate(rates, index, 1))
+                      : undefined
+                  }
+                />
+              )
+          )}
           <div className='flex flex-wrap items-end gap-2'>
             <div className='grid gap-2'>
               <Label htmlFor='new-rate-name'>{t('Group name')}</Label>
@@ -148,6 +177,16 @@ export function RetailPricingSection(props: {
               {t('Add group')}
             </Button>
           </div>
+          {!props.discounts && (
+            <RetailComparison
+              key={active.name}
+              rate={active}
+              rates={rates}
+              onChange={(next) =>
+                update(rates.map((r) => (r === active ? next : r)))
+              }
+            />
+          )}
         </div>
       </SettingsCard>
       <RetailCustomers

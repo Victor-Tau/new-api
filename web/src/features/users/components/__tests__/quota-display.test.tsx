@@ -268,6 +268,8 @@ async function renderUsersList(emptyInvitation = false) {
             created_at: Math.floor(Date.now() / 1000) - 86400,
             last_login_at: Math.floor(Date.now() / 1000) - 20,
             group: 'default',
+            price_group: 'sale',
+            active_discounts: ['VIP1'],
             aff_count: emptyInvitation ? 0 : 2,
             aff_history_quota: emptyInvitation ? 0 : 500000,
             inviter_id: emptyInvitation ? 0 : 42,
@@ -280,8 +282,8 @@ async function renderUsersList(emptyInvitation = false) {
   const get = vi
     .spyOn(api, 'get')
     .mockImplementation(async (url) =>
-      url === '/api/group/'
-        ? { data: { success: true, data: ['default'] } }
+      url === '/api/user/access/options'
+        ? { data: { success: true, data: { prices: ['default'], groups: [] } } }
         : usersResponse
     )
   const root = createRootRoute()
@@ -314,7 +316,7 @@ async function renderUsersList(emptyInvitation = false) {
 it('sends balance sorting to the server and keeps invitation details on two lines', async () => {
   const get = await renderUsersList()
   expect(
-    screen.getByRole('columnheader', { name: 'User Group' })
+    screen.getByRole('columnheader', { name: 'Permission groups' })
   ).toBeInTheDocument()
   await userEvent.click(
     screen.getByRole('button', { name: 'Available Balance ($)' })

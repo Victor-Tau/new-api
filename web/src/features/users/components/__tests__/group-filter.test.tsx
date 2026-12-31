@@ -39,7 +39,7 @@ import { UsersTable } from '../users-table'
 
 const clients: QueryClient[] = []
 const premiumSearchUrl =
-  '/api/user/search?keyword=&group=premium&p=1&page_size=20'
+  '/api/user/search?keyword=&permission=premium&p=1&page_size=20'
 
 beforeEach(() => {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
@@ -55,8 +55,19 @@ afterEach(() => {
 
 async function renderUsers(initialEntry = '/users/') {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/group/') {
-      return { data: { success: true, data: ['default', 'image', 'premium'] } }
+    if (url === '/api/user/access/options') {
+      return {
+        data: {
+          success: true,
+          data: {
+            prices: ['default', 'sale'],
+            groups: ['default', 'image', 'premium'].map((code) => ({
+              code,
+              name: code,
+            })),
+          },
+        },
+      }
     }
     return {
       data: {
@@ -71,7 +82,11 @@ async function renderUsers(initialEntry = '/users/') {
               quota: 0,
               used_quota: 0,
               request_count: 0,
-              group: 'premium',
+              group: 'VIP1',
+              effective_groups: { premium: 'Premium' },
+              price_group: 'sale',
+              model_count: 2,
+              active_discounts: ['VIP1'],
             },
           ],
           total: 1,
@@ -117,11 +132,11 @@ async function renderUsers(initialEntry = '/users/') {
   return { get, router }
 }
 
-// The User Group column header is a sort menu with the same name; the
+// The Permission groups column header is a sort menu with the same name; the
 // filter chip is the one that opens a dialog.
 function getGroupFilterTrigger() {
   const trigger = screen
-    .getAllByRole('button', { name: /^User Group/ })
+    .getAllByRole('button', { name: /^Permission groups/ })
     .find((button) => button.getAttribute('aria-haspopup') === 'dialog')
   expect(trigger).toBeDefined()
   return trigger as HTMLElement
@@ -138,7 +153,9 @@ it('searches only the selected user group and lists all users again after the fi
   await user.click(await screen.findByRole('option', { name: /^premium/ }))
 
   await waitFor(() => expect(get).toHaveBeenLastCalledWith(premiumSearchUrl))
-  expect(router.state.location.search).toMatchObject({ group: ['premium'] })
+  expect(router.state.location.search).toMatchObject({
+    permission: ['premium'],
+  })
   expect(getGroupFilterTrigger()).toHaveTextContent('premium')
 
   await user.click(screen.getByRole('option', { name: 'Clear filters' }))
@@ -148,7 +165,7 @@ it('searches only the selected user group and lists all users again after the fi
       params: { p: 1, page_size: 20 },
     })
   )
-  expect(router.state.location.search).not.toHaveProperty('group')
+  expect(router.state.location.search).not.toHaveProperty('permission')
 })
 
 it('shows and searches a user group named like a translated unit key verbatim', async () => {
@@ -167,7 +184,7 @@ it('shows and searches a user group named like a translated unit key verbatim', 
 
   await waitFor(() =>
     expect(get).toHaveBeenLastCalledWith(
-      '/api/user/search?keyword=&group=image&p=1&page_size=20'
+      '/api/user/search?keyword=&permission=image&p=1&page_size=20'
     )
   )
   expect(getGroupFilterTrigger()).toHaveTextContent('image')
@@ -175,9 +192,23 @@ it('shows and searches a user group named like a translated unit key verbatim', 
 })
 
 it('restores the user group filter from the page URL on load', async () => {
-  const { get } = await renderUsers('/users/?group=%5B%22premium%22%5D')
+  const { get } = await renderUsers('/users/?permission=%5B%22premium%22%5D')
 
   expect(get).toHaveBeenCalledWith(premiumSearchUrl)
   expect(get).not.toHaveBeenCalledWith('/api/user/', expect.anything())
   expect(getGroupFilterTrigger()).toHaveTextContent('premium')
+})
+
+it('combines the effective price and permission filters and ignores the legacy group', async () => {
+  const { get } = await renderUsers(
+    '/users/?group=%5B%22VIP1%22%5D&price=%5B%22sale%22%5D&permission=%5B%22premium%22%5D'
+  )
+  expect(get).toHaveBeenCalledWith(
+    '/api/user/search?keyword=&permission=premium&price=sale&p=1&page_size=20'
+  )
+  expect(screen.queryByRole('columnheader', { name: 'User Group' })).toBeNull()
+  expect(
+    screen.getByRole('columnheader', { name: 'Price group' })
+  ).toBeVisible()
+  expect(screen.getByText('Premium')).toBeVisible()
 })

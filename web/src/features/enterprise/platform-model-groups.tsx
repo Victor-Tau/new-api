@@ -41,17 +41,14 @@ import {
 } from '@/components/ui/form'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
+import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { ROLE } from '@/lib/roles'
 import { splitPlatform } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getEnterprise, useEnterpriseWrite } from './api'
-import {
-  groupSchema,
-  modelGroupsPath,
-  splitList,
-  type ModelGroup,
-} from './lib/platform'
+import { groupSchema, modelGroupsPath, type ModelGroup } from './lib/platform'
+import { PermissionMatrix } from './permission-matrix'
 import { PlatformField, usePlatform, WriteDialog } from './platform-form'
 import { PlatformPublication } from './platform-publication'
 
@@ -68,69 +65,89 @@ export function ModelGroups(props: { rows: ModelGroup[] }) {
           {t('Create model group')}
         </Button>
       )}
-      <StaticDataTable
-        data={props.rows}
-        getRowKey={(g) => g.id}
-        emptyContent={<EmptyState title={t('No model groups')} />}
-        columns={[
-          { id: 'id', header: t('ID'), cell: (g) => g.id },
-          {
-            id: 'group',
-            header: t('Model group'),
-            cell: (g) => (
-              <div className='grid gap-1'>
-                <strong>{g.name}</strong>
-                <code>{g.code}</code>
-              </div>
-            ),
-          },
-          {
-            id: 'status',
-            header: t('Status'),
-            cell: (g) => (
-              <Badge variant={g.enabled ? 'secondary' : 'outline'}>
-                {g.enabled ? t('Enabled') : t('Disabled')}
-              </Badge>
-            ),
-          },
-          {
-            id: 'vendor',
-            header: t('Vendor'),
-            cell: (g) =>
-              g.vendor_name ?? (g.vendor_id ? `#${g.vendor_id}` : '—'),
-          },
-          {
-            id: 'models',
-            header: t('Models'),
-            cellClassName: 'max-w-xs',
-            cell: (g) => g.models.join(', ') || '—',
-          },
-          {
-            id: 'channels',
-            header: t('Channel IDs'),
-            cellClassName: 'max-w-xs',
-            cell: (g) => g.channel_ids.join(', ') || '—',
-          },
-          {
-            id: 'edit',
-            header: t('Version'),
-            cell: (g) => (
-              <div className='flex items-center gap-2'>
-                v{g.version}{' '}
-                {manageChannels && (
-                  <Button
-                    variant='outline'
-                    size='sm'
-                    onClick={() => setDraft(g)}
-                  >
-                    {t('Edit')}
-                  </Button>
-                )}
-              </div>
-            ),
-          },
-        ]}
-      />
+      <Tabs defaultValue='groups' className='grid min-w-0 gap-4'>
+        <TabsList className='rounded-xl'>
+          <TabsTrigger value='groups'>{t('Permission groups')}</TabsTrigger>
+          <TabsTrigger value='models'>{t('Permission matrix')}</TabsTrigger>
+        </TabsList>
+        <TabsContent value='groups' className='min-w-0'>
+          <StaticDataTable
+            data={props.rows}
+            getRowKey={(g) => g.id}
+            emptyContent={<EmptyState title={t('No model groups')} />}
+            columns={[
+              { id: 'id', header: t('ID'), cell: (g) => g.id },
+              {
+                id: 'group',
+                header: t('Model group'),
+                cell: (g) => (
+                  <div className='grid gap-1'>
+                    <strong>{g.name}</strong>
+                    <code>{g.code}</code>
+                    {g.retail_default && (
+                      <Badge variant='outline'>{t('Open by default')}</Badge>
+                    )}
+                    {g.public && (
+                      <Badge variant='outline'>{t('Show to visitors')}</Badge>
+                    )}
+                  </div>
+                ),
+              },
+              {
+                id: 'status',
+                header: t('Status'),
+                cell: (g) => (
+                  <Badge variant={g.enabled ? 'secondary' : 'outline'}>
+                    {g.enabled ? t('Enabled') : t('Disabled')}
+                  </Badge>
+                ),
+              },
+              {
+                id: 'vendor',
+                header: t('Vendor'),
+                cell: (g) =>
+                  g.vendor_name ?? (g.vendor_id ? `#${g.vendor_id}` : '—'),
+              },
+              {
+                id: 'models',
+                header: t('Models'),
+                cellClassName: 'max-w-xs',
+                cell: (g) => g.models.join(', ') || '—',
+              },
+              {
+                id: 'channels',
+                header: t('Channel IDs'),
+                cellClassName: 'max-w-xs',
+                cell: (g) => g.channel_ids.join(', ') || '—',
+              },
+              {
+                id: 'edit',
+                header: t('Version'),
+                cell: (g) => (
+                  <div className='flex items-center gap-2'>
+                    v{g.version}{' '}
+                    {manageChannels && (
+                      <Button
+                        variant='outline'
+                        size='sm'
+                        onClick={() => setDraft(g)}
+                      >
+                        {t('Edit')}
+                      </Button>
+                    )}
+                  </div>
+                ),
+              },
+            ]}
+          />
+        </TabsContent>
+        <TabsContent value='models' className='min-w-0'>
+          <PermissionMatrix
+            groups={props.rows}
+            edit={manageChannels ? setDraft : undefined}
+          />
+        </TabsContent>
+      </Tabs>
       {manageChannels && draft && (
         <GroupEditor
           group={draft === 'new' ? undefined : draft}
@@ -149,6 +166,14 @@ function GroupEditor(props: { group?: ModelGroup; close: () => void }) {
     queryFn: () =>
       getEnterprise<{ id: number; name: string; models: string[] }[]>(
         `${modelGroupsPath}/choices`
+      ),
+    gcTime: 0,
+  })
+  const channels = useQuery({
+    queryKey: [...key, 'permission-channels'],
+    queryFn: () =>
+      getEnterprise<{ id: number; name: string }[]>(
+        `${modelGroupsPath}/channels`
       ),
     gcTime: 0,
   })
@@ -175,7 +200,8 @@ function GroupEditor(props: { group?: ModelGroup; close: () => void }) {
       whitelist: current?.whitelist ?? [],
       blacklist: current?.blacklist ?? [],
       enabled: current?.enabled ?? false,
-      channel_ids: current?.channel_ids.join(', ') ?? '',
+      retail_default: current?.retail_default ?? false,
+      channel_ids: current?.channel_ids.map(String) ?? [],
       reason: '',
     },
   })
@@ -193,7 +219,7 @@ function GroupEditor(props: { group?: ModelGroup; close: () => void }) {
           ...values,
           version: current?.version ?? 0,
           vendor_id: Number(values.vendor_id),
-          channel_ids: splitList(values.channel_ids).map(Number),
+          channel_ids: values.channel_ids.map(Number),
         },
         { action: 'model_group', organizationID: 0, targetID: current?.id ?? 0 }
       ),
@@ -218,6 +244,30 @@ function GroupEditor(props: { group?: ModelGroup; close: () => void }) {
             input={{ readOnly: !!current }}
           />
           <PlatformField name='name' label={t('Display name')} />
+          <FormField
+            control={form.control}
+            name='retail_default'
+            render={({ field }) => (
+              <FormItem className='bg-muted/50 col-span-full flex items-center justify-between gap-4 rounded-xl p-3'>
+                <div className='grid gap-1'>
+                  <FormLabel>
+                    {t('Open to personal users by default')}
+                  </FormLabel>
+                  <FormDescription>
+                    {t(
+                      'Applies after publication. Visitor visibility is separate.'
+                    )}
+                  </FormDescription>
+                </div>
+                <FormControl>
+                  <Switch
+                    checked={field.value}
+                    onCheckedChange={field.onChange}
+                  />
+                </FormControl>
+              </FormItem>
+            )}
+          />
           <FormField
             control={form.control}
             name='public'
@@ -324,11 +374,33 @@ function GroupEditor(props: { group?: ModelGroup; close: () => void }) {
             )}
           />
         ))}
-        <PlatformField
+        <FormField
+          control={form.control}
           name='channel_ids'
-          label={t('Channel IDs')}
-          hint={t(
-            'Separate channel IDs with commas. An empty list blocks all routes.'
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>{t('Channels')}</FormLabel>
+              <FormControl>
+                <MultiSelect
+                  disabled={!channels.data}
+                  allowCreate={false}
+                  options={(channels.data ?? []).map((c) => ({
+                    label: `#${c.id} · ${c.name}`,
+                    value: String(c.id),
+                  }))}
+                  selected={field.value}
+                  onChange={field.onChange}
+                  placeholder={t('Search by channel name or ID')}
+                />
+              </FormControl>
+              <FormDescription>
+                {t('An empty list blocks all routes for this group.')}
+              </FormDescription>
+              {channels.isError && (
+                <ErrorState onRetry={() => void channels.refetch()} />
+              )}
+              <FormMessage />
+            </FormItem>
           )}
         />
       </WriteDialog>

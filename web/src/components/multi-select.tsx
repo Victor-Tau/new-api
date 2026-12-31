@@ -297,6 +297,7 @@ export function MultiSelect(props: MultiSelectProps) {
     <Combobox
       multiple
       items={items}
+      itemToStringLabel={(value) => labelMap.get(value) ?? value}
       value={props.selected}
       onValueChange={handleValueChange}
       inputValue={inputValue}

@@ -16,6 +16,8 @@ Status: implemented
 
 [设置](../../../../controller/management_options.go)中的个人支付、[零售定价、消费折扣及充值优惠](../feature/2026-12-31-retail-pricing.md)、邀请、会员和第三方登录在个人服务修改。邮箱、验证方式与显示单位可分别指定站点。模型价格和注册开关仍须发布版本。安全验证依据见 [OWASP ASVS 5.0.0](https://asvs.owasp.org/) 与 [会话管理指南](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)。
 
+[个人用户权限与定价](../../../../controller/retail_access.go)按账号管理和计费写入分别授权。单次操作最多包含一百个用户，使用管理员会话和 `admin.user.access` 一次性验证，绑定全部目标、动作、选项、密钥编号及价格版本。平台和个人站分别复核。密钥列表仅返回编号、名称、状态和过期时间，启停前锁定所属用户及密钥。发布预览仅返回继承人数和待核对数量。
+
 ## Alternatives considered
 
 - 直接代理管理路由可以节约接入工作，但新路由可能无意获得跨域访问权。限定命令和参数能逐项审查授权范围。
@@ -28,3 +30,5 @@ Status: implemented
 ## Verification
 
 [管理用例](../../../../controller/user_manage_test.go)和[分域用例](../../../../internal/management/management_test.go)通过测试证书和隔离的 PostgreSQL 库验证同号身份、越权、幂等调整、发票文件、账户验证与已发布配置保护。运行 `go test -count=1 ./controller ./internal/management -run '^Test(OwnedManagement|Management)$'`。
+
+[验证用例](../../../../controller/admin_user_verification_test.go)用 TestRetailBatchProofIsSingleUseAndBoundToSelectedValues 核对改值和重放拒绝。TestOwnedManagement 覆盖跨站批量调整及密钥停用。

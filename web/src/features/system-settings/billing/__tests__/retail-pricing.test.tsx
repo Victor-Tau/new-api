@@ -63,9 +63,22 @@ function Fixture(props: { children: ReactNode }) {
   )
 }
 function setup(children: ReactNode) {
-  vi.spyOn(api, 'get').mockResolvedValue({
-    data: { success: true, data: { items: [{ id: 77, name: 'Claude' }] } },
-  })
+  vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data: url.endsWith('/matrix')
+        ? [
+            {
+              vendor_id: 77,
+              vendor: 'Claude',
+              model: 'opus',
+              base: 0.01,
+              unit: 'token',
+            },
+          ]
+        : { items: [{ id: 77, name: 'Claude' }] },
+    },
+  }))
   const put = vi
     .spyOn(api, 'put')
     .mockResolvedValue({ data: { success: true } })
@@ -76,6 +89,9 @@ afterEach(() => vi.restoreAllMocks())
 
 it('preserves assignment when adding model and vendor overrides', async () => {
   const put = setup(<RetailPricingSection raw={JSON.stringify(sample)} />)
+  fireEvent.change(screen.getByLabelText('Price group'), {
+    target: { value: 'sale' },
+  })
   const sale = within(screen.getByRole('group', { name: 'sale' }))
   await sale.findByRole('option', { name: 'Claude' })
   fireEvent.change(sale.getByLabelText('Vendor'), { target: { value: '77' } })
@@ -178,4 +194,28 @@ it('saves stacking and amount discounts independently of consumption pricing', a
     options: [100],
     discounts: { 100: 0.9 },
   })
+})
+
+it('applies a zero override to one list without affecting another list', async () => {
+  const put = setup(<RetailPricingSection raw={JSON.stringify(sample)} />)
+  const group = screen.getByLabelText('Price group')
+  fireEvent.change(group, { target: { value: 'sale' } })
+  expect(await screen.findByText('Compare price lists')).toBeVisible()
+  fireEvent.change(screen.getByLabelText('Model name'), {
+    target: { value: 'opus' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Add model' }))
+  fireEvent.change(screen.getByLabelText('opus'), { target: { value: '0' } })
+  expect(screen.getByText(/^Model override ·/)).toHaveTextContent('×0')
+  fireEvent.change(group, { target: { value: 'default' } })
+  expect(screen.queryByLabelText('opus')).toBeNull()
+  fireEvent.change(group, { target: { value: 'sale' } })
+  expect(screen.getByLabelText('opus')).toHaveValue(0)
+  fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }))
+  await waitFor(() => expect(put).toHaveBeenCalledOnce())
+  const body = put.mock.calls[0][1] as { value: string }
+  expect(JSON.parse(body.value).prices).toEqual([
+    sample.prices[0],
+    { ...sample.prices[1], models: { opus: 0 } },
+  ])
 })

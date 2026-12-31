@@ -520,3 +520,21 @@ func TestReferralRebatesReportsRemainingSeconds(t *testing.T) {
 		assert.Equal(t, "topup_rebate", item.RecordType)
 	}
 }
+
+func TestRetailBatchProofIsSingleUseAndBoundToSelectedValues(t *testing.T) {
+	_, identity, _ := setupAdminUserTest(t)
+	op := service.VerificationOperation{Scope: service.VerificationScopeRetailAccess, Context: []byte(`{"ids":[7,9],"action":"grant","values":["A"]}`)}
+	proof := issueSecurityEnrollmentProof(t, identity, op, service.VerificationMethodPassword)
+	for _, raw := range []string{
+		`{"ids":[7],"action":"grant","values":["A"]}`,
+		`{"ids":[7,9],"action":"exclude","values":["A"]}`,
+		`{"ids":[7,9],"action":"grant","values":["B"]}`,
+	} {
+		_, err := service.ConsumeOperationProof(proof, identity, service.VerificationOperation{Scope: op.Scope, Context: []byte(raw)})
+		assert.Error(t, err)
+	}
+	_, err := service.ConsumeOperationProof(proof, identity, op)
+	require.NoError(t, err)
+	_, err = service.ConsumeOperationProof(proof, identity, op)
+	assert.Error(t, err)
+}

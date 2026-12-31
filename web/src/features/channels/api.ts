@@ -16,7 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { getGroups as getUserGroups } from '@/features/users/api'
+import { getEnterprise } from '@/features/enterprise/api'
+import {
+  modelGroupsPath,
+  type ModelGroup,
+} from '@/features/enterprise/lib/platform'
 import { api, type ApiRequestConfig } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
@@ -182,7 +186,7 @@ export type CodexCredentialRefreshResponse = {
 export async function getChannels(
   params: GetChannelsParams = {}
 ): Promise<GetChannelsResponse> {
-  const res = await api.get('/api/channel', { params })
+  const res = await api.get('/api/channel/', { params })
   return res.data
 }
 
@@ -236,7 +240,7 @@ export async function getChannelDefaultBaseURLs(): Promise<
 export async function createChannel(
   data: AddChannelRequest
 ): Promise<{ success: boolean; message?: string; data?: { ids?: number[] } }> {
-  const res = await api.post('/api/channel', data, channelActionConfig())
+  const res = await api.post('/api/channel/', data, channelActionConfig())
   return res.data
 }
 
@@ -771,9 +775,10 @@ export async function getOllamaVersion(
 // ============================================================================
 
 /**
- * Get all available groups (re-exported from users API for convenience)
+ * Use the same draft associations as the permission editor.
  */
-export const getGroups = getUserGroups
+export const getChannelGroups = () =>
+  getEnterprise<ModelGroup[]>(modelGroupsPath)
 
 // ============================================================================
 // Prefill Groups (Model Groups)

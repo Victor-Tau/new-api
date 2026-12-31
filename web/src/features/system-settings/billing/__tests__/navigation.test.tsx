@@ -117,8 +117,8 @@ async function openPage(path: string, role: number) {
 it.each([
   ['referral', 'Personal user management', 'Invitation and rebate management'],
   ['vip', 'Personal user management', 'VIP Management'],
-  ['retail-pricing', 'Personal user management', 'Retail pricing'],
-  ['discounts', 'Personal user management', 'Discount groups'],
+  ['retail-pricing', 'Personal user management', 'Retail price groups'],
+  ['discounts', 'Personal user management', 'Consumption discounts'],
   ['topup-discounts', 'Personal user management', 'Top-up discounts'],
   ['model-pricing', 'Model services', 'Model Pricing'],
 ])(

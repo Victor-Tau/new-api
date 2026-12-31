@@ -32,7 +32,17 @@ type Preview = {
   expected_version: number
   latest: { expires_at: number }
   delivery: { target: string; status: number; applied_at: number }[]
-  draft: { target: string; channels: { id: number }[] | null }[]
+  draft: {
+    groups?: {
+      name: string
+      code: string
+      enabled: boolean
+      retail_default?: boolean
+      models: string[]
+    }[]
+    target: string
+    channels: { id: number }[] | null
+  }[]
 }
 
 const path = '/api/option/publication'
@@ -47,6 +57,40 @@ export function PlatformPublication() {
     queryFn: () => getEnterprise<Preview>(path),
     refetchInterval: (query) =>
       query.state.data?.delivery.some((row) => !row.applied_at) ? 10000 : false,
+  })
+  const groups =
+    approval?.draft.find((s) => s.target === 'retail')?.groups ?? []
+  const impact = useQuery({
+    queryKey: [...platform.key, 'impact', approval?.checksum],
+    enabled: !!approval && groups.length > 0,
+    gcTime: 0,
+    queryFn: async () => {
+      type Impact = {
+        eligible: Record<string, number>
+        defaults: Record<string, boolean>
+        review: number
+      }
+      const result: Impact = { eligible: {}, defaults: {}, review: 0 }
+      // Keep encoded group names within usual reverse proxy URL limits.
+      let query = new URLSearchParams()
+      async function readBatch() {
+        const batch = await getEnterprise<Impact>(
+          `/api/user/access/impact?${query.toString()}`
+        )
+        Object.assign(result.eligible, batch.eligible)
+        result.defaults = batch.defaults
+        result.review = batch.review
+        query = new URLSearchParams()
+      }
+      for (const group of groups) {
+        query.append('code', group.code)
+        if (query.size >= 256 || query.toString().length >= 6000) {
+          await readBatch()
+        }
+      }
+      if (query.size) await readBatch()
+      return result
+    },
   })
   const publish = useMutation({
     retry: false,
@@ -116,9 +160,44 @@ export function PlatformPublication() {
             'Only the listed channels will be available. This version expires after 24 hours.'
           )}
           confirmText={t('Publish')}
+          disabled={groups.length > 0 && !impact.isSuccess}
           handleConfirm={() => publish.mutate(approval)}
           isLoading={publish.isPending}
         >
+          {impact.isError && (
+            <Button variant='outline' onClick={() => void impact.refetch()}>
+              {t('Retry')}
+            </Button>
+          )}
+          {impact.data && (
+            <div className='bg-muted/60 grid max-h-48 gap-2 overflow-auto rounded-xl p-3 text-sm'>
+              <p>
+                {t('Previous empty assignments awaiting review: {{count}}', {
+                  count: impact.data.review,
+                })}
+              </p>
+              {groups.map((g) => {
+                const before = !!impact.data.defaults[g.code]
+                const after = !!(g.enabled && g.retail_default)
+                if (!before && !after) return null
+                const count = impact.data.eligible[g.code]
+                let label = t('Inherited by {{count}} users', { count })
+                if (before !== after) {
+                  label = after
+                    ? t('Grant to {{count}} users', { count })
+                    : t('Withdraw from {{count}} users', { count })
+                }
+                return (
+                  <div key={g.code}>
+                    <strong>
+                      {g.name} · {label}
+                    </strong>
+                    <p className='break-all'>{g.models?.join(', ') || '—'}</p>
+                  </div>
+                )
+              })}
+            </div>
+          )}
           <pre className='max-h-64 min-w-0 overflow-auto text-xs' tabIndex={0}>
             {JSON.stringify(approval.draft, null, 2)}
           </pre>

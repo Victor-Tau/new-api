@@ -60,6 +60,7 @@ import type { User } from '../types'
 import { UserBindingDialog } from './dialogs/user-binding-dialog'
 import { UserReferralDialog } from './dialogs/user-referral-dialog'
 import { RetailStateAction } from './retail-state-action'
+import { UserAccess } from './user-access'
 import { useUsers } from './users-provider'
 
 const MANAGE_ACTION_TITLES: Record<AdminUserManageAction, string> = {
@@ -199,10 +200,19 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
     independent && user.version ? (
       <RetailStateAction key={user.id} user={user} version={user.version} />
     ) : null
-  if (!accounts && !subscriptions) return stateAction
+  if (!accounts && !subscriptions) {
+    if (!hasPermission(viewer, 'retail', 'read')) return stateAction
+    return (
+      <>
+        {stateAction}
+        <UserAccess users={[user]} compact />
+      </>
+    )
+  }
   return (
     <div className='-ml-1.5 flex items-center gap-1'>
       {stateAction}
+      <UserAccess users={[user]} compact />
       {accounts && (
         <Tooltip>
           <TooltipTrigger

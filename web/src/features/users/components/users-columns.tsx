@@ -21,11 +21,10 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ActivityTimeCell } from '@/components/activity-time-cell'
-import { BadgeCell } from '@/components/data-table'
-import { GroupBadge } from '@/components/group-badge'
 import { LongText } from '@/components/long-text'
 import { StatusBadge } from '@/components/status-badge'
 import { TableId } from '@/components/table-id'
+import { Badge } from '@/components/ui/badge'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
   Tooltip,
@@ -192,25 +191,52 @@ export function useUsersColumns(): ColumnDef<User>[] {
         meta: { mobileOrder: 40 },
       },
       {
-        accessorKey: 'group',
-        header: t('User Group'),
+        id: 'permission',
+        header: t('Permission groups'),
+        enableSorting: false,
+        accessorFn: (user) => Object.keys(user.effective_groups ?? {}),
         cell: ({ row }) => {
-          const group = row.getValue('group') as string
+          const names = Object.entries(row.original.effective_groups ?? {})
           return (
-            <BadgeCell>
-              <GroupBadge group={group} className='font-normal' />
-            </BadgeCell>
+            <div className='flex max-w-xs flex-wrap gap-1'>
+              {names.length === 0 && (
+                <span className='text-muted-foreground'>{t('No access')}</span>
+              )}
+              {names.map(([code, name]) => (
+                <Badge key={code} variant='secondary' title={code}>
+                  {name}
+                </Badge>
+              ))}
+              {row.original.review_permissions && (
+                <Badge variant='outline'>{t('Review required')}</Badge>
+              )}
+            </div>
           )
         },
-        filterFn: (row, id, value) => {
-          const group = String(
-            row.getValue(id) || t('User Group')
-          ).toLowerCase()
-          const searchValue = String(value).toLowerCase()
-          return group.includes(searchValue)
-        },
-        size: 140,
+        size: 180,
         meta: { mobileOrder: 30 },
+      },
+      {
+        id: 'price',
+        header: t('Price group'),
+        accessorKey: 'price_group',
+        enableSorting: false,
+        cell: ({ row }) => row.original.price_group ?? '—',
+        meta: { mobileOrder: 31 },
+      },
+      {
+        id: 'discounts',
+        header: t('Active discounts'),
+        enableSorting: false,
+        cell: ({ row }) => row.original.active_discounts?.join(' → ') || '—',
+        meta: { mobileOrder: 32 },
+      },
+      {
+        id: 'models',
+        header: t('Available models'),
+        enableSorting: false,
+        cell: ({ row }) => formatNumber(row.original.model_count ?? 0, locale),
+        meta: { mobileOrder: 33 },
       },
       {
         id: 'invite_info',

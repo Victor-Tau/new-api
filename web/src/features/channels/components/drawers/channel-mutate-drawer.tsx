@@ -136,7 +136,7 @@ import {
   getAllModels,
   getChannel,
   getChannelDefaultBaseURLs,
-  getGroups,
+  getChannelGroups,
   getPrefillGroups,
   refreshCodexCredential,
 } from '../../api'
@@ -636,13 +636,14 @@ export function ChannelMutateDrawer({
     meta: { errorToast: false },
   })
 
-  // Fetch available groups
-  const { data: groupsData, isLoading: isLoadingGroups } = useQuery({
-    queryKey: ['groups'],
-    queryFn: async () => requireServerSuccess(await getGroups()),
-    enabled: open && !showProviderPicker,
+  const groups = useQuery({
+    queryKey: ['enterprise', 'channel-permissions'],
+    queryFn: getChannelGroups,
+    enabled: open && isEditing,
   })
-
+  const linked = groups.data?.filter(
+    (g) => channelId && g.channel_ids.includes(channelId)
+  )
   // Fetch all available models
   const { data: allModelsData } = useQuery({
     queryKey: ['channel_models'],
@@ -679,7 +680,6 @@ export function ChannelMutateDrawer({
   const multiKeyMode = formValues.multi_key_mode
   const multiKeyType = formValues.multi_key_type
   const keyMode = formValues.key_mode
-  const currentGroups = formValues.group
   const currentType = formValues.type
   const isCPR = currentType === CHANNEL_TYPE_CPR
   const baseUrlPlaceholder = [
@@ -841,16 +841,6 @@ export function ChannelMutateDrawer({
     () => prefillGroupsData?.data || [],
     [prefillGroupsData]
   )
-
-  // Transform groups to multi-select options
-  const groupOptions = useMemo(() => {
-    if (!groupsData?.data) return []
-    const allGroups = new Set([...groupsData.data, ...(currentGroups || [])])
-    return [...allGroups].map((group) => ({
-      value: group,
-      label: group,
-    }))
-  }, [groupsData, currentGroups])
 
   // Parse current models as array
   const currentModelsArray = useMemo(
@@ -3457,33 +3447,23 @@ export function ChannelMutateDrawer({
           </div>
 
           <div className='border-border/60 rounded-lg border p-4'>
-            <FormField
-              control={form.control}
-              name='group'
-              render={({ field }) => (
-                <FormItem className='space-y-3'>
-                  <div className='space-y-1'>
-                    <FormLabel required>{t('Groups')}</FormLabel>
-                    <FormDescription>
-                      {t(FIELD_DESCRIPTIONS.GROUP)}
-                    </FormDescription>
-                  </div>
-                  <FormControl>
-                    {isLoadingGroups ? (
-                      <Skeleton className='h-10 w-full' />
-                    ) : (
-                      <MultiSelect
-                        options={groupOptions}
-                        selected={field.value}
-                        onChange={field.onChange}
-                        placeholder={t(FIELD_PLACEHOLDERS.GROUP)}
-                      />
-                    )}
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
+            <h4 className='text-sm font-medium'>
+              {t('Model permission groups')}
+            </h4>
+            {isEditing && groups.isPending && (
+              <Skeleton className='mt-2 h-6 w-full' />
+            )}
+            {isEditing && groups.isError && (
+              <ErrorState onRetry={() => void groups.refetch()} />
+            )}
+            {(!isEditing || groups.isSuccess) && (
+              <p className='mt-2 text-sm'>
+                {linked?.map((g) => g.name).join(' · ') || t('Not linked')}
+              </p>
+            )}
+            <p className='text-muted-foreground mt-1 text-xs'>
+              {t('Manage channel links in Model permission groups.')}
+            </p>
           </div>
         </div>
       </ChannelModelsSection>

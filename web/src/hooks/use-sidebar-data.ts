@@ -266,13 +266,13 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
   if (root) {
     retail.items.push(
       {
-        title: t('Retail pricing'),
+        title: t('Retail price groups'),
         url: '/billing/retail-pricing',
         icon: Wallet,
         requiredRole: ROLE.SUPER_ADMIN,
       },
       {
-        title: t('Discount groups'),
+        title: t('Consumption discounts'),
         url: '/billing/discounts',
         icon: Ticket,
         requiredRole: ROLE.SUPER_ADMIN,

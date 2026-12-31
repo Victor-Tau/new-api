@@ -248,6 +248,9 @@ func ApplySiteSettings(values map[string]string, retail bool) error {
 	return nil
 }
 
+// The reserved marker cannot be a permission group code.
+const UnassignedChannelGroup = "*"
+
 // SaveRouteDraft never persists a credential. Status changes have a separate
 // permission and no impact on serving routes until the policy is published.
 func SaveRouteDraft(id int, edit func(Channel) (Channel, error)) (*Channel, error) {
@@ -274,11 +277,12 @@ func SaveRouteDraft(id int, edit func(Channel) (Channel, error)) (*Channel, erro
 		// Only draft fields may be supplied. Never persist test statistics,
 		// balances, operational state or a client-supplied identity.
 		row = Channel{Id: id, Name: next.Name, Type: next.Type, BaseURL: next.BaseURL, OpenAIOrganization: next.OpenAIOrganization,
-			Models: next.Models, Group: next.Group, ModelMapping: next.ModelMapping, Priority: next.Priority, Weight: next.Weight,
+			Models: next.Models, Group: old.Group, ModelMapping: next.ModelMapping, Priority: next.Priority, Weight: next.Weight,
 			Tag: next.Tag, Remark: next.Remark, TestModel: next.TestModel, AutoBan: next.AutoBan, Other: next.Other, Setting: next.Setting,
 			OtherSettings: next.OtherSettings, ParamOverride: next.ParamOverride, HeaderOverride: next.HeaderOverride,
 			StatusCodeMapping: next.StatusCodeMapping, ChannelInfo: ChannelInfo{IsMultiKey: next.ChannelInfo.IsMultiKey, MultiKeyMode: next.ChannelInfo.MultiKeyMode}}
 		if id == 0 {
+			row.Group = UnassignedChannelGroup
 			row.CreatedTime = common.GetTimestamp()
 			row.Status = common.ChannelStatusEnabled
 			if next.Status == common.ChannelStatusManuallyDisabled {

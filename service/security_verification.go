@@ -47,6 +47,7 @@ const (
 	// proof issued for one account cannot be replayed against another.
 	VerificationScopeAdminUserCreate       = "admin.user.create"
 	VerificationScopeAdminUserReferral     = "admin.user.referral"
+	VerificationScopeRetailAccess          = "admin.user.access"
 	VerificationScopeAdminUserUpdate       = "admin.user.update"
 	VerificationScopeAdminUserDelete       = "admin.user.delete"
 	VerificationScopeAdminUserManage       = "admin.user.manage"
@@ -282,6 +283,12 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = context
+	case VerificationScopeRetailAccess:
+		var change model.RetailChange
+		if err := common.DecodeStrictJSON(strings.NewReader(string(operation.Context)), &change); err != nil || !change.Valid() {
+			return VerificationBinding{}, ErrVerificationContextInvalid
+		}
+		normalized = change
 	case VerificationScopeAdminUserUpdate, VerificationScopeAdminUserReferral, VerificationScopeAdminUserDelete, VerificationScopeAdminUserPasskeyReset, VerificationScopeAdminUserTwoFADisable:
 		var context AdminUserContext
 		if len(fields) != 1 || common.Unmarshal(fields["user_id"], &context.UserID) != nil || context.UserID <= 0 {
@@ -416,7 +423,7 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 		VerificationScopeAccessTokenGenerate, VerificationScopeAccessTokenUpdate, VerificationScopeAccessTokenRevoke,
 		VerificationScopeAccountBind, VerificationScopeAccountUnbind,
 		VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
-		VerificationScopeSystemUpdate, VerificationScopeCPRGateway, VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserReferral, VerificationScopeAdminUserDelete,
+		VerificationScopeSystemUpdate, VerificationScopeCPRGateway, VerificationScopeAdminUserCreate, VerificationScopeRetailAccess, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserReferral, VerificationScopeAdminUserDelete,
 		VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
 		VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear:
 		if scope == VerificationScopeAccountDelete && state.Role == common.RoleRootUser {
@@ -486,7 +493,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 		if methods[i].Method == VerificationMethodPassword && !common.PasswordLoginEnabled {
 			switch scope {
 			case VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
-				VerificationScopeSystemUpdate, VerificationScopeCPRGateway, VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserReferral, VerificationScopeAdminUserDelete,
+				VerificationScopeSystemUpdate, VerificationScopeCPRGateway, VerificationScopeAdminUserCreate, VerificationScopeRetailAccess, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserReferral, VerificationScopeAdminUserDelete,
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
 				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear:
 				methods[i].Available, methods[i].Reason = false, "Password authentication is disabled."

@@ -94,8 +94,13 @@ beforeEach(() => {
         },
       }
     }
-    if (url === '/api/group/') {
-      return { data: { success: true, data: ['default', 'premium'] } }
+    if (url === '/api/admin/model-groups') {
+      return {
+        data: {
+          success: true,
+          data: [{ name: 'Premium', code: 'premium', channel_ids: [42] }],
+        },
+      }
     }
     if (url === '/api/prefill_group') {
       return { data: { success: true, data: [] } }

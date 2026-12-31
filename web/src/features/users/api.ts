@@ -76,7 +76,8 @@ export async function searchUsers(
 ): Promise<GetUsersResponse> {
   const {
     keyword = '',
-    group = '',
+    permission,
+    price,
     status = '',
     p = 1,
     page_size = 10,
@@ -85,7 +86,8 @@ export async function searchUsers(
   } = params
   const queryParams = new URLSearchParams()
   queryParams.set('keyword', keyword)
-  queryParams.set('group', group)
+  if (permission) queryParams.set('permission', permission)
+  if (price) queryParams.set('price', price)
   if (status) queryParams.set('status', status)
   queryParams.set('p', String(p))
   queryParams.set('page_size', String(page_size))
@@ -291,4 +293,67 @@ export async function updateUserReferralPermissions(
     securityProofConfig(proofToken)
   )
   requireServerSuccess(result.data)
+}
+
+export type AccessOptions = {
+  legacy?: string[]
+  version: number
+  groups: { code: string; name: string; retail_default: boolean }[]
+  prices: string[]
+  discounts: { name: string; source: 'manual' | 'VIP' | 'student' }[]
+}
+export type AccessDetail = {
+  grants: string[] | null
+  preferences: { excluded?: string[]; closed?: boolean; inherited?: string[] }
+  effective_groups: Record<string, string>
+  price_group: string
+  active_discounts: string[]
+  order: string[] | null
+  review: boolean
+  preview: {
+    model: string
+    groups: string[]
+    channel_id: number
+    base: number
+    final: number
+    steps: { name: string; ratio: number; source: string }[]
+  }[]
+}
+export type AccessChange = {
+  ids: number[]
+  action: string
+  values: string[]
+  version?: number
+  token_id?: number
+}
+export type KeySummary = {
+  id: number
+  name: string
+  status: number
+  expired_time: number
+}
+
+async function accessData<T>(path: string): Promise<T> {
+  const result = await api.get<ApiResponse<T> & { data: T }>(
+    `/api/user/${path}`
+  )
+  return requireServerSuccess(result.data).data
+}
+export const accessOptions = {
+  queryKey: ['user-access', 'options'],
+  queryFn: () => accessData<AccessOptions>('access/options'),
+  gcTime: 0,
+}
+export const getAccessDetail = (id: number, query: string) =>
+  accessData<AccessDetail>(`${id}/access?${query}`)
+export const getManagedKeys = (id: number) =>
+  accessData<KeySummary[]>(`${id}/keys`)
+export async function changeAccess(change: AccessChange, proof: string) {
+  const path =
+    change.version === undefined
+      ? '/api/user/access'
+      : '/api/user/access/pricing'
+  return requireServerSuccess(
+    (await api.put(path, change, securityProofConfig(proof))).data
+  )
 }

@@ -188,7 +188,7 @@ func siteAllows(kind, method, route string) bool {
 		) {
 			return retail
 		}
-		return platform && under(route, "/api/user/:id", "/api/user/search", "/api/user/manage", "/api/user/2fa/stats", "/api/user/")
+		return platform && under(route, "/api/user/:id", "/api/user/access", "/api/user/search", "/api/user/manage", "/api/user/2fa/stats", "/api/user/")
 	}
 	if under(route, "/api/subscription/admin") {
 		return platform

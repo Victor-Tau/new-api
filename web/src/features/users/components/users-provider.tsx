@@ -31,6 +31,7 @@ type UsersContextType = {
   setOpen: (str: UsersDialogType | null) => void
   currentRow: User | null
   setCurrentRow: React.Dispatch<React.SetStateAction<User | null>>
+  setAccessDialog: (dialog: React.ReactNode) => void
   refreshTrigger: number
   triggerRefresh: () => void
   /** Step-up ceremony shared by every risky user-management action. */
@@ -46,6 +47,8 @@ const UsersContext = React.createContext<UsersContextType | null>(null)
 export function UsersProvider({ children }: { children: React.ReactNode }) {
   const [open, setOpen] = useDialogState<UsersDialogType>(null)
   const [currentRow, setCurrentRow] = useState<User | null>(null)
+  // Keep the selected accounts stable when the table switches between rows and mobile cards.
+  const [accessDialog, setAccessDialog] = useState<React.ReactNode>(null)
   const [refreshTrigger, setRefreshTrigger] = useState(0)
   // The dialog mounts once here; consumers only receive the proof token, and
   // the memoized value keeps dialog keystrokes from re-rendering the table.
@@ -64,6 +67,7 @@ export function UsersProvider({ children }: { children: React.ReactNode }) {
       setOpen,
       currentRow,
       setCurrentRow,
+      setAccessDialog,
       refreshTrigger,
       triggerRefresh,
       requestVerification,
@@ -83,6 +87,7 @@ export function UsersProvider({ children }: { children: React.ReactNode }) {
   return (
     <UsersContext value={value}>
       {children}
+      {accessDialog}
       <SecureVerificationDialog {...verification.dialogProps} />
     </UsersContext>
   )

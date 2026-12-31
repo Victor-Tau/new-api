@@ -1,7 +1,6 @@
 package service
 
 import (
-	"gorm.io/gorm"
 	"maps"
 	"slices"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 type RetailAccess struct {
@@ -82,7 +82,11 @@ func resolveRetailAccess(s *publication.Snapshot, userID int, userGroup string, 
 		}
 		legacy = legacyPermissions(userGroup)
 	}
-	out = RetailAccess{Groups: map[string]string{}, Order: slices.Clone(legacy.Auto), Default: legacy.Default}
+	return resolveLegacyAccess(known, legacy)
+}
+
+func resolveLegacyAccess(known map[string]model.ModelGroupSpec, legacy *dto.LegacyPermissions) RetailAccess {
+	out := RetailAccess{Groups: map[string]string{}, Order: slices.Clone(legacy.Auto), Default: legacy.Default}
 	for _, code := range legacy.Groups {
 		out.Groups[code] = code
 	}
@@ -95,6 +99,35 @@ func resolveRetailAccess(s *publication.Snapshot, userID int, userGroup string, 
 	return out
 }
 
+// RetailAccessForUser is shared by the directory, preview and request paths.
+// Default membership is computed from the applied snapshot, never persisted
+// as an individual grant. An old empty assignment is kept closed until review.
+func RetailAccessForUser(s *publication.Snapshot, id int, group string, settings dto.UserSetting) RetailAccess {
+	grants, legacy := settings.PermissionGroups, settings.LegacyPermissions
+	out := resolveRetailAccess(s, id, group, grants, legacy)
+	if s == nil || id <= 0 {
+		return out
+	}
+	if legacy != nil && grants != nil {
+		old := resolveRetailAccess(s, id, group, nil, legacy)
+		maps.Copy(out.Groups, old.Groups)
+		out.Order = append(out.Order, old.Order...)
+		out.Default = old.Default
+	}
+	prefs, _ := model.RetailPreferences(settings)
+	for _, g := range s.Groups {
+		if !g.Enabled || !g.RetailDefault || slices.Contains(prefs.Excluded, g.Code) || prefs.Closed && !slices.Contains(prefs.Inherited, g.Code) {
+			continue
+		}
+		if _, ok := out.Groups[g.Code]; !ok {
+			out.Groups[g.Code] = g.Name
+			out.Order = append(out.Order, g.Code)
+			out.Explicit = true
+		}
+	}
+	return out
+}
+
 func RequestRetailAccess(c *gin.Context, userGroup string) RetailAccess {
 	if domain.Current() != domain.Retail {
 		return RetailAccess{Groups: GetUserUsableGroups(userGroup), Order: GetUserAutoGroup(userGroup)}
@@ -104,8 +137,7 @@ func RequestRetailAccess(c *gin.Context, userGroup string) RetailAccess {
 		return RetailAccess{Explicit: true}
 	}
 	id := c.GetInt("id")
-	var grants *[]string
-	var legacy *dto.LegacyPermissions
+	var settings dto.UserSetting
 	if id > 0 {
 		value, ok := common.GetContextKeyType[dto.UserSetting](c, constant.ContextKeyUserSetting)
 		if !ok {
@@ -116,10 +148,9 @@ func RequestRetailAccess(c *gin.Context, userGroup string) RetailAccess {
 			value = user.GetSetting()
 			userGroup = user.Group
 		}
-		grants = value.PermissionGroups
-		legacy = value.LegacyPermissions
+		settings = value
 	}
-	return resolveRetailAccess(s, id, userGroup, grants, legacy)
+	return RetailAccessForUser(s, id, userGroup, settings)
 }
 
 func (a RetailAccess) Allows(group string) bool {
@@ -177,4 +208,69 @@ func FreezeLegacyPermissions(db *gorm.DB) error {
 			return nil
 		}).Error
 	})
+}
+
+// Models retains all authorization sources while counting a public name once.
+func (a RetailAccess) Models(index map[string][]string) map[string][]string {
+	result := map[string][]string{}
+	for _, code := range slices.Sorted(maps.Keys(a.Groups)) {
+		for _, name := range index[code] {
+			result[name] = append(result[name], code)
+		}
+	}
+	return result
+}
+
+// Existing legacy groups can be used as filters, but never as new grants.
+func LegacyRetailFilters(tx *gorm.DB, s *publication.Snapshot) ([]string, error) {
+	if s == nil {
+		return []string{}, nil
+	}
+	var codes []string
+	err := tx.Model(&model.User{}).Where("account_type=? AND organization_id=0", model.AccountPersonal).
+		Select("DISTINCT jsonb_array_elements_text(NULLIF(COALESCE(NULLIF(setting,''),'{}')::jsonb->'legacy_permissions'->'groups','null'::jsonb)) AS code").
+		Order("code").Scan(&codes).Error
+	if err != nil {
+		return nil, err
+	}
+	known := map[string]model.ModelGroupSpec{}
+	for _, g := range s.Groups {
+		known[g.Code] = g
+	}
+	legacy := resolveLegacyAccess(known, &dto.LegacyPermissions{Groups: codes})
+	return slices.Sorted(maps.Keys(legacy.Groups)), nil
+}
+
+// Apply membership before pagination. The SQL mirrors RetailAccessForUser,
+// including fail-closed migration of ambiguous empty arrays.
+func FilterRetailPermission(tx *gorm.DB, s *publication.Snapshot, code string) *gorm.DB {
+	if code == "" {
+		return tx
+	}
+	if s == nil {
+		return tx.Where("FALSE")
+	}
+	const data = "COALESCE(NULLIF(setting,''),'{}')::jsonb"
+	const pref = "(" + data + "->'permission_preferences')"
+	const granted = "jsonb_exists(" + data + "->'permission_groups',?)"
+	for _, g := range s.Groups {
+		if g.Code != code {
+			continue
+		}
+		if !g.Enabled {
+			return tx.Where("FALSE")
+		}
+		if !g.RetailDefault {
+			return tx.Where(granted, code)
+		}
+		const inherits = `(CASE WHEN ` + pref + ` IS NULL THEN
+ jsonb_array_length(COALESCE(NULLIF(` + data + `->'permission_groups','null'::jsonb),NULLIF(` + data + `->'legacy_permissions'->'groups','null'::jsonb),'[]')) > 0
+ ELSE NOT COALESCE((` + pref + `->>'closed')::boolean,false) OR COALESCE(jsonb_exists(` + pref + `->'inherited',?),false) END)
+ AND NOT COALESCE(jsonb_exists(` + pref + `->'excluded',?),false)`
+		return tx.Where("("+granted+" OR ("+inherits+"))", code, code, code)
+	}
+	if code != "auto" && !ratio_setting.ContainsGroupRatio(code) {
+		return tx.Where("FALSE")
+	}
+	return tx.Where("jsonb_exists("+data+"->'legacy_permissions'->'groups',?)", code)
 }

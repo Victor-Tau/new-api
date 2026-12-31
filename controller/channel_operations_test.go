@@ -59,6 +59,16 @@ func TestPlatformChannelDraft(t *testing.T) {
 	var saved model.Channel
 	require.NoError(t, db.First(&saved).Error)
 	require.Equal(t, constant.ChannelTypeAnthropic, saved.Type)
+	require.Equal(t, model.UnassignedChannelGroup, saved.Group)
+	require.NoError(t, db.AutoMigrate(&model.ModelGroupChannel{}))
+	links := []model.ModelGroupChannel{{ModelGroupID: 1, ChannelID: saved.Id}, {ModelGroupID: 2, ChannelID: saved.Id}}
+	require.NoError(t, db.Create(&links).Error)
+	require.True(t, save("PUT", fmt.Sprintf(`{"id":%d,"group":"forged"}`, saved.Id)))
+	var actual []model.ModelGroupChannel
+	require.NoError(t, db.Order("model_group_id").Find(&actual).Error)
+	assert.Equal(t, links, actual)
+	require.NoError(t, db.First(&saved, saved.Id).Error)
+	assert.Equal(t, model.UnassignedChannelGroup, saved.Group)
 	require.True(t, saved.ChannelInfo.IsMultiKey)
 	require.Equal(t, constant.MultiKeyModePolling, saved.ChannelInfo.MultiKeyMode)
 	require.Empty(t, saved.Key)

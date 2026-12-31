@@ -16,6 +16,8 @@ Status: implemented
 
 [充值优惠](../../../../controller/topup.go)独立读写原有档位和会员倍率。缺省叠加，关闭后取实付较低的一项。订单保留预定额度和付款金额。Creem 固定商品用[单次折扣码](https://docs.creem.io/api-reference/endpoint/create-discount-code)传递差额，创建失败即停止下单，避免按原价发起付款。
 
+[用户管理](../../../../model/retail_management.go)的每次变更只替换一种归属或调整一种资格。写入前在锁内读取完整规则，沿用价目表的版本校验，避免用户列表覆盖并发调价。未单独分配的账号按 default 筛选。[横向比较和用户预览](../../../../model/retail_preview.go)区分无报价和显式零价。比较列统一按一千输入 token 或一次调用展示。用户预览按实际授权的模型和渠道分别使用请求的服务等级、输入及输出量计算，保留逐项命中的倍率来源，最终价使用结算后的整数额度。预览不包含缓存、工具与多模态附加费。
+
 ## Alternatives considered
 
 - 在旧分组上继续叠加折扣可以保留按密钥报价，却会让权限调整、重试和切换密钥改变同一笔消费。
@@ -30,3 +32,4 @@ Status: implemented
 - [PostgreSQL 迁移和报价用例](../../../../model/user_growth_test.go)用 TestRetailMigrationFreezesLegacyDefaultRoute 和 TestRetailPricingAndDiscountOrder 核对重复启动、显式零价、供应商优先级和 100 美元经两种顺序折至 7.60 美元。
 - [跨组重试](../../../../relay/helper/price_test.go)及[异步结算](../../../../service/task_billing_test.go)核对钱包、预留、实扣和退款。[分域命令](../../../../controller/user_manage_test.go)检查平台权限、版本冲突及重载。[个人站数据库用例](../../../../model/domain_database_test.go)在重启后分别补写两次 Midjourney 消费与退款，独立日志库各保留一条等额记录。
 - [支付用例](../../../../controller/topup_quota_limit_test.go)检查两类优惠同时命中、单独命中和均未命中。Creem 以模拟 HTTPS 传输核对下单，未向真实商户发起付款。[页面测试](../../../../web/src/features/system-settings/billing/__tests__/retail-pricing.test.tsx)覆盖组设置、排序、大学生资格和独立充值开关。
+- ISS-109 的管理用例覆盖部分写入、分配替换与权限隔离。[转发用例](../../../../router/shared_relay_test.go)按同样的输入和输出量核对用户预览和钱包变动。

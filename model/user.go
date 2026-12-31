@@ -804,6 +804,7 @@ func (user *User) InsertWithTx(tx *gorm.DB, inviterId int) error {
 		if domain.Current() == domain.Retail {
 			settings := user.GetSetting()
 			settings.PermissionGroups = &[]string{}
+			settings.PermissionPreferences = &dto.PermissionPreferences{}
 			settings.LegacyPermissions = nil
 			user.SetSetting(settings)
 		} else if user.Setting == "" {
@@ -962,6 +963,11 @@ func (user *User) EditWithTx(tx *gorm.DB, updatePassword bool) error {
 	if err = lockForUpdate(tx).First(&current, user.Id).Error; err != nil {
 		return err
 	}
+	// Subscription and top-up group changes have their own writers. A
+	// previously opened profile must not undo a later VIP or plan change.
+	if domain.Current() == domain.Retail {
+		newUser.Group = current.Group
+	}
 	updates, err := manualUserGroupColumns(current, newUser.Group)
 	if err != nil {
 		return err
@@ -970,6 +976,8 @@ func (user *User) EditWithTx(tx *gorm.DB, updatePassword bool) error {
 		before := current.GetSetting()
 		after := before
 		after.PermissionGroups = newUser.PermissionGroups
+		// Legacy clients submit a complete replacement, including explicit clears.
+		after.PermissionPreferences = &dto.PermissionPreferences{Closed: true}
 		after.LegacyPermissions = nil
 		changed, err := mergeUserSetting(current.Setting, after, before)
 		if err != nil {

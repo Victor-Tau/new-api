@@ -18,9 +18,15 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { Row } from '@tanstack/react-table'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -29,6 +35,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import type { User } from '../../types'
 import { Administrators } from '../administrators'
 import { DataTableRowActions } from '../data-table-row-actions'
+import { UserAccess } from '../user-access'
 import { UsersDeleteDialog } from '../users-delete-dialog'
 import { UsersProvider, useUsers } from '../users-provider'
 
@@ -45,6 +52,19 @@ const target: User = {
 
 function mockVerification(scope: string, proofToken: string) {
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/user/access/options') {
+      return {
+        data: {
+          success: true,
+          data: {
+            version: 3,
+            groups: [],
+            prices: ['default', 'sale'],
+            discounts: [],
+          },
+        },
+      }
+    }
     if (url === '/api/verify/methods') {
       return {
         data: {
@@ -363,4 +383,59 @@ it('filters administrators independently and opens account status and permission
   )
   expect(await screen.findByRole('dialog', { name: 'ops-alice' })).toBeVisible()
   expect(screen.getByRole('option', { name: 'Enabled' })).toBeInTheDocument()
+})
+
+it('binds a batch price replacement to the selected accounts and submits just that field', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'owner', role: 100 })
+  const proof = mockVerification('admin.user.access', 'price-proof')
+  const post = vi.spyOn(api, 'post').mockResolvedValue(proof)
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  function TableLayout() {
+    const [mobile, setMobile] = useState(false)
+    return (
+      <>
+        <button type='button' onClick={() => setMobile(true)}>
+          Resize
+        </button>
+        <UserAccess
+          key={mobile ? 'cards' : 'table'}
+          users={[target, { ...target, id: 8 }]}
+        />
+      </>
+    )
+  }
+  renderInProvider(<TableLayout />)
+  const resize = screen.getByText('Resize')
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Access and pricing' })
+  )
+  await userEvent.selectOptions(
+    await screen.findByLabelText('Change one setting'),
+    'price'
+  )
+  await userEvent.selectOptions(screen.getByLabelText('Price group'), 'sale')
+  fireEvent.click(resize)
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Change price group' })
+  )
+  expect(put).not.toHaveBeenCalled()
+  await completeTwoFactorVerification()
+  const change = { ids: [2, 8], action: 'price', values: ['sale'], version: 3 }
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith(
+      '/api/user/access/pricing',
+      change,
+      expect.objectContaining({
+        singleUseAuthorization: true,
+        headers: { 'X-Security-Proof': 'price-proof' },
+      })
+    )
+  )
+  expect(post).toHaveBeenCalledWith(
+    '/api/verify',
+    expect.objectContaining({ scope: 'admin.user.access', context: change }),
+    expect.anything()
+  )
 })

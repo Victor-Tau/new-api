@@ -50,10 +50,6 @@ function renderDrawer() {
   const getUser = vi
     .spyOn(api, 'getUser')
     .mockResolvedValue({ success: true, data: user })
-  vi.spyOn(api, 'getGroups').mockResolvedValue({
-    success: true,
-    data: ['claude_opus', 'claude_fable'],
-  })
   vi.spyOn(api, 'getPermissionCatalog').mockResolvedValue({
     resources: [],
     roles: [],
@@ -123,8 +119,9 @@ describe('user growth points', () => {
     expect(screen.getByRole('textbox', { name: 'Growth points' })).toHaveValue(
       '600.25'
     )
-    expect(api.getGroups).toHaveBeenCalledWith('permissions')
-    expect(screen.getByText('claude_opus')).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: 'Access and pricing' })
+    ).toBeEnabled()
     expect(screen.queryByText('VIP1')).toBeNull()
     expect(adjust).toHaveBeenCalledWith(user.id, 600.25)
     expect(remark).toHaveValue('Unsaved remark')

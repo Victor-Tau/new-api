@@ -88,8 +88,16 @@ afterEach(() => {
 
 async function renderChannels() {
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/group/') {
-      return { data: { success: true, data: ['default', 'image'] } }
+    if (url === '/api/admin/model-groups') {
+      return {
+        data: {
+          success: true,
+          data: [
+            { name: 'default', code: 'default', channel_ids: [] },
+            { name: 'image', code: 'image', channel_ids: [imageChannel.id] },
+          ],
+        },
+      }
     }
     return {
       data: {
@@ -141,15 +149,19 @@ function getGroupFilterTrigger() {
 
 function lastGroupParam(get: ReturnType<typeof vi.spyOn>) {
   const params = get.mock.lastCall?.[1] as
-    | { params?: { group?: string } }
+    | { params?: { permission_group?: string } }
     | undefined
-  return params?.params?.group
+  return params?.params?.permission_group
 }
 
 it('shows a channel group named "image" verbatim in the filter and searches that group', async () => {
   const user = userEvent.setup()
   const { get, router } = await renderChannels()
 
+  expect(get).toHaveBeenCalledWith(
+    '/api/channel/',
+    expect.objectContaining({ params: expect.objectContaining({ p: 1 }) })
+  )
   await user.click(getGroupFilterTrigger())
   expect(
     await screen.findByRole('option', { name: '全部分组' })

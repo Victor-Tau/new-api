@@ -66,6 +66,12 @@ func SaveRouteDraft(c *gin.Context) {
 				next.ChannelInfo.MultiKeyMode = constant.MultiKeyMode(*patch.MultiKeyMode)
 			}
 		}
+		// Only the model-group editor owns associations. The legacy wire
+		// format requires a nonempty group even for unassigned channels.
+		next.Group = stored.Group
+		if create {
+			next.Group = model.UnassignedChannelGroup
+		}
 		if next.ChannelInfo.IsMultiKey && next.ChannelInfo.MultiKeyMode == "" {
 			next.ChannelInfo.MultiKeyMode = constant.MultiKeyModeRandom
 		}

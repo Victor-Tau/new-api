@@ -84,7 +84,7 @@ const BUSINESS_SECTIONS = [
   },
   {
     id: 'retail-pricing',
-    titleKey: 'Retail pricing',
+    titleKey: 'Retail price groups',
     build: (settings: BillingSettings) => (
       <RetailPricingSection
         key={settings.RetailPricing}
@@ -94,7 +94,7 @@ const BUSINESS_SECTIONS = [
   },
   {
     id: 'discounts',
-    titleKey: 'Discount groups',
+    titleKey: 'Consumption discounts',
     build: (settings: BillingSettings) => (
       <RetailPricingSection
         key={settings.RetailPricing}

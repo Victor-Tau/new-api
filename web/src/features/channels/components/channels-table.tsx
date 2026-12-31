@@ -53,7 +53,7 @@ import { siteKey } from '@/lib/site'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { getChannels, searchChannels, getGroups } from '../api'
+import { getChannels, searchChannels, getChannelGroups } from '../api'
 import {
   DEFAULT_PAGE_SIZE,
   CHANNEL_STATUS,
@@ -219,15 +219,15 @@ export function ChannelsTable() {
 
   // Fetch groups for filter
   const { data: groupsData } = useQuery({
-    queryKey: ['groups'],
-    queryFn: async () => requireServerSuccess(await getGroups()),
+    queryKey: ['enterprise', 'channel-permissions'],
+    queryFn: getChannelGroups,
   })
 
   const groupOptions = useMemo(
     () =>
-      (groupsData?.data || []).map((g) => ({
-        label: g,
-        value: g,
+      (groupsData || []).map((g) => ({
+        label: g.name,
+        value: g.code,
       })),
     [groupsData]
   )
@@ -262,7 +262,7 @@ export function ChannelsTable() {
           await searchChannels({
             keyword: globalFilter,
             model: modelFilter,
-            group:
+            permission_group:
               groupFilter.length > 0 && !groupFilter.includes('all')
                 ? groupFilter[0]
                 : undefined,
@@ -284,7 +284,7 @@ export function ChannelsTable() {
       } else {
         return requireServerSuccess(
           await getChannels({
-            group:
+            permission_group:
               groupFilter.length > 0 && !groupFilter.includes('all')
                 ? groupFilter[0]
                 : undefined,
@@ -310,14 +310,25 @@ export function ChannelsTable() {
 
   // Apply tag aggregation if tag mode is enabled
   const channels = useMemo(() => {
-    const rawChannels = data?.data?.items || []
+    const memberships = new Map<number, string[]>()
+    for (const group of groupsData ?? []) {
+      for (const id of group.channel_ids) {
+        const names = memberships.get(id) ?? []
+        names.push(group.code)
+        memberships.set(id, names)
+      }
+    }
+    const rawChannels = (data?.data?.items ?? []).map((channel) => ({
+      ...channel,
+      group: memberships.get(channel.id)?.join(',') ?? '',
+    }))
 
     if (enableTagMode && rawChannels.length > 0) {
       return aggregateChannelsByTag(rawChannels)
     }
 
     return rawChannels
-  }, [data, enableTagMode])
+  }, [data, enableTagMode, groupsData])
 
   const totalCount = data?.data?.total || 0
   const typeCounts = data?.data?.type_counts

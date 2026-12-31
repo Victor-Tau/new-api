@@ -424,7 +424,7 @@ func SearchUsers(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
 	sortOptions := model.NewUserSortOptions(c.Query("sort_by"), c.Query("sort_order"))
 	if domain.Current() == domain.Platform {
-		listManagedUsers(c, management.UserQuery{Page: pageInfo.Page, Size: pageInfo.PageSize, Sort: sortOptions, Keyword: keyword, Group: group, Status: status})
+		listManagedUsers(c, management.UserQuery{Page: pageInfo.Page, Size: pageInfo.PageSize, Sort: sortOptions, Keyword: keyword, Permission: c.Query("permission"), Price: c.Query("price"), Status: status})
 		return
 	}
 	users, total, err := model.SearchUsers(keyword, group, status, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), sortOptions)

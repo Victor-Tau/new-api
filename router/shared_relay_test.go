@@ -202,6 +202,13 @@ func TestSharedRelaySiteCutover(t *testing.T) {
 			site.ServeHTTP(rec, req)
 			return rec
 		}
+		// Preview the same published text request that the wallet settled.
+		policy := model.CurrentRetailPricing()
+		preview, err := policy.Preview(user, map[string]string{"B": "B"}, 2000, 1000, "")
+		require.NoError(t, err)
+		require.Len(t, preview, 1)
+		assert.Equal(t, 1.0, preview[0].Base)
+		assert.Equal(t, float64(logs[0].Quota)/common.QuotaPerUnit, preview[0].Final)
 		before := catalog("")
 		require.Equal(t, 200, before.Code, "%s", before.Body)
 		require.Equal(t, 1, strings.Count(before.Body.String(), `"id":"X"`))
@@ -543,6 +550,38 @@ func checkPermissionCatalog(t *testing.T, key model.Token, catalog func(string) 
 	assert.NotContains(t, rec.Body.String(), "Fable")
 	assert.Equal(t, 404, catalog("/Fable").Code)
 	assert.Equal(t, 404, catalog("/Alias").Code)
+	// Open A without granting it to a B-only key. The user level lists
+	// and playground see both groups after publication, but not the guest.
+	grant(`{"permission_groups":["claude_fable"]}`)
+	require.NoError(t, db.Model(&key).UpdateColumn("group", "claude_fable").Error)
+	s.Groups[0].RetailDefault = true
+	s.Groups[0].Public = false
+	check(key.UserId, "Fable")
+	s.Version++
+	apply()
+	check(key.UserId, "Opus", "Fable")
+	check(0)
+	assert.NotContains(t, catalog("").Body.String(), `"id":"Opus"`)
+	assert.Equal(t, 200, catalog("/Fable").Code)
+	change := model.RetailChange{IDs: []int{key.UserId}, Action: "exclude", Values: []string{"claude_opus"}}
+	require.NoError(t, change.Save())
+	check(key.UserId, "Fable")
+	for _, open := range []bool{false, true} {
+		s.Version++
+		s.Groups[0].RetailDefault = open
+		apply()
+		check(key.UserId, "Fable")
+	}
+	change.Action = "inherit"
+	require.NoError(t, change.Save())
+	check(key.UserId, "Opus", "Fable")
+	change.Action = "grant"
+	require.NoError(t, change.Save())
+	s.Version++
+	s.Groups[0].RetailDefault = false
+	apply()
+	check(key.UserId, "Opus", "Fable")
+	require.NoError(t, db.Model(&key).UpdateColumn("group", "claude_opus").Error)
 	s.Version++
 	s.Options[0].Value = `{"Fable":1}`
 	apply()

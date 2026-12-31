@@ -111,6 +111,7 @@ test('quick options and detailed settings share changes across tabs and save the
     setting: string
     settings: string
   }
+  expect(payload).not.toHaveProperty('group')
   expect(payload.auto_ban).toBe(0)
   expect(JSON.parse(payload.setting)).toMatchObject({
     pass_through_body_enabled: true,

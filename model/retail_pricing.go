@@ -162,10 +162,7 @@ func (r RetailRate) step(name string, vendor int) types.RetailStep {
 
 // Order only reorders eligible discounts. It must never grant membership.
 func (p *RetailPricing) rates(user User) []RetailRate {
-	customer, ok := p.Customers[user.Id]
-	if !ok {
-		customer.Price = "default"
-	}
+	customer := p.Customer(user.Id)
 	rates := make([]RetailRate, 0, 1+len(p.Discounts))
 	for _, r := range p.Prices {
 		if r.Name == customer.Price {
@@ -355,6 +352,10 @@ func saveRetailPricing(raw string) error {
 	}
 	requestPolicyOptionMutex.Lock()
 	defer requestPolicyOptionMutex.Unlock()
+	return saveRetailPricingLocked(p)
+}
+
+func saveRetailPricingLocked(p *RetailPricing) error {
 	// The domain writer lock admits a single personal process. Serialize edits
 	// from both settings pages and periodic reloads within that process.
 	current := retailPricing.Load()

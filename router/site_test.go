@@ -12,11 +12,13 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
@@ -63,6 +65,7 @@ func TestSiteDispatch(t *testing.T) {
 	engine.GET("/api/user/:id", echo)
 	engine.GET("/api/user/self", echo)
 	engine.GET("/api/unknown", echo)
+	registerChannelRoutes(engine.Group("/api"))
 	SetWebRouter(engine, WebAssets{IndexPage: []byte("console")})
 	handler := DispatchSite(engine)
 	request := func(method, path string) *httptest.ResponseRecorder {
@@ -72,6 +75,11 @@ func TestSiteDispatch(t *testing.T) {
 		assert.Empty(t, rec.Header().Get("Location"), path)
 		assert.Equal(t, path, r.RequestURI)
 		return rec
+	}
+	assertChannelRoutePermission(t, http.MethodGet, "/", authz.ChannelRead, controller.GetAllChannels)
+	assert.Equal(t, http.StatusUnauthorized, request("GET", "/platform/api/channel/?p=2&page_size=10&status=1").Code)
+	for _, path := range []string{"/platform/api/channel", "/retail/api/channel/", "/acme/api/channel/", "/platform/api/channel/missing/unknown"} {
+		assert.Equal(t, http.StatusNotFound, request("GET", path).Code, path)
 	}
 	for _, path := range []string{"/retail/", "/platform/setup", "/企业1/dashboard/overview", "/" + url.PathEscape("企业1") + "/dashboard/overview", "/acme/sign-in"} {
 		rec := request("GET", path)
@@ -536,5 +544,39 @@ func TestDomainDispatchIsolation(t *testing.T) {
 				assert.NotContains(t, w.Body.String(), "platform-shell")
 			}
 		}
+	}
+}
+
+func TestPlatformChannelListWithSitePrefix(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, i18n.Init())
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.Site{}, &model.UserSession{}, &model.Channel{}, &model.ModelGroup{}, &model.ModelGroupChannel{}))
+	platform := model.Site{Kind: model.SitePlatform, PathKey: []byte("platform"), SystemKey: new(model.SitePlatform), Status: "active"}
+	require.NoError(t, db.Create(&platform).Error)
+	account := model.User{Username: "channel-reader", AffCode: "channel-reader", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&account).Error)
+	session, err := service.CreateSiteLoginSession(platform.Binding(), account.Id, 0, "password", "127.0.0.1", "channels")
+	require.NoError(t, err)
+	channels := []model.Channel{{Name: "first", Type: 1, Group: "legacy", Status: 1}, {Name: "second", Type: 1, Group: "legacy", Status: 1}, {Name: "third", Type: 1, Group: "legacy", Status: 1}}
+	require.NoError(t, db.Create(&channels).Error)
+	group := model.ModelGroup{Code: "new-group", Name: "New group", Enabled: true, BaseRatio: 1}
+	require.NoError(t, db.Create(&group).Error)
+	for _, ch := range channels[:2] {
+		require.NoError(t, db.Create(&model.ModelGroupChannel{ModelGroupID: group.ID, ChannelID: ch.Id}).Error)
+	}
+	engine := gin.New()
+	engine.Use(siteRoute)
+	registerChannelRoutes(engine.Group("/api"))
+	handler := DispatchSite(engine)
+	for _, page := range []int{1, 2, 1} {
+		req := httptest.NewRequest("GET", fmt.Sprintf("/platform/api/channel/?p=%d&page_size=1&status=enabled&type=1&sort_by=id&sort_order=asc&permission_group=new-group", page), nil)
+		req.Header.Set("Authorization", "Bearer "+session.AccessToken)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		result := gjson.GetBytes(rec.Body.Bytes(), "data")
+		assert.EqualValues(t, 2, result.Get("total").Int())
+		assert.Equal(t, channels[page-1].Name, result.Get("items.0.name").String())
 	}
 }

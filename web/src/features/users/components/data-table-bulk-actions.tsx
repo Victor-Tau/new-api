@@ -16,11 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { type Table } from '@tanstack/react-table'
+import type { Table } from '@tanstack/react-table'
 
 import { DataTableBulkActions as BulkActionsToolbar } from '@/components/data-table'
 
-import { type User } from '../types'
+import type { User } from '../types'
+import { UserAccess } from './user-access'
 
 interface DataTableBulkActionsProps {
   table: Table<User>
@@ -29,7 +30,9 @@ interface DataTableBulkActionsProps {
 export function DataTableBulkActions({ table }: DataTableBulkActionsProps) {
   return (
     <BulkActionsToolbar table={table} entityName='user'>
-      <></>
+      <UserAccess
+        users={table.getSelectedRowModel().rows.map((row) => row.original)}
+      />
     </BulkActionsToolbar>
   )
 }

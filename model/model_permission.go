@@ -17,10 +17,11 @@ import (
 // GroupScope is platform draft data. The two consumers get the same resolved
 // public names in the approved snapshot, never a channel's upstream aliases.
 type GroupScope struct {
-	VendorID  int      `json:"vendor_id,omitempty"`
-	Whitelist []string `json:"whitelist,omitempty"`
-	Blacklist []string `json:"blacklist,omitempty"`
-	Public    bool     `json:"public,omitempty"`
+	VendorID      int      `json:"vendor_id,omitempty"`
+	Whitelist     []string `json:"whitelist,omitempty"`
+	Blacklist     []string `json:"blacklist,omitempty"`
+	RetailDefault bool     `json:"retail_default,omitempty"`
+	Public        bool     `json:"public,omitempty"`
 }
 
 const groupScopePrefix = "ModelPermissionScope:"
@@ -179,7 +180,7 @@ func loadScopes(tx *gorm.DB, specs []ModelGroupSpec) error {
 
 func saveScope(tx *gorm.DB, g *ModelGroupSpec) error {
 	if g.VendorID == 0 {
-		if len(g.Whitelist) > 0 || len(g.Blacklist) > 0 || g.Public {
+		if len(g.Whitelist) > 0 || len(g.Blacklist) > 0 || g.Public || g.RetailDefault {
 			return ErrOrganizationInput
 		}
 		return nil
@@ -352,7 +353,7 @@ func (cat *PermissionCatalog) checkMembership(groups []ModelGroupSpec, channels 
 		}
 		seen[group.Code] = true
 		if group.VendorID == 0 {
-			if group.Public || len(group.Whitelist) > 0 || len(group.Blacklist) > 0 {
+			if group.Public || group.RetailDefault || len(group.Whitelist) > 0 || len(group.Blacklist) > 0 {
 				return ErrOrganizationInput
 			}
 			continue

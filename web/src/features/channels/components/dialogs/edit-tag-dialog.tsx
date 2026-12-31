@@ -18,12 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
-import { GroupBadge } from '@/components/group-badge'
 import { JsonCodeEditor } from '@/components/json-code-editor'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
@@ -35,12 +34,7 @@ import { Separator } from '@/components/ui/separator'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
-import {
-  editTagChannels,
-  getTagModels,
-  getAllModels,
-  getGroups,
-} from '../../api'
+import { editTagChannels, getTagModels, getAllModels } from '../../api'
 import { channelsQueryKeys } from '../../lib'
 import type { TagOperationParams } from '../../types'
 import { useChannels } from '../channels-provider'
@@ -50,17 +44,22 @@ type EditTagDialogProps = {
   onOpenChange: (open: boolean) => void
 }
 
-export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
+export function EditTagDialog(props: EditTagDialogProps) {
+  const { currentTag } = useChannels()
+  if (!props.open || !currentTag) return null
+  return <TagEditor key={currentTag} {...props} />
+}
+
+function TagEditor({ open, onOpenChange }: EditTagDialogProps) {
   const { t } = useTranslation()
   const { currentTag } = useChannels()
   const queryClient = useQueryClient()
 
   // Form state
-  const [newTag, setNewTag] = useState('')
-  const [selectedModels, setSelectedModels] = useState<string[]>([])
+  const [newTag, setNewTag] = useState(currentTag ?? '')
+  const [editedModels, setSelectedModels] = useState<string[]>()
   const [customModel, setCustomModel] = useState('')
   const [modelMapping, setModelMapping] = useState('')
-  const [selectedGroups, setSelectedGroups] = useState<string[]>([])
   const [isSubmitting, setIsSubmitting] = useState(false)
 
   // Fetch tag models
@@ -80,34 +79,11 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
     enabled: open,
   })
 
-  // Fetch groups
-  const { data: groupsData } = useQuery({
-    queryKey: ['groups'],
-    queryFn: async () => requireServerSuccess(await getGroups()),
-    enabled: open,
-  })
-
   const availableModels =
     allModelsData?.data?.map((m) => m.id).filter(Boolean) || []
-  const availableGroups = groupsData?.data || []
 
-  // Initialize form when tag changes
-  useEffect(() => {
-    if (open && currentTag) {
-      setNewTag(currentTag)
-      setModelMapping('')
-      setSelectedGroups([])
-      setCustomModel('')
-
-      // Load tag models
-      if (tagModelsData?.data) {
-        const models = tagModelsData.data.split(',').filter(Boolean)
-        setSelectedModels(models)
-      } else {
-        setSelectedModels([])
-      }
-    }
-  }, [open, currentTag, tagModelsData])
+  const selectedModels =
+    editedModels ?? tagModelsData?.data?.split(',').filter(Boolean) ?? []
 
   const handleAddCustomModel = () => {
     if (!customModel.trim()) return
@@ -133,12 +109,6 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
     setSelectedModels(selectedModels.filter((m) => m !== model))
   }
 
-  const handleToggleGroup = (group: string) => {
-    setSelectedGroups((prev) =>
-      prev.includes(group) ? prev.filter((g) => g !== group) : [...prev, group]
-    )
-  }
-
   const validateForm = () => {
     // Validate model mapping if provided
     if (modelMapping.trim()) {
@@ -158,10 +128,7 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
 
     // Check if anything changed
     const hasChanges =
-      newTag !== currentTag ||
-      modelMapping.trim() ||
-      selectedModels.length > 0 ||
-      selectedGroups.length > 0
+      newTag !== currentTag || modelMapping.trim() || selectedModels.length > 0
 
     if (!hasChanges) {
       toast.warning(t('No changes to save'))
@@ -182,10 +149,6 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
 
       if (selectedModels.length > 0) {
         params.models = selectedModels.join(',')
-      }
-
-      if (selectedGroups.length > 0) {
-        params.groups = selectedGroups.join(',')
       }
 
       const response = await editTagChannels(
@@ -389,30 +352,6 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
               >
                 {t('No Change')}
               </Button>
-            </div>
-          </div>
-
-          <Separator />
-
-          {/* Groups */}
-          <div className='space-y-2'>
-            <Label>
-              {t('Groups')}
-              <span className='text-muted-foreground ml-2 text-xs'>
-                {t("(Override all channels' groups)")}
-              </span>
-            </Label>
-            <div className='flex min-h-[60px] flex-wrap gap-2 rounded-md border p-3'>
-              {availableGroups.map((group) => (
-                <GroupBadge
-                  key={group}
-                  group={group}
-                  className={`cursor-pointer rounded-sm transition-opacity hover:opacity-70 ${
-                    selectedGroups.includes(group) ? 'bg-muted/70 px-1' : ''
-                  }`}
-                  onClick={() => handleToggleGroup(group)}
-                />
-              ))}
             </div>
           </div>
         </div>

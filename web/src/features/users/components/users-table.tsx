@@ -30,12 +30,9 @@ import {
 } from '@/components/data-table'
 import { useMediaQuery } from '@/hooks'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
-import {
-  createServerError,
-  requireServerSuccess,
-} from '@/lib/server-error-message'
+import { createServerError } from '@/lib/server-error-message'
 
-import { getGroups, getUsers, searchUsers } from '../api'
+import { accessOptions, getUsers, searchUsers } from '../api'
 import { USER_STATUS, getUserStatusOptions, isUserDeleted } from '../constants'
 import type { User, UserSortBy } from '../types'
 import { DataTableBulkActions } from './data-table-bulk-actions'
@@ -48,7 +45,6 @@ const USER_SORTABLE_COLUMNS = new Set<UserSortBy>([
   'id',
   'username',
   'quota',
-  'group',
   'created_at',
   'last_login_at',
 ])
@@ -79,23 +75,23 @@ export function UsersTable() {
     globalFilter: { enabled: true, key: 'filter' },
     columnFilters: [
       { columnId: 'status', searchKey: 'status', type: 'array' },
-      { columnId: 'group', searchKey: 'group', type: 'array' },
+      { columnId: 'permission', searchKey: 'permission', type: 'array' },
+      { columnId: 'price', searchKey: 'price', type: 'array' },
     ],
   })
   const statusFilter =
     (columnFilters.find((filter) => filter.id === 'status')?.value as
       | string[]
       | undefined) ?? []
-  const groupFilter =
-    (columnFilters.find((filter) => filter.id === 'group')?.value as
-      | string[]
-      | undefined) ?? []
-
-  const { data: groupsData } = useQuery({
-    queryKey: ['groups'],
-    queryFn: async () => requireServerSuccess(await getGroups()),
-    staleTime: 5 * 60 * 1000,
-  })
+  const selected = (id: string) =>
+    (
+      columnFilters.find((filter) => filter.id === id)?.value as
+        | string[]
+        | undefined
+    )?.[0]
+  const permission = selected('permission')
+  const price = selected('price')
+  const { data: options } = useQuery(accessOptions)
 
   const sortParams = useMemo(() => {
     const activeSort = sorting[0]
@@ -127,13 +123,14 @@ export function UsersTable() {
       pagination.pageSize,
       globalFilter,
       statusFilter,
-      groupFilter,
+      permission,
+      price,
       sortParams,
       refreshTrigger,
     ],
     queryFn: async () => {
       const hasFilter = globalFilter?.trim()
-      const hasColumnFilter = statusFilter.length > 0 || groupFilter.length > 0
+      const hasColumnFilter = statusFilter.length > 0 || permission || price
       const params = {
         p: pagination.pageIndex + 1,
         page_size: pagination.pageSize,
@@ -146,7 +143,8 @@ export function UsersTable() {
               ...params,
               keyword: globalFilter,
               status: statusFilter[0] ?? '',
-              group: groupFilter[0] ?? '',
+              permission,
+              price,
             })
           : await getUsers(params)
 
@@ -170,6 +168,7 @@ export function UsersTable() {
   const { table } = useDataTable({
     data: users,
     columns,
+    getRowId: (row) => String(row.id),
     enableRowSelection: true,
     columnFilters,
     globalFilter,
@@ -222,11 +221,27 @@ export function UsersTable() {
             singleSelect: true,
           },
           {
-            columnId: 'group',
-            title: t('User Group'),
-            options: (groupsData?.data ?? []).map((group) => ({
-              label: group,
-              value: group,
+            columnId: 'permission',
+            title: t('Permission groups'),
+            options: [
+              ...(options?.groups ?? []).map((g) => ({
+                label: g.name,
+                value: g.code,
+              })),
+              ...(options?.legacy ?? []).map((code) => ({
+                label: `${code} · ${t('Legacy access')}`,
+                value: code,
+              })),
+            ],
+            singleSelect: true,
+            translateOptionLabels: false,
+          },
+          {
+            columnId: 'price',
+            title: t('Price group'),
+            options: (options?.prices ?? []).map((name) => ({
+              label: name,
+              value: name,
             })),
             singleSelect: true,
             translateOptionLabels: false,

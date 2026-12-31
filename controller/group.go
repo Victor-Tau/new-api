@@ -16,7 +16,7 @@ import (
 )
 
 func GetGroups(c *gin.Context) {
-	// Subscription upgrades and account filters still use billing names.
+	// Subscription upgrades and top-ups still use billing names.
 	// The permissions editor explicitly requests the separate published set.
 	if c.Query("scope") != "" {
 		if domain.Current() != domain.Retail || c.Query("scope") != "permissions" || len(c.QueryArray("scope")) != 1 {

@@ -83,7 +83,10 @@ type DynamicPricingBreakdownProps = {
   compact?: boolean
   priceOptions?: Pick<
     DynamicPriceOptions,
-    'showRechargePrice' | 'priceRate' | 'usdExchangeRate'
+    | 'showRechargePrice'
+    | 'priceRate'
+    | 'usdExchangeRate'
+    | 'groupRatioMultiplier'
   >
 }
 

@@ -5,7 +5,9 @@ import (
 	"math"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/publication"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -21,13 +23,14 @@ type ExportUser struct {
 }
 
 type UserQuery struct {
-	Before  int
-	Page    int
-	Size    int
-	Sort    model.UserSortOptions
-	Keyword string
-	Group   string
-	Status  *int
+	Before     int
+	Page       int
+	Size       int
+	Sort       model.UserSortOptions
+	Keyword    string
+	Permission string
+	Price      string
+	Status     *int
 }
 
 type StateChange struct {
@@ -194,7 +197,11 @@ func customer(u *model.User) gin.H {
 
 func users(tx *gorm.DB, q UserQuery) (*common.PageInfo, error) {
 	page := &common.PageInfo{Page: q.Page, PageSize: q.Size}
-	users, total, err := model.SearchRetailUsers(tx, q.Keyword, q.Group, q.Status, page.GetStartIdx(), q.Size, q.Sort)
+	snapshot, _ := publication.Current()
+	policy := model.CurrentRetailPricing()
+	query := model.FilterRetailPrice(tx, policy, q.Price)
+	query = service.FilterRetailPermission(query, snapshot, q.Permission)
+	users, total, err := model.SearchRetailUsers(query, q.Keyword, "", q.Status, page.GetStartIdx(), q.Size, q.Sort)
 	if err != nil {
 		return nil, err
 	}
@@ -206,10 +213,24 @@ func users(tx *gorm.DB, q UserQuery) (*common.PageInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	var available map[string][]string
+	if snapshot != nil {
+		available, err = model.RetailModelIndex(tx)
+		if err != nil {
+			return nil, err
+		}
+	}
 	items := make([]gin.H, 0, len(users))
 	for _, u := range users {
 		row := customer(u)
 		row["growth_amount"] = growth[u.Id]
+		settings := u.GetSetting()
+		access := service.RetailAccessForUser(snapshot, u.Id, u.Group, settings)
+		row["effective_groups"] = access.Groups
+		_, row["review_permissions"] = model.RetailPreferences(settings)
+		row["price_group"] = policy.Customer(u.Id).Price
+		row["active_discounts"] = policy.ActiveDiscounts(*u)
+		row["model_count"] = len(access.Models(available))
 		items = append(items, row)
 	}
 	page.SetItems(items)
@@ -241,7 +262,10 @@ func exportUsers(tx *gorm.DB, q UserQuery) ([]ExportUser, error) {
 	if q.Before > 0 {
 		tx = tx.Where("id < ?", q.Before)
 	}
-	users, _, err := model.SearchRetailUsers(tx, q.Keyword, q.Group, q.Status, 0, ExportBatchSize, model.NewUserSortOptions("id", "desc"))
+	snapshot, _ := publication.Current()
+	tx = service.FilterRetailPermission(tx, snapshot, q.Permission)
+	tx = model.FilterRetailPrice(tx, model.CurrentRetailPricing(), q.Price)
+	users, _, err := model.SearchRetailUsers(tx, q.Keyword, "", q.Status, 0, ExportBatchSize, model.NewUserSortOptions("id", "desc"))
 	if err != nil {
 		return nil, err
 	}

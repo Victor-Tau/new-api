@@ -47,6 +47,7 @@ export type ModelGroup = {
   vendor_name?: string
   whitelist?: string[] | null
   blacklist?: string[] | null
+  retail_default?: boolean
   public?: boolean
   version: number
   models: string[]
@@ -185,12 +186,8 @@ export const groupSchema = z.object({
   whitelist: z.array(z.string()),
   blacklist: z.array(z.string()),
   public: z.boolean(),
-  channel_ids: z
-    .string()
-    .refine(
-      (v) => splitList(v).every((id) => isQuota(id) && Number(id) > 0),
-      'Enter positive channel IDs.'
-    ),
+  retail_default: z.boolean(),
+  channel_ids: z.array(z.string().regex(/^[1-9]\d*$/)),
   reason: reasonField,
 })
 

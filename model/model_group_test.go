@@ -275,7 +275,7 @@ func TestPermissionGroupsResolveBeforeUnionAndPreserveLegacyPricing(t *testing.T
 	require.NoError(t, db.Create(&channels).Error)
 	first, err := SaveModelGroup(actor, ModelGroupSpec{ModelGroup: ModelGroup{Code: "A", Name: "A", BaseRatio: 0.75, Enabled: true}, Models: []string{"opus"}, ChannelIDs: []int{1}})
 	require.NoError(t, err)
-	first.GroupScope = GroupScope{VendorID: 1, Blacklist: []string{"fable"}}
+	first.GroupScope = GroupScope{VendorID: 1, RetailDefault: true, Blacklist: []string{"fable"}}
 	first.BaseRatio = 1
 	_, err = SaveModelGroup(actor, *first)
 	require.ErrorIs(t, err, ErrOrganizationInput)
@@ -288,6 +288,7 @@ func TestPermissionGroupsResolveBeforeUnionAndPreserveLegacyPricing(t *testing.T
 	_, err = SaveModelGroup(actor, b)
 	require.ErrorIs(t, err, ErrOrganizationInput)
 	b.Whitelist = []string{"fable"}
+	b.ChannelIDs = []int{1, 2}
 	_, err = SaveModelGroup(actor, b)
 	require.NoError(t, err)
 	groups, err := ListModelGroups(db)
@@ -301,6 +302,35 @@ func TestPermissionGroupsResolveBeforeUnionAndPreserveLegacyPricing(t *testing.T
 	assert.True(t, isChannelEnabledForGroupModelDB("B", "fable", 2))
 	assert.True(t, isChannelEnabledForGroupModelDB("old", "opus", 1))
 	assert.False(t, isChannelEnabledForGroupModelDB("old", "fable", 1))
+	require.True(t, groups[0].RetailDefault)
+	require.False(t, groups[0].Public)
+	require.False(t, groups[1].RetailDefault)
+	matrix, err := RetailMatrix(db)
+	require.NoError(t, err)
+	require.Len(t, matrix, 3)
+	for _, row := range matrix {
+		if row.Model == "opus" {
+			require.NotNil(t, row.Base)
+			assert.Zero(t, *row.Base)
+		}
+		if row.Model == "claude-guess" {
+			assert.Nil(t, row.Base)
+		}
+	}
+	groups[0].ChannelIDs = []int{}
+	_, err = SaveModelGroup(actor, groups[0])
+	require.NoError(t, err)
+	groups, err = ListModelGroups(db)
+	require.NoError(t, err)
+	require.NoError(t, InstallRetailAbilities(db, channels, groups, legacy, cat))
+	assert.False(t, isChannelEnabledForGroupModelDB("A", "opus", 1))
+	assert.True(t, isChannelEnabledForGroupModelDB("B", "fable", 1))
+	aRoutes, err := ModelGroupRoutes(db, groups[0].ID)
+	require.NoError(t, err)
+	assert.Empty(t, aRoutes)
+	bRoutes, err := ModelGroupRoutes(db, groups[1].ID)
+	require.NoError(t, err)
+	assert.Len(t, bRoutes, 2)
 	require.NoError(t, db.Model(&Model{}).Where("model_name=?", "fable").Update("vendor_id", 2).Error)
 	groups, err = ListModelGroups(db)
 	require.NoError(t, err)

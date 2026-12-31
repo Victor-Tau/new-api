@@ -80,7 +80,7 @@ func PlatformModelGroups(c *gin.Context) {
 }
 
 func permissionGroupResponse(g model.ModelGroupSpec) gin.H {
-	return gin.H{"id": g.ID, "name": g.Name, "code": g.Code, "enabled": g.Enabled, "version": g.Version, "channel_ids": g.ChannelIDs, "models": g.Models, "vendor_id": g.VendorID, "whitelist": g.Whitelist, "blacklist": g.Blacklist, "public": g.Public}
+	return gin.H{"id": g.ID, "name": g.Name, "code": g.Code, "enabled": g.Enabled, "version": g.Version, "channel_ids": g.ChannelIDs, "models": g.Models, "vendor_id": g.VendorID, "whitelist": g.Whitelist, "blacklist": g.Blacklist, "public": g.Public, "retail_default": g.RetailDefault}
 }
 
 func ModelGroupChoices(c *gin.Context) {
@@ -96,4 +96,25 @@ func ModelGroupChoices(c *gin.Context) {
 		}
 	}
 	common.ApiSuccess(c, out)
+}
+
+func ModelGroupChannels(c *gin.Context) {
+	var channels []struct {
+		ID   int    `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := model.DB.WithContext(c.Request.Context()).Model(&model.Channel{}).Select("id", "name").Order("id").Find(&channels).Error; err != nil {
+		organizationFailure(c, err)
+		return
+	}
+	common.ApiSuccess(c, channels)
+}
+
+func ModelGroupMatrix(c *gin.Context) {
+	rows, err := model.RetailMatrix(model.DB.WithContext(c.Request.Context()))
+	if err != nil {
+		organizationFailure(c, err)
+		return
+	}
+	common.ApiSuccess(c, rows)
 }

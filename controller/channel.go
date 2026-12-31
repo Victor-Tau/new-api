@@ -283,6 +283,9 @@ func listChannels(c *gin.Context, pageInfo *common.PageInfo, search bool) {
 	sortOptions := model.NewChannelSortOptions(c.Query("sort_by"), c.Query("sort_order"), idSort)
 	tagMode, _ := strconv.ParseBool(c.Query("tag_mode"))
 	query := model.ApplyChannelGroupFilter(model.DB.Model(&model.Channel{}), c.Query("group"))
+	if code := c.Query("permission_group"); code != "" {
+		query = query.Where("id IN (?)", model.DB.Table("model_group_channels AS a").Select("a.channel_id").Joins("JOIN model_groups g ON g.id = a.model_group_id").Where("g.code = ?", code))
+	}
 	if search {
 		query = model.ApplyChannelSearchFilter(query, c.Query("keyword"), c.Query("model"), tagMode)
 	}
@@ -946,7 +949,7 @@ func EditTagChannels(c *gin.Context) {
 			return
 		}
 	}
-	err = model.EditChannelByTag(channelTag.Tag, channelTag.NewTag, channelTag.ModelMapping, channelTag.Models, channelTag.Groups, channelTag.Priority, channelTag.Weight, channelTag.ParamOverride, channelTag.HeaderOverride)
+	err = model.EditChannelByTag(channelTag.Tag, channelTag.NewTag, channelTag.ModelMapping, channelTag.Models, nil, channelTag.Priority, channelTag.Weight, channelTag.ParamOverride, channelTag.HeaderOverride)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -1569,6 +1572,7 @@ func CopyChannel(c *gin.Context) {
 	clone.Id = 0     // let DB auto-generate
 	clone.CreatedTime = common.GetTimestamp()
 	clone.Name = origin.Name + suffix
+	clone.Group = model.UnassignedChannelGroup
 	clone.TestTime = 0
 	clone.ResponseTime = 0
 	if resetBalance {

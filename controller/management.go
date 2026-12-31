@@ -49,6 +49,12 @@ func init() {
 	}
 	accounts := authz.RetailAccounts
 	read, write := authz.RetailBillingRead, authz.RetailBillingWrite
+	bind("AccessOptions", "GET", "/api/user/access/options", "", authz.RetailRead, admin, RetailAccessOptions)
+	bind("AccessImpact", "GET", "/api/user/access/impact", "code", authz.RetailRead, root, RetailAccessImpact)
+	bind("AccessDetail", "GET", "/api/user/:id/access", "prompt completion tier", authz.RetailRead, admin, RetailAccessDetail)
+	bind("AccessKeys", "GET", "/api/user/:id/keys", "", accounts, admin, RetailKeys)
+	bind("ChangeAccess", "PUT", "/api/user/access", "", accounts, admin, ChangeRetailAccess)
+	bind("ChangePricing", "PUT", "/api/user/access/pricing", "", write, admin, ChangeRetailAccess)
 	bind("CreateUser", "POST", "/api/user/", "", accounts, admin, CreateUser)
 	bind("UpdateUser", "PUT", "/api/user/", "", accounts, admin, UpdateUser)
 	bind("DeleteUser", "DELETE", "/api/user/:id", "", accounts, admin, DeleteUser)
@@ -211,6 +217,14 @@ func checkAccountCommand(name string) func(gin.Params, []byte) (int, *service.Ve
 		var op string
 		var details any
 		switch name {
+		case "ChangeAccess", "ChangePricing":
+			var change model.RetailChange
+			if common.DecodeStrictJSON(bytes.NewReader(body), &change) != nil || !change.Valid() || change.Pricing() != (name == "ChangePricing") {
+				return 0, nil, model.ErrOrganizationInput
+			}
+			id = change.IDs[0]
+			details = change
+			op = service.VerificationScopeRetailAccess
 		case "CreateUser", "UpdateUser":
 			var user model.User
 			if common.Unmarshal(body, &user) != nil || user.AdminPermissions != nil || user.Role != 0 && user.Role != common.RoleCommonUser {

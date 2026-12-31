@@ -121,14 +121,46 @@ function page(
       if (url.endsWith('/members') && options.members) {
         return options.members(url, Number(params?.p))
       }
+      if (url === '/api/user/access/impact?code=chat') {
+        return { eligible: { chat: 3 }, defaults: {}, review: 1 }
+      }
+      if (url === '/api/admin/model-groups/matrix') {
+        return [
+          {
+            vendor: 'Vendor A',
+            vendor_id: 8,
+            model: 'chat-mini',
+            channels: [6],
+            base: 0,
+            unit: 'request',
+          },
+          {
+            vendor: 'Vendor A',
+            vendor_id: 8,
+            model: 'chat-large',
+            channels: [6],
+            base: null,
+            unit: 'request',
+          },
+        ]
+      }
       if (url === '/api/option/publication') {
         return {
           expected_version: 4,
           checksum: 'digest',
           latest: { expires_at: 0 },
           delivery: [{ target: 'enterprise', applied_at: 0, status: 409 }],
-          draft: [{ target: 'relay', channels: [{ id: 6 }] }],
+          draft: [
+            { target: 'relay', channels: [{ id: 6 }] },
+            { target: 'retail', groups: [{ ...group, retail_default: true }] },
+          ],
         }
+      }
+      if (url === '/api/admin/model-groups/channels') {
+        return [
+          { id: 6, name: 'Primary' },
+          { id: 9, name: 'Backup' },
+        ]
       }
       if (url === '/api/admin/model-groups/choices') {
         return [
@@ -731,7 +763,13 @@ test('saving a permission group preserves its vendor and removes all channels wi
   expect(
     await dialog.findByRole('option', { name: 'Vendor A' })
   ).toBeInTheDocument()
-  await user.clear(dialog.getByLabelText('Channel IDs'))
+  await user.click(
+    dialog.getByRole('switch', { name: 'Open to personal users by default' })
+  )
+  const picker = dialog.getByLabelText('Search by channel name or ID')
+  await user.click(picker)
+  await user.type(picker, 'Primary')
+  await user.click(await screen.findByRole('option', { name: /Primary/ }))
   await user.type(dialog.getByLabelText('Reason'), 'Route retired')
   await user.click(dialog.getByRole('button', { name: 'Save' }))
   await waitFor(() =>
@@ -742,6 +780,7 @@ test('saving a permission group preserves its vendor and removes all channels wi
         version: 2,
         vendor_id: 8,
         channel_ids: [],
+        retail_default: true,
         whitelist: ['chat-mini'],
         blacklist: [],
       }),
@@ -824,6 +863,7 @@ test('a platform root confirms the reviewed configuration and can see a failed s
   await user.click(screen.getByRole('button', { name: 'Review configuration' }))
   const confirm = within(await screen.findByRole('alertdialog'))
   expect(confirm.getByText(/"id": 6/)).toBeInTheDocument()
+  expect(await confirm.findByText(/Grant to 3 users/)).toBeVisible()
   expect(write).not.toHaveBeenCalled()
   await user.click(confirm.getByRole('button', { name: 'Publish' }))
   await waitFor(() =>
@@ -834,4 +874,15 @@ test('a platform root confirms the reviewed configuration and can see a failed s
       { action: 'publish_policy', organizationID: 0 }
     )
   )
+})
+
+test('the vendor matrix distinguishes free routes from denied models and opens the same editor', async () => {
+  const { user } = page({ section: 'model-groups' })
+  await user.click(
+    await screen.findByRole('tab', { name: 'Permission matrix' })
+  )
+  expect(await screen.findByText('Authorized')).toBeVisible()
+  expect(screen.getByText('No access')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: /Chat · chat-mini/ }))
+  expect(await screen.findByLabelText('Group code')).toHaveValue('chat')
 })
