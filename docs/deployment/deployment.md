@@ -1,14 +1,14 @@
 # 部署指南
 
-1.1.1 使用[四服务 Docker 安装](#四服务-docker-安装)。运行参数见[环境变量](./environment-variables.md)。服务端发布目标为 Linux amd64。
+1.2.0 使用[四服务 Docker 安装](#四服务-docker-安装)。运行参数见[环境变量](./environment-variables.md)。服务端发布目标为 Linux amd64。
 
 ## 四服务 Docker 安装
 
-新安装只使用空库。已有 v1.0.0 或 v1.1.0 实例请按[升级步骤](#在线升级)保留数据。从 0.x 切换时，保留原版数据与配置的独立备份，禁止把 0.x 数据卷、连接或整份环境文件交给新进程。安装需要 Linux amd64、Docker Compose v2（支持 `up --wait`）、Bash 和支持 Ed25519 的 OpenSSL。准备三个独立 HTTPS 域名和仓库外尚不存在的安装目录。安装目录包含私钥，须放在网站根目录之外。每个服务只运行一个实例。
+新安装只使用空库。已有 v1.0.0、v1.1.0 或 v1.1.1 实例请按[升级步骤](#在线升级)保留数据。从 0.x 切换时，保留原版数据与配置的独立备份，禁止把 0.x 数据卷、连接或整份环境文件交给新进程。安装需要 Linux amd64、Docker Compose v2（支持 `up --wait`）、Bash 和支持 Ed25519 的 OpenSSL。准备三个独立 HTTPS 域名和仓库外尚不存在的安装目录。安装目录包含私钥，须放在网站根目录之外。每个服务只运行一个实例。
 
 ### 使用发布包
 
-从[本仓库 Releases](https://github.com/Victor-Tau/new-api/releases)下载同一版本的 `install.sh` 和 `new-api-customer-v1.1.1.tar.gz`，核对资产摘要。仓库中的 [install.sh](../../deploy/install.sh) 是发布模板，正式安装器由工作流写入版本、校验值和初始化脚本。安装器还需要 `curl`、`sha256sum` 和 `base64`。
+从[本仓库 Releases](https://github.com/Victor-Tau/new-api/releases)下载同一版本的 `install.sh` 和 `new-api-customer-v1.2.0.tar.gz`，核对资产摘要。仓库中的 [install.sh](../../deploy/install.sh) 是发布模板，正式安装器由工作流写入版本、校验值和初始化脚本。安装器还需要 `curl`、`sha256sum` 和 `base64`。
 
 ```sh
 sh install.sh /srv/new-api-1 https://admin.example.com https://user.example.com https://biz.example.com
@@ -18,20 +18,20 @@ sh install.sh /srv/new-api-1 https://admin.example.com https://user.example.com 
 
 ### Docker
 
-需要手动预载镜像时，从同一 Release 下载 Docker 镜像包和同名 `.sha256` 文件，在下载目录执行以下命令。再将导入的镜像名 `ghcr.io/victor-tau/new-api:v1.1.1` 作为[仓库脚本](#使用仓库脚本)的镜像参数。数据库镜像也须提前准备。
+需要手动预载镜像时，从同一 Release 下载 Docker 镜像包和同名 `.sha256` 文件，在下载目录执行以下命令。再将导入的镜像名 `ghcr.io/victor-tau/new-api:v1.2.0` 作为[仓库脚本](#使用仓库脚本)的镜像参数。数据库镜像也须提前准备。
 
 ```sh
-tag=v1.1.1
+tag=v1.2.0
 archive="new-api-docker-$tag-linux-amd64.tar.gz"
 sha256sum -c "$archive.sha256" && docker load -i "$archive"
 ```
 
 ### 使用仓库脚本
 
-准备已核实的 1.1.1 镜像，在仓库根目录运行[安装脚本](../../scripts/domain-stack)。下例使用本地镜像名 `new-api:1.1.1`，也可以传入完整镜像摘要。两种安装方式最后三个参数依次为平台、个人、企业的独立 HTTPS 来源，用小写域名，不含路径或尾斜杠。
+准备已核实的 1.2.0 镜像，在仓库根目录运行[安装脚本](../../scripts/domain-stack)。下例使用本地镜像名 `new-api:1.2.0`，也可以传入完整镜像摘要。两种安装方式最后三个参数依次为平台、个人、企业的独立 HTTPS 来源，用小写域名，不含路径或尾斜杠。
 
 ```bash
-scripts/domain-stack init /srv/new-api-1 new-api:1.1.1 \
+scripts/domain-stack init /srv/new-api-1 new-api:1.2.0 \
   https://admin.example.com https://user.example.com https://biz.example.com
 ```
 
