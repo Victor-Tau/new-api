@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-[宿主协调器](../../../../internal/update/stack_host_linux.go)作为独立的运维进程运行。固定路径的 Unix 套接字只出现在平台只读身份目录中。控制台沿用平台超级管理员会话、同源限制和绑定动作及目标版本的一次性验证，见[管理边界](./2026-12-30-management-commands.md)和 [OWASP 操作授权指南](https://cheatsheetseries.owasp.org/cheatsheets/Transaction_Authorization_Cheat_Sheet.html)。调用者不能传路径、仓库、镜像地址、网关命令或数据库名。安装目录用文件锁互斥。手动网关操作与整批安装互斥。[更新弹窗](../../../../web/src/features/system-update/system-update-dialog.tsx)在服务离线时只轮询，凭持久化任务号核对结果。已登记网关只有超级管理员可探测，读取远端运行进程版本，避免把本次安装包的版本误作已部署版本。
+[宿主协调器](../../../../internal/update/stack_host_linux.go)作为独立的运维进程运行。固定路径的 Unix 套接字只出现在平台只读身份目录中。控制台沿用平台超级管理员会话、同源限制和绑定动作及目标版本的一次性验证，见[管理边界](./2026-12-30-management-commands.md)和 [OWASP 操作授权指南](https://cheatsheetseries.owasp.org/cheatsheets/Transaction_Authorization_Cheat_Sheet.html)。调用者不能传路径、仓库、镜像地址、网关命令或数据库名。安装目录用文件锁互斥。宿主运维账号可与应用使用同一 UID。已有安装由 root 管理而应用使用独立 UID 时，协调器检查四服务的运行账号和各自私有身份目录的属主，只有权限为 0600 的专用套接字及维护标记交给容器账号。安装配置、数据库凭据与备份仍由原运维账号保管。直接给业务账号授予 Docker 管理权限会扩大其权限边界。手动网关操作与整批安装互斥。[更新弹窗](../../../../web/src/features/system-update/system-update-dialog.tsx)在服务离线时只轮询，凭持久化任务号核对结果。已登记网关只有超级管理员可探测，读取远端运行进程版本，避免把本次安装包的版本误作已部署版本。
 
 [发布流程](../../../../.github/workflows/release.yml)在格式 1 清单中增加客户压缩包摘要。协调器按实际四服务版本校验同主版本的最新正式版、最低版本、签名、程序、镜像及客户包摘要字段。镜像按签名绑定的 GHCR 摘要获取。程序和镜像内文件的一致性由发布任务核对。[切换前](../../../../internal/update/stack_release.go)再次验签并在空目录解包，拒绝链接、越界和过大文件。保留[单容器兼容规则](./2026-12-28-update-rollback-policy.md)，四服务平台不再允许单独重启更新。
 

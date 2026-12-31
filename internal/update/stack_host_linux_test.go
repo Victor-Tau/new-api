@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -30,6 +31,7 @@ type stackFixture struct {
 	fail      string
 	commands  []string
 	candidate bool
+	user      string
 }
 
 func newStackFixture(t *testing.T, failure string) *stackFixture {
@@ -52,7 +54,7 @@ func newStackFixture(t *testing.T, failure string) *stackFixture {
 		require.NoError(t, os.Mkdir(site, 0755))
 		require.NoError(t, os.WriteFile(filepath.Join(site, "index.html"), []byte("previous"), 0644))
 	}
-	f := &stackFixture{t: t, host: &stackHost{}, fail: failure}
+	f := &stackFixture{t: t, host: &stackHost{}, user: fmt.Sprint(os.Geteuid()), fail: failure}
 	f.host.docker = stackDocker{run: f.run}
 	require.NoError(t, f.host.load(sites))
 	archive := customerFixture(t, customerEntry{"customer-dist/index.html", "candidate", tar.TypeReg})
@@ -101,7 +103,7 @@ func (f *stackFixture) run(_ context.Context, in io.Reader, out io.Writer, args 
 			services[name+"-db"] = map[string]any{"environment": map[string]string{"POSTGRES_DB": name + "_db"}}
 		}
 		for _, role := range stackRoles {
-			services[role] = map[string]any{"image": image, "entrypoint": []string{"/new-api"}, "user": fmt.Sprint(os.Geteuid()),
+			services[role] = map[string]any{"image": image, "entrypoint": []string{"/new-api"}, "user": f.user,
 				"environment": map[string]string{"NEW_API_SERVICE": role, "SQL_DSN": "postgresql://new_api_runtime:test@" + role + "-db:5432/" + role + "_db?sslmode=disable", "ORG_SQL_DSN": "postgresql://new_api_runtime:test@profiles-db:5432/profiles_db?sslmode=disable"},
 				"volumes":     []map[string]any{{"source": filepath.Join(dir, "private", role), "target": "/run/new-api", "type": "bind", "read_only": true}, {"source": filepath.Join(dir, "state", role), "target": "/data", "type": "bind"}}}
 		}
@@ -298,4 +300,45 @@ func TestCandidateWaitsBeforeServing(t *testing.T) {
 	}
 	require.NoError(t, os.Remove(hold))
 	require.NoError(t, <-done)
+}
+
+func TestStackIdentityOwnership(t *testing.T) {
+	f := newStackFixture(t, "")
+	f.user = "65534:65534"
+	_, err := f.host.docker.configuration()
+	require.Error(t, err, "a mismatched service account must be rejected before maintenance")
+	if os.Geteuid() != 0 {
+		t.Skip("testing distinct file owners requires root")
+	}
+	for _, role := range stackRoles {
+		require.NoError(t, os.Chown(filepath.Join("private", role), 65534, 65534))
+	}
+	_, err = f.host.docker.configuration()
+	require.NoError(t, err)
+	require.NoError(t, f.request("download"))
+	j := f.host.job
+	require.NoError(t, f.host.docker.preflight(&j))
+	require.NoError(t, f.host.docker.switchVersion(&j))
+	check := func(path string, uid uint32) {
+		info, err := os.Lstat(path)
+		require.NoError(t, err)
+		assert.Equal(t, uid, info.Sys().(*syscall.Stat_t).Uid)
+		assert.Equal(t, os.FileMode(0600), info.Mode().Perm())
+	}
+	for _, role := range stackRoles {
+		check(holdName(role), 65534)
+	}
+	const socket = "private/platform/stack.sock"
+	ln, err := net.Listen("unix", socket)
+	require.NoError(t, err)
+	defer ln.Close()
+	require.NoError(t, os.Chmod(socket, 0600))
+	require.NoError(t, shareWithRole("platform", socket))
+	check(socket, 65534)
+	check(".env", 0)
+	check(filepath.Join(j.dir(), ".env"), 0)
+	check(filepath.Join(stackDir, "state.json"), 0)
+	require.NoError(t, os.Chmod("private/relay", 0755))
+	_, err = f.host.docker.configuration()
+	require.Error(t, err)
 }

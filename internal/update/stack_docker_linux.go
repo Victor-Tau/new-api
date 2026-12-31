@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -96,6 +97,29 @@ func (s composeService) bind(target, src string, ro bool) bool {
 	return false
 }
 
+// In existing installations the host operator can own the Compose files
+// while all containers use a dedicated UID. The only files shared with that
+// account are in its role-specific, read-only identity mounts.
+func identityUID(role string) (int, error) {
+	info, err := os.Lstat(filepath.Join("private", role))
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		return -1, fmt.Errorf("expected private identity directory for %s", role)
+	}
+	uid := int(info.Sys().(*syscall.Stat_t).Uid)
+	if os.Geteuid() != 0 && uid != os.Geteuid() {
+		return -1, fmt.Errorf("cannot manage identity files for %s", role)
+	}
+	return uid, nil
+}
+
+func shareWithRole(role, name string) error {
+	uid, err := identityUID(role)
+	if err != nil || uid == os.Geteuid() {
+		return err
+	}
+	return os.Lchown(name, uid, -1)
+}
+
 func (d stackDocker) configuration() (string, error) {
 	dir, err := os.Getwd()
 	if err != nil {
@@ -108,10 +132,14 @@ func (d stackDocker) configuration() (string, error) {
 	}
 	image := spec.Services["platform"].Image
 	for _, role := range stackRoles {
+		uid, err := identityUID(role)
+		if err != nil {
+			return "", err
+		}
 		s := spec.Services[role]
 		env := s.Environment
 		if image == "" || s.Image != image || !slices.Equal(s.Entrypoint, []string{"/new-api"}) ||
-			strings.Split(s.User, ":")[0] != strconv.Itoa(os.Geteuid()) ||
+			s.User != spec.Services["platform"].User || strings.Split(s.User, ":")[0] != strconv.Itoa(uid) ||
 			!s.bind("/run/new-api", filepath.Join(dir, "private", role), true) || !s.bind("/data", filepath.Join(dir, "state", role), false) ||
 			env["NEW_API_SERVICE"] != role || env["LOG_SQL_DSN"] != "" ||
 			role != "relay" && !stackDSN(env["SQL_DSN"], role) ||
@@ -286,6 +314,9 @@ func releaseStack(id string) error {
 func (d stackDocker) switchVersion(j *stackJob) error {
 	for _, role := range stackRoles {
 		if err := durableFile(holdName(role), []byte(j.State.ID)); err != nil {
+			return err
+		}
+		if err := shareWithRole(role, holdName(role)); err != nil {
 			return err
 		}
 	}

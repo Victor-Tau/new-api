@@ -409,6 +409,9 @@ func RunStack(args []string) error {
 	if err := os.Chmod(socket, 0600); err != nil {
 		return err
 	}
+	if err := shareWithRole("platform", socket); err != nil {
+		return err
+	}
 	srv := &http.Server{Handler: h, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, MaxHeaderBytes: 4096}
 	return srv.Serve(listener)
 }

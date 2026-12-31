@@ -1,6 +1,6 @@
 # 部署指南
 
-1.2.0 使用[四服务 Docker 安装](#四服务-docker-安装)。运行参数见[环境变量](./environment-variables.md)。服务端发布目标为 Linux amd64。
+1.3.0 使用[四服务 Docker 安装](#四服务-docker-安装)。运行参数见[环境变量](./environment-variables.md)。服务端发布目标为 Linux amd64。
 
 ## 四服务 Docker 安装
 
@@ -8,7 +8,7 @@
 
 ### 使用发布包
 
-从[本仓库 Releases](https://github.com/Victor-Tau/new-api/releases)下载同一版本的 `install.sh` 和 `new-api-customer-v1.2.0.tar.gz`，核对资产摘要。仓库中的 [install.sh](../../deploy/install.sh) 是发布模板，正式安装器由工作流写入版本、校验值和初始化脚本。安装器还需要 `curl`、`sha256sum` 和 `base64`。
+从[本仓库 Releases](https://github.com/Victor-Tau/new-api/releases)下载同一版本的 `install.sh` 和 `new-api-customer-v1.3.0.tar.gz`，核对资产摘要。仓库中的 [install.sh](../../deploy/install.sh) 是发布模板，正式安装器由工作流写入版本、校验值和初始化脚本。安装器还需要 `curl`、`sha256sum` 和 `base64`。
 
 ```sh
 sh install.sh /srv/new-api-1 https://admin.example.com https://user.example.com https://biz.example.com
@@ -18,20 +18,20 @@ sh install.sh /srv/new-api-1 https://admin.example.com https://user.example.com 
 
 ### Docker
 
-需要手动预载镜像时，从同一 Release 下载 Docker 镜像包和同名 `.sha256` 文件，在下载目录执行以下命令。再将导入的镜像名 `ghcr.io/victor-tau/new-api:v1.2.0` 作为[仓库脚本](#使用仓库脚本)的镜像参数。数据库镜像也须提前准备。
+需要手动预载镜像时，从同一 Release 下载 Docker 镜像包和同名 `.sha256` 文件，在下载目录执行以下命令。再将导入的镜像名 `ghcr.io/victor-tau/new-api:v1.3.0` 作为[仓库脚本](#使用仓库脚本)的镜像参数。数据库镜像也须提前准备。
 
 ```sh
-tag=v1.2.0
+tag=v1.3.0
 archive="new-api-docker-$tag-linux-amd64.tar.gz"
 sha256sum -c "$archive.sha256" && docker load -i "$archive"
 ```
 
 ### 使用仓库脚本
 
-准备已核实的 1.2.0 镜像，在仓库根目录运行[安装脚本](../../scripts/domain-stack)。下例使用本地镜像名 `new-api:1.2.0`，也可以传入完整镜像摘要。两种安装方式最后三个参数依次为平台、个人、企业的独立 HTTPS 来源，用小写域名，不含路径或尾斜杠。
+准备已核实的 1.3.0 镜像，在仓库根目录运行[安装脚本](../../scripts/domain-stack)。下例使用本地镜像名 `new-api:1.3.0`，也可以传入完整镜像摘要。两种安装方式最后三个参数依次为平台、个人、企业的独立 HTTPS 来源，用小写域名，不含路径或尾斜杠。
 
 ```bash
-scripts/domain-stack init /srv/new-api-1 new-api:1.2.0 \
+scripts/domain-stack init /srv/new-api-1 new-api:1.3.0 \
   https://admin.example.com https://user.example.com https://biz.example.com
 ```
 
@@ -171,7 +171,7 @@ curl -fsS http://127.0.0.1:3001/retail/api/site/bootstrap
 **适用范围**　单机 Linux amd64，用本仓库生成的 Compose 项目、四个 PostgreSQL 容器和受限运行账号。保留默认的服务名、数据库名、入口、只读身份目录和状态挂载。使用本机 Docker、Compose v2、GNU tar、GNU coreutils 和支持目录交换的文件系统。宿主机须能够访问 GitHub、GitHub Releases 和 GHCR。独立日志库、自建数据库、其他主机上的前端、单独挂载的静态根目录等自定义部署请使用[手动步骤](#切换与恢复流量)。
 
 1. 明确两个站点实际使用的静态目录。每个目录只放对应的 `customer-dist/` 内容，根下有 `index.html`。可共用一个目录。使用安装目录以外的绝对路径，路径不要含符号链接，父目录必须允许创建和交换目录。不要将配置、上传文件或其他业务内容放入静态目录。宿主代理直接读取该路径。若代理也在容器内，请挂载父目录，避免固定到旧目录。升级前预留足够空间存放镜像、四库备份和副本、两份站点资源、配置与状态目录。
-2. 宿主机上使用与 `.env` 的 `NEW_API_UID` 相同的可信运维账号运行协调器。该账号需能管理本机 Docker、读写整个安装目录和两站静态目录。限制安装目录和各站父目录的写权限。禁止把 Docker 套接字、备份或数据库管理凭据交给业务容器。平台通过现有只读的 `private/platform` 目录访问专用套接字 `stack.sock`，无须开放网络端口。
+2. 宿主机使用保管部署文件的运维账号运行协调器。如果部署文件由 root 保管而四服务使用独立 UID，协调器由 root 运行，仅将专用套接字和各角色的维护标记交给对应账号，业务账号无需加入 Docker 组。其他部署使用与 `.env` 的 `NEW_API_UID` 相同的运维账号。各角色 `private/<角色>` 目录需归容器 UID 所有，权限 0700。协调器账号需能管理本机 Docker、读写整个安装目录和两站静态目录。限制安装目录和各站父目录的写权限。禁止把 Docker 套接字、备份或数据库管理凭据交给业务容器。平台通过现有只读的 `private/platform` 目录访问专用套接字 `stack.sock`，无须开放网络端口。
 3. 从含 `customer_sha256` 的正式版下载 `new-api-<版本>`、`release.json` 和 `release.sig`。使用事先独立核实的 Ed25519 发布公钥检查清单，再检查程序。可从可信的源码检出取得[发布公钥](../../deploy/release.pub)，与已信任版本的公钥比对后放入 `/etc/new-api/release.pub`。v1.1.1 与 v1.2.0 使用的公钥 DER 文件 SHA-256 均为 `7453115af50435c010a356c302acd2400d31a286e62856f6a8a5da362ac16aae`。以下命令在下载目录运行，使用 OpenSSL 3、jq 和 Bash。首次安装宿主程序需要写入受保护的目录。
 
 ```bash
