@@ -47,6 +47,12 @@ func NewGatewayManager() *GatewayManager {
 	return &GatewayManager{Inventory: cprgateway.Inventory, ProbeHost: cprgateway.Host.Probe, InstallHost: cprgateway.Host.Install, probes: make(map[string]bool)}
 }
 
+func (m *GatewayManager) Installing() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.installing != ""
+}
+
 func (m *GatewayManager) List(ctx context.Context) (GatewayInventory, error) {
 	digest := cprgateway.Digest()
 	hosts := m.Inventory()

@@ -88,6 +88,13 @@ export type UpdateState = {
     | 'ready'
     | 'restarting'
     | 'starting'
+    | 'backing_up'
+    | 'switching'
+    | 'syncing_gateways'
+    | 'checking'
+    | 'recovering'
+    | 'recovered'
+    | 'recovery_failed'
     | 'succeeded'
     | 'failed'
     | 'rolled_back'
@@ -95,12 +102,33 @@ export type UpdateState = {
 }
 export type UpdateInfo = {
   managed: boolean
+  coordinated?: boolean
   enabled: boolean
   commit: string
   built_at: string
   version: string
   state: UpdateState
 }
+
+export function isApplyingUpdate(phase?: UpdateState['phase']): boolean {
+  switch (phase) {
+    case 'restarting':
+    case 'starting':
+    case 'backing_up':
+    case 'switching':
+    case 'syncing_gateways':
+    case 'checking':
+    case 'recovering':
+      return true
+    default:
+      return false
+  }
+}
+
+export function isUpdateRunning(phase?: UpdateState['phase']): boolean {
+  return phase === 'downloading' || isApplyingUpdate(phase)
+}
+
 export const statusKey = ['system-update-status'] as const
 
 export const updateStatusQueryOptions = queryOptions({
@@ -110,6 +138,9 @@ export const updateStatusQueryOptions = queryOptions({
       const response = await api.get('/api/system-update/status', {
         signal,
         timeout: 5000,
+        // React Query shares this request. A command invalidates and cancels
+        // the old poll, so its replacement must not reuse that HTTP promise.
+        disableDuplicate: true,
       })
       const info: UpdateInfo = requireServerSuccess(response.data).data
       if (info?.state && typeof info.version === 'string') return info

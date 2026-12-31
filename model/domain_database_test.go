@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/internal/testdb"
 	"github.com/QuantumNous/new-api/types"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -55,6 +56,12 @@ func TestDomainDatabase(t *testing.T) {
 		require.NoError(t, db.Exec("GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA "+schema+" TO "+role).Error)
 		require.NoError(t, db.Exec("GRANT USAGE ON ALL SEQUENCES IN SCHEMA "+schema+" TO "+role).Error)
 		require.NoError(t, db.Exec("REVOKE INSERT,UPDATE,DELETE ON domain_owners FROM "+role).Error)
+		if env == "ORG_SQL_DSN" || env == "SQL_DSN" && os.Getenv("ORG_SQL_DSN") != "" {
+			require.NoError(t, db.Exec("REVOKE INSERT,UPDATE,DELETE ON organization_directories FROM "+role).Error)
+		}
+		if env == "ORG_SQL_DSN" {
+			require.NoError(t, db.Exec("REVOKE UPDATE ON organization_users FROM "+role).Error)
+		}
 		query.Set("role", role)
 		u.RawQuery = query.Encode()
 		t.Setenv(env, u.String())
@@ -150,6 +157,94 @@ func TestDomainDatabase(t *testing.T) {
 			require.Error(t, InitDomainDB(name))
 		})
 	}
+	t.Run("immutable enterprise profiles", func(t *testing.T) {
+		t.Setenv("SQL_DSN", schema(t, domain.Enterprise))
+		t.Setenv("ORG_SQL_DSN", schema(t, "organization_users"))
+		require.NoError(t, CreateDomainDB(domain.Enterprise))
+		primary, directory := connect(t, "SQL_DSN"), connect(t, "ORG_SQL_DSN")
+		org := Organization{Name: "Acme", Status: "active"}
+		require.NoError(t, primary.Create(&org).Error)
+		const legacy = `{"record_ip_log":false,"accept_unset_model_ratio_model":true,"permission_groups":[],"external":{"id":9007199254740993,"rate":0.1234567890123456789}}`
+		var original []organizationUser
+		for i, name := range []string{"active", "deleted", "unchanged"} {
+			u := &User{Id: i + 1, OrganizationID: org.ID, AuthVersion: 7, Status: common.UserStatusEnabled,
+				Username: name, DisplayName: name + " user", Email: name + "@example.org", Password: "hash-" + name,
+				Group: "default", Remark: "retain", Setting: legacy}
+			if name == "unchanged" {
+				u.Setting = `{"extension":{"record_ip_log":true}}`
+			}
+			p := newOrganizationPrincipal(u)
+			require.NoError(t, primary.Create(&p).Error)
+			require.NoError(t, primary.Create(&OrganizationMember{OrganizationID: org.ID, UserID: u.Id}).Error)
+			if name == "deleted" {
+				require.NoError(t, primary.Delete(&p).Error)
+			}
+			profile := organizationProfile(p, u)
+			require.NoError(t, directory.Create(&profile).Error)
+			original = append(original, profile)
+		}
+		runtime(t, "ORG_SQL_DSN")
+		runtime(t, "SQL_DSN")
+		// A reference to another organization blocks both copying and GC.
+		wrong := original[0]
+		wrong.Revision, wrong.OrganizationID = common.GetUUID(), org.ID+1
+		require.NoError(t, directory.Create(&wrong).Error)
+		setRevision := func(revision string) {
+			t.Helper()
+			require.NoError(t, primary.Model(&organizationPrincipal{}).Where("id=?", wrong.UserID).UpdateColumn("revision", revision).Error)
+		}
+		setRevision(wrong.Revision)
+		require.ErrorIs(t, InitDomainDB(domain.Enterprise), errOrganizationRevisionMismatch)
+		var count int64
+		require.NoError(t, directory.Model(&organizationUser{}).Count(&count).Error)
+		assert.EqualValues(t, 4, count)
+		setRevision(original[0].Revision)
+		// A failed publication must not make the staged credentials visible.
+		require.NoError(t, primary.Exec("REVOKE UPDATE ON organization_principals FROM "+role).Error)
+		var denied *pgconn.PgError
+		require.ErrorAs(t, InitDomainDB(domain.Enterprise), &denied)
+		require.Equal(t, "42501", denied.Code)
+		require.NoError(t, directory.Model(&organizationUser{}).Count(&count).Error)
+		assert.EqualValues(t, 6, count)
+		var current []string
+		require.NoError(t, primary.Unscoped().Model(&organizationPrincipal{}).Order("id").Pluck("revision", &current).Error)
+		assert.Equal(t, []string{original[0].Revision, original[1].Revision, original[2].Revision}, current)
+		require.NoError(t, primary.Exec("GRANT UPDATE ON organization_principals TO "+role).Error)
+		var migrated []organizationPrincipal
+		for boot := range 2 {
+			require.NoError(t, InitDomainDB(domain.Enterprise))
+			require.ErrorAs(t, organizationDB.Exec("UPDATE organization_users SET setting=setting WHERE false").Error, &denied)
+			require.Equal(t, "42501", denied.Code)
+			require.NoError(t, organizationDB.Model(&organizationUser{}).Count(&count).Error)
+			assert.EqualValues(t, len(original), count)
+			var principals []organizationPrincipal
+			require.NoError(t, DB.Unscoped().Order("id").Find(&principals).Error)
+			require.Len(t, principals, len(original))
+			for i, p := range principals {
+				assert.Equal(t, i == 1, p.DeletedAt.Valid)
+				assert.EqualValues(t, 7, p.AuthVersion)
+				expected := original[i]
+				var row organizationUser
+				require.NoError(t, organizationDB.Where("revision=?", p.Revision).Take(&row).Error)
+				if i < 2 {
+					assert.NotEqual(t, expected.Revision, p.Revision)
+					assert.JSONEq(t, `{"permission_groups":[],"external":{"id":9007199254740993,"rate":0.1234567890123456789}}`, row.Setting)
+					assert.Contains(t, row.Setting, "9007199254740993")
+					assert.Contains(t, row.Setting, "0.1234567890123456789")
+					expected.Revision, expected.Setting = p.Revision, row.Setting
+				}
+				assert.Equal(t, expected, row)
+				_, err := p.load(DB, true)
+				require.NoError(t, err)
+			}
+			if boot == 0 {
+				migrated = principals
+			} else {
+				assert.Equal(t, migrated, principals)
+			}
+			require.NoError(t, CloseDB())
+		}
+	})
 	t.Run("partial restore cannot be silently repaired", func(t *testing.T) {
 		t.Setenv("SQL_DSN", schema(t, domain.Retail))
 		require.NoError(t, CreateDomainDB(domain.Retail))

@@ -31,25 +31,55 @@ import type { UpdateState } from './api'
 export function UpdateProgress(props: {
   state: UpdateState
   disconnected: boolean
+  coordinated?: boolean
 }) {
   const { t } = useTranslation()
   const state = props.state
   const messages = {
     idle: '',
-    downloading: t('Downloading and verifying the update…'),
+    downloading: props.coordinated
+      ? t(
+          'Downloading the image and customer web apps and verifying the signed release…'
+        )
+      : t('Downloading and verifying the update…'),
     ready:
       state.phase === 'ready' && state.pending
         ? t('Ready to restart into {{version}}', { version: state.pending })
         : t('File integrity verified'),
-    restarting: t('Restarting the service…'),
+    restarting: props.coordinated
+      ? t('Starting the maintenance window…')
+      : t('Restarting the service…'),
     starting: t('Checking service health…'),
+    backing_up: t(
+      'Backing up databases, configuration, runtime state and customer web apps…'
+    ),
+    switching: t(
+      'Switching all four services and customer web apps to the new version…'
+    ),
+    syncing_gateways: t(
+      'Updating installed private gateways and verifying their versions…'
+    ),
+    checking: t(
+      'Checking that all four services and both customer web apps are ready…'
+    ),
+    recovering: t('Restoring the previous deployment…'),
+    recovered: t('Update failed. The previous version is running again.'),
+    recovery_failed: t(
+      'Automatic recovery failed. Keep maintenance mode on and restore the backup manually.'
+    ),
     succeeded: t('Update completed'),
-    failed: t('Update failed. Check the Docker logs before retrying.'),
+    failed: props.coordinated
+      ? t(
+          'The update stopped before switching versions. Check the update manager logs before retrying.'
+        )
+      : t('Update failed. Check the Docker logs before retrying.'),
     rolled_back: t('Startup failed. The previous version was restored.'),
   }
-  const events = state.events?.length
-    ? state.events
-    : [{ phase: state.phase, at: 0 }]
+  const history = state.events ?? []
+  const events =
+    history.at(-1)?.phase === state.phase
+      ? history
+      : [...history, { phase: state.phase, at: 0 }]
   return (
     <section className='bg-muted/60 grid min-w-0 grid-cols-1 gap-2.5 overflow-hidden rounded-xl px-4 py-3.5'>
       <header className='flex items-center justify-between gap-3'>
@@ -73,7 +103,7 @@ export function UpdateProgress(props: {
       {state.phase === 'downloading' && (
         <Progress
           aria-label={t('Download update')}
-          value={state.progress ?? 0}
+          value={state.progress ?? null}
         />
       )}
       <ScrollArea
@@ -82,14 +112,18 @@ export function UpdateProgress(props: {
         className='-mx-1 max-h-[260px] [&_[data-slot=scroll-area-viewport]]:max-h-[260px]'
       >
         <ol className='grid gap-2'>
-          {events.map((event) => {
+          {[...events].reverse().map((event) => {
             const failed =
-              event.phase === 'failed' || event.phase === 'rolled_back'
+              event.phase === 'failed' ||
+              event.phase === 'rolled_back' ||
+              event.phase === 'recovery_failed'
             const success =
-              event.phase === 'ready' || event.phase === 'succeeded'
+              event.phase === 'ready' ||
+              event.phase === 'succeeded' ||
+              event.phase === 'recovered'
             return (
               <li
-                key={event.phase}
+                key={`${event.at}-${event.phase}`}
                 className='bg-background grid grid-cols-[68px_14px_minmax(0,1fr)] gap-2 rounded-lg px-3 py-2 font-mono text-xs leading-relaxed'
               >
                 <span className='text-muted-foreground tabular-nums'>

@@ -359,19 +359,26 @@ func (e *endpoint) protect(next http.Handler) http.Handler {
 	})
 }
 
-func Serve(ctx context.Context, mux *http.ServeMux) error {
+func Listen() (net.Listener, error) {
+	if err := Validate(); err != nil {
+		return nil, err
+	}
+	addr := os.Getenv("INTERNAL_LISTEN")
+	if addr == "" {
+		return nil, errors.New("INTERNAL_LISTEN required")
+	}
+	return net.Listen("tcp", addr)
+}
+
+func Serve(ctx context.Context, mux *http.ServeMux, listener net.Listener) error {
 	e, err := local()
 	if err != nil {
 		return err
 	}
-	addr := os.Getenv("INTERNAL_LISTEN")
-	if addr == "" {
-		return errors.New("INTERNAL_LISTEN required")
-	}
 	cfg := e.config.Clone()
 	cfg.ClientAuth = tls.RequireAndVerifyClientCert
 	cfg.ClientCAs = cfg.RootCAs
-	srv := http.Server{Addr: addr, Handler: Handler(e.name, mux), TLSConfig: cfg, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32 << 10}
+	srv := http.Server{Handler: Handler(e.name, mux), TLSConfig: cfg, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 32 << 10}
 	stopped := make(chan struct{})
 	go func() {
 		<-ctx.Done()
@@ -382,7 +389,7 @@ func Serve(ctx context.Context, mux *http.ServeMux) error {
 		}
 		close(stopped)
 	}()
-	err = srv.ListenAndServeTLS("", "")
+	err = srv.ServeTLS(listener, "", "")
 	if errors.Is(err, http.ErrServerClosed) {
 		<-stopped
 		return nil

@@ -164,7 +164,42 @@ curl -fsS http://127.0.0.1:3001/retail/api/site/bootstrap
 
 「充值优惠」沿用原来的分组倍率和金额档位。默认叠加，关闭时取优惠后的较低应付金额。使用 Creem 的商户需确认 API 密钥可创建指定商品的[单次折扣码](https://docs.creem.io/api-reference/endpoint/create-discount-code)。创建失败会停止该笔优惠订单。历史订单以订单记录的实付金额核对。
 
-1.x 的默认 Compose 直接运行 `/new-api`，未启动[在线更新管理进程](../../internal/update/runtime.go)。默认安装不支持在平台弹窗内替换容器中的程序。管理员可在平台「系统维护」查看构建和版本。显示「未知版本」时，先检查代理是否允许已登录管理员访问 `GET /platform/api/system-update/status`。该接口的 `managed` 和 `enabled` 表明当前进程能否在线更新，健康探针不返回版本。
+### 接入四服务在线更新
+
+平台「系统更新」支持在维护窗口内一次切换四个服务和两站客户前端。停机时间包括排空请求、备份、远程网关同步、服务启动和自检。只有超级管理员的同源登录会话可以操作。下载和安装分别绑定目标版本进行二次验证。系统维护和更新弹窗可以查看实际运行版本。超级管理员打开弹窗可查看每台已登记私有网关的探测结果。探测失败不能当作未部署。
+
+**适用范围**　单机 Linux amd64，用本仓库生成的 Compose 项目、四个 PostgreSQL 容器和受限运行账号。保留默认的服务名、数据库名、入口、只读身份目录和状态挂载。使用本机 Docker、Compose v2、GNU tar、GNU coreutils 和支持目录交换的文件系统。宿主机须能够访问 GitHub、GitHub Releases 和 GHCR。独立日志库、自建数据库、其他主机上的前端、单独挂载的静态根目录等自定义部署请使用[手动步骤](#切换与恢复流量)。
+
+1. 明确两个站点实际使用的静态目录。每个目录只放对应的 `customer-dist/` 内容，根下有 `index.html`。可共用一个目录。使用安装目录以外的绝对路径，路径不要含符号链接，父目录必须允许创建和交换目录。不要将配置、上传文件或其他业务内容放入静态目录。宿主代理直接读取该路径。若代理也在容器内，请挂载父目录，避免固定到旧目录。升级前预留足够空间存放镜像、四库备份和副本、两份站点资源、配置与状态目录。
+2. 宿主机上使用与 `.env` 的 `NEW_API_UID` 相同的可信运维账号运行协调器。该账号需能管理本机 Docker、读写整个安装目录和两站静态目录。限制安装目录和各站父目录的写权限。禁止把 Docker 套接字、备份或数据库管理凭据交给业务容器。平台通过现有只读的 `private/platform` 目录访问专用套接字 `stack.sock`，无须开放网络端口。
+3. 从含 `customer_sha256` 的正式版下载 `new-api-<版本>`、`release.json` 和 `release.sig`。使用事先独立核实的 Ed25519 发布公钥检查清单，再检查程序。可从可信的源码检出取得[发布公钥](../../deploy/release.pub)，与已信任版本的公钥比对后放入 `/etc/new-api/release.pub`。v1.1.1 与 v1.2.0 使用的公钥 DER 文件 SHA-256 均为 `7453115af50435c010a356c302acd2400d31a286e62856f6a8a5da362ac16aae`。以下命令在下载目录运行，使用 OpenSSL 3、jq 和 Bash。首次安装宿主程序需要写入受保护的目录。
+
+```bash
+set -euo pipefail
+openssl pkeyutl -verify -rawin -pubin -inkey /etc/new-api/release.pub \
+  -in release.json -sigfile release.sig
+tag=$(jq -er 'select(.format == 1 and .platform == "linux/amd64" and
+  (.customer_sha256 | test("^[a-f0-9]{64}$"))) | .version' release.json)
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+printf '%s  %s\n' "$(jq -er .sha256 release.json)" "new-api-$tag" | sha256sum --check -
+sudo install -D -m 0755 "new-api-$tag" /usr/local/libexec/new-api-stack-updater
+```
+
+4. **v1.1.1 等旧安装只在首次接入时执行下面这一步。** 旧平台无法通过网页自行接入。v1.2.0 的清单未签客户包，无法作为协同升级目标。v1.2.0 企业站在正式受限账号下还可能因资料表禁止原地修改而无法启动，已受影响的实例请先按[手动步骤](#切换与恢复流量)换到修复版。四个服务均在运行且版本相同才可使用以下命令。先阅读[从 v1.1.1 升级](#从-v111-升级)，在外层入口暂停业务流量，保留管理入口。使用当前同一主版本内最新正式版。目标必须允许从现有版本升级。程序会重新核对签名、拉取镜像、备份、切换并退出。不要重新执行 `install.sh` 或 `domain-init`。
+
+```bash
+/usr/local/libexec/new-api-stack-updater --stack-updater --bootstrap "$tag" \
+  /srv/new-api-1 /srv/retail/customer-dist /srv/enterprise/customer-dist
+```
+
+5. 已使用支持协同更新版本的安装从此处启动常驻协调器。按[systemd 示例](../../deploy/new-api-stack-updater.service.example)填写账号及实际路径，共用一个静态目录时只传一次。将文件安装为 `/etc/systemd/system/new-api-stack-updater.service`，执行 `sudo systemctl daemon-reload` 和 `sudo systemctl enable --now new-api-stack-updater.service`。确认平台的 `GET /platform/api/system-update/status` 返回 `coordinated=true`、`managed=true`、`enabled=true`。协调器本身由宿主机维护，轮换验签公钥或变更协调协议时需重新核验并安装它。未接入时按下方手动步骤升级。仅打开单容器 supervisor 无法同步其他角色，平台拒绝这种单独切换。
+6. 后续在「系统更新」核对版本及发布说明，下载并确认安装。在切换前确认任务已排空且没有网关部署。切换时平台会短暂断开，保持弹窗打开可自动重查进度。接入前的已登记网关需满足[远程网关要求](#远程-rust-网关)，同名 SSH 别名和 mTLS 配置应指向同一进程，支持 `/transfer/v1/capabilities` 和进程代次，远端有 GNU `sync`。只有确认未部署才跳过。对未登记的独立服务没有管理权限。升级后再次核对探测版本、刷新静态缓存，按发布说明核对配置回执和业务请求。跨越 v1.2.0 时务必先发布更高版本的配置，确认三个订阅方都已接收后再恢复外部流量。
+
+**失败和恢复**　宿主机在安装目录 `.stack-updates/state.json` 持久保存阶段、目标、事件和任务号。对应任务目录含原 `.env`、`compose.yaml`、`private.tar`、`state/`、按传参顺序保存的 `site0/` 和可选 `site1/`、四份 `.dump` 和摘要、网关恢复记录及验签材料。任务结束后在该目录保留 `result.json`，便于下次更新后核对历史。网关在自身账号的 `~/.local/lib/new-api-cpr/.stack-*` 保留最近一次原程序、版本和单元。备份含敏感配置，请限制访问并另做加密异地备份。保留原镜像。正在更新时不要编辑配置、重建服务、操作网关或清理任务目录。
+
+备份失败会尝试直接启动旧容器。切换失败时恢复受影响的网关、静态资源和配置。候选进程已启动时，还会从备份恢复运行状态和数据库。数据库先在同一实例的独立库恢复，再切换库名，失败现场保留为 `failed_<小写任务号>`。确认整体验收和备份保留策略后再由运维清理旧任务和失败库。所有候选进程就绪前保持维护状态。协调器意外退出时重启同一服务，按持久记录恢复。确认开放流量后只完成剩余的开放步骤，禁止自动覆盖新写入或在页面手动降级。
+
+遇到 `recovery_failed` 或平台始终未恢复时，保持入口停流，核对 `journalctl -u new-api-stack-updater.service`、任务记录、容器状态、可用空间和远端用户服务。排除故障后重启协调器以续做恢复。不得自行删除 `stack-hold`、替换任务记录或重新初始化数据库。确需人工处理时先停止协调器并按[恢复步骤](#恢复)核对同一恢复点。
 
 ### 从 v1.1.1 升级
 
@@ -195,8 +230,6 @@ curl -fsS http://127.0.0.1:3001/retail/api/site/bootstrap
 
 发布包中的 `compose.yaml` 固定了镜像摘要（离线导入后为版本标签），修改 `.env` 的 `NEW_API_IMAGE` 只对保留变量引用的仓库模板生效。已有安装不要再次执行 `install.sh` 或 `domain-init`。
 
-若自行启用更新管理进程，更新只影响当前进程及其内嵌资源，需单独持久化 `/updates` 并保证目录可执行。候选进程在就绪前退出或三分钟内未就绪时，启动进程会尝试恢复旧应用。就绪后手动回退需要当前版本签名清单授权，且限同一主版本、符合最低版本的上一运行版本。两种恢复方式都不会还原数据库或同步其他站点。
-
 ## 恢复
 
 先在原安装目录检查 `docker compose ps` 和 `docker compose logs platform retail enterprise relay`，确认失败服务、数据库归属及证书有效期。停写后使用匹配的应用版本、配置、数据库卷和 `state/` 恢复，保留 `.env` 中的项目名。企业业务库和资料库须处于同一恢复点。不要把旧版程序接入 1.0.0 数据库。已初始化的 PostgreSQL 卷沿用创建时的密码，修改环境文件不会重置库内密码。核对备份之后的支付、任务和待确认回执，避免漏账或重复入账。按[分域切换验收](#分域切换验收)逐站检查后再恢复流量。
@@ -213,7 +246,7 @@ curl -fsS http://127.0.0.1:3001/retail/api/site/bootstrap
 
 在最新的 main 上先执行 `scripts/publish --check <tag>`，确认后执行 `scripts/publish <tag>`。脚本归档更新日志，创建提交和标签并原子推送。检查与正式发布应使用相同参数。
 
-- [发布脚本](../../scripts/publish)默认将 `minimum_version` 设为 `v1.0.0`，拒绝更早的起点以及对 `v1.0.0` 使用 `--rollback-safe`。该字段用于受管理的在线更新，不改变[默认 Compose 的升级方式](#在线升级)。
+- [发布脚本](../../scripts/publish)默认将 `minimum_version` 设为 `v1.0.0`，拒绝更早的起点以及对 `v1.0.0` 使用 `--rollback-safe`。协同更新同时检查最低版本和客户静态包签名，见[接入步骤](#接入四服务在线更新)。
 - 受更新进程管理时，第 1 版签名清单保留 `rollback_safe: true`，用于候选进程未就绪时尝试恢复原程序。就绪前的迁移和写入需兼容受支持的上一版本，破坏性变更应分阶段实施。
 - 新签名字段 `manual_rollback_safe` 默认关闭。仅当最低版本至上一版本的应用能读取新版运行后写入的数据与配置时，才用 `--rollback-safe` 开放手动回退。旧清单缺少此字段时沿用原有回退声明。手动回退权限不影响在线安装。
 - 应在发布前复核[安装脚本](../../scripts/domain-stack)的镜像版本检查与目标标签一致。

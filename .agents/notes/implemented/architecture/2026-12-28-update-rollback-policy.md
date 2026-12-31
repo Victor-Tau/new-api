@@ -8,6 +8,8 @@ Docker 镜像中的启动进程可以比应用旧多个版本。新版启动失�
 
 ## Decision
 
+本文的进程切换和回退规则适用于原单容器更新器。[四服务协调器](./2026-12-31-stack-update.md)复用签名与版本下限，使用宿主机备份和整体就绪检查。平台禁止只替换本服务，协同更新不开放就绪后手动降级。
+
 [发布脚本](../../../../scripts/publish)在第 1 版签名清单中保留 `rollback_safe: true`，兼容每次启动都检查该字段的旧进程。`minimum_version` 的下限和默认值均为 v1.0.0。[全新安装](./2026-12-30-domain-migration.md)要求新身份和独立空库，0.x 不在兼容范围。只有验证过兼容范围内的旧版能读取新版运行后写入的数据和配置，才通过 `--rollback-safe` 将 `manual_rollback_safe` 设为真。
 
 在受更新进程管理的部署中，[站点入口](../../../../internal/siteapp/run.go)在核对数据库归属、绑定公开端口和检查数据库连通性后调用 `Ready`。[模型服务](../../../../internal/siteapp/relay.go)在加载配置、注册内部处理器后通知就绪。默认[四服务安装](../../../../docker-compose.yml)直接启动各角色，不经过此更新进程。候选进程在 `starting` 阶段退出或三分钟内未就绪时，[启动进程](../../../../internal/update/supervisor_linux.go)尝试恢复原应用。

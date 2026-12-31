@@ -35,10 +35,18 @@ import {
 } from '@/features/auth/secure-verification'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
-import { requireServerSuccess } from '@/lib/server-error-message'
+import {
+  getServerErrorStatus,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { statusKey, type UpdateInfo, type UpdateState } from './api'
+import {
+  isApplyingUpdate,
+  statusKey,
+  type UpdateInfo,
+  type UpdateState,
+} from './api'
 import { useSystemUpdateStore } from './store'
 import type { useSystemUpdate } from './use-system-update'
 
@@ -49,6 +57,7 @@ type Command = {
 export function UpdateControls(props: {
   update: ReturnType<typeof useSystemUpdate>
   info?: UpdateInfo
+  dockerOnly: boolean
   rollbackNoticeId?: string
   statusError: boolean
   working: boolean
@@ -66,10 +75,12 @@ export function UpdateControls(props: {
   const state = info?.state
   const phase = state?.phase
   const pending = phase === 'ready' ? state?.pending : undefined
-  const previous = state?.previous
+  const previous = info?.coordinated ? undefined : state?.previous
   const rollbackUnavailable =
     confirmation?.action === 'rollback' &&
     (state?.rollback_blocked || confirmation.target !== previous)
+  const staleRestart =
+    confirmation?.action === 'restart' && confirmation.target !== pending
   const target = update.hasUpdate ? update.release?.tag_name : undefined
   const submit = useMutation({
     mutationFn: async (operation: Command) => {
@@ -83,28 +94,43 @@ export function UpdateControls(props: {
         }),
       })
       if (!proof) return
-      const res = await api.post('/api/system-update/', command, {
-        headers: { 'X-Security-Proof': proof.proof_token },
-      })
-      return requireServerSuccess(res.data).data as UpdateState
-    },
-    onSuccess: (result, command) => {
-      if (!result) return
-      queryClient.setQueryData<UpdateInfo>(
-        statusKey,
-        (old) => old && { ...old, state: result }
-      )
-      if (command.action !== 'download') {
-        setExpected({ target: command.target, id: result.id })
+      let res
+      try {
+        res = await api.post('/api/system-update/', command, {
+          headers: { 'X-Security-Proof': proof.proof_token },
+        })
+      } catch (error) {
+        // A switch can drop the response after the manager accepted the command.
+        // Read status again. Never repeat a command or reuse its proof.
+        const status = getServerErrorStatus(error)
+        if (!info?.coordinated || (status && status < 500)) throw error
+        return { state: undefined }
       }
-      void queryClient.invalidateQueries({ queryKey: statusKey })
+      return { state: requireServerSuccess(res.data).data as UpdateState }
+    },
+    onSuccess: async (result, command) => {
+      if (!result) return
+      await queryClient.cancelQueries({ queryKey: statusKey })
+      const next = result.state
+      if (next) {
+        queryClient.setQueryData<UpdateInfo>(
+          statusKey,
+          (old) => old && { ...old, state: next }
+        )
+      }
+      if (command.action !== 'download') {
+        setExpected({ target: command.target, id: next?.id })
+      }
+      await queryClient.invalidateQueries({ queryKey: statusKey })
     },
     retry: false,
+    networkMode: 'always',
   })
   useEffect(() => {
     if (
       !expected ||
-      state?.id !== expected.id ||
+      props.statusError ||
+      (expected.id && state?.id !== expected.id) ||
       phase !== 'succeeded' ||
       info?.version !== expected.target
     ) {
@@ -112,18 +138,37 @@ export function UpdateControls(props: {
     }
     useSystemUpdateStore.setState({ snapshot: null })
     window.location.reload()
-  }, [expected, info?.version, state?.id, phase])
+  }, [expected, info?.version, state?.id, phase, props.statusError])
   const disabled =
     props.working || submit.isPending || props.statusError || !update.online
   const canInstall =
-    info?.managed && info.enabled && isRoot && !props.statusError
+    (info?.managed || info?.coordinated) &&
+    info.enabled &&
+    isRoot &&
+    !props.statusError &&
+    phase !== 'recovery_failed'
   const canIgnore =
     !props.working &&
     !pending &&
     update.release &&
     (update.hasUpdate || update.comparison === null || update.isIgnored)
   const downloading = phase === 'downloading'
-  const restarting = phase === 'restarting' || phase === 'starting'
+  const restarting = isApplyingUpdate(phase)
+  const restartLabel = info?.coordinated
+    ? t('Install update')
+    : t('Restart service')
+  let confirmationDescription = t(
+    'Back up the database first. Requests may be interrupted. The page will reload when the service is ready. Rolling back the application does not restore the database.'
+  )
+  if (info?.coordinated) {
+    confirmationDescription = t(
+      'Expect a short outage. The updater automatically backs up databases, configuration, runtime state and customer web apps before switching all four services. It then updates and checks installed private gateways. A failed backup stops the update. If switching or synchronization fails, the updater attempts to restore the backup. Manual rollback is unavailable.'
+    )
+  } else if (confirmation?.action === 'rollback' && state?.rollback_blocked) {
+    confirmationDescription = t(
+      'This version does not support rolling back to the previous version.'
+    )
+  }
   const showDownload =
     canInstall &&
     (downloading ||
@@ -133,6 +178,17 @@ export function UpdateControls(props: {
         info.version === update.currentVersion))
   return (
     <>
+      {submit.data &&
+        !submit.data.state &&
+        !props.statusError &&
+        (phase === 'idle' ||
+          (pending && submit.variables?.action === 'restart')) && (
+          <p role='status' className='text-muted-foreground w-full text-sm'>
+            {t(
+              'The server did not confirm the request. Check the update status before trying again.'
+            )}
+          </p>
+        )}
       {canIgnore && (
         <Button
           variant='ghost'
@@ -177,7 +233,7 @@ export function UpdateControls(props: {
               aria-hidden='true'
             />
           )}
-          {t('Restart service')}
+          {restartLabel}
         </Button>
       )}
       {!pending &&
@@ -185,10 +241,7 @@ export function UpdateControls(props: {
         (showDownload ? (
           <Button
             disabled={
-              disabled ||
-              update.belowMinimum ||
-              update.legacyDockerOnly ||
-              !target
+              disabled || update.belowMinimum || props.dockerOnly || !target
             }
             onClick={() =>
               target && submit.mutate({ action: 'download', target })
@@ -222,25 +275,31 @@ export function UpdateControls(props: {
         ))}
       <ConfirmDialog
         open={!!confirmation}
-        disabled={!canInstall || disabled || rollbackUnavailable}
+        disabled={
+          !canInstall || disabled || rollbackUnavailable || staleRestart
+        }
         onOpenChange={(open) => {
           if (!open) setConfirmation(undefined)
         }}
-        title={t('Restart into {{version}}?', {
-          version: confirmation?.target,
-        })}
-        desc={
-          confirmation?.action === 'rollback' && state?.rollback_blocked
-            ? t(
-                'This version does not support rolling back to the previous version.'
-              )
-            : t(
-                'Back up the database first. Requests may be interrupted. The page will reload when the service is ready. Rolling back the application does not restore the database.'
-              )
+        title={
+          info?.coordinated
+            ? t('Install {{version}} on all four services?', {
+                version: confirmation?.target,
+              })
+            : t('Restart into {{version}}?', {
+                version: confirmation?.target,
+              })
         }
-        confirmText={t('Restart service')}
+        desc={confirmationDescription}
+        confirmText={restartLabel}
         handleConfirm={() => {
-          if (canInstall && confirmation && !rollbackUnavailable) {
+          if (
+            canInstall &&
+            confirmation &&
+            !disabled &&
+            !rollbackUnavailable &&
+            !staleRestart
+          ) {
             submit.mutate(confirmation)
           }
           setConfirmation(undefined)

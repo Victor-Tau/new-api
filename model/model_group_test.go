@@ -315,7 +315,7 @@ func TestRetiredSettingsCleanupPreservesExtensionsAndExplicitRevocation(t *testi
 	u := User{Username: "legacy", Setting: `{"record_ip_log":false,"accept_unset_model_ratio_model":true,"permission_groups":[],"external":{"id":9007199254740993}}`}
 	require.NoError(t, db.Create(&u).Error)
 	for range 2 {
-		require.NoError(t, cleanRetiredSettings(db, &User{}))
+		require.NoError(t, cleanRetiredSettings(db))
 	}
 	require.NoError(t, db.First(&u, u.Id).Error)
 	assert.Contains(t, u.Setting, "9007199254740993")

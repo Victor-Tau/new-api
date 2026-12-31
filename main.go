@@ -3,11 +3,13 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/cprgateway"
 	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/internal/sharedrelay/engine"
 	"github.com/QuantumNous/new-api/internal/siteapp"
@@ -20,6 +22,24 @@ import (
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "--stack-updater":
+			if err := update.RunStack(os.Args[2:]); err != nil {
+				log.Fatal(err)
+			}
+			return
+		case "--stack-ready":
+			if err := update.StackReady(); err != nil {
+				log.Fatal(err)
+			}
+			return
+		case "--stack-gateways":
+			if len(os.Args) != 3 || os.Getenv("NEW_API_SERVICE") != domain.Platform {
+				log.Fatal("invalid platform gateway operation")
+			}
+			if err := cprgateway.StackGateways(context.Background(), os.Args[2], os.Stdin, os.Stdout); err != nil {
+				log.Fatal(err)
+			}
+			return
 		case "--docker-supervisor":
 			if err := update.Supervise(os.Args[2:]); err != nil {
 				log.Fatal(err)

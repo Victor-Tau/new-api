@@ -447,11 +447,11 @@ func InitDomainDB(name string) (err error) {
 	if err = disableRetiredChannels(primary); err != nil {
 		return err
 	}
-	if err = cleanRetiredSettings(primary, &User{}); err != nil {
+	if err = cleanRetiredSettings(primary); err != nil {
 		return err
 	}
 	if directory != nil {
-		if err = cleanRetiredSettings(directory, &organizationUser{}); err != nil {
+		if err = cleanOrganizationSettings(primary, directory); err != nil {
 			return err
 		}
 	}

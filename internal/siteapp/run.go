@@ -164,10 +164,21 @@ func Run(owner string, assets router.WebAssets) error {
 	}, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	var internal net.Listener
+	if owner != domain.Platform {
+		internal, err = mesh.Listen()
+		if err != nil {
+			return err
+		}
+		defer internal.Close()
+	}
 	workers, ctx := errgroup.WithContext(ctx)
 	workers.Go(func() error { return model.MonitorDomainWriter(ctx) })
-	if update.Managed {
+	if update.Managed || update.StackHeld() {
 		if err := model.PingDB(); err != nil {
+			return err
+		}
+		if err := update.WaitForStack(ctx, owner); err != nil {
 			return err
 		}
 		if err := update.Ready(); err != nil {
@@ -183,7 +194,7 @@ func Run(owner string, assets router.WebAssets) error {
 	if owner == domain.Platform {
 		workers.Go(func() error { return publication.Run(ctx) })
 	} else {
-		workers.Go(func() error { return mesh.Serve(ctx, mux) })
+		workers.Go(func() error { return mesh.Serve(ctx, mux, internal) })
 		workers.Go(func() error { controller.RecoverSharedRelayReceipts(ctx); return nil })
 		if owner == domain.Retail {
 			service.StartUserGrowthMaintenance()

@@ -50,7 +50,8 @@ type Release struct {
 	DockerOnly   bool   `json:"docker_only,omitempty"`
 	Minimum      string `json:"minimum_version,omitempty"`
 	RollbackSafe *bool  `json:"rollback_safe,omitempty"`
-	checked      bool
+	checked      *manifest
+	customer     bool
 	Tag          string `json:"tag_name"`
 	Published    string `json:"published_at"`
 	Body         string `json:"body"`
@@ -130,6 +131,16 @@ var catalog struct {
 
 // Check only advertises complete official releases. Installation bypasses the cache.
 func Check(ctx context.Context, fresh bool) (*Release, error) {
+	return checkRelease(ctx, common.Version, fresh, false)
+}
+
+// CheckStack describes the release for the running platform. The host
+// coordinator supplies the observed stack version separately when staging.
+func CheckStack(ctx context.Context) (*Release, error) {
+	return checkRelease(ctx, common.Version, false, true)
+}
+
+func checkRelease(ctx context.Context, current string, fresh, stack bool) (*Release, error) {
 	catalog.Lock()
 	defer catalog.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -151,6 +162,7 @@ func Check(ctx context.Context, fresh bool) (*Release, error) {
 					assets[a.Name] = true
 				}
 				r.Assets = nil
+				r.customer = assets[customerAsset(r.Tag)]
 				r.DockerOnly = false
 				r.Minimum = ""
 				r.RollbackSafe = nil
@@ -163,24 +175,27 @@ func Check(ctx context.Context, fresh bool) (*Release, error) {
 	if catalog.err != nil {
 		return nil, catalog.err
 	}
-	r := latest(catalog.entries, common.Version)
+	r := latest(catalog.entries, current)
 	if r == nil {
 		return nil, nil
 	}
-	// Only inspect the candidate shown to the administrator. A download
-	// fetches and verifies its own copy and never trusts the UI or cache.
-	if !fresh && Enabled() && !r.checked && semver.Compare(r.Tag, common.Version) > 0 {
-		m, _, _, err := fetchManifest(ctx, r.Tag)
-		if err != nil {
-			return nil, err
-		}
-		r.Minimum = m.Minimum
-		r.DockerOnly = semver.Compare(common.Version, m.Minimum) < 0
-		manual := m.canRollBackTo(common.Version)
-		r.RollbackSafe = &manual
-		r.checked = true
-	}
+	// Only cache the signed policy. Eligibility depends on both the active
+	// version and the mode. Installation always fetches its own copy.
 	result := *r
+	if !fresh && (stack || Enabled()) && semver.Compare(r.Tag, current) > 0 {
+		if r.checked == nil {
+			m, _, _, err := fetchManifest(ctx, r.Tag)
+			if err != nil {
+				return nil, err
+			}
+			r.checked = &m
+		}
+		m := r.checked
+		result.Minimum = m.Minimum
+		result.DockerOnly = semver.Compare(current, m.Minimum) < 0 || stack && (!r.customer || !m.stackAssets())
+		manual := !stack && m.canRollBackTo(current)
+		result.RollbackSafe = &manual
+	}
 	return &result, nil
 }
 
@@ -188,6 +203,8 @@ type manifest struct {
 	Version        string `json:"version"`
 	Platform       string `json:"platform"`
 	SHA256         string `json:"sha256"`
+	ImageDigest    string `json:"image_digest,omitempty"`
+	CustomerSHA256 string `json:"customer_sha256,omitempty"`
 	Minimum        string `json:"minimum_version"`
 	Rollback       bool   `json:"rollback_safe"`
 	ManualRollback *bool  `json:"manual_rollback_safe,omitempty"`
@@ -226,15 +243,36 @@ func localManifest(dir, tag string) (manifest, error) {
 	if !ValidTag(tag) {
 		return manifest{}, errors.New("invalid version")
 	}
-	body, err := os.ReadFile(filepath.Join(dir, "release.json"))
+	body, err := readReleaseFile(dir, "release.json", 16384)
 	if err != nil {
 		return manifest{}, err
 	}
-	signature, err := os.ReadFile(filepath.Join(dir, "release.sig"))
+	signature, err := readReleaseFile(dir, "release.sig", ed25519.SignatureSize)
 	if err != nil {
 		return manifest{}, err
 	}
 	return verifyManifest(tag, body, signature)
+}
+
+func readReleaseFile(dir, name string, limit int64) ([]byte, error) {
+	f, err := openReleaseFile(dir, name, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, limit+1))
+}
+
+func openReleaseFile(dir, name string, limit int64) (*os.File, error) {
+	path := filepath.Join(dir, name)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > limit {
+		return nil, errors.New("invalid local release asset")
+	}
+	return os.Open(path)
 }
 
 func verifiedBinary(dir, tag string) (string, error) {

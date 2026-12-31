@@ -6,6 +6,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/internal/domain"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -84,6 +85,56 @@ func (p organizationPrincipal) load(tx *gorm.DB, password bool) (*User, error) {
 		return nil, ErrSiteMismatch
 	}
 	return p.user(row)
+}
+
+// Run after verifying the database pair, under the startup writer lock.
+// Stage immutable copies before publishing their references. A failed
+// publication leaves only unreferenced rows for the next startup to collect.
+func cleanOrganizationSettings(primary, directory *gorm.DB) error {
+	var page []organizationPrincipal
+	return primary.Unscoped().FindInBatches(&page, 500, func(_ *gorm.DB, _ int) error {
+		revisions := make([]string, len(page))
+		owners := make(map[string]organizationPrincipal, len(page))
+		for i, p := range page {
+			revisions[i], owners[p.Revision] = p.Revision, p
+		}
+		var rows []organizationUser
+		if err := withRetiredSettings(directory.Where("revision IN ?", revisions)).Find(&rows).Error; err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		previous := make([]string, len(rows))
+		for i, row := range rows {
+			p := owners[row.Revision]
+			if _, err := p.user(row); err != nil || p.HasPassword != (row.Password != "") {
+				return errOrganizationRevisionMismatch
+			}
+			setting, err := mergeUserSetting(row.Setting, dto.UserSetting{}, dto.UserSetting{})
+			if err != nil {
+				return err
+			}
+			previous[i], rows[i].Revision, rows[i].Setting = row.Revision, uuid.NewString(), setting
+		}
+		if err := directory.Create(&rows).Error; err != nil {
+			return err
+		}
+		return primary.Transaction(func(tx *gorm.DB) error {
+			for i, row := range rows {
+				result := tx.Unscoped().Model(&organizationPrincipal{}).
+					Where("id = ? AND organization_id = ? AND revision = ?", row.UserID, row.OrganizationID, previous[i]).
+					UpdateColumn("revision", row.Revision)
+				if result.Error != nil {
+					return result.Error
+				}
+				if result.RowsAffected != 1 {
+					return errOrganizationRevisionMismatch
+				}
+			}
+			return nil
+		})
+	}).Error
 }
 
 // Common authentication APIs know only the globally unique user ID. The

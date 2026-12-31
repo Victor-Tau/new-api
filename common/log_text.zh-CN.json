@@ -1,4 +1,6 @@
 {
+  "Cannot archive stack update %s: %v": "无法保存四服务升级任务 %s 的历史记录，%v",
+  "Stack update %s failed: %v": "四服务升级任务 %s 失败，%v",
   "Previous policy is incompatible. Publish a new configuration before serving traffic.": "旧版配置不兼容。请在恢复流量前重新发布配置。",
   "configuration delivery failed: %s": "配置投递失败：%s",
   "Conflicting management operation for request %s": "管理操作号与原请求内容冲突，请求 %s",

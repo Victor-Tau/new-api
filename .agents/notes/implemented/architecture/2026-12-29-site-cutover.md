@@ -8,6 +8,8 @@ Status: implemented
 
 ## Decision
 
+[协同更新](./2026-12-31-stack-update.md)由平台专用本地接口提供状态。超级管理员可以在更新弹窗核对每个已登记私有网关的运行版本。断线只重查原任务，不重发安装。未接入的四服务实例需要先在宿主机接入或手动升级。
+
 [站点入口](../../../../router/web-router.go)将[已登记的站点](./2026-12-29-site-boundaries.md)写入页面。[浏览器](../../../../web/src/lib/site.ts)以站点 ID 区分存储、刷新锁和通知，用规范化的根路径构造页面和请求地址。管理写入在二次验证前固定请求正文。[管理员初始密码](./2026-12-30-organization-accounts.md)和员工激活码只在交接时展示，账号本人在所属企业站设置自己的密码。
 
 平台与个人站共用[侧栏和搜索](../../../../web/src/hooks/use-sidebar-view.ts)。平台忽略个人站的菜单偏好，按[企业权限](../../../../web/src/features/enterprise/lib/platform-navigation.ts)生成独立页面入口。[企业用户列表](./2026-12-30-organization-database.md)与企业账务共用企业选择控件，切换时重置成员分页。[平台请求日志](./2026-12-30-platform-request-logs.md)按权限读取两站用户的记录，审计日志另查授权。站点入口关闭了尾斜杠重定向，列表必须按注册路径请求，例如 `/platform/api/log/` 和 `/platform/api/task`。

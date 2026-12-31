@@ -1,0 +1,20 @@
+[Unit]
+Description=New API four-service update coordinator
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=/srv/new-api-1 /srv/retail/customer-dist /srv/enterprise/customer-dist
+
+[Service]
+Type=simple
+# Match NEW_API_UID and grant this host account access to the local Docker daemon.
+User=new-api
+UMask=0077
+ExecStart=/usr/local/libexec/new-api-stack-updater --stack-updater /srv/new-api-1 /srv/retail/customer-dist /srv/enterprise/customer-dist
+Restart=on-failure
+RestartSec=15
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

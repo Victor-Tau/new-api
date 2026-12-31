@@ -11,10 +11,27 @@ export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 result() { printf 'RESULT %s\n' "$1"; exit 0; }
 [[ $(id -u) != 0 && $(uname -sm) == "Linux x86_64" ]] || result preflight_failed
 systemctl --user show-environment >/dev/null || result preflight_failed
-if [[ $1 == status ]]; then
-    if [[ ! -f "$units/$unit" || ! -f "$base/cpr-transfer" ]]; then
+if [[ $1 == status || $1 == stack-snapshot ]]; then
+    # Only the complete absence of our files AND a missing user unit
+    # means this registration can be skipped. A partial install is an error.
+    if [[ ! -e "$units/$unit" && ! -L "$units/$unit" && ! -e "$base/cpr-transfer" &&
+          ! -L "$base/cpr-transfer" && ! -e "$base/version" && ! -L "$base/version" &&
+          ! -e "$base/.stack-current" && ! -L "$base/.stack-current" ]]; then
+        if [[ -e "$base/.upload-lock" ]]; then
+            exec 9<"$base/.upload-lock"
+            flock -n 9 || result busy
+        fi
+        if systemctl --user is-active --quiet new-api-cpr-install.service; then result busy; fi
+        load=$(systemctl --user show "$unit" -p LoadState --value) || :
+        [[ $load == not-found ]] || result preflight_failed
+        if [[ $1 == stack-snapshot ]]; then result missing; fi
         echo 'STATE missing'
-    else
+    elif [[ $1 == status ]]; then
+        for path in "$units/$unit" "$base/cpr-transfer" "$base/version"; do
+            [[ -f "$path" && ! -L "$path" ]] || result preflight_failed
+        done
+        grep -Fxq '# Managed by New API CPR' "$units/$unit" || result preflight_failed
+        [[ $(systemctl --user show "$unit" -p FragmentPath --value) == "$units/$unit" ]] || result preflight_failed
         state=$(systemctl --user show "$unit" -p ActiveState --value)
         pid=$(systemctl --user show "$unit" -p MainPID --value)
         sha=$(sha256sum "$base/cpr-transfer" | cut -d' ' -f1)
@@ -36,13 +53,18 @@ if [[ $1 == status ]]; then
             printf 'METRICS %s %s\n' "$pid" "$sample"
         fi
     fi
+fi
+if [[ $1 == status ]]; then
     if [[ -f "$base/events" ]]; then
         tail -c 8192 "$base/events" | tail -n 80 | grep -E '^EVENT [0-9]{1,12} (ready|draining|stopped|cache_cleared|deploy|update|configure|success|rolled_back|rollback_failed|failed)$' || :
     fi
     exit 0
 fi
 
-[[ $1 == deploy || $1 == update || $1 == configure || $1 == clear ]] || result preflight_failed
+case $1 in
+    deploy|update|configure|clear|stack-snapshot|stack-apply|stack-restore) ;;
+    *) result preflight_failed ;;
+esac
 [[ -r /etc/cpr-transfer/transfer.json ]] || result preflight_failed
 [[ $(loginctl show-user "$(id -u)" -p Linger --value) == yes ]] || result preflight_failed
 for required in systemd-run sha256sum flock mktemp; do
@@ -74,7 +96,7 @@ if [[ $1 == configure || $1 == clear ]]; then
     fi
 fi
 stage=$(mktemp -d "$base/.stage.XXXXXXXX")
-trap 'rm -f -- "$stage/cpr-transfer" "$stage/version" "$stage/apply" "$stage/result" "$stage/transport"; rmdir "$stage" || :' EXIT
+trap 'rm -f -- "$stage/cpr-transfer" "$stage/version" "$stage/apply" "$stage/result" "$stage/transport" "$stage/ticket"; rmdir "$stage" || :' EXIT
 IFS= read -r digest
 if [[ $1 == configure ]]; then
     [[ $digest =~ ^[0-9a-f]{64}$ && $(sha256sum cpr-transfer | cut -d' ' -f1) == "$digest" ]] || result preflight_failed
@@ -82,13 +104,25 @@ if [[ $1 == configure ]]; then
 else
     IFS= read -r version
     [[ $digest =~ ^[0-9a-f]{64}$ && $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][a-zA-Z0-9.-]+)?$ ]] || result preflight_failed
-    cat > "$stage/cpr-transfer"
-    [[ $(sha256sum "$stage/cpr-transfer" | cut -d' ' -f1) == "$digest" ]] || result failed
-    chmod 700 "$stage/cpr-transfer"
+    if [[ $1 == stack-* ]]; then
+        IFS= read -r ticket
+        [[ $ticket =~ ^[0-9a-f]{32}$ ]] || result preflight_failed
+        printf '%s\n' "$ticket" > "$stage/ticket"
+        if [[ $1 != stack-snapshot ]]; then
+            IFS= read -r expected
+            [[ $expected =~ ^[0-9a-f]{64}$ ]] || result preflight_failed
+            printf '%s\n' "$expected" >> "$stage/ticket"
+        fi
+    fi
+    if [[ $1 != stack-snapshot && $1 != stack-restore ]]; then
+        cat > "$stage/cpr-transfer"
+        [[ $(sha256sum "$stage/cpr-transfer" | cut -d' ' -f1) == "$digest" ]] || result failed
+        chmod 700 "$stage/cpr-transfer"
+    fi
     printf '%s' "$version" > "$stage/version"
 fi
 cat > "$stage/apply" <<'APPLY'
-set -eu
+set -euo pipefail
 export PATH=/usr/bin:/bin LC_ALL=C
 umask 077
 stage=$1
@@ -100,7 +134,7 @@ file="$HOME/.config/systemd/user/$unit"
 runtime="/run/user/$(id -u)/new-api-cpr"
 cd "$base"
 exec 8>.install-lock
-flock -n 8 || exit 1
+flock -n 8 || { echo busy > "$stage/result"; exit 0; }
 record() { printf 'EVENT %s %s\n' "$(date +%s)" "$1" >> events; }
 finish() { record "$1"; printf '%s\n' "$1" > "$stage/result"; exit 0; }
 ready() {
@@ -128,14 +162,16 @@ if [[ $action == configure ]]; then
     finish rollback_failed
 fi
 # Do not claim an existing service or an unrecognised binary.
-if [[ $action == update ]]; then
-    [[ -f "$file" && ! -L "$file" && -f cpr-transfer && ! -L cpr-transfer && -f version ]] || exit 1
+if [[ $action != deploy ]]; then
+    [[ -f "$file" && ! -L "$file" && -f cpr-transfer && ! -L cpr-transfer && -f version && ! -L version ]] || exit 1
     grep -Fxq '# Managed by New API CPR' "$file" || exit 1
     [[ $(systemctl --user show "$unit" -p FragmentPath --value) == "$file" ]] || exit 1
     old=$(sha256sum cpr-transfer | cut -d' ' -f1)
-    cp -p cpr-transfer "$stage/old"
-    cp -p version "$stage/old-version"
-    cp -p "$file" "$stage/old-unit"
+    if [[ $action == update ]]; then
+        cp -p cpr-transfer "$stage/old"
+        cp -p version "$stage/old-version"
+        cp -p "$file" "$stage/old-unit"
+    fi
 else
     [[ ! -e "$file" && ! -L "$file" && ! -e cpr-transfer && ! -L cpr-transfer && ! -e version ]] || exit 1
     # Some systemctl versions return non-zero for an absent unit.
@@ -169,6 +205,138 @@ LimitCORE=0
 [Install]
 WantedBy=default.target
 UNIT
+# A disconnected client can leave this job running under the user manager.
+# Keep its original image and unit outside the disposable upload directory.
+checksum() { sha256sum "$1" | cut -d' ' -f1; }
+backup=
+stack_state() {
+    [[ $2 =~ ^[0-9a-f]{32}$ ]] || return 1
+    if [[ $1 == applied || $1 == restored ]]; then
+        sync cpr-transfer version "$file" . "${file%/*}" || return 1
+    fi
+    printf '%s %s\n' "$1" "$2" > "$stage/state" &&
+    mv -f "$stage/state" "$backup/state" &&
+    sync "$backup/state" "$backup"
+}
+stack_epoch() {
+    local epoch
+    [[ -r "$runtime/epoch" ]] || return 1
+    epoch=$(<"$runtime/epoch")
+    [[ $epoch =~ ^[0-9a-f]{32}$ ]] || return 1
+    printf '%s' "$epoch"
+}
+confirm_restore() {
+    [[ -n $backup ]] || return 0
+    [[ $(checksum "$file") == "$fragment" && $(checksum version) == "$label" ]] &&
+    stack_state restored "$(stack_epoch)"
+}
+if [[ $action == stack-* ]]; then
+    command -v sync >/dev/null || exit 1
+    ticket=$(head -n 1 "$stage/ticket")
+    backup=.stack-$ticket
+    current=
+    [[ ! -L .stack-current ]] || exit 1
+    if [[ -e .stack-current ]]; then
+        current=$(<.stack-current)
+        [[ $current =~ ^[0-9a-f]{32}$ && ! -L .stack-$current ]] || exit 1
+    fi
+    unit_sha=$(checksum "$file")
+    version_sha=$(checksum version)
+    target_unit=$(checksum "$stage/unit")
+    target_version=$(checksum "$stage/version")
+    config_sha=$(checksum "/etc/cpr-transfer/transfer.json")
+    policy_sha=absent
+    [[ ! -L transport.json ]] || exit 1
+    if [[ -e transport.json ]]; then
+        [[ -f transport.json ]] || exit 1
+        policy_sha=$(checksum transport.json)
+    fi
+    if [[ $action == stack-snapshot ]]; then
+        ready "$old" || exit 1
+        epoch=$(stack_epoch)
+        previous=$(<version)
+        [[ ${#previous} -le 64 && $previous =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][a-zA-Z0-9.-]+)?$ ]] || exit 1
+        if [[ -n $current ]]; then
+            read -r prior _ < ".stack-$current/state"
+            [[ $prior == saved || $prior == applied || $prior == restored ]] || exit 1
+        fi
+        mkdir "$backup"
+        discard_partial_snapshot() {
+            if [[ ! -e .stack-current || $(<.stack-current) != "$ticket" ]]; then
+                rm -f -- "$backup/"{image,version,unit,manifest,state}
+                rmdir "$backup" || :
+            fi
+        }
+        trap discard_partial_snapshot EXIT
+        cp -p cpr-transfer "$backup/image"
+        cp -p version "$backup/version"
+        cp -p "$file" "$backup/unit"
+        [[ $(checksum "$backup/image") == "$old" && $(checksum "$backup/unit") == "$unit_sha" &&
+           $(checksum "$backup/version") == "$version_sha" ]] || exit 1
+        printf '%s %s %s %s %s %s %s %s %s\n' "$ticket" "$digest" "$target_version" "$target_unit" "$old" "$version_sha" "$unit_sha" "$config_sha" "$policy_sha" > "$backup/manifest"
+        sync "$backup/"{image,version,unit,manifest}
+        stack_state saved "$epoch"
+        printf '%s' "$ticket" > "$stage/current"
+        mv -f "$stage/current" .stack-current
+        sync .stack-current .
+        trap - EXIT
+        # Only one coordinated upgrade can own the rollback slot.
+        if [[ -n $current ]]; then
+            rm -f -- ".stack-$current/"{image,version,unit,manifest,state}
+            rmdir ".stack-$current" || :
+        fi
+        printf 'saved %s %s %s %s %s\n' "$previous" "$old" "$unit_sha" "$epoch" "$(checksum "$backup/manifest")" > "$stage/result"
+        exit 0
+    fi
+    [[ $current == "$ticket" ]] || exit 1
+    for name in image version unit state manifest; do
+        [[ -f "$backup/$name" && ! -L "$backup/$name" ]] || exit 1
+    done
+    [[ $(checksum "$backup/manifest") == "$(tail -n 1 "$stage/ticket")" ]] || exit 1
+    read -r id image next service original label fragment config policy < "$backup/manifest"
+    [[ $id == "$ticket" && $image == "$digest" && $next == "$target_version" && $service == "$target_unit" &&
+       $config == "$config_sha" && $policy == "$policy_sha" &&
+       $original == "$(checksum "$backup/image")" && $label == "$(checksum "$backup/version")" &&
+       $fragment == "$(checksum "$backup/unit")" ]] || exit 1
+    read -r phase epoch < "$backup/state"
+    same_old() { [[ $old == "$original" && $version_sha == "$label" && $unit_sha == "$fragment" ]]; }
+    same_new() { [[ $old == "$digest" && $version_sha == "$next" && $unit_sha == "$service" ]]; }
+    if [[ $action == stack-apply ]]; then
+        if [[ $phase == applied ]]; then
+            same_new && ready "$digest" && [[ $(stack_epoch) == "$epoch" ]] || exit 1
+            finish success
+        fi
+        [[ $phase == saved ]] && same_old && ready "$old" && [[ $(stack_epoch) == "$epoch" ]] || exit 1
+        if same_new; then stack_state applied "$epoch"; finish success; fi
+        stack_state applying "$epoch"
+    else
+        # Mark even an untouched gateway restored, fencing a delayed apply.
+        if same_old && ready "$original"; then
+            stack_state restored "$(stack_epoch)"
+            finish rolled_back
+        fi
+        case $phase in
+            applied)
+                same_new || exit 1
+                if systemctl --user is-active --quiet "$unit"; then
+                    [[ $(stack_epoch) == "$epoch" ]] || exit 1
+                fi ;;
+            applying|restoring)
+                # Interruption between atomic renames may leave a mix of
+                # these two revisions only. Do not overwrite a third one.
+                [[ ( $old == "$original" || $old == "$digest" ) &&
+                   ( $version_sha == "$label" || $version_sha == "$next" ) &&
+                   ( $unit_sha == "$fragment" || $unit_sha == "$service" ) ]] || exit 1 ;;
+            *) exit 1 ;;
+        esac
+        stack_state restoring "$epoch"
+    fi
+    cp -p "$backup/image" "$stage/old"
+    cp -p "$backup/version" "$stage/old-version"
+    cp -p "$backup/unit" "$stage/old-unit"
+    old=$original
+    action=update
+fi
 if [[ -f events ]]; then
     tail -n 80 events > "$stage/recent"
     mv -f "$stage/recent" events
@@ -190,7 +358,9 @@ recover() {
         mv -f "$stage/old-unit" "$file" &&
         systemctl --user daemon-reload &&
         systemctl --user start "$unit" &&
-        ready "$old" && finish rolled_back
+        ready "$old" &&
+        confirm_restore &&
+        finish rolled_back
         finish rollback_failed
     fi
     systemctl --user disable "$unit"
@@ -198,6 +368,7 @@ recover() {
     systemctl --user daemon-reload
     finish failed
 }
+if [[ $2 == stack-restore ]]; then recover; fi
 trap recover EXIT
 mv -f "$stage/cpr-transfer" cpr-transfer
 mv -f "$stage/version" version
@@ -207,6 +378,11 @@ if [[ $action == deploy ]]; then systemctl --user enable "$unit"; fi
 systemctl --user restart "$unit"
 candidate=1
 ready "$digest"
+if [[ $2 == stack-apply ]]; then
+    [[ $(checksum "$file") == "$service" && $(checksum version) == "$next" ]]
+    epoch=$(stack_epoch)
+    stack_state applied "$epoch"
+fi
 trap - EXIT
 rm -f "$stage/old" "$stage/old-version" "$stage/old-unit"
 finish success
@@ -218,7 +394,7 @@ systemd-run --user --wait --collect --quiet --unit=new-api-cpr-install.service \
 outcome=preflight_failed
 if [[ -f "$stage/result" ]]; then read -r outcome < "$stage/result"; fi
 if [[ $outcome != rollback_failed ]]; then
-    rm -f -- "$stage/"{cpr-transfer,version,apply,result,old,old-version,old-unit,unit,recent,transport,previous}
+    rm -f -- "$stage/"{cpr-transfer,version,apply,result,old,old-version,old-unit,unit,recent,transport,previous,ticket,state,current}
     rmdir "$stage" || :
 fi
 result "$outcome"

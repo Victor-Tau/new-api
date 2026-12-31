@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/internal/cprgateway"
+	"github.com/QuantumNous/new-api/internal/update"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -72,6 +73,15 @@ func ManageCPRGateway(c *gin.Context) {
 	}
 	if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeCPRGateway, Context: b}) == nil {
 		return
+	}
+	gatewayAdmission.Lock()
+	defer gatewayAdmission.Unlock()
+	if stackPlatform() {
+		s, err := update.StackRequest(c.Request.Context(), nil)
+		if err != nil || !s.GatewaysAvailable() {
+			gatewayError(c, service.ErrGatewayBusy)
+			return
+		}
 	}
 	queued, err := gatewayManager.Manage(c.Request.Context(), action, c.GetInt("id"))
 	if err != nil {

@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/internal/domain"
 	"github.com/QuantumNous/new-api/internal/update"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
@@ -14,8 +16,20 @@ import (
 	"golang.org/x/mod/semver"
 )
 
+// Coordinate admission with manual deployments. Once restart is accepted
+// the host owns the job, including when the platform process is stopped.
+var gatewayAdmission sync.Mutex
+
+func stackPlatform() bool { return domain.Current() == domain.Platform && update.Coordinated() }
+
 func SystemReleases(c *gin.Context) {
-	r, err := update.Check(c.Request.Context(), false)
+	var r *update.Release
+	var err error
+	if stackPlatform() {
+		r, err = update.CheckStack(c.Request.Context())
+	} else {
+		r, err = update.Check(c.Request.Context(), false)
+	}
 	if err != nil {
 		common.ApiErrorMsg(c, "Failed to check for updates")
 		return
@@ -28,12 +42,25 @@ func SystemReleases(c *gin.Context) {
 }
 
 func SystemUpdateStatus(c *gin.Context) {
-	s, err := update.Status()
+	coordinated := stackPlatform()
+	var s update.State
+	var err error
+	managed, enabled := update.Managed, update.Enabled()
+	if coordinated {
+		s, err = update.StackRequest(c.Request.Context(), nil)
+		managed, enabled = true, update.PublicKey != "" && s.Phase != "recovery_failed"
+	} else {
+		s, err = update.Status()
+		if domain.Current() == domain.Platform {
+			// A per-container supervisor cannot switch all four roles.
+			managed, enabled = false, false
+		}
+	}
 	if err != nil {
 		common.ApiErrorMsg(c, "Cannot read update status")
 		return
 	}
-	common.ApiSuccess(c, gin.H{"state": s, "managed": update.Managed, "enabled": update.Enabled(), "commit": update.Commit, "built_at": update.BuildTime, "version": common.Version})
+	common.ApiSuccess(c, gin.H{"state": s, "managed": managed, "enabled": enabled, "coordinated": coordinated, "commit": update.Commit, "built_at": update.BuildTime, "version": common.Version})
 }
 
 func StartSystemUpdate(c *gin.Context) {
@@ -54,6 +81,10 @@ func StartSystemUpdate(c *gin.Context) {
 	if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeSystemUpdate, Context: payload}) == nil {
 		return
 	}
+	if domain.Current() == domain.Platform && (!stackPlatform() || action.Action == "rollback" || update.PublicKey == "") {
+		common.ApiErrorMsg(c, "Update unavailable. Check the current version and try again.")
+		return
+	}
 	var cancelRollback func()
 	if action.Action == "rollback" && semver.Compare(action.Target, "v0.2.1") < 0 {
 		cancelRollback, err = model.PrepareLegacyTopUpRollback(c.Request.Context())
@@ -67,7 +98,18 @@ func StartSystemUpdate(c *gin.Context) {
 			return
 		}
 	}
-	s, err := update.Start(action)
+	var s update.State
+	if domain.Current() == domain.Platform {
+		gatewayAdmission.Lock()
+		if action.Action == "restart" && gatewayManager.Installing() {
+			err = service.ErrGatewayBusy
+		} else {
+			s, err = update.StackRequest(c.Request.Context(), &action)
+		}
+		gatewayAdmission.Unlock()
+	} else {
+		s, err = update.Start(action)
+	}
 	if err != nil && cancelRollback != nil {
 		cancelRollback()
 	}

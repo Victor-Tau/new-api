@@ -31,7 +31,7 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 
-import type { UpdateInfo } from './api'
+import { isUpdateRunning, type UpdateInfo } from './api'
 import type { useSystemUpdate } from './use-system-update'
 
 export function UpdateSummary(props: {
@@ -48,10 +48,11 @@ export function UpdateSummary(props: {
   const state = info?.state
   const phase = state?.phase
   const restarting = phase === 'restarting' || phase === 'starting'
-  const working = phase === 'downloading' || restarting
+  const working = isUpdateRunning(phase)
   const loading = update.checking || props.loading
   const error = update.snapshot?.error
-  const failed = phase === 'failed' || phase === 'rolled_back'
+  const failed =
+    phase === 'failed' || phase === 'rolled_back' || phase === 'recovery_failed'
   const buildDetails = [info?.commit?.slice(0, 8), info?.built_at]
     .filter(Boolean)
     .join(' · ')
@@ -62,7 +63,7 @@ export function UpdateSummary(props: {
       info.enabled || info.built_at
         ? t('Release build')
         : t('Development build')
-    deployment = info.managed ? 'Docker' : t('Unmanaged')
+    deployment = info.managed || info.coordinated ? 'Docker' : t('Unmanaged')
   }
   const summary = [
     {
@@ -88,7 +89,11 @@ export function UpdateSummary(props: {
     },
   ]
   let label = t('Not checked')
-  if (restarting) label = t('Restarting')
+  if (props.statusError && working) label = t('Reconnecting…')
+  else if (phase === 'recovered') label = t('Previous version restored')
+  else if (phase === 'recovery_failed') label = t('Recovery failed')
+  else if (phase === 'recovering') label = t('Restoring previous version')
+  else if (restarting) label = t('Restarting')
   else if (working) label = t('Updating')
   else if (loading) label = t('Checking updates...')
   else if (props.statusError || error || failed) label = t('Error')
@@ -117,7 +122,9 @@ export function UpdateSummary(props: {
             New API
           </p>
           <h3 className='mt-2 text-lg leading-none font-bold'>
-            {t('Application package update')}
+            {info?.coordinated
+              ? t('Coordinated system update')
+              : t('Application package update')}
           </h3>
         </div>
         <StatusBadge

@@ -157,6 +157,7 @@ jobs:
           docker pull --platform linux/amd64 "$IMAGE@$DIGEST"
           docker tag "$IMAGE@$DIGEST" "$IMAGE:$RELEASE_VERSION"
           test "$(docker run --rm --cpus=2 --cpuset-cpus=0-1 --entrypoint /new-api "$IMAGE:$RELEASE_VERSION" --version)" = "$RELEASE_VERSION"
+          test "$(docker run --rm --entrypoint sha256sum "$IMAGE@$DIGEST" /new-api | cut -d' ' -f1)" = "$(cut -d' ' -f1 build/checksums-linux.txt)"
           cd build
           archive="new-api-docker-$RELEASE_VERSION-linux-amd64.tar.gz"
           docker save "$IMAGE:$RELEASE_VERSION" | gzip -1 > "$archive"
@@ -185,12 +186,18 @@ jobs:
           trap 'rm -f "$RUNNER_TEMP/release.pem"' EXIT
           jq --arg archive_sha "$(cut -d' ' -f1 build/new-api-docker-*.tar.gz.sha256)" \
             --arg sha "$(cut -d' ' -f1 build/checksums-linux.txt)" --arg digest "$DIGEST" \
-            'del(.staged) + {format:1,platform:"linux/amd64",sha256:$sha,image_digest:$digest,docker_archive_sha256:$archive_sha}' release/version.json > build/release.json
+            --arg customer_sha "$(sha256sum "build/new-api-customer-$RELEASE_VERSION.tar.gz" | cut -d' ' -f1)" \
+            'del(.staged) + {format:1,platform:"linux/amd64",sha256:$sha,image_digest:$digest,customer_sha256:$customer_sha,docker_archive_sha256:$archive_sha}' release/version.json > build/release.json
           openssl pkeyutl -sign -rawin -inkey "$RUNNER_TEMP/release.pem" -in build/release.json -out build/release.sig
           test "$(wc -c <build/release.sig)" -eq 64
           cosign sign --yes "$IMAGE@$DIGEST"
           openssl pkey -in "$RUNNER_TEMP/release.pem" -pubout -out "$RUNNER_TEMP/release.pub"
           openssl pkeyutl -verify -rawin -pubin -inkey "$RUNNER_TEMP/release.pub" -in build/release.json -sigfile build/release.sig
+          cd build
+          jq -e --arg tag "$RELEASE_VERSION" --arg digest "$DIGEST" '.version == $tag and .image_digest == $digest and .platform == "linux/amd64"' release.json
+          echo "$(jq -er .sha256 release.json)  new-api-$RELEASE_VERSION" | sha256sum --check -
+          echo "$(jq -er .customer_sha256 release.json)  new-api-customer-$RELEASE_VERSION.tar.gz" | sha256sum --check -
+          echo "$(jq -er .docker_archive_sha256 release.json)  new-api-docker-$RELEASE_VERSION-linux-amd64.tar.gz" | sha256sum --check -
       - name: Publish verified assets before promoting stable
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -273,6 +280,7 @@ jobs:
           openssl pkeyutl -verify -rawin -pubin -inkey "$RUNNER_TEMP/release.pub" -in release.json -sigfile release.sig
           jq -e --arg tag "$RELEASE_VERSION" --arg digest "$DIGEST" '.version == $tag and .image_digest == $digest and .platform == "linux/amd64"' release.json
           echo "$(jq -r .sha256 release.json)  new-api-$RELEASE_VERSION" | sha256sum --check -
+          echo "$(jq -er .customer_sha256 release.json)  new-api-customer-$RELEASE_VERSION.tar.gz" | sha256sum --check -
           echo "$(jq -r .docker_archive_sha256 release.json)  new-api-docker-$RELEASE_VERSION-linux-amd64.tar.gz" | sha256sum --check -
           grep -Fx "  image: $IMAGE@$DIGEST" compose.yaml
           cosign verify --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$RELEASE_VERSION" \

@@ -53,13 +53,21 @@ func RunRelay() error {
 	if err := sharedrelay.Register(ctx, mux, os.Getenv("RELAY_STATE_DIR"), publication.Current); err != nil {
 		return err
 	}
+	listener, err := mesh.Listen()
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	if err := update.WaitForStack(ctx, domain.Relay); err != nil {
+		return err
+	}
 	go service.RunRelayCodexRefresh(ctx, sharedrelay.ChannelAllowed)
 	if update.Managed {
 		if err := update.Ready(); err != nil {
 			return err
 		}
 	}
-	if err := mesh.Serve(ctx, mux); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := mesh.Serve(ctx, mux, listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil

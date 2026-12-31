@@ -70,7 +70,7 @@ func (h Host) command(ctx context.Context, operation string) *exec.Cmd {
 	// OpenSSH sends a single command to the remote shell. Only compile-time
 	// operations may appear there, and the entire payload travels over stdin.
 	switch operation {
-	case "deploy", "update", "status", "configure", "clear":
+	case "deploy", "update", "status", "configure", "clear", "stack-snapshot", "stack-apply", "stack-restore":
 	default:
 		return nil
 	}

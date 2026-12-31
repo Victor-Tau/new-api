@@ -20,6 +20,9 @@ import { useTranslation } from 'react-i18next'
 
 import { SystemUpdateAction } from '@/features/system-update/system-update-action'
 import { formatTimestamp } from '@/lib/format'
+import { ROLE } from '@/lib/roles'
+import { siteKind } from '@/lib/site'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { SettingsSection } from '../components/settings-section'
 
@@ -29,6 +32,9 @@ type UpdateCheckerSectionProps = {
 
 export function UpdateCheckerSection(props: UpdateCheckerSectionProps) {
   const { t } = useTranslation()
+  const isRoot = useAuthStore(
+    (state) => state.auth.user?.role === ROLE.SUPER_ADMIN
+  )
   const uptime = props.startTime
     ? formatTimestamp(props.startTime)
     : t('Unknown')
@@ -42,6 +48,13 @@ export function UpdateCheckerSection(props: UpdateCheckerSectionProps) {
               {t('Current version')}
             </div>
             <SystemUpdateAction compact={false} showVersion />
+            {siteKind === 'platform' && isRoot && (
+              <p className='text-muted-foreground mt-2 text-sm'>
+                {t(
+                  'Open System updates to check the running versions of private gateways.'
+                )}
+              </p>
+            )}
           </div>
           <div className='rounded-lg border p-4'>
             <div className='text-muted-foreground text-sm'>

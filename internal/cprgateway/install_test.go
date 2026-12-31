@@ -55,6 +55,7 @@ func newInstallFixture(t *testing.T) installFixture {
 		"uname":     "echo 'Linux x86_64'",
 		"loginctl":  "echo yes",
 		"sleep":     ":",
+		"sync":      `[[ ! -e "$HOME/sync-fails" ]]`,
 		"systemctl": testSystemctl,
 		"systemd-run": `
 while [[ $# -gt 0 && $1 != bash ]]; do shift; done

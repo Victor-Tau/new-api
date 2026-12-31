@@ -28,9 +28,15 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { Skeleton } from '@/components/ui/skeleton'
 import { formatTimestampToDate } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
+import { siteKind } from '@/lib/site'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { updateStatusQueryOptions } from './api'
+import {
+  isApplyingUpdate,
+  isUpdateRunning,
+  updateStatusQueryOptions,
+} from './api'
+import { GatewayVersions } from './gateway-versions'
 import { getSystemReleaseUrl } from './releases'
 import { UpdateControls } from './update-controls'
 import { UpdateProgress } from './update-progress'
@@ -55,9 +61,8 @@ type SystemUpdateDialogProps = {
 
 export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
   const { t } = useTranslation()
-  const isRoot = useAuthStore(
-    (state) => state.auth.user?.role === ROLE.SUPER_ADMIN
-  )
+  const user = useAuthStore((state) => state.auth.user)
+  const isRoot = user?.role === ROLE.SUPER_ADMIN
   const update = props.update
   const release = update.release
   const status = useQuery({
@@ -65,27 +70,39 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
     enabled: props.open,
     refetchInterval: (query) => {
       const phase = query.state.data?.state.phase
-      return phase === 'downloading' ||
-        phase === 'starting' ||
-        phase === 'restarting'
+      return isUpdateRunning(phase) || query.state.status === 'error'
         ? 1200
         : 5000
     },
     staleTime: 0,
   })
-  const info = status.isError ? undefined : status.data
+  // Retain the last progress log during a switch, but block every operation
+  // until the status endpoint confirms the current deployment again.
+  const info = status.data
   const state = info?.state
   const noticeId = useId()
   const rollbackNoticeId =
-    state?.previous && state.rollback_blocked ? noticeId : undefined
+    !info?.coordinated && state?.previous && state.rollback_blocked
+      ? noticeId
+      : undefined
   const phase = state?.phase
-  const restarting = phase === 'restarting' || phase === 'starting'
-  const working = phase === 'downloading' || restarting
+  const working = isUpdateRunning(phase)
+  const applying = isApplyingUpdate(phase)
+  const managed = info?.coordinated || info?.managed
+  const dockerOnly =
+    update.legacyDockerOnly ||
+    (info?.coordinated === true && release?.docker_only === true)
+  const manualUpdateMessage = info?.coordinated
+    ? t(
+        'This release requires a manual upgrade of all four services and both customer web apps.'
+      )
+    : t('This version requires a Docker image upgrade. See the release notes.')
   const error = update.snapshot?.error
   const releaseUrl = release ? getSystemReleaseUrl(release) : undefined
   const showReleaseNotice =
-    info?.managed &&
-    info.enabled &&
+    managed &&
+    info?.enabled &&
+    !status.isError &&
     update.hasUpdate &&
     (!state?.pending || state.pending === release?.tag_name)
   return (
@@ -119,6 +136,7 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
           <UpdateControls
             update={update}
             info={info}
+            dockerOnly={dockerOnly}
             rollbackNoticeId={rollbackNoticeId}
             working={working}
             statusError={status.isError}
@@ -134,7 +152,7 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
           statusError={status.isError}
           releaseUrl={releaseUrl}
         />
-        {info?.managed === false && (
+        {info && !managed && !status.isError && (
           <Alert>
             <AlertDescription>
               {t(
@@ -150,12 +168,22 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
             </AlertDescription>
           </Alert>
         )}
-        {info?.managed && !info.enabled && (
-          <p className='text-muted-foreground'>
-            {t('Online updates require a signed Docker release.')}
+        {managed &&
+          !info?.enabled &&
+          !status.isError &&
+          phase !== 'recovery_failed' && (
+            <p className='text-muted-foreground'>
+              {t('Online updates require a signed Docker release.')}
+            </p>
+          )}
+        {info?.coordinated && info.enabled && !status.isError && (
+          <p className='text-muted-foreground text-sm'>
+            {t(
+              'During download, the updater verifies the release signature, image and both web bundles. Installation briefly stops the platform, retail site, enterprise site and shared Relay for an automatic backup and coordinated switch. It also synchronizes installed private gateways and attempts recovery on failure.'
+            )}
           </p>
         )}
-        {info?.managed && info.enabled && !isRoot && (
+        {managed && info?.enabled && !isRoot && (
           <p className='text-muted-foreground'>
             {t('Only the root administrator can install updates.')}
           </p>
@@ -167,22 +195,20 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
             )}
           </p>
         )}
+        {showReleaseNotice && (update.belowMinimum || dockerOnly) && (
+          <Alert className='bg-warning/10 border-0'>
+            <AlertDescription>
+              {update.belowMinimum
+                ? t(
+                    'Update to {{version}} or later before installing this release online.',
+                    { version: release?.minimum_version }
+                  )
+                : manualUpdateMessage}
+            </AlertDescription>
+          </Alert>
+        )}
         {showReleaseNotice &&
-          (update.belowMinimum || update.legacyDockerOnly) && (
-            <Alert className='bg-warning/10 border-0'>
-              <AlertDescription>
-                {update.belowMinimum
-                  ? t(
-                      'Update to {{version}} or later before installing this release online.',
-                      { version: release?.minimum_version }
-                    )
-                  : t(
-                      'This version requires a Docker image upgrade. See the release notes.'
-                    )}
-              </AlertDescription>
-            </Alert>
-          )}
-        {showReleaseNotice &&
+          !info?.coordinated &&
           !update.belowMinimum &&
           release?.rollback_safe === false && (
             <p className='text-muted-foreground text-sm'>
@@ -202,12 +228,14 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
           </Alert>
         )}
         {status.isError && (
-          <Alert variant='destructive'>
+          <Alert
+            variant={working || info?.coordinated ? 'default' : 'destructive'}
+          >
             <AlertDescription>
-              {restarting
-                ? t('Waiting for {{version}} to start…', {
-                    version: state?.pending,
-                  })
+              {working || info?.coordinated
+                ? t(
+                    'Connection interrupted. Checking update status automatically without resending the command.'
+                  )
                 : t('Cannot read update status')}
             </AlertDescription>
           </Alert>
@@ -223,6 +251,23 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
           </Alert>
         )}
       </section>
+      {state &&
+        phase !== 'idle' &&
+        (phase !== 'succeeded' || info?.coordinated) && (
+          <UpdateProgress
+            state={state}
+            coordinated={info?.coordinated}
+            disconnected={status.isError || !update.online}
+          />
+        )}
+      {props.open &&
+        siteKind === 'platform' &&
+        isRoot &&
+        info &&
+        phase !== 'recovery_failed' &&
+        !applying &&
+        update.online &&
+        !status.isError && <GatewayVersions userId={user.id} />}
       {props.open && (update.checking || release?.body?.trim()) && (
         <section className='bg-muted/60 grid min-w-0 grid-cols-1 gap-2 rounded-xl px-4 py-3.5'>
           <header className='flex flex-wrap items-center justify-between gap-2'>
@@ -263,12 +308,6 @@ export function SystemUpdateDialog(props: SystemUpdateDialogProps) {
             )}
           </ScrollArea>
         </section>
-      )}
-      {state && phase !== 'idle' && phase !== 'succeeded' && (
-        <UpdateProgress
-          state={state}
-          disconnected={status.isError || !update.online}
-        />
       )}
     </Dialog>
   )
