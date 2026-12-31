@@ -2,7 +2,13 @@
 
 在[待解决清单](../issue.md)登记新问题。这里保留已验收事项的原编号、验证记录和发布信息。
 
-## 待发布
+## 已发布
+
+[**v1.4.0**](https://github.com/Victor-Tau/new-api/releases/tag/v1.4.0) · 2026-12-31 · [实施提交 e5bcccc35](https://github.com/Victor-Tau/new-api/commit/e5bcccc35b3093e23e29747b4f45a99ba83a04da) · [发布提交 8945b7224](https://github.com/Victor-Tau/new-api/commit/8945b7224c6aa6f25cda35169e8c2a2987154668)
+
+[正式发布](https://github.com/Victor-Tau/new-api/actions/runs/52908505478)成功。已用 v1.3.0 的 Ed25519 公钥验证发布清单，核对 11 个发布附件、6 份构建归档和 Docker 构建记录的 SHA-256。平台页面和内嵌网关来自同次构建，客户静态包、安装器及 Compose 配置核对通过。离线镜像内的程序与独立二进制逐字节一致，版本为 v1.4.0，共享 Relay 使用 Rust 和 jemalloc 5.4.0。
+
+Cosign 验证了标签工作流身份和镜像签名。验收时 GHCR 的 `v1.4.0` 和 `latest` 均指向 Linux amd64 镜像摘要 `sha256:eacc5fe9dd68e8e6ad07146839f07b7163f573f03a5b522ac6b641cb9b411227`。支持在线升级，保留就绪前恢复，未开放手动降级。[升级后核对默认授权与价目组](./deployment/deployment.md#在线升级)。
 
 **本地验收**　2026-12-31，PostgreSQL 16.16。Go 根模块全量测试、独立模块构建与测试、三个模块的 go vet、Rust 组件测试和原生转发联调通过。分域空库、重复启动、独立日志库及 v1.3.0 初始化后换用当前四服务的进程与浏览器验证通过。使用现有网页组件实现分组表单和分段切换，Chromium 核对 1280 与 375 像素宽度。两套前端构建、类型检查、变更文件 lint、格式和版权头检查通过。Vitest 全量运行 238 个文件通过，另一个文件因沙箱阻止启动 Node 子进程而单独复测，26 项全部通过。相关交互用例在最终改动后复测通过。
 
@@ -10,7 +16,7 @@
 
 ### ISS-109 用户列表分列展示权限组和定价组，在零售价目组中独立维护各组价目表
 
-**待发布** · 2026-12-31 · 模型服务、C 端管理、个人站模型列表
+**已发布 v1.4.0** · 2026-12-31 · 模型服务、C 端管理、个人站模型列表
 
 **现状**　[用户列表](../web/src/features/users/components/users-columns.tsx)和[筛选项](../web/src/features/users/components/users-table.tsx)仍使用旧的「用户分组」字段 `group`，无法直接核对用户实际拥有的模型权限组和生效的定价组。
 
@@ -33,7 +39,7 @@
 
 ### ISS-110 模型权限组可设置是否默认对 C 端用户开放
 
-**待发布** · 2026-12-31 · 模型权限组、配置发布、个人用户与 API Key
+**已发布 v1.4.0** · 2026-12-31 · 模型权限组、配置发布、个人用户与 API Key
 
 **要求**　创建或编辑模型权限组时，可逐组选择「默认对 C 端用户开放」。现有[访客公开展示](../service/retail_permission.go)与个人用户调用授权分别设置。
 
@@ -50,7 +56,7 @@
 
 ### ISS-111 修复管理面板反复提示 Invalid URL (GET /api/channel)
 
-**待发布** · 2026-12-31 · 平台管理面板、渠道列表接口
+**已发布 v1.4.0** · 2026-12-31 · 平台管理面板、渠道列表接口
 
 **现象**　管理员使用管理面板时反复看到 `Invalid URL (GET /api/channel)`。具体触发页面和请求时机待复现。
 
@@ -66,7 +72,7 @@
 
 ### ISS-112 渠道配置只读展示关联的模型权限组，统一在模型权限组内选择渠道
 
-**待发布** · 2026-12-31 · 模型服务、渠道配置、模型权限组
+**已发布 v1.4.0** · 2026-12-31 · 模型服务、渠道配置、模型权限组
 
 **要求**　[渠道配置](../web/src/features/channels/components/drawers/channel-mutate-drawer.tsx)只显示该渠道所属的模型权限组。管理员只能在[模型权限组](../web/src/features/enterprise/platform-model-groups.tsx)内选择或移除对应渠道，ISS-109 的权限矩阵沿用同一份关联关系。
 
@@ -78,8 +84,6 @@
 - [x] 以同一渠道关联 A、B 两组为例，在 A 组移除该渠道后，渠道配置只显示 B 组。发布生效后核对两站选路，A 组不能再使用该渠道，B 组原有范围不变。升级保留已有有效关联，旧渠道分组不自动转为新授权。
 
 **验证**　TestPlatformChannelDraft 和 TestPermissionGroupsResolveBeforeUnionAndPreserveLegacyPricing 核对旧字段保护、升级保留、零价与缺价、两组共享渠道后仅从 A 移除、个人站可用记录和企业站候选路由。前端验证按名称与编号选择、回显、移除、空关联和矩阵编辑。
-
-## 已发布
 
 [**v1.3.0**](https://github.com/Victor-Tau/new-api/releases/tag/v1.3.0) · 2026-12-31 · 发布提交 [`8f4f8526e`](https://github.com/Victor-Tau/new-api/commit/8f4f8526ebf944391142979e2f5cdb97a3c75d7b)
 
